@@ -4,6 +4,7 @@
 // goes, focus moves to the next project, else to the one before, else to the
 // page's heading.
 import { For, Show, createMemo, createUniqueId } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { ControlActions } from "../data/projects-source";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -82,7 +83,11 @@ function ProjectGroup(props: {
   );
 }
 
-export function ApprovalsOverview(props: { actions: ControlActions }) {
+export function ApprovalsOverview(props: {
+  actions: ControlActions;
+  /** What the page says while nothing waits: what it will hold. */
+  empty: JSX.Element;
+}) {
   const projectName = createProjectNames();
   const groups = createMemo(() => byProject(props.actions.approvals()));
   return (
@@ -90,15 +95,7 @@ export function ApprovalsOverview(props: { actions: ControlActions }) {
       <KeptConsents
         projectName={(projectId) => projectName(projectId) ?? text.noProject}
       />
-      <Show
-        when={groups().length > 0}
-        fallback={
-          <p class="ov-empty">
-            <span class="ov-empty-title">{strings.overview.waiting.empty}</span>
-            <span class="muted">{strings.overview.waiting.emptyText}</span>
-          </p>
-        }
-      >
+      <Show when={groups().length > 0} fallback={props.empty}>
         <For each={groups()} keyed={(group) => group.projectId ?? ""}>
           {(group) => (
             <ProjectGroup

@@ -519,7 +519,9 @@ function ApprovalRow(props: {
         <ShieldIcon />
         <span class="approval-summary">
           <span class="approval-head">
-            <span class="approval-who">{approvalWho(props.approval)}</span>
+            <span class="approval-who" title={approvalWho(props.approval)}>
+              {approvalWho(props.approval)}
+            </span>
             <span class="approval-tags">
               <For each={approvalTags(props.approval)}>
                 {(tag) => <span class="approval-tag">{tag}</span>}

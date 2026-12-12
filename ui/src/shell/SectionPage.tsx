@@ -11,6 +11,16 @@ import { SettingsPage } from "./Settings";
 
 const text = strings.shell;
 
+/** What a section without data yet will show. */
+function LaterNote(props: { said: string }) {
+  return (
+    <p class="section-empty">
+      <span class="section-empty-title">{text.sectionLater}</span>
+      <span>{props.said}</span>
+    </p>
+  );
+}
+
 export function SectionPage(props: {
   entry: RailEntry;
   /** The developer tools for «Настройки», where the build has them. */
@@ -54,16 +64,14 @@ export function SectionPage(props: {
             />
           </Show>
           <Show when={waiting()}>
-            {(actions) => <ApprovalsOverview actions={actions()} />}
-          </Show>
-          <Show when={later()}>
-            {(said) => (
-              <p class="section-empty">
-                <span class="section-empty-title">{text.sectionLater}</span>
-                <span>{said()}</span>
-              </p>
+            {(actions) => (
+              <ApprovalsOverview
+                actions={actions()}
+                empty={<LaterNote said={text.sectionText.overview} />}
+              />
             )}
           </Show>
+          <Show when={later()}>{(said) => <LaterNote said={said()} />}</Show>
         </Match>
       </Switch>
     </section>

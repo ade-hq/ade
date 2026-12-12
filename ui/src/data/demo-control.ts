@@ -76,66 +76,75 @@ const lead = (title: string) =>
     title,
   }) as const;
 
+/**
+ * Approvals of an ordinary day, in two of the worst dataset's projects. The
+ * demo dataset keeps none waiting: its section «Обзор» says what will be
+ * there, and «Ждёт вас» on «Лотос» holds only the team's tasks.
+ */
+function everydaySpecs(): readonly Spec[] {
+  const ya = "ya";
+  return [
+    {
+      project: ya,
+      minutesAgo: 3,
+      approval: {
+        requester: lead("Лид разработки"),
+        op: "agent.start",
+        reasons: ["overage_account"],
+        subject: {
+          terms: {
+            set: "worker",
+            client: "claude_code",
+            account_id: "demo-claude-main",
+            account_kind: "subscription",
+            overage: "unknown",
+            model: "claude-opus-5-5",
+            effort: "high",
+          },
+          role_key: "dev-4",
+          role_title: "Разработчик 4",
+          account_label: "Claude, основной",
+          worktree_path: `~/project/.worktrees/${ya}/f-412-payment-screen`,
+          branch: `${ya}/f-412-payment-screen`,
+          text: brief,
+        },
+      },
+    },
+    {
+      project: ya,
+      minutesAgo: 18,
+      approval: {
+        requester: { kind: "cli" },
+        op: "worktree.remove",
+        reasons: ["cli_write", "external_worktree"],
+        subject: {
+          terms: { worktree_id: `worst-${ya}:external` },
+          worktree_path: `~/old/${ya}-hotfix`,
+          branch: `${ya}/hotfix-login`,
+        },
+      },
+    },
+    {
+      project: "shuju-tongbu-fuwu",
+      minutesAgo: 41,
+      approval: {
+        requester: { kind: "cli" },
+        op: "control.session.open",
+        reasons: ["cli_session"],
+        subject: {
+          terms: { set: "lead", session_name: "night-lead" },
+          session_expires_at: new Date(Date.now() + sessionMs).toISOString(),
+        },
+      },
+    },
+  ];
+}
+
 function demoSpecs(dataset: DemoDataset): readonly Spec[] {
-  if (dataset === "demo")
-    return [
-      {
-        project: "lotos",
-        minutesAgo: 3,
-        approval: {
-          requester: lead("Лид разработки"),
-          op: "agent.start",
-          reasons: ["overage_account"],
-          subject: {
-            terms: {
-              set: "worker",
-              client: "claude_code",
-              account_id: "demo-claude-main",
-              account_kind: "subscription",
-              overage: "unknown",
-              model: "claude-opus-5-5",
-              effort: "high",
-            },
-            role_key: "dev-4",
-            role_title: "Разработчик 4",
-            account_label: "Claude, основной",
-            worktree_path: "~/project/.worktrees/lotos/f-412-payment-screen",
-            branch: "lotos/f-412-payment-screen",
-            text: brief,
-          },
-        },
-      },
-      {
-        project: "lotos",
-        minutesAgo: 18,
-        approval: {
-          requester: { kind: "cli" },
-          op: "worktree.remove",
-          reasons: ["cli_write", "external_worktree"],
-          subject: {
-            terms: { worktree_id: "demo-lotos:external" },
-            worktree_path: "~/old/lotos-hotfix",
-            branch: "lotos/hotfix-login",
-          },
-        },
-      },
-      {
-        project: "granit",
-        minutesAgo: 41,
-        approval: {
-          requester: { kind: "cli" },
-          op: "control.session.open",
-          reasons: ["cli_session"],
-          subject: {
-            terms: { set: "lead", session_name: "night-lead" },
-            session_expires_at: new Date(Date.now() + sessionMs).toISOString(),
-          },
-        },
-      },
-    ];
   if (dataset !== "worst") return [];
   const project = "integratsiya-platezhnogo-shlyuza-fermerskikh-khozyaystv";
   return [
+    ...everydaySpecs(),
     {
       project,
       minutesAgo: 1,

@@ -53,6 +53,33 @@
   gap: var(--space-1);
 }
 
+/* ADE-167: in a project's overview on a wide screen, who asks keeps to one
+   line beside the tags; the opened row and the title name it in full. */
+@media (min-width: 44rem) {
+  .ov-cell[data-block="waiting"] .approval-head {
+    flex-wrap: nowrap;
+  }
+
+  .ov-cell[data-block="waiting"] .approval-who {
+    flex: 0 1 auto;
+    min-inline-size: 6em;
+    overflow: hidden;
+    overflow-wrap: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The name gives way first; the tags wrap only once it is at its least. */
+  .ov-cell[data-block="waiting"] .approval-tags {
+    flex: none;
+    max-inline-size: calc(100% - 6em - var(--space-1));
+  }
+
+  .ov-cell[data-block="waiting"] .approval-tag {
+    white-space: nowrap;
+  }
+}
+
 .approval-tag {
   padding: 0 var(--space-2);
   border: 1px solid var(--border);

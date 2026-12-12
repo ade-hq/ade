@@ -117,7 +117,13 @@ export function WaitingCard(props: {
           <Show when={control()}>
             {(actions) => (
               <Show when={approvals().length > 0}>
-                <ApprovalRows approvals={approvals()} actions={actions()} />
+                {/* Three lines at most: three rows, or two and «Показать
+                    все», so the overview stays in view at 1440 × 900. */}
+                <ApprovalRows
+                  approvals={approvals()}
+                  actions={actions()}
+                  initial={approvals().length > 3 ? 2 : 3}
+                />
               </Show>
             )}
           </Show>
