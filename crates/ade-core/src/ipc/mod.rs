@@ -73,7 +73,7 @@ pub(crate) enum Fault {
 }
 
 impl Fault {
-    pub(crate) fn into_error(&self) -> Error<ErrorCode> {
+    pub(crate) fn into_error(self) -> Error<ErrorCode> {
         use ErrorCode as Code;
         let (code, message, retryable, details) = match self {
             Self::BadFrame(reason) => (
@@ -167,7 +167,7 @@ impl Fault {
     }
 
     pub(crate) fn bye(&self) -> String {
-        let cause = self.into_error();
+        let cause = self.clone().into_error();
         let code = serde_json::to_value(cause.code).expect("error code serializes");
         serde_json::to_string(&Bye {
             t: ByeTag::Bye,
@@ -440,8 +440,10 @@ pub(crate) fn welcome(
 fn welcome_with(service: &Service, principal: &Principal, requested: Features) -> Welcome {
     // The owner's paired phone and browsers run agents as the window does (adapters.md 9).
     let owner = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
-    let extension_caller =
-        owner || matches!(principal.kind, PrincipalKind::Role | PrincipalKind::Cli);
+    let extension_caller = owner
+        || principal.kind == PrincipalKind::Cli
+        || (principal.kind == PrincipalKind::Role
+            && (principal.set.is_some() || principal.via == AuthScheme::Peer));
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
     // The core offers `create_project` only with `agents` and `accounts` (projects.md 2).

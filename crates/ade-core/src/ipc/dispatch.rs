@@ -542,7 +542,7 @@ impl Service {
                     }
                     snapshot
                 })
-                .map_err(|fault| fault.into_error())?;
+                .map_err(Fault::into_error)?;
                 return Ok(Execution::Replied);
             }
             Request::EventsUnsubscribe(call) => {

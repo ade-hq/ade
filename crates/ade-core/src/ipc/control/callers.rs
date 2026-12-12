@@ -329,8 +329,12 @@ pub(in crate::ipc) fn local(
             .role(&role_id)
             .ok()
             .flatten()
+            .filter(|role| role.removed_at.is_none())
             .and_then(|role| role.control)
             .map(|saved| saved.set);
+        if scheme == AuthScheme::RoleCapability && principal.set.is_none() {
+            return Err(unauthenticated(Reason::CapabilityUnknown));
+        }
         principal.role_id = Some(role_id);
         principal.project_id = Some(project_id);
         principal.generation = Some(key.1);
