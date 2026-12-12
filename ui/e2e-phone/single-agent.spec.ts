@@ -116,11 +116,8 @@ async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
-/**
- * A line typed into the agent's terminal, as the owner types it. ADE-73: the
- * terminal is on «Терминалы», which «Диалог» opens; then back to «Обзор».
- */
-async function typeLine(agent: Locator, line: string) {
+/** Opens the agent's attached terminal and focuses its input. */
+async function focusTerminalInput(agent: Locator) {
   const page = agent.page();
   await roleHeader(agent)
     .getByRole("button", { name: "Диалог", exact: true })
@@ -132,6 +129,12 @@ async function typeLine(agent: Locator, line: string) {
     timeout: 20_000,
   });
   await terminals.locator("textarea.xterm-helper-textarea").focus();
+}
+
+/** A line typed into the agent's terminal, then back to «Обзор». */
+async function typeLine(agent: Locator, line: string) {
+  const page = agent.page();
+  await focusTerminalInput(agent);
   await page.keyboard.type(line);
   await page.keyboard.press("Enter");
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
@@ -316,25 +319,85 @@ test("«Остановить» asks first while the agent works", async ({
 
 test("«Новый сеанс» asks first while the agent works", async ({
   page,
+  browser,
   request,
-}) => {
+}, info) => {
   const agent = await workingAgent(page, request);
-  const fresh = roleHeader(agent).getByRole("button", { name: "Новый сеанс" });
-  await openMore(agent);
-  await fresh.click();
-  await expect(
-    question(agent).getByRole("button", { name: "Да, новый сеанс" }),
-  ).toBeFocused();
+  const header = roleHeader(agent);
+  const fresh = header.getByRole("button", { name: "Новый сеанс" });
+  const resume = header.getByRole("button", { name: "Продолжить" });
+  const yes = question(agent).getByRole("button", { name: "Да, новый сеанс" });
+
+  const restart = await request.post("/_phone-e2e/agent/restart");
+  expect(restart.ok()).toBe(true);
+  const { generation } = (await restart.json()) as { generation: number };
+  await expect(roleState(agent)).toHaveAttribute(
+    "data-state",
+    "waiting_input",
+    {
+      timeout: 20_000,
+    },
+  );
+
+  await test.step("The first prompt enables Resume during a New Session click", async () => {
+    const otherContext = await browser.newContext({ locale: "ru-RU" });
+    try {
+      const otherPage = await otherContext.newPage();
+      await focusTerminalInput(await openAgent(otherPage, request));
+      await otherPage.keyboard.type("hello");
+
+      await openMore(agent);
+      await expect(resume).toBeDisabled();
+      await expect(resume).toHaveAccessibleDescription(
+        "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
+      );
+      await page.screenshot({
+        path: info.outputPath("new-session-menu-1440.png"),
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(fresh).toBeInViewport();
+      await page.screenshot({
+        path: info.outputPath("new-session-menu-390.png"),
+      });
+
+      const point = await fresh.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      try {
+        // The first prompt makes the core publish a resumable session. The
+        // reason under «Продолжить» disappears before the pointer is released.
+        await otherPage.keyboard.press("Enter");
+        await expect(roleState(agent)).toHaveAttribute(
+          "data-state",
+          "running",
+          {
+            timeout: 20_000,
+          },
+        );
+        await expect(resume).toBeEnabled({ timeout: 20_000 });
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(yes).toBeFocused();
+      expect(await agentState(request)).toEqual({
+        generation,
+        state: "running",
+      });
+    } finally {
+      await otherContext.close();
+    }
+  });
   await page.keyboard.press("Escape");
   await expect(question(agent)).toHaveCount(0);
   await expect(roleState(agent)).toHaveAttribute("data-state", "running");
 
-  const { generation } = await agentState(request);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await openMore(agent);
   await fresh.click();
-  await question(agent)
-    .getByRole("button", { name: "Да, новый сеанс" })
-    .click();
+  await yes.click();
   await expect
     .poll(async () => (await agentState(request)).generation, {
       timeout: 20_000,

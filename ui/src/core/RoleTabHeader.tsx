@@ -510,11 +510,12 @@ export function RoleTabHeader(props: {
             aria-label={text.more}
             hidden={!menu()}
           >
+            {/* Keep this row in place when Resume's reason appears or clears. */}
+            <Show when={lead() !== "new"}>{newAction("menu")}</Show>
             {/* ADE-23b N8: Resume is not promised for the sandbox. */}
             <Show when={!props.sandbox && lead() !== "resume"}>
               {resumeAction("menu")}
             </Show>
-            <Show when={lead() !== "new"}>{newAction("menu")}</Show>
             <Show when={!props.sandbox}>
               <RoleAction
                 label={text.restart}
