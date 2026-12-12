@@ -2757,10 +2757,7 @@ fn verify_ci_after_rebase(stacked: bool) {
                 detail["task"]["close"]["accepted"]["receipt_id"],
                 verified["receipt_id"]
             );
-            assert_eq!(
-                detail["task"]["summary"]["review"],
-                verified["task"]["review"]
-            );
+            assert_eq!(detail["task"]["review"], verified["task"]["review"]);
             assert_eq!(list["tasks"][0]["review"], verified["task"]["review"]);
         };
         assert_closed();
@@ -2811,11 +2808,6 @@ fn same_maker_exception_refuses_available_account_and_records_active_limit() {
             params![account, canonical.to_str().unwrap()],
         )
         .unwrap();
-        db.execute(
-            "UPDATE projects SET task_policy = json_set(task_policy, '$.independence', 'vendor') WHERE id = ?1",
-            [&project],
-        )
-        .unwrap();
         let call = |caller: &Caller, op: &str, args: Value| {
             let mut request = json!({"t":"req","id":1,"op":op,"args":args});
             if op != "task.get" {
@@ -2830,6 +2822,11 @@ fn same_maker_exception_refuses_available_account_and_records_active_limit() {
         )
         .unwrap();
         let id = &task["task"]["id"];
+        db.execute(
+            "UPDATE projects SET task_policy = json_set(task_policy, '$.independence', 'vendor') WHERE id = ?1",
+            [&project],
+        )
+        .unwrap();
         call(
             &pm,
             "task.dispatch",
@@ -2851,7 +2848,7 @@ fn same_maker_exception_refuses_available_account_and_records_active_limit() {
             )
         };
         let refusal = exception().unwrap_err();
-        assert_eq!(refusal.code, ErrorCode::NotIndependent);
+        assert_eq!(refusal.code, ErrorCode::NotIndependent, "{refusal:?}");
         assert_eq!(refusal.details["available"], json!(["anthropic"]));
 
         let at = now();
