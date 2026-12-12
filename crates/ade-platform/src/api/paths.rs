@@ -1,7 +1,9 @@
 //! Paths (contract section 4).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs::{File, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -24,7 +26,6 @@ pub fn is_link(metadata: &std::fs::Metadata) -> bool {
 /// Open a regular file without following its final component. Callers that
 /// confine paths to a root also check the intermediate directories.
 pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
-    use std::io;
     let metadata = std::fs::symlink_metadata(path)?;
     if is_link(&metadata) || !metadata.is_file() {
         return Err(io::Error::other("expected a regular file"));
@@ -47,6 +48,22 @@ pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
         return Err(io::Error::other("expected a regular file"));
     }
     Ok(file)
+}
+
+/// Prepares a path for SQLite's no-follow open. On macOS, SQLite's Unix VFS
+/// also rejects directory aliases such as `/var`. Resolve the parent and
+/// leave the final component for SQLite to check.
+pub fn sqlite_nofollow_path(path: &Path) -> io::Result<Cow<'_, Path>> {
+    if !cfg!(target_os = "macos") {
+        return Ok(Cow::Borrowed(path));
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid SQLite file path",
+        ));
+    };
+    Ok(Cow::Owned(parent.canonicalize()?.join(name)))
 }
 
 pub trait Paths: Send + Sync {
