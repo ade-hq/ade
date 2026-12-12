@@ -16,7 +16,7 @@ use crate::{
 use super::{
     Args, Client, Failure,
     args::Options,
-    commands::{closed_tab_scope, find, is_uuid, lookup_role, role, role_terminal},
+    commands::{closed_tab_scope, find, is_uuid, role, role_terminal},
     output::{field, items},
     worktrees,
 };
@@ -399,20 +399,41 @@ pub(super) async fn execute(
         } => {
             let mut input = json!({"project_id":project,"dry_run":dry_run});
             if !names.is_empty() {
-                let roles = client.call("role.list", scope.clone()).await?;
+                let mut roles = client.call("role.list", scope.clone()).await?;
+                if names
+                    .iter()
+                    .any(|name| !is_uuid(name) && find(&roles["roles"], "key", name).is_none())
+                {
+                    roles = client
+                        .call(
+                            "role.list",
+                            json!({"project_id":project,"include_removed":true}),
+                        )
+                        .await?;
+                }
                 let ids = names
                     .iter()
                     .map(|name| {
                         if is_uuid(name) {
                             Ok(json!(name))
                         } else {
-                            lookup_role(&roles, name).map(|target| target["id"].clone())
+                            items(&roles, "roles")
+                                .filter(|target| target["key"] == name.as_str())
+                                .max_by_key(|&target| {
+                                    let removed = target["removed_at"].as_str();
+                                    (removed.is_none(), removed)
+                                })
+                                .map(|target| target["id"].clone())
+                                .ok_or_else(|| {
+                                    Failure::not_found("Role was not found in this project")
+                                })
                         }
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 input["role_ids"] = json!(ids);
             }
             let mut result = client.call("role.reap", input).await?;
+            let reap_failure = reap_failure(&result);
             if !args.json {
                 for reaped in items(&result, "reaped") {
                     println!(
@@ -430,9 +451,18 @@ pub(super) async fn execute(
                 }
             }
             if *remove_worktree && !*dry_run {
-                let (removals, failed) = remove_unheld(client, &scope, &result, args.json).await?;
-                result["worktree_removals"] = json!(removals);
-                exit = failed;
+                match remove_unheld(client, &scope, &result, args.json).await {
+                    Ok((removals, failed)) => {
+                        result["worktree_removals"] = json!(removals);
+                        exit = failed;
+                    }
+                    Err(error) if reap_failure.is_some() => error.print(args.json),
+                    Err(error) => return Err(error),
+                }
+            }
+            if let Some(failure) = reap_failure {
+                exit = failure.exit;
+                failure.print(args.json);
             }
             result
         }
@@ -452,6 +482,19 @@ fn stop_failure(result: &Value) -> Option<Failure> {
             "Check the tab before repeating.",
         )
     })
+}
+
+fn reap_failure(result: &Value) -> Option<Failure> {
+    items(result, "kept")
+        .any(|role| role["reason"] == "failed")
+        .then(|| {
+            Failure::new(
+                5,
+                "survivors",
+                "Reap could not confirm that every requested stop ended its generation",
+                "Check the kept roles before repeating.",
+            )
+        })
 }
 
 async fn generation(client: &mut Client<'_>, scope: &Value, role: &Value) -> Result<u64, Failure> {
@@ -591,5 +634,20 @@ mod tests {
         assert_eq!(failure.exit, 5);
         assert_eq!(failure.error.code, "survivors");
         assert!(stop_failure(&stop("none")).is_none());
+    }
+
+    #[test]
+    fn reap_with_a_failed_stop_is_unconfirmed() {
+        let kept = json!({"kept":[{"key":"standing","reason":"standing"}]});
+        assert!(reap_failure(&kept).is_none());
+
+        let mut partial = kept;
+        partial["kept"].as_array_mut().unwrap().push(json!({
+            "key":"worker","reason":"failed",
+            "error":{"code":"unavailable","message":"The generation may still have processes"}
+        }));
+        let failure = reap_failure(&partial).expect("reap is unconfirmed");
+        assert_eq!(failure.exit, 5);
+        assert_eq!(failure.error.code, "survivors");
     }
 }

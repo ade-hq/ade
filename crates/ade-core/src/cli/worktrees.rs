@@ -248,10 +248,5 @@ fn ignored(
 }
 
 fn shell_word(text: &str) -> String {
-    format!(
-        "'{}'",
-        text.replace('\\', "\\\\")
-            .replace('\'', "\\'")
-            .replace(['\r', '\n'], " ")
-    )
+    format!("'{}'", text.replace('\'', "'\\''"))
 }

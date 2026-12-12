@@ -278,6 +278,10 @@ fn lead_tab_writes_worker_tab_refuses_and_named_reap_leaves_other_roles() {
     );
     let named = cli_tab(&root, "lead", &["role", "reap", "worker", "--json"], 0);
     assert_eq!(named["reaped"][0]["role_id"], launched["role"]["id"]);
+    let repeated = cli_tab(&root, "lead", &["role", "reap", "worker", "--json"], 0);
+    assert_eq!(repeated["reaped"], json!([]));
+    assert_eq!(repeated["kept"][0]["role_id"], launched["role"]["id"]);
+    assert_eq!(repeated["kept"][0]["reason"], "gone");
     assert!(Path::new(path).exists());
     assert_eq!(
         cli_tab(&root, "lead", &["role", "show", "idle", "--json"], 0)["role"]["id"],
@@ -286,6 +290,11 @@ fn lead_tab_writes_worker_tab_refuses_and_named_reap_leaves_other_roles() {
     cli_tab(&root, "lead", &["worktree", "remove", "task", "--json"], 0);
     assert!(!Path::new(path).exists());
     cli_tab(&root, "lead", &["role", "remove", "idle", "--json"], 0);
+    let removed = cli_tab(&root, "lead", &["role", "reap", "idle", "--json"], 0);
+    assert_eq!(removed["kept"][0]["role_id"], idle["role"]["id"]);
+    assert_eq!(removed["kept"][0]["reason"], "gone");
+    let unknown = cli_tab(&root, "lead", &["role", "reap", "never-ran", "--json"], 1);
+    assert_eq!(unknown["code"], "not_found");
 }
 
 #[test]
