@@ -20,6 +20,20 @@ fn tab_json(root: &Root, role: &str, args: &[&str], exit: i32) -> Value {
     serde_json::from_str(output[stream].as_str().unwrap().lines().last().unwrap()).unwrap()
 }
 
+fn write_in_both_formats(root: &Root, role: &str, args: &[&str], expected: &str) -> Value {
+    let id = Uuid::now_v7().to_string();
+    let mut words = args.to_vec();
+    words.extend(["--op-id", &id]);
+    let result = tab_json(root, role, &words, 0);
+    let plain = tab(root, role, &words, 0);
+    assert!(
+        plain["stdout"].as_str().unwrap().contains(expected),
+        "{plain}"
+    );
+    assert!(plain["stderr"].as_str().unwrap().contains(&id), "{plain}");
+    result
+}
+
 fn session(root: &Root, name: &str, args: &[&str]) -> Command {
     let mut command = root.cli(Path::new(CORE), args);
     command.args(["--session", name]);
@@ -74,7 +88,7 @@ fn task_and_mail_commands_use_the_real_journal() {
         tab_json(&root, "lead", &["task", "show"], 2)["code"],
         "usage"
     );
-    let created = tab(
+    let created = write_in_both_formats(
         &root,
         "pm",
         &[
@@ -95,11 +109,10 @@ fn task_and_mail_commands_use_the_real_journal() {
             "--source",
             "Fixture",
         ],
-        0,
+        "ALPHA-1",
     );
-    assert!(created["stdout"].as_str().unwrap().contains("ALPHA-1"));
-    assert!(created["stderr"].as_str().unwrap().contains("op_id: "));
-    let updated = tab_json(
+    assert_eq!(created["task"]["key"], "ALPHA-1");
+    let updated = write_in_both_formats(
         &root,
         "pm",
         &[
@@ -113,14 +126,16 @@ fn task_and_mail_commands_use_the_real_journal() {
             "--stacked-on",
             "none",
         ],
-        0,
+        "Updated report",
     );
     assert_eq!(updated["task"]["title"], "Updated report");
     let shown = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
     assert_eq!(shown["task"]["max_review_rounds"], 3);
     assert_eq!(shown["task"]["body"], "fixture brief\n");
     assert_eq!(shown["task"]["words"][0]["text"], "Fixture words");
-    let dispatched = tab_json(
+    let shown = tab(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert!(shown["stdout"].as_str().unwrap().contains("fixture brief"));
+    let dispatched = write_in_both_formats(
         &root,
         "pm",
         &[
@@ -132,31 +147,29 @@ fn task_and_mail_commands_use_the_real_journal() {
             "--for",
             "lead",
         ],
-        0,
+        "ALPHA-1",
     );
     assert_eq!(
         dispatched["task"]["holder"]["holder"]["session"],
         "control-lead"
     );
-    let reassigned = result(
-        &mut session(
-            &root,
-            "control-lead",
-            &[
-                "task",
-                "reassign",
-                "--from",
-                "session:control-lead",
-                "--to",
-                "lead",
-                "ALPHA-1",
-                "--json",
-            ],
-        ),
-        0,
-    );
+    let reassign_id = Uuid::now_v7().to_string();
+    let reassign = [
+        "task",
+        "reassign",
+        "--from",
+        "session:control-lead",
+        "--to",
+        "lead",
+        "ALPHA-1",
+        "--op-id",
+        &reassign_id,
+    ];
+    let reassigned = result(session(&root, "control-lead", &reassign).arg("--json"), 0);
     assert_eq!(read_json(&reassigned.stdout)["tasks"][0]["key"], "ALPHA-1");
-    let worker = tab_json(
+    let plain = result(&mut session(&root, "control-lead", &reassign), 0);
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("ALPHA-1"));
+    let worker = write_in_both_formats(
         &root,
         "lead",
         &[
@@ -173,11 +186,13 @@ fn task_and_mail_commands_use_the_real_journal() {
             "--for",
             "work",
         ],
-        0,
+        "worker",
     );
     assert_eq!(worker["role"]["control"]["set"], "worker");
     let mine = tab_json(&root, "worker", &["task", "list", "--mine"], 0);
     assert_eq!(mine["tasks"][0]["key"], "ALPHA-1");
+    let mine = tab(&root, "worker", &["task", "list", "--mine"], 0);
+    assert!(mine["stdout"].as_str().unwrap().contains("ALPHA-1"));
     assert_eq!(
         tab_json(&root, "worker", &["task", "show"], 0)["task"]["key"],
         "ALPHA-1"
@@ -221,6 +236,8 @@ fn task_and_mail_commands_use_the_real_journal() {
         tab_json(&root, "lead", &["mail", "ack", message_id], 0)["messages"][0]["delivery"]["state"],
         "acked"
     );
+    let acked = tab(&root, "lead", &["mail", "ack", message_id], 0);
+    assert!(acked["stdout"].as_str().unwrap().contains("acked"));
     for message in inbox["messages"].as_array().unwrap() {
         let id = message["id"].as_str().unwrap();
         if id != message_id {
@@ -228,19 +245,20 @@ fn task_and_mail_commands_use_the_real_journal() {
         }
     }
 
-    send(
-        &root,
-        "worker",
-        &[
-            "mail",
-            "send",
-            "--text-file",
-            brief,
-            "--wait",
-            "5",
-            "--json",
-        ],
-    );
+    let mail_id = Uuid::now_v7().to_string();
+    let mail = [
+        "mail",
+        "send",
+        "--text-file",
+        brief,
+        "--wait",
+        "5",
+        "--op-id",
+        &mail_id,
+    ];
+    let mut json_mail = mail.to_vec();
+    json_mail.push("--json");
+    send(&root, "worker", &json_mail);
     let delivery = tab_json(&root, "lead", &["event", "wait", "--timeout", "5"], 0);
     let sent = answer(&root, "worker");
     assert_eq!(sent["status"], 0, "{sent}");
@@ -257,6 +275,8 @@ fn task_and_mail_commands_use_the_real_journal() {
             .iter()
             .any(|message| message["id"] == sent_id)
     );
+    let plain = tab(&root, "worker", &mail, 0);
+    assert!(plain["stdout"].as_str().unwrap().contains(sent_id));
 
     let oversized = root.temp.path().join("large-report.md");
     fs::write(&oversized, vec![b'x'; 256 * 1024 + 1]).unwrap();
@@ -283,19 +303,20 @@ fn task_and_mail_commands_use_the_real_journal() {
             "ALPHA-1"
         );
     }
-    let returned = tab_json(
+    let returned = write_in_both_formats(
         &root,
         "worker",
         &[
             "task",
             "return",
+            "ALPHA-1",
             "--ready",
             "--summary",
             "Fixture finished",
             "--report",
             brief,
         ],
-        0,
+        "ALPHA-1",
     );
     let report = returned["task"]["report_id"].as_str().unwrap();
     assert_eq!(
@@ -323,16 +344,16 @@ fn task_and_mail_commands_use_the_real_journal() {
             .contains("returned")
     );
 
-    let closed = tab_json(
+    let closed = write_in_both_formats(
         &root,
         "lead",
         &["task", "close", "ALPHA-1", "--as", "merged"],
-        0,
+        "missing",
     );
     assert!(closed["close"]["missing"].is_array());
     let closed_list = tab_json(&root, "lead", &["task", "list", "--closed"], 0);
     assert_eq!(closed_list["tasks"][0]["state"], "closed");
-    tab(
+    write_in_both_formats(
         &root,
         "lead",
         &[
@@ -343,7 +364,7 @@ fn task_and_mail_commands_use_the_real_journal() {
             "Regression",
             "--regression",
         ],
-        0,
+        "ALPHA-1",
     );
     tab(
         &root,
@@ -353,12 +374,34 @@ fn task_and_mail_commands_use_the_real_journal() {
         ],
         0,
     );
-    tab(
+    let plain = tab(
         &root,
         "lead",
         &["task", "recall", "ALPHA-1", "--why", "Needs clarification"],
         0,
     );
+    assert!(plain["stdout"].as_str().unwrap().contains("ALPHA-1"));
+    tab(
+        &root,
+        "lead",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "worker", "--for", "work",
+        ],
+        0,
+    );
+    let recalled = tab_json(
+        &root,
+        "lead",
+        &[
+            "task",
+            "recall",
+            "ALPHA-1",
+            "--why",
+            "An updated brief is needed",
+        ],
+        0,
+    );
+    assert_eq!(recalled["task"]["holder"]["purpose"], "lead");
     assert_eq!(
         tab_json(&root, "lead", &["task", "show", "ALPHA-1"], 0)["task"]["holder"]["purpose"],
         "lead"
@@ -465,21 +508,24 @@ fn report_review_and_commit_merge_commands() {
     .unwrap();
     let verdict = tab_json(&root, "reviewer", &submit, 0);
     let review = verdict["receipt_id"].as_str().unwrap();
-    let exception = tab_json(
-        &root,
-        "pm",
-        &[
-            "review",
-            "allow-same-maker",
-            "ALPHA-1",
-            "--review",
-            review,
-            "--why",
-            "Fixture",
-        ],
-        1,
-    );
+    let same_maker = [
+        "review",
+        "allow-same-maker",
+        "ALPHA-1",
+        "--review",
+        review,
+        "--why",
+        "Fixture",
+    ];
+    let exception = tab_json(&root, "pm", &same_maker, 1);
     assert_eq!(exception["code"], "not_independent");
+    let plain = tab(&root, "pm", &same_maker, 1);
+    assert!(
+        plain["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("not_independent")
+    );
     tab_json(
         &root,
         "pm",
@@ -505,20 +551,18 @@ fn report_review_and_commit_merge_commands() {
         0,
     );
     let fixed = returned["task"]["report_id"].as_str().unwrap();
-    tab(
-        &root,
-        "pm",
-        &[
-            "review",
-            "resolve",
-            "ALPHA-1",
-            "F1.1",
-            "--fixed-in-report",
-            fixed,
-        ],
-        0,
-    );
-    tab_json(
+    let resolve = [
+        "review",
+        "resolve",
+        "ALPHA-1",
+        "F1.1",
+        "--fixed-in-report",
+        fixed,
+    ];
+    let plain = tab(&root, "pm", &resolve, 0);
+    assert!(plain["stdout"].as_str().unwrap().contains("F1.1"));
+    assert_eq!(tab_json(&root, "pm", &resolve, 0)["task"]["key"], "ALPHA-1");
+    write_in_both_formats(
         &root,
         "pm",
         &[
@@ -534,7 +578,7 @@ fn report_review_and_commit_merge_commands() {
             "--report",
             source,
         ],
-        0,
+        "Receipt ",
     );
 
     tab_json(
@@ -676,12 +720,13 @@ fn report_review_and_commit_merge_commands() {
         0,
     );
     fs::write(findings, "[]").unwrap();
-    tab(
+    write_in_both_formats(
         &root,
         "commit-reviewer",
         &[
             "review",
             "submit",
+            "ALPHA-2",
             "--approve",
             "--head",
             head,
@@ -690,7 +735,7 @@ fn report_review_and_commit_merge_commands() {
             "--report",
             source,
         ],
-        0,
+        "Receipt ",
     );
     let check = tab_json(&root, "pm", &["merge", "check", "ALPHA-2"], 0);
     assert_eq!(check["check"]["ready"], true);
@@ -743,6 +788,11 @@ fn event_wait_reconnects_across_core_restart_and_returns_the_hand_in() {
     let core = root.core(executable);
     let mut owner = core.owner();
     let (_, project) = project(&root, &mut owner, "alpha");
+    owner.call(
+        "project.set_agent_mode",
+        json!({"project_id":project,"mode":"team"}),
+        None,
+    );
     complete_open(&root, &mut owner, &project);
     open_session(&root, &mut owner, &project, "control-pm", "pm");
     assert_eq!(
