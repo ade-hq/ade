@@ -23,6 +23,27 @@
       }
     },
     {
+      "id": "antigravity-gemini-3.6-flash-2026-11-03",
+      "client": "antigravity",
+      "model": "gemini-3.6-flash",
+      "from": "2026-11-03",
+      "currency": "USD",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "read_on": "2026-12-12",
+      "evidence": "$0.75 through December 31, 2026.\n\n$3.75 through December 31, 2026.\n\n$0.075 through December 31, 2026.",
+      "id_source": "https://antigravity.google/docs/enterprise#supported-models-in-gemini-enterprise",
+      "archive": "https://web.archive.org/web/20261103115142/https://aistudio.google.com/docs/pricing",
+      "archived_on": "2026-11-03",
+      "lower_bound": true,
+      "note": "Gemini 3.6 Flash, Standard tab, Paid Tier. The three excerpts give input, output and context caching per 1M tokens. Cache writes take the input price. The Priority tier costs more.",
+      "micros_per_mtok": {
+        "input": 750000,
+        "cache_write": 750000,
+        "cache_read": 75000,
+        "output": 3750000
+      }
+    },
+    {
       "id": "antigravity-gemini-3.6-flash-2027-01-01",
       "client": "antigravity",
       "model": "gemini-3.6-flash",
@@ -41,6 +62,27 @@
         "cache_write": 1500000,
         "cache_read": 150000,
         "output": 7500000
+      }
+    },
+    {
+      "id": "antigravity-gemini-3.8-flash-2026-11-03",
+      "client": "antigravity",
+      "model": "gemini-3.8-flash",
+      "from": "2026-11-03",
+      "currency": "USD",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "read_on": "2026-12-12",
+      "evidence": "$0.75 through December 31, 2026.\n\n$3.75 through December 31, 2026.\n\n$0.075 through December 31, 2026.",
+      "id_source": "https://antigravity.google/docs/enterprise#supported-models-in-gemini-enterprise",
+      "archive": "https://web.archive.org/web/20261103115142/https://aistudio.google.com/docs/pricing",
+      "archived_on": "2026-11-03",
+      "lower_bound": true,
+      "note": "Gemini 3.8 Flash, Standard tab, Paid Tier. The three excerpts give input, output and context caching per 1M tokens. Cache writes take the input price. The Priority tier costs more.",
+      "micros_per_mtok": {
+        "input": 750000,
+        "cache_write": 750000,
+        "cache_read": 75000,
+        "output": 3750000
       }
     },
     {

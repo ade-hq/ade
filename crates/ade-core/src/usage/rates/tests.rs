@@ -62,6 +62,39 @@ fn the_shipped_file_passes_its_check() {
 }
 
 #[test]
+fn shipped_flash_rates_change_at_the_start_of_2027() {
+    let (table, invalid) = RateTable::shipped();
+    assert!(!invalid);
+
+    for model in ["gemini-3.6-flash", "gemini-3.8-flash"] {
+        let rate_at = |at| table.lookup(AccountClient::Antigravity, model, hour(at));
+        assert!(rate_at("2026-11-02T23:00:00Z").is_none(), "{model}");
+        for at in ["2026-11-03T00:00:00Z", "2026-12-31T23:00:00Z"] {
+            assert_eq!(
+                rate_at(at).unwrap().micros_per_mtok,
+                UsageMicros {
+                    input: 750_000,
+                    cache_write: 750_000,
+                    cache_read: 75_000,
+                    output: 3_750_000,
+                },
+                "{model} at {at}"
+            );
+        }
+        assert_eq!(
+            rate_at("2027-01-01T00:00:00Z").unwrap().micros_per_mtok,
+            UsageMicros {
+                input: 1_500_000,
+                cache_write: 1_500_000,
+                cache_read: 150_000,
+                output: 7_500_000,
+            },
+            "{model}"
+        );
+    }
+}
+
+#[test]
 fn a_valid_test_table_passes_and_an_empty_one_too() {
     check_on(&file(Vec::new()), TODAY).unwrap();
     check_on(
@@ -372,8 +405,36 @@ fn a_stated_date_is_a_whole_date_never_a_part_of_a_longer_one() {
 }
 
 #[test]
-fn with_two_stated_dates_from_is_one_of_them() {
-    let both = "Until 2026-12-10 input $5; from 2026-12-15 input $3";
+fn an_end_date_alone_leaves_the_archive_and_read_date_fallbacks() {
+    for quote in [
+        "Input $3 through December 31, 2026.",
+        "UNTIL 2026-12-31 input $3",
+        "Input $3 for the period ending 31 December 2026.",
+    ] {
+        assert!(unsupported(&dated("2026-12-31", quote, None)), "{quote}");
+        assert!(!unsupported(&dated("2026-12-12", quote, None)), "{quote}");
+        check_on(
+            &file(vec![dated("2026-12-01", quote, Some("2026-12-01"))]),
+            TODAY,
+        )
+        .unwrap();
+        assert!(unsupported(&dated("2026-12-12", quote, Some("2026-12-01"))));
+    }
+}
+
+#[test]
+fn an_effective_date_wins_when_the_evidence_also_states_an_end_date() {
+    let quote = "Input $5 through December 31, 2026. Input $3 starting January 1, 2027.";
+    let archive = Some("2026-12-01");
+    for unsupported_from in ["2026-12-31", "2026-12-12", "2026-12-01"] {
+        assert!(unsupported(&dated(unsupported_from, quote, archive)));
+    }
+    check_on(&file(vec![dated("2027-01-01", quote, archive)]), TODAY).unwrap();
+}
+
+#[test]
+fn with_two_stated_effective_dates_from_is_one_of_them() {
+    let both = "From 2026-12-10 input $5; from 2026-12-15 input $3";
     assert!(!unsupported(&dated("2026-12-10", both, None)));
     assert!(!unsupported(&dated("2026-12-15", both, None)));
     assert!(unsupported(&dated("2026-12-12", both, None)));

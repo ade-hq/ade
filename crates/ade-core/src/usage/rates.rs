@@ -135,10 +135,17 @@ fn year_number(word: &str) -> Option<i32> {
         .flatten()
 }
 
-/// The whole dates `evidence` states: `2026-12-01`, `December 1, 2026`, `Dec 1st 2026` and
-/// `1 December 2026`, never a part of a longer number (`11 December 2026` is not the 1st).
+fn end_date_marker(word: &str) -> bool {
+    ["through", "until", "ending"]
+        .iter()
+        .any(|marker| word.eq_ignore_ascii_case(marker))
+}
+
+/// The whole dates `evidence` states, excluding dates introduced by an end marker such as
+/// Google's "through December 31, 2026". This accepts ISO and prose dates, never a part of
+/// a longer number (`11 December 2026` is not the 1st).
 /// The check cannot read the page; S4-L2's review compares the quote with it.
-fn evidence_dates(evidence: &str) -> BTreeSet<NaiveDate> {
+fn effective_dates(evidence: &str) -> BTreeSet<NaiveDate> {
     let mut found = BTreeSet::new();
     let bytes = evidence.as_bytes();
     for start in 0..bytes.len().saturating_sub(9) {
@@ -149,7 +156,13 @@ fn evidence_dates(evidence: &str) -> BTreeSet<NaiveDate> {
             && bytes
                 .get(start + 10)
                 .is_none_or(|byte| !byte.is_ascii_digit());
-        if bounded && let Some(day) = date(window) {
+        if bounded
+            && let Some(day) = date(window)
+            && !evidence[..start]
+                .rsplit(|c: char| !c.is_ascii_alphanumeric())
+                .find(|word| !word.is_empty())
+                .is_some_and(end_date_marker)
+        {
             found.insert(day);
         }
     }
@@ -158,7 +171,7 @@ fn evidence_dates(evidence: &str) -> BTreeSet<NaiveDate> {
         .filter(|word| !word.is_empty())
         .map(str::to_ascii_lowercase)
         .collect();
-    for triple in words.windows(3) {
+    for (index, triple) in words.windows(3).enumerate() {
         let parsed = match (
             month(&triple[0]),
             day_number(&triple[1]),
@@ -172,7 +185,9 @@ fn evidence_dates(evidence: &str) -> BTreeSet<NaiveDate> {
             }
             _ => None,
         };
-        if let Some(day) = parsed {
+        if let Some(day) = parsed
+            && !(index > 0 && end_date_marker(&words[index - 1]))
+        {
             found.insert(day);
         }
     }
@@ -264,7 +279,7 @@ pub(crate) fn check_on(file: &RateFile, today: NaiveDate) -> Result<(), Vec<Rate
         // else the date of the archive capture, else `read_on`. The first that applies is the
         // only one `from` may equal, so a later or an earlier date than it is refused.
         if let (Some(from), Some(read_on)) = (from, read_on) {
-            let stated = evidence_dates(&rate.evidence);
+            let stated = effective_dates(&rate.evidence);
             let supported = if !stated.is_empty() {
                 stated.contains(&from)
             } else if rate.archive.is_some() && archived_on.flatten().is_some() {
