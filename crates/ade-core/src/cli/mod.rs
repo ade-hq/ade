@@ -1,0 +1,270 @@
+//! The local `ade` command, dispatched before the core's instance lock.
+
+mod args;
+mod commands;
+mod output;
+mod wire;
+
+use std::{
+    env,
+    ffi::OsString,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use ade_platform::PlatformConfig;
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::wire::{
+    JsonObject,
+    common::{AuthScheme, Error},
+    session::Auth,
+};
+
+use self::{
+    args::{Args, Command, HELP},
+    wire::Client,
+};
+
+pub const NAME: &str = "ade";
+pub const FLAG: &str = "--ade-cli";
+
+pub(crate) fn install(data: &Path) -> std::io::Result<PathBuf> {
+    ade_memory::launcher::install_link(
+        data,
+        &env::current_exe()?,
+        if cfg!(windows) { "ade.exe" } else { NAME },
+    )
+}
+
+pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
+    let raw: Vec<_> = raw.collect();
+    let json = raw.iter().any(|arg| arg == "--json");
+    match run(raw, json) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            failure.print(json);
+            ExitCode::from(failure.exit)
+        }
+    }
+}
+
+fn run(raw: Vec<OsString>, json: bool) -> Result<(), Failure> {
+    let args = Args::parse(raw, json)?;
+    match args.command {
+        Command::Help => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Command::Version => {
+            let build = ade_platform::build_id();
+            if json {
+                println!("{}", json!({"build":build}));
+            } else {
+                println!("{build}");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let identity = Identity::choose(
+        env::var_os("ADE_CONTROL_FILE").map(PathBuf::from),
+        env::var_os("ADE_ROLE_ID").is_some(),
+        args.session.as_deref(),
+    )?;
+    if matches!(identity, Identity::Outside)
+        && args.command.needs_project()
+        && args.project.is_none()
+    {
+        return Err(Failure::usage(
+            "This command needs --project KEY outside a role or session",
+        ));
+    }
+    let config = PlatformConfig::default();
+    #[cfg(feature = "test-loopback")]
+    let config = PlatformConfig {
+        root_override: env::var_os(crate::agents::TEST_HOOK_ROOT).map(Into::into),
+        instance_suffix: env::var(crate::agents::TEST_HOOK_INSTANCE).ok(),
+        ..config
+    };
+    let platform = ade_platform::native(config).map_err(|_| {
+        Failure::new(
+            7,
+            "core_unreachable",
+            "The ADE local endpoint is unavailable",
+            "Ask the owner to check ADE.",
+        )
+    })?;
+    let auth = identity.auth(&platform.paths.dirs().state)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| {
+            Failure::new(
+                1,
+                "internal",
+                "Could not initialize ade",
+                "Run the command again.",
+            )
+        })?;
+    runtime.block_on(async {
+        let mut client = Client::connect(&platform, auth).await?;
+        commands::execute(&mut client, args).await
+    })
+}
+
+enum Identity<'a> {
+    Role(String),
+    Session(&'a str),
+    Outside,
+}
+
+impl<'a> Identity<'a> {
+    fn choose(
+        control_file: Option<PathBuf>,
+        in_role: bool,
+        session: Option<&'a str>,
+    ) -> Result<Self, Failure> {
+        if let Some(path) = control_file {
+            if session.is_some() {
+                return Err(Failure::usage(
+                    "--session cannot be used when ADE_CONTROL_FILE is set",
+                ));
+            }
+            Ok(Self::Role(read_proof(&path, "role capability")?))
+        } else if in_role {
+            Err(Failure::new(
+                3,
+                "unauthenticated",
+                "This role tab's variables are incomplete (ADE_CONTROL_FILE is missing)",
+                "Ask the lead to check the role's environment.",
+            ))
+        } else if let Some(name) = session {
+            Ok(Self::Session(name))
+        } else {
+            Ok(Self::Outside)
+        }
+    }
+
+    fn auth(self, state: &Path) -> Result<Auth, Failure> {
+        let (scheme, proof) = match self {
+            Self::Role(proof) => (AuthScheme::RoleCapability, Some(proof)),
+            Self::Session(name) => (
+                AuthScheme::CliApproval,
+                Some(read_proof(&state.join("cli").join(name), "CLI session")?),
+            ),
+            Self::Outside => (AuthScheme::CliApproval, None),
+        };
+        Ok(Auth { scheme, proof })
+    }
+}
+
+fn read_proof(path: &Path, source: &str) -> Result<String, Failure> {
+    let read = || {
+        let mut proof = String::new();
+        File::open(path)
+            .ok()?
+            .take(257)
+            .read_to_string(&mut proof)
+            .ok()?;
+        (proof.len() <= 256 && !proof.trim().is_empty()).then(|| proof.trim().to_owned())
+    };
+    read().ok_or_else(|| {
+        Failure::new(
+            3,
+            "unauthenticated",
+            format!("Could not read the {source} file"),
+            "Ask the lead or owner to check the caller's access.",
+        )
+    })
+}
+
+struct Failure {
+    exit: u8,
+    error: Error,
+    hint: &'static str,
+}
+
+impl Failure {
+    fn new(
+        exit: u8,
+        code: impl Into<String>,
+        message: impl Into<String>,
+        hint: &'static str,
+    ) -> Self {
+        Self {
+            exit,
+            error: Error {
+                code: code.into(),
+                message: message.into(),
+                retryable: false,
+                admitted: false,
+                details: JsonObject::new(),
+            },
+            hint,
+        }
+    }
+
+    fn usage(message: impl Into<String>) -> Self {
+        Self::new(2, "usage", message, "Run ade --help for command syntax.")
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self::new(
+            1,
+            "not_found",
+            message,
+            "Check the key or id and the selected project.",
+        )
+    }
+
+    fn wire(error: Error) -> Self {
+        let (exit, hint) = match error.code.as_str() {
+            "permission_denied" | "unauthenticated" | "capability_revoked" | "session_expired" => {
+                (3, "Ask a role whose set allows this operation.")
+            }
+            "not_found" => (1, "Check the key or id and the selected project."),
+            _ => (1, "Check the reported error before trying again."),
+        };
+        Self { exit, error, hint }
+    }
+
+    fn unknown(op_id: Option<Uuid>) -> Self {
+        let mut failure = Self::new(
+            5,
+            "unknown",
+            "The core's answer was lost",
+            if op_id.is_some() {
+                "Look up the outcome with ade operation OP_ID before repeating the command."
+            } else {
+                "Check that ADE is reachable and try the read again."
+            },
+        );
+        failure.error.details = if let Some(id) = op_id {
+            json!({"op_id":id})
+        } else {
+            json!({})
+        }
+        .as_object()
+        .expect("object")
+        .clone();
+        failure
+    }
+
+    fn print(&self, json: bool) {
+        if json {
+            let mut error = serde_json::to_value(&self.error).expect("error serializes");
+            if self.exit == 5 {
+                error["outcome"] = "unknown".into();
+            }
+            eprintln!("{error}");
+        } else {
+            let message = self.error.message.replace(['\r', '\n'], " ");
+            eprintln!("ade: {}: {message}\n{}", self.error.code, self.hint);
+        }
+    }
+}

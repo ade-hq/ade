@@ -4,6 +4,26 @@
 # only this script stages the core and passes the overlay that declares it.
 set -euo pipefail
 
+ade_launcher() {
+  printf '%s\n' '#!/bin/sh' 'exec /usr/bin/ade-core --ade-cli "$@"'
+}
+
+check_ade_launcher() {
+  node -e '
+    const { bundle } = require("./app/src-tauri/tauri.rpm.conf.json");
+    if (bundle.linux.rpm.files?.["/usr/bin/ade"] !== "binaries/ade") {
+      throw Error("RPM config must map /usr/bin/ade to binaries/ade");
+    }
+  '
+  ade_launcher | sh -n
+}
+
+check_ade_launcher
+if [[ ${1:-} == --check-ade-cli ]]; then
+  echo "RPM maps the ade launcher to /usr/bin/ade"
+  exit 0
+fi
+
 # The RPM release number (ADE-10r): it grows with every build, so `dnf install` of a newer RPM
 # upgrades the one installed. CI passes the workflow's run number; a local bundle names its own.
 release=${ADE_BUILD_RELEASE:-}
@@ -26,6 +46,8 @@ staged=app/src-tauri/binaries
 mkdir -p "$staged"
 cp "$core" "$staged/ade-core-$triple"
 cp "$target/release/ade-replay" "$staged/ade-replay-$triple"
+ade_launcher > "$staged/ade"
+chmod 0755 "$staged/ade"
 trap 'rm -rf -- "$staged"' EXIT
 
 export CARGO_TARGET_DIR="$target"
@@ -59,6 +81,10 @@ if command -v rpm >/dev/null; then
   fi
   if ! rpm -qpl "$rpm" | grep -qx '/usr/bin/ade-replay'; then
     echo "The RPM does not hold the sandbox stand-in at /usr/bin/ade-replay" >&2
+    exit 1
+  fi
+  if ! rpm -qp --qf '[%{FILENAMES} %{FILEMODES:perms}\n]' "$rpm" | grep -qx '/usr/bin/ade -rwxr-xr-x'; then
+    echo "The RPM does not hold an executable /usr/bin/ade" >&2
     exit 1
   fi
 fi

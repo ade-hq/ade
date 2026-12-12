@@ -8,7 +8,10 @@
     "longDescription": "adehq is a desktop environment for working with teams of AI agents.",
     "linux": {
       "rpm": {
-        "desktopTemplate": "platform/linux/ade.desktop"
+        "desktopTemplate": "platform/linux/ade.desktop",
+        "files": {
+          "/usr/bin/ade": "binaries/ade"
+        }
       }
     }
   }

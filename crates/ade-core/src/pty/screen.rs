@@ -111,6 +111,13 @@ impl Screen {
         self.parser.callbacks().title.as_deref()
     }
 
+    pub fn plain_lines(
+        &mut self,
+        lines: usize,
+    ) -> (crate::wire::control::ControlScreen, Vec<String>, bool) {
+        super::read::plain_lines(self.parser.screen_mut(), lines)
+    }
+
     pub fn snapshot(&mut self, lines: usize, limit: usize) -> Vec<u8> {
         if self.cut == 0 {
             return Vec::new();

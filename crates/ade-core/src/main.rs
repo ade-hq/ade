@@ -4,9 +4,16 @@ use ade_core::supervisor::{Options, StartError, run};
 use ade_platform::{Platform, PlatformConfig, portable::names::ENV_DUMP_FLAG};
 
 fn main() -> ExitCode {
+    let argv0 = env::args_os().next().map(std::path::PathBuf::from);
+    if argv0
+        .as_deref()
+        .and_then(std::path::Path::file_stem)
+        .is_some_and(|stem| stem == ade_core::cli::NAME)
+    {
+        return ade_core::cli::main(env::args_os().skip(1));
+    }
     // The launcher of every memory entry (homes.md 4.2): this binary started as
     // `<data>/bin/ade-memory`, or as `ade-core --ade-memory <data dir>`.
-    let argv0 = env::args_os().next().map(std::path::PathBuf::from);
     if let Some(argv0) = argv0.as_deref() {
         let mut rest = env::args_os().skip(1);
         let by_name = argv0
@@ -38,6 +45,7 @@ fn main() -> ExitCode {
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some(ENV_DUMP_FLAG) => ade_platform::env_dump_main(),
         Some("--ade-hook") => ade_core::hook_main(args),
+        Some(ade_core::cli::FLAG) => return ade_core::cli::main(args),
         Some("--version") => println!("ade-core {}", ade_platform::build_id()),
         Some("--health") => println!(r#"{{"status":"ok"}}"#),
         Some("--service") if args.len() == 0 => {

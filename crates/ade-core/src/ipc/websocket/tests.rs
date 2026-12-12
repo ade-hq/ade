@@ -656,14 +656,20 @@ fn control_sets_mode_and_consent_over_the_owner_connection() {
         json!({"project_id":project_id,"mode":"team"}),
     );
     assert_eq!(unknown["error"]["code"], "unknown_op", "{unknown}");
-    let unsupported = request(
+    let screen = read_ok(
         &mut control,
-        2,
         "terminal.read",
         json!({"terminal_id": first["result"]["terminal"]["id"]}),
     );
-    assert_eq!(unsupported["error"]["code"], "unsupported", "{unsupported}");
-    assert_eq!(unsupported["error"]["details"]["what"], "terminal.read");
+    assert_eq!(screen["terminal"]["id"], first["result"]["terminal"]["id"]);
+    assert_eq!(screen["screen"], "normal");
+    assert!(screen["seq"].is_u64());
+    assert!(
+        screen["lines"]
+            .as_array()
+            .is_some_and(|lines| lines.iter().all(Value::is_string))
+    );
+    assert_eq!(screen["truncated"], false);
 
     let team = read_ok(
         &mut control,

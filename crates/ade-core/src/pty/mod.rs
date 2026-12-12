@@ -5,6 +5,7 @@ mod input;
 mod lifecycle;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
+mod read;
 mod screen;
 
 pub(crate) use lifecycle::GateScope;

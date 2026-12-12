@@ -1,0 +1,312 @@
+use std::{io, time::Duration};
+
+use ade_platform::{Platform, PlatformError};
+use serde_json::Value;
+use tokio::time::{Instant, sleep_until, timeout_at};
+use uuid::Uuid;
+
+use crate::{
+    ipc::{Carrier, HELLO_BYTES, Local, Receive},
+    wire::{
+        JsonObject,
+        common::Error,
+        envelope::{Failure as ErrorResponse, RequestEnvelope, RequestTag, Success},
+        session::{Auth, Bye, ClientInfo, Hello, HelloTag, ProtocolOffer, Welcome},
+    },
+};
+
+use super::Failure;
+
+const CONNECT_BOUND: Duration = Duration::from_secs(2);
+const HELLO_BOUND: Duration = Duration::from_secs(5);
+const ANSWER_BOUND: Duration = Duration::from_secs(30);
+const RETRY_BOUND: Duration = Duration::from_secs(30);
+
+pub(super) struct Client<'a> {
+    platform: &'a Platform,
+    auth: Auth,
+    wire: Local,
+    pub welcome: Welcome,
+    id: u32,
+}
+
+impl<'a> Client<'a> {
+    pub async fn connect(platform: &'a Platform, auth: Auth) -> Result<Self, Failure> {
+        let connection = platform
+            .ipc
+            .connect(CONNECT_BOUND)
+            .await
+            .map_err(connect_error)?;
+        let mut wire = Local::new(connection.stream);
+        let hello = Hello {
+            t: HelloTag::Hello,
+            protocol: ProtocolOffer { versions: vec![1] },
+            client: ClientInfo {
+                name: "ade".into(),
+                version: ade_platform::build_id().to_string(),
+            },
+            features: ["agents", "accounts", "usage", "control", "tasks"]
+                .map(String::from)
+                .to_vec(),
+            auth: Some(auth.clone()),
+        };
+        let deadline = Instant::now() + HELLO_BOUND;
+        let frame = timeout_at(deadline, async {
+            wire.send(&serde_json::to_string(&hello).expect("hello serializes"))
+                .await
+                .ok()?;
+            receive(&mut wire, HELLO_BYTES).await
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(handshake_lost)?;
+        if frame["t"] == "bye" {
+            return Err(bye_error(frame).unwrap_or_else(handshake_lost));
+        }
+        if frame["t"] != "welcome" {
+            return Err(handshake_lost());
+        }
+        if frame["protocol"] != 1
+            || !frame["features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|feature| feature == "control"))
+        {
+            return Err(old_core());
+        }
+        let welcome = serde_json::from_value(frame).map_err(|_| handshake_lost())?;
+        Ok(Self {
+            platform,
+            auth,
+            wire,
+            welcome,
+            id: 0,
+        })
+    }
+
+    pub async fn call(&mut self, op: &str, args: Value) -> Result<Value, Failure> {
+        self.request(op, args, None).await
+    }
+
+    // Reuse the same operation id and arguments if the first connection lost its answer.
+    async fn request(
+        &mut self,
+        op: &str,
+        args: Value,
+        op_id: Option<Uuid>,
+    ) -> Result<Value, Failure> {
+        self.id = self.id.wrapping_add(1);
+        let request = RequestEnvelope {
+            t: RequestTag::Req,
+            id: self.id,
+            op: op.into(),
+            args: serde_json::from_value(args).expect("request args are an object"),
+            op_id: op_id.map(|id| id.to_string()),
+            approval: None,
+            extensions: JsonObject::new(),
+        };
+        if let Some(id) = op_id {
+            eprintln!("op_id: {id}");
+        }
+        let frame = serde_json::to_string(&request).expect("request serializes");
+        let first = self
+            .exchange(&frame, request.id, Instant::now() + ANSWER_BOUND)
+            .await;
+        let Some(op_id) = op_id else {
+            return first.unwrap_or_else(|| Err(Failure::unknown(None)));
+        };
+        if let Some(result) = settled(first) {
+            return result;
+        }
+
+        let deadline = Instant::now() + RETRY_BOUND;
+        while let Ok(reconnect) =
+            timeout_at(deadline, Self::connect(self.platform, self.auth.clone())).await
+        {
+            if let Ok(mut client) = reconnect {
+                let answer = client.exchange(&frame, request.id, deadline).await;
+                if let Some(result) = settled(answer) {
+                    *self = client;
+                    self.id = request.id;
+                    return result;
+                }
+            }
+            sleep_until((Instant::now() + Duration::from_millis(250)).min(deadline)).await;
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        Err(Failure::unknown(Some(op_id)))
+    }
+
+    async fn exchange(
+        &mut self,
+        frame: &str,
+        id: u32,
+        deadline: Instant,
+    ) -> Option<Result<Value, Failure>> {
+        timeout_at(deadline, async {
+            self.wire.send(frame).await.ok()?;
+            loop {
+                let frame = receive(&mut self.wire, self.welcome.limits.max_frame_bytes).await?;
+                match frame["t"].as_str() {
+                    Some("bye") => return bye_error(frame).filter(|err| err.exit == 3).map(Err),
+                    Some("res") if frame["id"] == id => {
+                        return if frame["ok"] == true {
+                            let reply: Success<JsonObject> = serde_json::from_value(frame).ok()?;
+                            Some(Ok(Value::Object(reply.result)))
+                        } else {
+                            let reply: ErrorResponse = serde_json::from_value(frame).ok()?;
+                            Some(Err(Failure::wire(reply.error)))
+                        };
+                    }
+                    Some("evt") => continue,
+                    _ => return None,
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
+fn settled(answer: Option<Result<Value, Failure>>) -> Option<Result<Value, Failure>> {
+    answer.filter(|result| {
+        result
+            .as_ref()
+            .err()
+            .is_none_or(|err| err.error.code != "op_in_progress")
+    })
+}
+
+async fn receive(wire: &mut Local, limit: u64) -> Option<Value> {
+    let Receive::Text(text) = wire.receive(limit).await else {
+        return None;
+    };
+    serde_json::from_str(&text).ok()
+}
+
+fn connect_error(error: PlatformError) -> Failure {
+    match error {
+        PlatformError::Io { source, .. } if source.kind() == io::ErrorKind::PermissionDenied => {
+            Failure::new(
+                7,
+                "socket_blocked",
+                "A client sandbox or socket permissions blocked the ADE connection",
+                "Ask the owner to allow access to the local ADE socket.",
+            )
+        }
+        PlatformError::Timeout { .. } => Failure::new(
+            7,
+            "core_not_running",
+            "ADE is not running",
+            "Ask the owner to start ADE.",
+        ),
+        _ => Failure::new(
+            7,
+            "core_unreachable",
+            "The ADE socket is unavailable",
+            "Ask the owner to check ADE.",
+        ),
+    }
+}
+
+fn old_core() -> Failure {
+    Failure::new(
+        7,
+        "core_too_old",
+        "The running core does not support this version of ade",
+        "Ask the owner to restart ADE.",
+    )
+}
+
+fn handshake_lost() -> Failure {
+    Failure::new(
+        7,
+        "core_unreachable",
+        "The ADE core did not complete the handshake",
+        "Ask the owner to check ADE.",
+    )
+}
+
+fn bye_error(frame: Value) -> Option<Failure> {
+    let bye: Bye = serde_json::from_value(frame).ok()?;
+    let details = bye.details.unwrap_or_default();
+    if bye.code == "unsupported_version" {
+        return Some(old_core());
+    }
+    if details
+        .get("reason")
+        .is_some_and(|reason| reason == "control_unavailable")
+    {
+        let message = match details.get("cause").and_then(Value::as_str) {
+            Some("no_containment") => {
+                "This ADE core cannot offer role control without process containment"
+            }
+            Some("platform") => "This platform does not offer ADE role control",
+            _ => "This ADE core cannot offer role control",
+        };
+        let mut failure = Failure::new(
+            7,
+            bye.code,
+            message,
+            "Ask the owner to check role control in ADE.",
+        );
+        failure.error.details = details;
+        return Some(failure);
+    }
+    let failure = Failure::wire(Error {
+        code: bye.code,
+        message: bye.message,
+        retryable: bye.reconnect_after_ms.is_some(),
+        admitted: false,
+        details,
+    });
+    Some(if failure.exit == 3 {
+        failure
+    } else {
+        handshake_lost()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn no_usable_core_diagnostics_are_distinct() {
+        let missing = connect_error(PlatformError::Timeout {
+            what: "test",
+            after: CONNECT_BOUND,
+        });
+        let blocked = connect_error(PlatformError::io(
+            "connect",
+            io::ErrorKind::PermissionDenied.into(),
+        ));
+        let unsupported = bye_error(json!({
+            "t":"bye","code":"unsupported_version","message":"test","reconnect_after_ms":null
+        }))
+        .unwrap();
+        let control = |cause| {
+            bye_error(json!({
+                "t":"bye","code":"unauthenticated","message":"test","reconnect_after_ms":null,
+                "details":{"reason":"control_unavailable","cause":cause}
+            }))
+            .unwrap()
+        };
+        let cases = [
+            missing,
+            blocked,
+            unsupported,
+            control("no_containment"),
+            control("platform"),
+        ];
+        let mut messages = std::collections::HashSet::new();
+        for failure in cases {
+            assert_eq!(failure.exit, 7);
+            assert!(messages.insert(failure.error.message));
+        }
+    }
+}

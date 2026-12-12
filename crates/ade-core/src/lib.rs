@@ -2,6 +2,7 @@ mod accounts;
 pub mod ade_mcp;
 mod agents;
 mod ci;
+pub mod cli;
 pub mod dialogue;
 pub mod events;
 pub mod git;

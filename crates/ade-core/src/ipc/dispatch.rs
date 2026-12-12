@@ -749,6 +749,13 @@ impl Service {
                     &call.args.role_id,
                 )?
             }
+            Request::TerminalRead(call) => object(self.pty.read(
+                self,
+                self.store_handle().ok_or_else(internal)?.as_ref(),
+                &call.args,
+                agents,
+                accounts,
+            )?),
             Request::ControlApprovalWait(_)
             | Request::ControlApprovalList(_)
             | Request::ControlApprovalDecide(_)
@@ -756,7 +763,6 @@ impl Service {
             | Request::ControlSessionList(_)
             | Request::ControlSessionEnd(_)
             | Request::RoleReap(_)
-            | Request::TerminalRead(_)
             | Request::TerminalSend(_)
             | Request::TerminalWait(_) => return Err(unsupported(op)),
             request => {
