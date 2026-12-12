@@ -506,6 +506,14 @@ export type ControlSetup = {
   consents: Common_ControlConsent[];
   /** `control.overage.set` fails, so nothing may be approved after it. */
   refuseConsent?: boolean;
+  /**
+   * `control.approval.decide` finds the approval expired, as after a relay
+   * drop between the consent and the approval: the row leaves, the consent
+   * stays.
+   */
+  expireOnDecide?: boolean;
+  /** Accounts whose spending past the plan changed after the requests came. */
+  overage?: Partial<Record<string, Common_Account["overage"]>>;
 };
 
 type BridgeSetup = FixtureBuild &
@@ -653,6 +661,11 @@ function controlBridge(setup: BridgeSetup) {
         if (!found) return refuse(id, "not_found");
         if (found.state !== "pending")
           return refuse(id, "conflict", { state: found.state });
+        if (setup.expireOnDecide) {
+          found.state = "expired";
+          publish("control.approval.updated", { approval: found });
+          return refuse(id, "conflict", { state: found.state });
+        }
         found.state = args.decision === "approve" ? "approved" : "denied";
         found.decided_at = new Date().toISOString();
         publish("control.approval.updated", { approval: found });
@@ -763,7 +776,10 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     projects: [teamProject, singleProject],
     terminals,
     roles,
-    accounts,
+    accounts: accounts.map((item) => {
+      const overage = setup.overage?.[item.id];
+      return overage ? { ...item, overage } : item;
+    }),
   });
 }
 

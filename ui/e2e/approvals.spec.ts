@@ -99,6 +99,20 @@ const why: Record<string, string> = {
   cli_session: "Доступ из командной строки на неделю",
 };
 
+/** The same reasons, short, as the closed row names them. */
+const tags: Record<string, string> = {
+  overage_account: "сверх плана",
+  api_account: "оплата за использование",
+  standing_role: "постоянная роль",
+  external_worktree: "папка вне adehq",
+  ignored_files: "игнорируемые файлы",
+  cli_write: "без сеанса",
+  cli_session: "сеанс на неделю",
+};
+
+/** Nothing of an element is cut off on its line. */
+const whole = (element: Element) => element.scrollWidth <= element.clientWidth;
+
 for (const width of widths) {
   test(`each approval reason reads in its row at ${width}px`, async ({
     page,
@@ -115,9 +129,12 @@ for (const width of widths) {
       const item = approvalItem(card, approval.id);
       const row = approvalRow(card, approval.id);
       await expect(row).toHaveAttribute("aria-expanded", "false");
+      // Closed, the row names the reason short and the action whole.
+      await expect(item.locator(".approval-tags")).toHaveText(tags[reason]!);
+      expect(await row.locator(".approval-what").evaluate(whole)).toBe(true);
       await row.click();
       await expect(row).toHaveAttribute("aria-expanded", "true");
-      await expect(item.locator(".approval-why")).toHaveText(why[reason]!);
+      await expect(item.locator(".approval-facts")).toContainText(why[reason]!);
       await expect(
         item.getByRole("button", { name: "Разрешить" }),
       ).toBeVisible();
@@ -239,6 +256,61 @@ test("a consent that fails approves nothing", async ({ page }) => {
   ]);
 });
 
+test("a consent saved before its approval failed stays said", async ({
+  page,
+}) => {
+  const { overage_account: overage } = eachReason();
+  await open(page, 1440, `/?project=${teamId}`, {
+    approvals: [overage],
+    expireOnDecide: true,
+  });
+  const card = waitingCard(page);
+  await approvalRow(card, overage.id).click();
+  await approvalItem(card, overage.id)
+    .getByRole("button", { name: "Разрешать в этом проекте" })
+    .click();
+  // The approval expired and its row left; the consent stays in force.
+  await expect(approvalItem(card, overage.id)).toHaveCount(0);
+  const kept = card.locator(".approval-kept");
+  await expect(kept).toContainText(
+    "Согласие на траты сверх плана для «Claude, основной» сохранено, а сам запрос не разрешён.",
+  );
+  await expect(kept).toContainText(
+    "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
+  );
+  expect((await writes(page)).map(({ op }) => op)).toEqual([
+    "control.overage.set",
+    "control.approval.decide",
+  ]);
+  await tabTo(page, kept.getByRole("button", { name: "Понятно" }));
+  await page.keyboard.press("Enter");
+  await expect(kept).toHaveCount(0);
+  await expect(card.getByRole("heading", { name: /Ждёт вас/ })).toBeFocused();
+});
+
+test("a card gives no consent once its account's terms changed", async ({
+  page,
+}) => {
+  const { overage_account: overage } = eachReason();
+  // The card shows «траты сверх плана не проверены»; the account now can spend.
+  await open(page, 1440, `/?project=${teamId}`, {
+    approvals: [overage],
+    overage: { [mainAccount]: "possible" },
+  });
+  const item = approvalItem(waitingCard(page), overage.id);
+  await approvalRow(waitingCard(page), overage.id).click();
+  await expect(
+    item.getByRole("button", { name: "Разрешать в этом проекте" }),
+  ).toHaveCount(0);
+  await expect(item.locator(".approval-facts")).toContainText(
+    "траты сверх плана не проверены · сейчас: может тратить сверх плана",
+  );
+  await expect(item.locator(".approval-changed")).toContainText(
+    "Условия изменились после запроса: у «Claude, основной» теперь «может тратить сверх плана».",
+  );
+  expect(await writes(page)).toEqual([]);
+});
+
 for (const width of widths) {
   test(`a long brief folds to four lines at ${width}px`, async ({
     page,
@@ -272,6 +344,39 @@ for (const width of widths) {
       path: info.outputPath(`approval-long-brief-open-${String(width)}.png`),
       animations: "disabled",
     });
+  });
+
+  test(`the last approval of a project hands focus on at ${width}px`, async ({
+    page,
+  }) => {
+    const { cli_write: typed, cli_session: session } = eachReason();
+    await open(page, width, "/?section=overview", {
+      approvals: [
+        { ...typed, project_id: teamId },
+        { ...session, project_id: singleId },
+      ],
+    });
+    const groups = page.locator(".approvals-project");
+    await expect(groups).toHaveCount(2);
+    const firstId = await groups.nth(0).getAttribute("data-project");
+    const first = page.locator(`.approvals-project[data-project="${firstId}"]`);
+    const next = page.locator(
+      `.approvals-project:not([data-project="${firstId}"])`,
+    );
+    // By keyboard: open the first project's only row and approve it.
+    await tabTo(page, first.locator(".approval-row"));
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expectRing(first.getByRole("button", { name: "Разрешить" }));
+    await page.keyboard.press("Enter");
+    await expect(first).toHaveCount(0);
+    // Its project left with it; the next project's heading takes focus.
+    await expect(next.getByRole("heading")).toBeFocused();
+    await next.locator(".approval-row").click();
+    await next.getByRole("button", { name: "Отклонить" }).click();
+    await expect(groups).toHaveCount(0);
+    // None is left: the page's heading.
+    await expect(page.locator("#section-title")).toBeFocused();
   });
 
   test(`ten pending approvals in «Обзор» at ${width}px`, async ({
@@ -421,6 +526,10 @@ for (const width of widths) {
       .getByRole("button", { name: "Разрешить" })
       .click();
     await expect(approvalItem(card, approval.id)).toHaveCount(0);
+    // «Ждёт вас» left with its last approval; its quiet line takes focus.
+    await expect(
+      page.locator(".project-panel-overview .single-agent-waiting-none"),
+    ).toBeFocused();
     expect(await writes(page)).toEqual([
       {
         op: "control.approval.decide",
