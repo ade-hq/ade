@@ -80,6 +80,9 @@ pub enum Stage {
     },
     /// The core's own markers in the same file, such as "query_seen" or "reply_written".
     Core(&'static str),
+    ControlAvailability {
+        cause: Option<&'static str>,
+    },
     ControlRefused {
         role: Option<String>,
         op: String,
@@ -163,6 +166,13 @@ impl Stage {
             Stage::Dropped { events } => {
                 put("events", json!(events));
                 "dropped"
+            }
+            Stage::ControlAvailability { cause } => {
+                put("available", json!(cause.is_none()));
+                if let Some(cause) = cause {
+                    put("cause", json!(cause));
+                }
+                "control.availability"
             }
             Stage::ControlRefused { role, op, reason } => {
                 put("role", json!(role));

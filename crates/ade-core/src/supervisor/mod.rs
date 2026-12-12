@@ -239,16 +239,16 @@ impl Service {
         );
         let control_availability =
             crate::ipc::control::callers::availability(platform.pty.as_ref());
+        use crate::wire::control::ControlUnavailableCause;
         platform.trace.emit(
             "ade-core",
             None,
-            ade_platform::Stage::Core(match control_availability.cause {
-                None => "control.available",
-                Some(crate::wire::control::ControlUnavailableCause::NoContainment) => {
-                    "control.no_containment"
-                }
-                Some(crate::wire::control::ControlUnavailableCause::Platform) => "control.platform",
-            }),
+            ade_platform::Stage::ControlAvailability {
+                cause: control_availability.cause.map(|cause| match cause {
+                    ControlUnavailableCause::NoContainment => "no_containment",
+                    ControlUnavailableCause::Platform => "platform",
+                }),
+            },
         );
         Ok(Self {
             control_availability,

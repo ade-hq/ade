@@ -633,6 +633,18 @@ async fn session_containment_withdraws_control_and_keeps_owner_launches() {
         "platform"
     };
     assert_eq!(status, &json!({"available":false,"cause":cause}));
+    let availability_events = core
+        .trace
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event.stage {
+            Stage::ControlAvailability { cause } => Some(cause),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(availability_events, [Some(cause)]);
     for auth in [
         json!({"scheme":"role-capability","proof":"AAAA"}),
         json!({"scheme":"cli-approval"}),
