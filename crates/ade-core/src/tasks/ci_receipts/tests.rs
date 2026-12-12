@@ -1236,15 +1236,15 @@ fn failed_status_clears_when_a_new_head_passes() {
         "project_id": PROJECT,
         "head": OTHER,
         "check": "gate",
-        "check_id": 1,
+        "check_id": 2,
         "app": "github-actions",
         "status": "completed",
         "conclusion": "success",
         "run": {
-            "id": 5, "attempt": 1, "head": OTHER, "repository": REPOSITORY,
+            "id": 6, "attempt": 1, "head": OTHER, "repository": REPOSITORY,
             "workflow": ".github/workflows/gate.yml", "event": "push",
             "ref": "full/DXVSI/task",
-            "url": format!("https://github.com/{REPOSITORY}/actions/runs/5")
+            "url": format!("https://github.com/{REPOSITORY}/actions/runs/6")
         },
         "runner": {
             "labels": ["ubuntu-24.04"], "group": "GitHub Actions", "name": "GitHub Actions 7"
