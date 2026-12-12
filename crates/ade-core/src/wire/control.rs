@@ -118,8 +118,11 @@ wire_enum!(ControlApprovalInvalidReason {
     TermsChanged,
     Unknown
 });
+wire_enum!(ControlUnavailableCause {
+    NoContainment,
+    Platform
+});
 wire_enum!(ControlNotIdleReason {
-wire_enum!(ControlUnavailableCause { NoContainment, Platform });
     Working,
     DraftPossible,
     NeedsOwner,
