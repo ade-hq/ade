@@ -272,3 +272,30 @@ impl Failure {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rpm_overlay_installs_the_staged_cli_launcher() {
+        let overlay: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../app/src-tauri/tauri.rpm.conf.json"
+        ))
+        .expect("valid RPM overlay JSON");
+        assert_eq!(
+            overlay["bundle"]["linux"]["rpm"]["files"]["/usr/bin/ade"],
+            "binaries/ade"
+        );
+
+        let script = include_str!("../../../../scripts/bundle-linux.sh");
+        for line in [
+            "staged=app/src-tauri/binaries",
+            r#"ade_launcher > "$staged/ade""#,
+            r#"chmod 0755 "$staged/ade""#,
+        ] {
+            assert!(
+                script.lines().any(|actual| actual.trim() == line),
+                "missing launcher staging step: {line}"
+            );
+        }
+    }
+}
