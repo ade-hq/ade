@@ -114,7 +114,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     env:
       PLAYWRIGHT_PROJECT: webkit
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
@@ -139,12 +139,6 @@ jobs:
       - name: Run browser e2e
         run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)"
 
-      - name: Build phone wasm and run phone e2e through a local relay
-        shell: bash
-        run: |
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
-          bun run e2e:phone "$PLAYWRIGHT_PROJECT"
-
       - name: Upload browser screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -159,7 +153,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     env:
       PLAYWRIGHT_PROJECT: chromium
       ADE_PLAYWRIGHT_CONTAINER: "1"
@@ -167,6 +161,32 @@ jobs:
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps: *browser-steps
+
+  phone:
+    name: Build phone wasm and run phone e2e
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      # phone-e2e.sh builds the wasm and the phone site once, then runs the
+      # phone e2e through the local relay for both Chromium and WebKit, so one
+      # shared job covers both browsers without building twice.
+      - name: Build phone wasm and run phone e2e through a local relay
+        shell: bash
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone
 
   unit:
     name: ${{ matrix.name }}
@@ -433,6 +453,7 @@ jobs:
         plan,
         browser-webkit,
         browser-chromium,
+        phone,
         unit,
         check,
         cross,
@@ -454,6 +475,7 @@ jobs:
           HISTORY: ${{ needs.history-and-dependencies.result }}
           WEBKIT: ${{ needs.browser-webkit.result }}
           CHROMIUM: ${{ needs.browser-chromium.result }}
+          PHONE: ${{ needs.phone.result }}
           UNIT: ${{ needs.unit.result }}
           CHECK: ${{ needs.check.result }}
           CROSS: ${{ needs.cross.result }}
@@ -461,7 +483,7 @@ jobs:
           CORE: ${{ needs.desktop-core.result }}
           NATIVE: ${{ needs.native.result }}
         run: |
-          builds=("$WEBKIT" "$CHROMIUM" "$UNIT" "$CHECK" "$CROSS" "$SMOKE" "$CORE" "$NATIVE")
+          builds=("$WEBKIT" "$CHROMIUM" "$PHONE" "$UNIT" "$CHECK" "$CROSS" "$SMOKE" "$CORE" "$NATIVE")
           echo "lane: $LANE; plan: $PLAN; history: $HISTORY; builds and tests: ${builds[*]}"
           [[ $PLAN == success ]]
           case $LANE in
