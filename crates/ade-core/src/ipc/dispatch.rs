@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

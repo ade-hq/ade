@@ -39,7 +39,7 @@ INSERT INTO role_handovers (
   pack_dir, created_at
 ) VALUES ('h', 'lead', 't', 'operation', 'fresh_session', 1, 'done', 2, '{}', '{}', '/pack', 1);
 UPDATE roles
-  SET seat = 'pm', started_by = '{"kind":"cli","session":"planning"}', keep = '{"until":null}'
+  SET seat = 'pm', started_by = '{"kind":"cli"}', keep = '{"until":null}'
   WHERE id = 'lead';
 INSERT INTO control_sessions (name, project_id, seat, proof_sha256, created_at, expires_at)
   VALUES ('planning', 'p', 'pm', zeroblob(32), 1, 9000000000000);
