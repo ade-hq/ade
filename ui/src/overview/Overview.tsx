@@ -12,6 +12,8 @@ import {
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { pendingApprovals } from "../core/approvals";
+import { keptConsents, useControlActions } from "../core/Approvals";
 import type { Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -19,8 +21,13 @@ import type { ProjectTeam } from "../team/project-team";
 import type { TeamSession } from "../team/session";
 import { CiCard, headlineRun } from "./CiCard";
 import { DeployRow } from "./DeployRow";
-import type { BlockId } from "./blocks";
-import { placeBlocks, projectLayout, setBlockHidden } from "./layout";
+import { blockSpec, gridColumns, type BlockId } from "./blocks";
+import {
+  placeBlocks,
+  projectLayout,
+  setBlockHidden,
+  type PlacedBlock,
+} from "./layout";
 import { LimitsCard } from "./LimitsCard";
 import type { OverviewLinks } from "./links";
 import { LoadCard } from "./LoadCard";
@@ -230,9 +237,22 @@ function Blocks(props: {
       teamBlocks.includes(id) &&
       !(id === "limits" && props.agentLimits)
     );
-  const placed = createMemo(() =>
-    placeBlocks(projectLayout(props.project.id), shown),
-  );
+  // ADE-167: while approvals wait for the owner (control.md section 10),
+  // «Ждёт вас» takes the larger part of its row, in its place; the rows and
+  // the order stay the owner's, so the page still fits.
+  const control = useControlActions();
+  const asking = createMemo(() => {
+    const actions = control();
+    return (
+      (actions !== null &&
+        pendingApprovals(actions.approvals(), props.project.id).length > 0) ||
+      keptConsents(props.project.id).length > 0
+    );
+  });
+  const placed = createMemo(() => {
+    const blocks = placeBlocks(projectLayout(props.project.id), shown);
+    return asking() ? favourWaiting(blocks) : blocks;
+  });
   const area = (id: BlockId, axis: "column" | "row") => {
     const block = placed().blocks.find((item) => item.id === id);
     if (!block) return "auto";
@@ -242,6 +262,10 @@ function Blocks(props: {
         : [block.row, block.rows];
     return `${String(start + 1)} / span ${String(span)}`;
   };
+  // A block at its smallest width lays its content out as on a phone.
+  const narrow = (id: BlockId) =>
+    (placed().blocks.find((item) => item.id === id)?.columns ?? gridColumns) <=
+    narrowColumns;
 
   return (
     <div class="ov-grid" style={{ "--ov-rows": placed().rows.join(" ") }}>
@@ -251,6 +275,7 @@ function Blocks(props: {
           <div
             class="ov-cell"
             data-block={props.teamless && id === "limits" ? "agent-limits" : id}
+            data-narrow={narrow(id) ? "" : undefined}
             style={{
               "--ov-column": area(id, "column"),
               "--ov-row": area(id, "row"),
@@ -262,6 +287,38 @@ function Blocks(props: {
       </For>
     </div>
   );
+}
+
+/** Columns out of twelve at which a block lays out as on a phone. */
+const narrowColumns = 4;
+
+/**
+ * «Ждёт вас» takes the larger part of the row it shares with one block, and
+ * that block its smallest size.
+ */
+function favourWaiting(placed: { blocks: PlacedBlock[]; rows: string[] }) {
+  const waiting = placed.blocks.find((block) => block.id === "waiting");
+  if (!waiting || waiting.rows !== 1) return placed;
+  const row = placed.blocks.filter(
+    (block) => block.row <= waiting.row && block.row + block.rows > waiting.row,
+  );
+  const other = row.find((block) => block !== waiting);
+  if (row.length !== 2 || !other || other.rows !== 1) return placed;
+  const least = blockSpec(other.id).minSpan.columns;
+  if (other.columns + waiting.columns !== gridColumns || least >= other.columns)
+    return placed;
+  const widened = gridColumns - least;
+  const waitingFirst = waiting.column < other.column;
+  return {
+    ...placed,
+    blocks: placed.blocks.map((block) =>
+      block === waiting
+        ? { ...block, columns: widened, column: waitingFirst ? 0 : least }
+        : block === other
+          ? { ...block, columns: least, column: waitingFirst ? widened : 0 }
+          : block,
+    ),
+  };
 }
 
 export function Overview(props: {

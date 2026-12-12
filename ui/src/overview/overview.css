@@ -383,6 +383,43 @@
   content: "· ";
 }
 
+/* ADE-167: a PM block at its smallest width (four of twelve columns) lays
+   out as on a phone: «Диалог» and the flags take a row under the PM, and the
+   model and the state wrap rather than cut. */
+.ov-cell[data-narrow] .ov-pm-body {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.ov-cell[data-narrow] .ov-pm-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ov-cell[data-narrow] .ov-pm-actions > .ov-flags {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  gap: 0 var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.ov-cell[data-narrow] .ov-pm-state {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+.ov-cell[data-narrow] .ov-pm-account {
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+.ov-cell[data-narrow] .ov-picker-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
 /* Ждёт вас */
 
 .ov-waiting {
