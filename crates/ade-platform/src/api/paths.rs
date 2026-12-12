@@ -50,11 +50,11 @@ pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-/// Prepares a path for SQLite's no-follow open. On macOS, SQLite's Unix VFS
-/// also rejects directory aliases such as `/var`. Resolve the parent and
-/// leave the final component for SQLite to check.
+/// Prepares a path for SQLite's no-follow open. SQLite's Unix VFS also
+/// rejects directory symlinks. Resolve the parent and leave the final
+/// component for SQLite to check.
 pub fn sqlite_nofollow_path(path: &Path) -> io::Result<Cow<'_, Path>> {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(unix) {
         return Ok(Cow::Borrowed(path));
     }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {

@@ -1,5 +1,7 @@
 //! `usage.limits` on synthetic readings and on a seeded store.
 
+use ade_platform::{HostOs, host_os};
+
 use super::*;
 use crate::{
     supervisor::now,
@@ -471,7 +473,12 @@ fn every_reason_for_no_reading_in_its_precedence() {
     assert_eq!(why("c-blocked").0, UsageNoneWhy::ProbeBlocked);
     assert_eq!(why("c-ineligible").0, UsageNoneWhy::ProbeNotEligible);
     assert_eq!(why("c-live").0, UsageNoneWhy::NoReading);
-    assert_eq!(why("c-plain").0, UsageNoneWhy::NoReading);
+    let idle_claude_reason = if host_os() == HostOs::Linux {
+        UsageNoneWhy::NoReading
+    } else {
+        UsageNoneWhy::ProbeNotEligible
+    };
+    assert_eq!(why("c-plain").0, idle_claude_reason);
     assert_eq!(why("q1").0, UsageNoneWhy::QuotaOnly);
     assert_eq!(
         why("g-failed"),

@@ -31,9 +31,10 @@ pub(crate) fn claude_probe_blocked(
     store.claude_usage_probe_blocked(id, claude_usage::VERSION)
 }
 
-/// Whether the account and its configuration qualify for the idle reader (usage.md 2.2).
-pub(crate) fn claude_probe_account_eligible(row: &crate::store::AccountRecord) -> bool {
-    claude_usage::account_eligible(row)
+/// What the probe tests before it runs anything: the platform, the sign-in method, the home
+/// and the managed settings files (usage.md 2.2).
+pub(crate) fn claude_probe_eligible(row: &crate::store::AccountRecord) -> bool {
+    claude_usage::eligible(row)
 }
 
 pub(crate) struct Policy {

@@ -219,7 +219,7 @@ fn none_why(store: &Store, row: &AccountRecord, live_claude: bool) -> Result<Usa
             if account_limits::claude_probe_blocked(store, &account.id)? {
                 return Ok(UsageNoneWhy::ProbeBlocked);
             }
-            if !account_limits::claude_probe_account_eligible(row) {
+            if !account_limits::claude_probe_eligible(row) {
                 return Ok(UsageNoneWhy::ProbeNotEligible);
             }
         }

@@ -622,7 +622,7 @@ mod tests {
 
     #[test]
     fn opens_store_through_a_linked_ancestor() {
-        if host_os() != HostOs::Macos {
+        if !matches!(host_os(), HostOs::Linux | HostOs::Macos) {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn sqlite_refuses_a_linked_database_file() {
-        if host_os() != HostOs::Macos {
+        if !matches!(host_os(), HostOs::Linux | HostOs::Macos) {
             return;
         }
         let root = tempfile::tempdir().unwrap();

@@ -42,6 +42,9 @@ write_config() {
 
 if [ "$1" = project ] && [ "$2" = add ]; then
   name="$3"
+  case "$name" in
+    */*|..|.) exit 1 ;;
+  esac
   folder="$4"
   [ "$5" = "--local" ] || { echo "missing --local" >&2; exit 2; }
   # The vendor's own writes are allowed: the test locks the folder against everyone else.

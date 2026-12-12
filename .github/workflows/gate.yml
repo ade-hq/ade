@@ -403,6 +403,7 @@ jobs:
             bun run test
             exit
           fi
+          # Keep this list in sync with the test script in package.json.
           bun run test:ui
           bun run build
           result=0
