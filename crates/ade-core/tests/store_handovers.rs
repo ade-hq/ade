@@ -782,6 +782,6 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let last = store.status().unwrap().last_backup.unwrap();
     assert_eq!(
         Path::new(&last).file_name().unwrap().to_str().unwrap(),
-        backups[2].2
+        backups.last().unwrap().2
     );
 }
