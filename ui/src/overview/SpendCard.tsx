@@ -1,7 +1,7 @@
 // «Расход»: the project's tokens over seven days and what they would cost at
 // API prices, as a row; opened, the token kinds and the top three models
 // (docs/contracts/usage.md 6.4).
-import { For, Show, createSignal, useContext } from "solid-js";
+import { For, Show, createSignal, createUniqueId, useContext } from "solid-js";
 import { ChevronRight, DatabaseIcon } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
@@ -9,32 +9,43 @@ import { usageHref } from "../usage/address";
 import { TokenKinds } from "../usage/parts";
 import { keyLabel, priceShort, priceText } from "../usage/texts";
 import { UsageSourceContext } from "../usage/usage-source";
-import { NoData, RowBlock, noValue } from "./parts";
+import { NoData, RowBlock, ShowAll, noValue } from "./parts";
 
 const text = strings.overview.spend;
 const usage = strings.usage;
 
 /** Models the open row names. */
 const modelsShown = 3;
+/** The maximum breakdown size supported by the core. */
+const allModels = 1_000;
 
 export function SpendCard(props: { projectId: string; open: boolean }) {
   const source = useContext(UsageSourceContext);
   const [expanded, setExpanded] = createSignal(false);
+  const [all, setAll] = createSignal(false);
+  const listId = createUniqueId();
   const watch = source.watchSpend(() =>
     props.open
       ? {
           period: "7d",
           by: "model",
           filter: { project_id: props.projectId },
-          limit: modelsShown,
+          limit: expanded() && all() ? allModels : modelsShown,
         }
       : null,
   );
   const spent = () => {
-    const result = watch.problem() ? undefined : watch.result();
+    const result = watch.problem() && !all() ? undefined : watch.result();
     return result && result.total.sessions + result.total.counted_tokens > 0
       ? result
       : undefined;
+  };
+  const models = () =>
+    spent()?.rows.filter((row) => row.key.kind === "model") ?? [];
+  const rest = () => spent()?.rows.find((row) => row.key.kind === "rest")?.key;
+  const hidden = () => {
+    const key = rest();
+    return key?.kind === "rest" ? key.rows : 0;
   };
   const summary = (price: typeof priceText) => {
     const total = spent()?.total;
@@ -77,10 +88,8 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
         {(result) => (
           <div class="ov-spend-body">
             <TokenKinds tokens={result().total.tokens} />
-            <ul class="ov-model-list">
-              <For
-                each={result().rows.filter((row) => row.key.kind === "model")}
-              >
+            <ul class="ov-model-list" id={listId}>
+              <For each={models().slice(0, all() ? allModels : modelsShown)}>
                 {(row) => (
                   <li class="ov-model">
                     <span
@@ -99,6 +108,27 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
                 )}
               </For>
             </ul>
+            <Show when={models().length + hidden() > modelsShown}>
+              <ShowAll
+                count={models().length + hidden()}
+                controls={listId}
+                expanded={all()}
+                onToggle={() => setAll((value) => !value)}
+              />
+            </Show>
+            <Show when={all() && watch.problem()}>
+              {(problem) => <NoData text={usage.problems[problem()]} />}
+            </Show>
+            <Show when={all() && !watch.problem() && watch.pending()}>
+              <p class="muted" role="status">
+                {usage.loading}
+              </p>
+            </Show>
+            <Show when={all() && models().length === allModels && hidden() > 0}>
+              <p class="muted">
+                {usage.spend.rest(hidden())} {usage.spend.restNarrow}
+              </p>
+            </Show>
           </div>
         )}
       </Show>

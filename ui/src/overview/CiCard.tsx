@@ -1,9 +1,7 @@
 // «CI»: one headline, the latest run of the default branch («main #318 · идёт
 // · unit, шаг 2 из 4» or its result), and how many other runs are going now.
-// The block opens in place to that run's stages and the live runs (at most
-// five; «Все прогоны» opens the «CI» tab, which lists them all). The open
-// part is at least one stage strip high and scrolls inside the block, so the
-// overview keeps its one screen.
+// The block opens in place to that run's stages and the live runs. Each
+// list previews its first five items, and «Все прогоны» opens the «CI» tab.
 import { For, Show, createSignal, createUniqueId } from "solid-js";
 import {
   ArrowRight,
@@ -20,11 +18,11 @@ import type {
   CiStage,
   CiStatus,
 } from "./overview-source";
-import { NoData, PlaceLink } from "./parts";
+import { ListPreview, NoData, PlaceLink } from "./parts";
 
 const text = strings.overview.ci;
 
-/** Stages the card has room for; a longer pipeline shows the rest in the tab. */
+/** Stages the card previews in the strip. */
 const stagesShown = 5;
 
 export function CiBadge(props: { status: CiStatus }) {
@@ -58,22 +56,31 @@ function Stage(props: { stage: CiStage }) {
   );
 }
 
-export function CiStages(props: { stages: readonly CiStage[] }) {
+function CiStages(props: { stages: readonly CiStage[] }) {
   return (
-    <ol class="ov-stages" aria-label={text.stagesLabel}>
-      <For each={props.stages.slice(0, stagesShown)}>
-        {(stage, index) => (
-          <>
-            <Show when={index() > 0}>
-              <li class="ov-stage-arrow" aria-hidden="true">
-                <ArrowRight />
-              </li>
-            </Show>
-            <Stage stage={stage} />
-          </>
-        )}
-      </For>
-    </ol>
+    <ListPreview count={props.stages.length} initial={stagesShown}>
+      {(limit, id) => (
+        <ol
+          id={id}
+          class="ov-stages"
+          data-long={limit() > stagesShown ? "" : undefined}
+          aria-label={text.stagesLabel}
+        >
+          <For each={props.stages.slice(0, limit())}>
+            {(stage, index) => (
+              <>
+                <Show when={index() > 0 && limit() <= stagesShown}>
+                  <li class="ov-stage-arrow" aria-hidden="true">
+                    <ArrowRight />
+                  </li>
+                </Show>
+                <Stage stage={stage} />
+              </>
+            )}
+          </For>
+        </ol>
+      )}
+    </ListPreview>
   );
 }
 
@@ -94,7 +101,7 @@ export function CiRunLine(props: { run: CiRun }) {
   );
 }
 
-/** Live runs the open block lists; the rest are in the «CI» tab. */
+/** Runs shown in each list before «Показать все». */
 const liveShown = 5;
 
 /** The run's stage now («unit, шаг 2 из 4») or how it ended. */
@@ -140,6 +147,23 @@ export function LiveRun(props: { run: CiRun }) {
         {detail()}
       </span>
     </li>
+  );
+}
+
+function RunPreview(props: { runs?: readonly CiRun[]; title: string }) {
+  return (
+    <Show when={props.runs?.length}>
+      <h4 class="ov-ci-live-title">{props.title}</h4>
+      <ListPreview count={props.runs?.length ?? 0} initial={liveShown}>
+        {(limit, id) => (
+          <ul class="ov-live-runs" id={id} aria-label={props.title}>
+            <For each={props.runs?.slice(0, limit())}>
+              {(run) => <LiveRun run={run} />}
+            </For>
+          </ul>
+        )}
+      </ListPreview>
+    </Show>
   );
 }
 
@@ -235,22 +259,11 @@ export function CiCard(props: {
                   <CiStages stages={run.stages} />
                 </Show>
                 <div class="ov-ci-rest">
-                  <Show when={props.branchRuns?.length}>
-                    <h4 class="ov-ci-live-title">{text.currentBranch}</h4>
-                    <ul class="ov-live-runs">
-                      <For each={props.branchRuns}>
-                        {(item) => <LiveRun run={item} />}
-                      </For>
-                    </ul>
-                  </Show>
-                  <Show when={props.live.length > 0}>
-                    <h4 class="ov-ci-live-title">{text.liveTitle}</h4>
-                    <ul class="ov-live-runs">
-                      <For each={props.live.slice(0, liveShown)}>
-                        {(item) => <LiveRun run={item} />}
-                      </For>
-                    </ul>
-                  </Show>
+                  <RunPreview
+                    runs={props.branchRuns}
+                    title={text.currentBranch}
+                  />
+                  <RunPreview runs={props.live} title={text.liveTitle} />
                   <PlaceLink
                     class="ov-link"
                     href={props.ciHref}

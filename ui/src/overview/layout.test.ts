@@ -58,15 +58,30 @@ describe("placeBlocks", () => {
       models: [5, 0, 1, 12],
       spend: [6, 0, 1, 12],
     });
-    // The rows take their own height; the two rows of cards share the rest.
     expect(rows).toEqual([
-      "auto",
-      "auto",
-      "min-content",
-      "min-content",
-      "min-content",
-      "min-content",
-      "min-content",
+      "minmax(max-content, auto)",
+      "minmax(max-content, auto)",
+      "max-content",
+      "max-content",
+      "max-content",
+      "max-content",
+      "max-content",
+    ]);
+  });
+
+  test("a spanning card and a compact row both have content-sized tracks", () => {
+    const { blocks, rows } = placeBlocks(
+      { ...defaultLayout, span: { ci: { columns: 7, rows: 2 } } },
+      (id) => id === "ci" || id === "worktree",
+    );
+    expect(blocks).toEqual([
+      { id: "ci", column: 0, row: 0, columns: 7, rows: 2 },
+      { id: "worktree", column: 0, row: 2, columns: 12, rows: 1 },
+    ]);
+    expect(rows).toEqual([
+      "minmax(max-content, auto)",
+      "max-content",
+      "max-content",
     ]);
   });
 
