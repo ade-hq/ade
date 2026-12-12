@@ -55,7 +55,7 @@ impl Manager {
     /// Shared admission limit for asynchronous control waits.
     pub(crate) fn wait_slot(&self) -> Result<WaitSlot> {
         self.wait_count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_WAITS).then_some(count + 1)
             })
             .map_err(|_| Fault::TooManyRequests(MAX_WAITS as u64).into_error())?;
