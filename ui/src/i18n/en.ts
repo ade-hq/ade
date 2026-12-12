@@ -123,6 +123,8 @@ export const en = {
     },
     continued: "Session resumed",
     interrupted: "Stopped mid-turn. Continue when you’re ready.",
+    resetUnknown:
+      "The account has reached its limit. The reset time is unknown.",
     waiting: (account: string | null, reset: string | null) =>
       [
         account,

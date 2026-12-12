@@ -51,6 +51,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         bridge::core_close,
         upgrade::core_restart,
         window_close::window_watch_close,
+        window_close::window_close_response,
         window_close::window_finish_close,
         upgrade::desktop_build,
         repositories::list_repositories,

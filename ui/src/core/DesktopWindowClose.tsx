@@ -16,6 +16,8 @@ export function DesktopWindowClose() {
   let prepared = false;
   const finish = (stopCore: boolean) =>
     invoke("window_finish_close", { stopCore });
+  const answer = (handled: boolean) =>
+    invoke("window_close_response", { handled });
 
   async function choose(choice: CloseChoice, remember: boolean) {
     if (busy) return;
@@ -56,8 +58,11 @@ export function DesktopWindowClose() {
     if (busy || prompt()) return;
     busy = true;
     try {
+      await answer(true);
       // The paired phone may have changed the global setting since we connected.
       await core?.readCloseStatus().catch(() => undefined);
+    } catch {
+      return;
     } finally {
       busy = false;
     }
@@ -68,14 +73,14 @@ export function DesktopWindowClose() {
 
   async function cancel() {
     if (busy) return;
-    if (prompt()?.state === "ask") {
-      setPrompt(null);
-      return;
-    }
+    const ask = prompt()?.state === "ask";
     busy = true;
-    setPrompt({ state: "restoring" });
     try {
-      if (prepareAttempted) await core?.cancelWindowClose();
+      if (!ask) {
+        setPrompt({ state: "restoring" });
+        if (prepareAttempted) await core?.cancelWindowClose();
+      }
+      await answer(false);
       prepareAttempted = false;
       prepared = false;
       setPrompt(null);

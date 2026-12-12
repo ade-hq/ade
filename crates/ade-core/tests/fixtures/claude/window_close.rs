@@ -111,6 +111,9 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     // This agent worked normally after an earlier rate limit. The adapter
     // retains the old limit data, but it is no longer at the limit.
     hook(&mut fixture, &continued, "StopFailure");
+    let mut typist = super::move_by_hand::Typist::attach(&fixture, &continued["terminal"]["id"]);
+    ok(typist.type_text(&fixture, 1, "A second turn\n"));
+    drop(typist);
     hook(&mut fixture, &continued, "UserPromptSubmit");
     hook(&mut fixture, &continued, "Stop");
     let before = fixture.listed();
@@ -150,6 +153,11 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     assert!(
         stopped
             .iter()
+            .any(|role| role["title"] == "Continued" && role["interrupted"] == false)
+    );
+    assert!(
+        stopped
+            .iter()
             .any(|role| role["title"] == "Interrupted" && role["interrupted"] == true)
     );
     assert_eq!(prepare(&mut fixture, op_id), result);
@@ -173,6 +181,13 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     assert_eq!(list["committed"], true);
     let roles = list["roles"].as_array().unwrap();
     assert_eq!(roles.len(), 5);
+    assert!(
+        roles
+            .iter()
+            .any(|entry| entry["terminal_id"] == terminal_id(&continued)
+                && entry["escape_sent"] == false
+                && entry["stopped"] == "at_rest")
+    );
     assert!(
         roles
             .iter()
@@ -442,4 +457,52 @@ fn leaving_the_window_open_restores_the_roles_that_already_stopped() {
         status(&mut fixture)["restore_summary"][0]["state"],
         "continued"
     );
+}
+
+#[test]
+fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    prepare(&mut fixture, Uuid::now_v7());
+    fixture.core.stop(&mut *fixture.connection);
+    let account = first["terminal"]["accounts"][0]["account_id"]
+        .as_str()
+        .unwrap();
+    let db = fixture.db();
+    let read_at = chrono::Utc::now();
+    let reading = json!({
+        "source": "claude_statusline", "read_at": read_at.to_rfc3339(), "verdict": "full",
+        "windows": [{
+            "name":"five_hour","used_percent":100,"resets_at":null,"window_minutes":null,"reached":true
+        }]
+    });
+    db.execute(
+        "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+        params![account, reading.to_string(), read_at.timestamp_millis()],
+    )
+    .unwrap();
+    restart(&mut fixture);
+    assert_eq!(
+        status(&mut fixture)["restore_summary"][0]["state"],
+        "waiting_limit"
+    );
+    assert_eq!(
+        fixture.listed()[0]["restore_limit"],
+        json!({"resets_at": null})
+    );
+    let refusal = failed(
+        fixture.relaunch(&first, "resume", json!({})),
+        "account_unusable",
+        false,
+    );
+    assert_eq!(refusal["reason"], "restore_limit");
+    let old = read_at - chrono::TimeDelta::minutes(10);
+    db.execute(
+        "UPDATE account_readings SET reading=json_set(reading,'$.read_at',?2), read_at=?3 WHERE account_id=?1",
+        params![account, old.to_rfc3339(), old.timestamp_millis()],
+    ).unwrap();
+    ok(fixture.relaunch(&first, "resume", json!({})));
 }

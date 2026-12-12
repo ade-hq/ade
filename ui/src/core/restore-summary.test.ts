@@ -28,7 +28,10 @@ test("the restore summary counts skipped and interrupted roles separately", () =
 
 test("the Russian summary inflects the total and omits empty categories", () => {
   expect(ru.windowClose.summaryCount({ ...empty, waiting_limit: 21 })).toBe(
-    "Восстановлено 21 агент: 21 ждёт сброса лимита",
+    "Восстановлен 21 агент: 21 ждёт сброса лимита",
+  );
+  expect(ru.windowClose.summaryCount({ ...empty, continued: 1 })).toBe(
+    "Восстановлен 1 агент: 1 продолжает",
   );
   expect(ru.windowClose.summaryCount({ ...empty, waiting_limit: 5 })).toBe(
     "Восстановлено 5 агентов: 5 ждут сброса лимита",

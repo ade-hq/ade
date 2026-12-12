@@ -151,6 +151,12 @@ function fakeDesktop({
       requestClose = callbacks.get(opened.id);
       return null;
     },
+    window_close_response: (args) => {
+      closeCalls.push(
+        (args as { handled: boolean }).handled ? "ack" : "release",
+      );
+      return null;
+    },
     window_finish_close: (args) => {
       closeCalls.push(
         (args as { stopCore: boolean }).stopCore ? "stop" : "keep",
@@ -468,5 +474,5 @@ test("desktop close remembers the choice and restores stopped roles when the win
             .ADE_FAKE_CLOSE_CALLS,
       ),
     )
-    .toEqual(["prepare", "cancel", "prepare", "stop"]);
+    .toEqual(["ack", "prepare", "cancel", "release", "ack", "prepare", "stop"]);
 });

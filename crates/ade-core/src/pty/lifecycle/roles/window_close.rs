@@ -256,6 +256,11 @@ impl Manager {
                 if let Some(adapter) = adapter {
                     let last_write = process.writer.last_write();
                     let waiting = adapter.binding.state == AdapterState::WaitingInput;
+                    let waiting_since_write = waiting
+                        && last_write.is_some_and(|write| {
+                            parse_limit_timestamp(&adapter.binding.state_since)
+                                .is_some_and(|since| since >= write)
+                        });
                     let ordinary_idle = adapter.confirmed_idle(last_write)
                         || process.turn_ended(last_write)
                         || adapter.quiet_since_limit(last_write)
@@ -272,14 +277,14 @@ impl Manager {
                         }
                         Some(interrupt) => {
                             ordinary_idle
-                                || waiting
-                                    && last_write.is_some_and(|write| {
-                                        write >= interrupt.sent_at
-                                            && parse_limit_timestamp(&adapter.binding.state_since)
-                                                .is_some_and(|since| since >= write)
-                                    })
+                                || waiting_since_write
+                                    && last_write.is_some_and(|write| write >= interrupt.sent_at)
                         }
-                        None => ordinary_idle,
+                        None => {
+                            ordinary_idle
+                                || adapter.binding.client == AccountClient::ClaudeCode
+                                    && waiting_since_write
+                        }
                     };
                     if idle && process.writer.stop_if_unchanged(last_write) {
                         return Ok(Some(fence));

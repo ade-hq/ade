@@ -449,13 +449,13 @@ fn mv_frame(core: &Core, stream: &mut dyn IpcStream) -> Value {
 }
 
 /// A control attachment of its own to a tab, which types into it.
-struct Typist {
+pub(super) struct Typist {
     connection: Box<dyn IpcStream>,
     stream: Value,
 }
 
 impl Typist {
-    fn attach(fixture: &Fixture, tab: &Value) -> Self {
+    pub(super) fn attach(fixture: &Fixture, tab: &Value) -> Self {
         let mut connection = fixture.core.connect();
         let mut greeting = hello();
         greeting["features"] = json!(["agents", "accounts"]);
@@ -475,7 +475,7 @@ impl Typist {
     }
 
     /// Type `text` into generation `generation`, and return the reply.
-    fn type_text(&mut self, fixture: &Fixture, generation: u64, text: &str) -> Value {
+    pub(super) fn type_text(&mut self, fixture: &Fixture, generation: u64, text: &str) -> Value {
         mv_request(
             &fixture.core,
             &mut *self.connection,

@@ -125,10 +125,11 @@ export const ru = {
           `${numbers.format(started_new)} ${plural.select(started_new) === "one" ? "начал" : "начали"} заново`,
         skipped && `пропущено ${numbers.format(skipped)}`,
       ].filter(Boolean);
-      return `Восстановлено ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
+      return `${form === "one" ? "Восстановлен" : "Восстановлено"} ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
     continued: "Сеанс продолжен",
     interrupted: "Был остановлен посреди работы. Продолжите, когда нужно.",
+    resetUnknown: "Аккаунт исчерпан, время сброса неизвестно",
     waiting: (account: string | null, reset: string | null) =>
       [account, reset ? `Лимит сбросится ${reset}` : "Ждёт сброса лимита"]
         .filter(Boolean)

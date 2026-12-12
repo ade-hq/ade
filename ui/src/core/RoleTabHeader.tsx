@@ -219,6 +219,27 @@ export function RoleTabHeader(props: {
       .accounts()
       ?.list()
       .find((account) => account.id === currentAccount());
+  const restoreLimitFreshMs = createMemo(async () => {
+    if (restoreLimit()?.resets_at !== null) return null;
+    const client = props.controls.client();
+    if (!client?.welcome.features.includes("usage")) return null;
+    const limits = await client.request("usage.limits", {}).catch(() => null);
+    return limits?.fresh_ms ?? null;
+  });
+  const restoreResumeAt = () => {
+    const limit = restoreLimit();
+    if (limit?.resets_at) return Date.parse(limit.resets_at);
+    if (!limit) return undefined;
+    const reading = (
+      liveAccount() ??
+      accounts().find((account) => account.id === currentAccount())
+    )?.limits;
+    const freshMs = restoreLimitFreshMs();
+    if (reading?.verdict === "full" && freshMs !== null) {
+      // The core accepts a reading through its last millisecond of freshness.
+      return Date.parse(reading.read_at) + freshMs + 1;
+    }
+  };
   // Moves on when a reason the header shows reaches its reset time.
   const [clock, setClock] = createSignal(Date.now());
   // The project's share of the role's account, read again when the account's
@@ -253,7 +274,7 @@ export function RoleTabHeader(props: {
   createEffect(
     () => {
       const gate = nextGateReset(agent().gate_stop, gates(), clock());
-      const reset = Date.parse(restoreLimit()?.resets_at ?? "");
+      const reset = restoreResumeAt();
       return [gate, reset]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
@@ -271,11 +292,15 @@ export function RoleTabHeader(props: {
     accounts().find((account) => account.id === currentAccount())?.label ??
     null;
   const accountLabel = () => currentAccountLabel() ?? text.dash;
-  const restoreLimitReason = () =>
-    strings.windowClose.waiting(
+  const restoreLimitReason = () => {
+    const reset = restoreLimit()?.resets_at;
+    if (!reset && (restoreResumeAt() ?? 0) > clock())
+      return strings.windowClose.resetUnknown;
+    return strings.windowClose.waiting(
       currentAccountLabel(),
-      restoreResetTime(restoreLimit()?.resets_at),
+      restoreResetTime(reset),
     );
+  };
   const busyReason = () =>
     !props.controls.client()
       ? text.disconnected
@@ -292,9 +317,7 @@ export function RoleTabHeader(props: {
         ? text.missing
         : text.notWritten;
   const resumeReason = () => {
-    const limit = restoreLimit();
-    if (limit?.resets_at && Date.parse(limit.resets_at) > clock())
-      return restoreLimitReason();
+    if ((restoreResumeAt() ?? 0) > clock()) return restoreLimitReason();
     const busy = busyReason();
     if (busy) return busy;
     const { session, notes } = agent();
