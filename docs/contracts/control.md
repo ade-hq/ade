@@ -2,7 +2,7 @@
 
 Task ADE-138, 2026-12-12. Contract only: no product code. The cards of section 12 build against it. It covers the surface an agent uses to run a team from inside ADE: the `ade` program, the operations it calls, who may call them, and when the owner is asked first. It extends `docs/contracts/core-ipc.md` ("core-ipc N") and uses what `adapters.md` ("adapters N"), `accounts.md` ("accounts N"), `handover.md` ("handover N"), `projects.md` ("projects N"), `usage.md` ("usage N") and `platform.md` ("platform N") already define. `tasks.md` is "tasks N".
 
-Ownership. This document owns the `ade` program, the callers other than the owner's window and phone, the operation sets, approvals, CLI sessions, the rule for typing into a role tab, waiting for a tab, and reaping finished workers. The operations that already exist keep their meaning in their own contracts; this one says who may call them and what changes for those callers. `docs/contracts/tasks.md` (ADE-139) owns the task journal, role mail and receipts, and refers to the operation sets of section 4 by name (section 11).
+Ownership. This document owns the `ade` program, the callers other than the owner's window and phone, the operation sets, approvals, CLI sessions, the result of a launch, the rule for typing into a role tab, waiting for a tab, and reaping finished workers. The operations that already exist keep their meaning in their own contracts; this one says who may call them and what changes for those callers. `docs/contracts/tasks.md` (ADE-139) owns the task journal, role mail and receipts, and refers to the operation sets of section 4 by name (section 11).
 
 Words. A "role" is a seat of a project with its role tab (adapters 1.1). A "set" is one of the six operation sets of section 4. A "starter" is who started a role: another role, the CLI outside a role tab, or the owner. "Caller" is the principal of a connection. "At rest" is defined in 7.1. "Outside" means outside a role tab: the owner's shell, a script, or an agent that another program started. "My inference" marks a conclusion the cited source does not state. "Must" binds the implementation.
 
@@ -12,11 +12,13 @@ Read on main on 2026-12-12.
 
 | Part | What is merged | Where |
 | --- | --- | --- |
-| Callers | Every connection on the local endpoint is the owner with all grants, agents included (core-ipc 3.1, 13.6). `granted()` names only the owner, phones and pairing browsers; `role`, `duty` and `cli` get nothing. | `crates/ade-core/src/ipc/mod.rs` `Authentication::principal`, `granted` |
+| Callers | Every connection on the local endpoint is the owner with all grants, agents included, whether `hello` names the scheme `peer` or leaves `auth` out (core-ipc 3.1, 13.6). `granted()` names only the owner, phones and pairing browsers; `role`, `duty` and `cli` get nothing. | `crates/ade-core/src/ipc/mod.rs` `Authentication::principal`, `granted` |
 | Reserved fields | `hello.auth.scheme` `role-capability` and `cli-approval` with `proof`; principal kinds `role`, `duty`, `cli`; scopes `project`, `task`, `generation`; `req.approval`; codes `approval_required`, `approval_invalid`, `capability_revoked`, `session_expired`. | core-ipc 3.2; `common.schema.json`, `envelope.schema.json` |
 | Receipts | A stored operation keeps the caller's principal and a scope; the retry check for callers other than the owner is a comment that names S12. | `ipc/receipts.rs` `replay`, `store/mod.rs` `OperationRequest` |
 | Roles | `agent.start`, `agent.relaunch`, `agent.stop`, `role.list`, `role.remove` (adapters 8). A role has no field for its set or its starter. | `pty/lifecycle/roles.rs` |
 | Team mode | `projects.agent_mode` is `single` or `team`. `project.create` writes the asked mode, `project.register` writes `single`, and no operation changes it later. In `single` only the role key `agent` starts. | `store/entities.rs` `put_project`, `pty/lifecycle/roles.rs` `start_role` |
+| Containment | On Linux every role tab gets its own cgroup when the core has a delegated one. Without it (no systemd user manager) every tab is only a session (platform 11.7). The choice is made once per core process. | `crates/ade-platform/src/linux/process.rs` `delegated` |
+| Launch | A tab is `running` as soon as its process exists. A client that waits at its trust dialog runs no hook, so nothing on the wire says whether the brief arrived (adapters 5.3, note `hooks_pending`). | `pty/lifecycle.rs` |
 | Worktrees | `worktree.list`, `worktree.create`, `worktree.remove` with base, holder, cleanliness and merge checks. | core-ipc 4.4 |
 | Typing | One writer per generation. The handover types one line and a carriage return under a hold, and takes a `UserPromptSubmit` report as proof (handover 2.5). Everything else goes through `terminal.input`, which needs a `control` attachment and claims the tab's size. | `pty/input.rs`, `pty/handover_note.rs` |
 | End of a turn | Confirmed idle for Claude Code (adapters 6.1). For Codex, an `agent-turn-complete` report after the tab's latest input (accounts 4.4). Nothing for Qwen Code and Antigravity. | `pty/mod.rs` `turn_ended`, `pty/lifecycle/gates.rs` |
@@ -29,8 +31,8 @@ Read on main on 2026-12-12.
 2. Protection follows likelihood. Every check in this contract names the ordinary event it stops (3.5, 5.1). What is left open is listed in 3.6 with the reason.
 3. Reads are open inside the caller's project. A read is refused only where a named event argues for it (4.3).
 4. ADE never guesses. A tab counts as finished or ready for input only on the client's own report (7.1). Screen text is shown to agents and never decides anything in the core.
-5. No silent owner. A caller that should be a role and cannot prove it is refused; it never becomes the owner (3.3).
-6. Outcomes are told apart. Done, refused, waiting for the owner, no event in time, and unknown have different exit codes (2.5), so a script never repeats something that may have happened.
+5. No silent owner. A caller that should be a role and cannot prove it is refused; it never becomes the owner. Where the core cannot tell the two apart, it offers no role control at all and says why (3.3).
+6. Outcomes are told apart. Done, refused, waiting for the owner, no event in time, and unknown or unconfirmed have different exit codes (2.5), so a script never repeats something that may have happened.
 
 ## 2. The `ade` program
 
@@ -59,7 +61,7 @@ A role tab also gets `ADE_CONTROL_FILE`, the path of its capability (3.2). It ca
 
 `ade` finds the endpoint with `Paths::rendezvous()` and connects with `LocalIpc::connect` (platform 2.1, 2.2), so there is no port, address or discovery file. It does not start the core: without one it exits 7 and says that ADE is not running. Event: a script on a machine without a session starts a service nobody asked for. Builds with `test-loopback` take the test root from the variables the hook forwarder already uses.
 
-One command is one connection. `hello` carries protocol 1 and the features `agents`, `accounts`, `usage` and `control`. A core that does not return `control` is older than the program: exit 7, with the hint to restart ADE. `ade --version` prints the build id of core-ipc 2.4 and needs no core. Commands and flags of 2.6 change only with this contract; JSON results may gain fields at any time and lose none within protocol 1.
+One command is one connection. `hello` carries protocol 1 and the features `agents`, `accounts`, `usage`, `control` and `tasks`. A core without `tasks` (tasks 7.1) answers the commands of that contract with `unknown_op` (exit 1); everything else works. A core that does not return `control` is older than the program: exit 7, with the hint to restart ADE. A core that cannot offer role control refuses `hello` with a reason (3.3): exit 7 as well, with that reason. `ade --version` prints the build id of core-ipc 2.4 and needs no core. Commands and flags of 2.6 change only with this contract; JSON results may gain fields at any time and lose none within protocol 1.
 
 Clients that sandbox their commands can block the socket. Codex's Linux sandbox denies `connect` while its network access is off ([seccomp.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/linux-sandbox/src/seccomp.rs#L244-L255)), Unix sockets included. Claude Code's sandbox, off by default, "blocks `socket(AF_UNIX, ...)` calls" on Linux unless `sandbox.network.allowAllUnixSockets` is set ([settings reference](https://code.claude.com/docs/en/settings-reference#sandbox-network-allowallunixsockets)). `ade` reports a refused socket as exit 7 with the hint that the client's sandbox blocks it. ADE changes no client's sandbox here; that belongs to the full-access card (section 11). See O-1.
 
@@ -79,9 +81,9 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 2 | Wrong usage; nothing was sent. | Fix the command. |
 | 3 | Not allowed: `permission_denied`, `unauthenticated`, `capability_revoked`, `session_expired`. | Ask the role whose set allows it. |
 | 4 | `ade terminal wait` ended with no event. | Wait again. |
-| 5 | The outcome is unknown or unconfirmed. | Look before repeating. |
+| 5 | The outcome is unknown or unconfirmed: a launch whose brief is not confirmed (6.4), a stop that left possible survivors, a message without proof (7.2), a lost answer. | Look before repeating. |
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
-| 7 | No usable core: not running, too old, or the socket is blocked. | Tell the owner. |
+| 7 | No usable core: not running, too old, without role control (3.3), or the socket is blocked. | Tell the owner. |
 
 `ade event wait` (tasks 4.2) is the one exception: at its deadline it prints `deadline` and exits 0, because it runs for an hour in the background, where a client reports any other code as a failed command. `ade terminal wait` runs in front of a command that depends on it (`ade terminal wait x && …`), so it must not succeed without an event.
 
@@ -89,30 +91,38 @@ When the connection breaks after a request with an `op_id`, `ade` reconnects and
 
 ### 2.6 Commands
 
-`<role>` is a role key or id, `<tab>` a role key or terminal id, `<task>` a worktree's task slug. Keys resolve inside the caller's project; outside a role tab `--project <key>` names it. Every command takes `--json`.
+`<role>` is a role key or id, `<tab>` a role key or terminal id, `<worktree>` a worktree's id or, for one inside ADE's layout, its task slug. `ade worktree list` prints both; a worktree that Git knows elsewhere has only an id. Keys resolve inside the caller's project; outside a role tab `--project <key>` names it. Every command takes `--json`.
 
 | Command | Operations |
 | --- | --- |
 | `ade context` | `control.context` |
 | `ade project list`, `ade project ci` | `project.list`, `project.ci` |
 | `ade role list`, `ade role show <role>` | `role.list`, for `show` also `terminal.list` |
-| `ade role start <key> [--as <set>] [--title <text>] (--worktree <task> \| --main) --client <client> [--account <label\|id>] [--model <m>] [--effort <e>] --brief <file\|->` | `worktree.list`, `usage.limits` (label to id), `agent.start` |
-| `ade role relaunch <role> (--resume \| --new) [--account …] [--model …] [--effort …] [--brief <file\|->] [--wait-rest <seconds>]` | `agent.relaunch` |
-| `ade role stop <role>`, `ade role remove <role>` | `agent.stop`, `role.remove` |
+| `ade role start <key> [--as <set>] [--title <text>] (--worktree <worktree> \| --main) --client <client> [--account <label\|id>] [--model <m>] [--effort <e>] --brief <file\|->` | `worktree.list`, `usage.limits` (label to id), `agent.start`, then `terminal.wait` for `launch_settled` and `terminal.read` (6.4) |
+| `ade role relaunch <role> (--resume \| --new) [--account …] [--model …] [--effort …] [--brief <file\|->] [--wait-rest <seconds>]` | `agent.relaunch`, then as for `start` |
+| `ade role stop <role> [--generation <n>]`, `ade role remove <role>` | `agent.stop` with `expect_generation`, `role.remove` |
 | `ade role keep <role> [--until <time> \| --off]` | `role.keep` |
-| `ade role reap [<role>…] [--quiet-min <n>] [--dry-run] [--remove-worktree]` | `role.reap`, then `worktree.remove` per reaped role |
+| `ade role reap <role>… [--dry-run] [--remove-worktree]`, without a role from CT-8 on | `role.reap`, then `worktree.remove` per reaped role |
 | `ade terminal list`, `ade terminal read <tab> [--lines <n>]` | `terminal.list`, `terminal.read` |
 | `ade terminal send <role> --text-file <file\|-> [--wait-rest <seconds>]` | `terminal.wait` for `at_rest` with `--wait-rest`, then `terminal.send` |
 | `ade terminal wait <tab>… [--until <conditions>] [--after <time>] [--timeout <seconds>]` | `terminal.wait`, repeated until the timeout |
 | `ade dialogue <role> [--limit <n>]` | `dialogue.read` |
 | `ade worktree list` | `worktree.list` |
-| `ade worktree create <task> [--branch <name> \| --existing-branch <name>] [--base <ref>]` | `worktree.create`; the branch defaults to a new one named as the task |
-| `ade worktree remove <task> [--delete-branch] [--accept-ignored <digest>] [--external]` | `worktree.remove` |
+| `ade worktree create <task> [--branch <name> \| --existing-branch <name>] [--base <ref>]` | `worktree.create` (below) |
+| `ade worktree remove <worktree> [--delete-branch] [--accept-ignored <digest>] [--external]` | `worktree.remove` |
 | `ade limits`, `ade spend`, `ade models` | `usage.limits`, `usage.spend`, `usage.models` |
 | `ade session open <name> --project <key> --set <set>` | `control.session.open` |
 | `ade operation <op_id>` | `operation.get` |
 
-`--brief` over 64 KiB is a usage error that advises a file in the worktree with a short brief naming it. `--worktree` or `--main` is required for `worker` and `reviewer`. Event: two workers started without a folder edit the main checkout together. `--timeout` and the wait for an approval default to 540 s, below the ten minutes that cap a foreground Bash command in Claude Code ([tools reference](https://code.claude.com/docs/en/tools-reference#timeout-and-output-limits)).
+`--brief` over 64 KiB is a usage error that advises a file in the worktree with a short brief naming it. `--worktree` or `--main` is required for `worker` and `reviewer`. Event: two workers started without a folder edit the main checkout together.
+
+`ade worktree create <task>` makes a new branch named as the task, or as `--branch` says, at a base: `branch: {name, mode: "new"}`, `base: {ref}`. The ref is `--base`, else the project's `default_branch`, as the window fills it in; a project without one needs `--base` (exit 2). ADE does not fetch, so the command prints the base's ref and commit, and a team whose local branch lags behind names `--base origin/main`. `--existing-branch <name>` sends `branch: {name, mode: "existing"}` and no base; with `--base` it is a usage error, as core-ipc 4.4.4 refuses the pair.
+
+`ade worktree remove` first runs without a digest. When ignored files would be deleted, the core refuses with `worktree_has_ignored`, and the command prints the groups, the count, the digest and the line to run next, with `--accept-ignored <digest>`. The owner then agrees to those files (5.1), as core-ipc 4.4.5 asks. A worker that deletes its build output before it returns the task saves that question.
+
+`ade role stop` sends the generation that `role.list` shows, or the one named with `--generation`, so a stop written for one launch never ends the next. It exits 0 only when the tab's `survivors` is `none`, which is the proof that nothing of that generation runs any more; with `possible` it exits 5.
+
+`--timeout` and the wait for an approval default to 540 s, below the ten minutes that cap a foreground Bash command in Claude Code ([tools reference](https://code.claude.com/docs/en/tools-reference#timeout-and-output-limits)).
 
 ## 3. Who is calling
 
@@ -120,20 +130,20 @@ When the connection breaks after a request with an `op_id`, `ade` reconnects and
 
 | Caller | `hello.auth` | `welcome.principal` |
 | --- | --- | --- |
-| ADE's window | `peer` | `owner` via `peer`, as today |
+| ADE's window | `peer`, or no `auth` | `owner` via `peer`, as today |
 | The owner's phone | as today | `phone`, as today, with the operations of 4.4 |
 | A role's `ade` | `role-capability` with `proof` | `role` via `role-capability`: `role_id`, `project_id`, `generation`, `set` |
 | `ade` outside, with a session | `cli-approval` with `proof` | `cli` via `cli-approval`: `project_id`, `set`, `session` (its name) |
 | `ade` outside, without one | `cli-approval` without `proof` | `cli` via `cli-approval` |
-| Anything else in a role tab that connects as `peer` | `peer` | `role` via `peer`, with the one grant `adapter.report` (3.3) |
+| Anything else in a role tab that connects as `peer` | `peer`, or no `auth` | `role` via `peer`, with the one grant `adapter.report` (3.3) |
 
 `set` and `session` are new optional fields of `Principal`, and `role` may now come via `peer`. The kind `duty` and the scheme `owner-credential` stay reserved: a duty role is a `role` whose set is `duty`.
 
-The feature is `control` (core-ipc 2.7). A core enables it only together with `agents` and `accounts`. Principals `role` and `cli` may negotiate `agents`, `accounts`, `usage` and `control`, and the operations they reach are those of 4.3, whatever else those features hold.
+The feature is `control` (core-ipc 2.7). A core enables it only together with `agents` and `accounts`, and only where 3.3 allows it. Principals `role` and `cli` may negotiate `agents`, `accounts`, `usage`, `control` and `tasks`, and the operations they reach are those of 4.3 and of tasks 7.3, whatever else those features hold.
 
 ### 3.2 The capability of a role
 
-At each launch of a role tab the core makes 32 random bytes, writes them as base64 to `<state>/agents/<terminal id>/<generation>/control` (mode 0600, in the generation's private folder of core-ipc 13.5, which is now created for every client), and sets `ADE_CONTROL_FILE` to that path. The core keeps the SHA-256 in memory with the role, project and generation. `proof` is the file's content; the core compares hashes. Nothing is stored: a core restart ends every generation (core-ipc 1.6), and its capability with it.
+At each launch of a role tab the core makes 32 random bytes, writes them as base64 to `<state>/agents/<terminal id>/<generation>/control` (mode 0600, in the generation's private folder of core-ipc 13.5, which is now created for every client), and sets `ADE_CONTROL_FILE` to that path. The core keeps the SHA-256 in memory with the role, project and generation. `proof` is the file's content; the core compares hashes. The file is written only where 3.3 allows role control. Nothing is stored: a core restart ends every generation (core-ipc 1.6), and its capability with it.
 
 The capability ends when the generation ends. The core then closes the connections that used it with `bye` `capability_revoked`, and an unknown proof gets `unauthenticated` with `reason: "capability_unknown"`. A change of the role's set needs no new capability, because the core reads the set from the store for every request.
 
@@ -146,14 +156,23 @@ Core-ipc's other half stays: the secret is not in the environment. Event: an age
 
 ### 3.3 A role tab cannot be the owner by accident
 
-When a connection offers `peer` or `cli-approval`, the core asks whether the peer process lives in the containment of a running role generation: `ProcessTree::contains(pid) -> Option<bool>`, a new method of the platform. On Linux in cgroup mode it reads `/proc/<pid>/cgroup` ([cgroups(7)](https://man7.org/linux/man-pages/man7/cgroups.7.html)), which the platform already does to find members (`linux/cgroup.rs` `contains`). Without cgroup mode, and on Windows and macOS until their stage, it answers `None` and the connection is treated as today.
+Where role control is offered. The sets of section 4 mean something only if the core can tell a role's processes from the owner's. It can when every role tab has its own cgroup (section 0, "Containment"). A core without a delegated cgroup, and a core on Windows or macOS until their stage, does not offer the feature `control`:
 
-If the answer is yes:
+- `welcome.features` leaves it out, no capability is written, and ADE otherwise works as it does without this contract: the owner starts and stops roles in the window.
+- `role-capability` and `cli-approval` get `unauthenticated` with `reason: "control_unavailable"` and `cause: "no_containment"` or `"platform"`.
+- `core.status` carries `control: {available, cause?}`, and the window shows the cause in words (section 10). The trace has it once at start-up.
 
-- `peer` becomes `role` via `peer` with the one grant `adapter.report`, which is what the hook forwarder sends. Any request gets `permission_denied` with `reason: "capability_required"`.
-- `cli-approval` gets `unauthenticated` with `reason: "capability_required"`.
+Event: ADE runs in a container without a systemd user manager. The worker's set would be printed on the screen while every program in its tab was still the owner. Nothing new isolates such a tab; the offer is withdrawn.
 
-Event: Codex with `shell_environment_policy.inherit = "core"` passes only a short list of variables to its commands ([shell_environment.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/shell_environment.rs)), so `ade` finds no `ADE_` variable and would act as a caller from outside. Second event: an agent whose command was refused writes a short script that opens the socket itself. The check only takes rights away. A wrong answer about a reused pid can refuse one connection and can give nobody more than they have today, so platform 2.5's "never authorize by pid" holds.
+Who is inside a role tab. Where control is offered, the core looks up the peer process of every local connection before it decides the principal: `ProcessTree::contains(pid) -> Option<bool>`, a new method of the platform that reads `/proc/<pid>/cgroup` ([cgroups(7)](https://man7.org/linux/man-pages/man7/cgroups.7.html)), which the platform already does to find members (`linux/cgroup.rs` `contains`). It asks every role generation whose end is not proven.
+
+- Inside one, with `peer` or without `auth` at all: the principal is `role` via `peer`, for that terminal and generation, with the one grant `adapter.report`. Any request gets `permission_denied` with `reason: "capability_required"`. A report counts only when its `terminal_id` and `generation` are the ones of the cgroup; any other is dropped and traced.
+- Inside one, with `cli-approval`: `unauthenticated` with `reason: "capability_required"`.
+- Inside one, with a capability of another generation: `unauthenticated` with `reason: "capability_unknown"`.
+- `None`, because the process ended before the core could read it: `unauthenticated` with `reason: "peer_gone"`.
+- In none: as 3.1 says.
+
+Event: Codex with `shell_environment_policy.inherit = "core"` passes only a short list of variables to its commands ([shell_environment.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/shell_environment.rs)), so `ade` finds no `ADE_` variable and would act as a caller from outside. Second event: an agent whose command was refused writes a short script that opens the socket itself, and a script rarely fills in `auth`. The check only takes rights away. A wrong answer about a reused pid can refuse one connection and can give nobody more than they have today, so platform 2.5's "never authorize by pid" holds.
 
 ### 3.4 Sessions for callers outside
 
@@ -162,7 +181,7 @@ Event: Codex with `shell_environment_policy.inherit = "core"` passes only a shor
 `ade session open <name> --project <key> --set <set>` asks for an approval that shows the name, the project, the set and the end time. Once approved, the core returns a proof, and `ade` stores it in `<state>/cli/<name>` (mode 0600). Later commands name it with `--session <name>`. The session has the operations of its set in its project, with the approvals of 5.1 that a role of that set would need.
 
 - `set` is `lead`, `pm` or `duty`. The name is a slug (core-ipc 4.1).
-- A session lasts `cli_session_ms` (config, default 7 days) and survives a core restart. The store keeps the SHA-256 of its proof. Opening the same name again replaces it.
+- A session lasts `cli_session_ms` (config, default 7 days) and survives a core restart. The store keeps the SHA-256 of its proof. Opening the same name again replaces it, and the approval then says so (`replaces`, 5.3): the new session takes over the tasks and the mailbox that the name holds in this project (section 11). In another project the same name holds nothing. Event: a second agent asks for a session under the name of the lead that is at work.
 - The owner ends it in Settings (`control.session.end`); its open connections close with `capability_revoked`. After its time it gets `session_expired`.
 
 Event: an agent of another program on the same machine runs an `ade` command it found in a document. Without a session named on the command line it can only read or ask.
@@ -175,7 +194,8 @@ Event: an agent of another program on the same machine runs an `ade` command it 
 | Sets (4.3) | A worker follows a general instruction to "start helpers" or "clean up" and starts agents or removes a colleague's worktree. Text in a public issue tells an agent to run `ade role stop`. | a table |
 | Capability per generation (3.2) | A background process of a replaced agent keeps acting for the role. | one file per launch |
 | Path in the environment, secret in the file (3.2) | An environment dump lands in a public report. | none |
-| No fallback to the owner (2.2, 3.3) | A client drops the variables, or a refused agent tries the socket without them. | one `/proc` read per live role tab when a program connects |
+| No fallback to the owner (2.2, 3.3) | A client drops the variables, or a refused agent tries the socket without them, with or without `auth`. | one `/proc` read per live role tab when a program connects |
+| Role control only with a cgroup per role tab (3.3) | ADE in a container: the sets would be shown and not hold. | one test at start-up |
 | Approval or session for callers outside (3.4) | Another program's agent changes a project in ADE. | one tap, or one per week |
 | Owner's approval (5.1) | An agent spends money, adds a standing role, or deletes a folder outside ADE's layout. | one tap when it happens |
 
@@ -184,8 +204,9 @@ Event: an agent of another program on the same machine runs an `ade` command it 
 | Left open | Why |
 | --- | --- |
 | A process that leaves its cgroup, for example through `systemd-run --user`, and then speaks the protocol as `peer`. | It runs as the owner's user and can already read and change everything the owner can, the store included. No such case is known, and closing it needs role sandboxes, which core-ipc 13.6 dropped. |
+| An agent the owner starts by hand in a shell tab. | Its `ade` is a caller from outside. A program of its own that speaks `peer` is the owner, like every program in the owner's shell. Work that should have a set belongs in a role tab. |
 | An agent that reads another role's capability file. | Same user, same answer. The path holds a terminal id and a generation, so it is never found by mistake. |
-| Role tabs on macOS and Windows before their stage. | `contains` answers `None` there; those platforms have their own stage. |
+| Role tabs where role control is not offered: Linux without a delegated cgroup, macOS and Windows before their stage. | Programs in them are the owner, as on main today. ADE says so and offers no sets (3.3). |
 
 The build plan's older criteria for S12 asked for namespaces, `SO_PEERPIDFD`, processes that cannot be dumped, an owner credential for the window and a private Git store per role. They protect against a hostile process of the owner's own user, which is not an event this product has seen. They are dropped; if one becomes real, the place to add it is the table of 3.5.
 
@@ -198,6 +219,7 @@ The build plan's older criteria for S12 asked for namespaces, `SO_PEERPIDFD`, pr
 - `set`: `pm`, `lead`, `duty`, `worker`, `reviewer` or `agent`.
 - `started_by`: `{kind: "owner"}`, `{kind: "cli"}` or `{kind: "role", role_id}`. Fixed when the role is created. It names the role, so a restarted lead still has its workers.
 - `keep`: null, or `{until}` with a time or null for no end (section 8).
+- `launch`: how the current generation's launch went (6.4); null before the first start.
 
 How a role gets its set. A new role takes `control.set` of `agent.start`, whose default depends on who asks: for the owner the key decides (`pm`, `lead` and `agent` give the set of that name, any other key gives `worker`); for a role or a session it is `worker`. `project.create` uses the owner's rule. The migration gives existing roles the same. A later `agent.start` for an existing role keeps its set, and another value is refused with `invalid_argument` (`reason: "set_fixed"`). Only the owner changes a set, with `role.set_control`.
 
@@ -213,9 +235,11 @@ Other standing roles, such as design or marketing, have the set `worker`: they r
 | L | whoever leads the caller: the role that started it; when that is the owner, a caller from outside or a removed role, the project's roles with the set `lead` or `pm` | `{kind: "leads", role_id}` |
 | own | requests the caller made itself | `{kind: "requester"}` |
 
+A session has no role and no tab: S is the session itself there, which only the mailbox of tasks 3 uses, and goes as `requester` on the wire.
+
 `team`, `role`, `leads` and `requester` are new kinds of `Scope`. Two leads of one project cannot stop each other's workers. A session of set `lead` has the team whose starter is a caller from outside, which is how a lead that moves into ADE later takes its workers over: they are in its team as well.
 
-The core computes grants from the store for each request, in the two places core-ipc 2.6 already has (steps 5 and 7). A target outside the scope and a target that does not exist get the same `permission_denied` with `reason: "outside_scope"`. `welcome.grants` shows the grants at the moment of connecting.
+The core computes grants from the store for each request, in the two places core-ipc 2.6 already has. Step 5 asks only whether the caller's set has the operation. Step 7 asks whether the target is in scope, after step 6 has answered a retry from its stored receipt. Event: the connection drops after a removal or a task's return was committed; the resend must get the stored success, although the target has left the scope by then. A target outside the scope and a target that does not exist get the same `permission_denied` with `reason: "outside_scope"`. `welcome.grants` shows the grants at the moment of connecting.
 
 A caller never stops, relaunches, removes or reaps itself, or sends to itself: `permission_denied`, `reason: "self"`. Event: an agent cleaning up ends its own session in the middle of a turn.
 
@@ -251,7 +275,9 @@ A caller never stops, relaunches, removes or reaps itself, or sends to itself: `
 
 Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.
 
-New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `role.set_control`, `project.set_agent_mode`. The window and the phone may call every operation of 6.2 except `control.session.open`, which belongs to `ade`.
+New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`.
+
+A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the eight above, `role.keep`, `role.reap`, `terminal.read`, `terminal.send` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
 
 ## 5. Approvals
 
@@ -260,23 +286,26 @@ New operations for the owner only: `control.approval.list`, `control.approval.de
 | `reason` | Operation | Condition |
 | --- | --- | --- |
 | `api_account` | `agent.start`, `agent.relaunch` | The account the launch would use is `api_key` or `prepaid` (accounts 1.4). Event: a worker's start spends API credit. |
-| `overage_account` | `agent.start`, `agent.relaunch` | The account is a subscription whose `overage` is `possible` or `unknown`, and the project's `allowed` list (accounts 3.4) does not name it. Putting it there is the owner's yes for this project. Event: a night of workers runs past the plan into paid usage. |
+| `overage_account` | `agent.start`, `agent.relaunch` | The account is a subscription whose `overage` is `possible` or `unknown`, and the owner has not consented to that for this project (5.4). The project's `allowed` list is an order of preference (accounts 3.4) and counts as no consent. Event: a night of workers runs past the plan into paid usage. |
 | `standing_role` | `agent.start` | The role is new and its set is `pm`, `lead` or `duty`. Event: an agent solves a problem by adding a second lead. |
 | `external_worktree` | `worktree.remove` | `confirm_external` is true. Event: a folder outside ADE's layout, which the owner made by hand, is deleted. |
+| `ignored_files` | `worktree.remove` | `ignored_digest` is given. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
 | `cli_write` | every "ask" of 4.3 | The caller is outside and has no session. |
 | `cli_session` | `control.session.open` | Always. |
 
-The owner's window and phone are never asked. An account gate (accounts 4.4) is not an approval: a reached ceiling refuses the start as it does for the owner.
+The owner's window and phone are never asked. Two refusals come before any question, and no approval lifts them: an account gate (accounts 4.4), such as a reached ceiling, and the rules of a move. A relaunch that resumes a session under another account is a move (accounts 5.1), and a metered target is refused there with `metered_target`.
 
 ### 5.2 The flow
 
-1. The request arrives without `approval`. The core runs the operation's checks first and asks last, right before admission, so the owner never approves something that would fail anyway. It answers `approval_required`, not admitted, with `approval_id`, `reasons` (all that apply) and `expires_at`.
-2. The approval is `pending`. It is bound to the caller (the role, the session, or "outside"), the operation and the hash of the canonical arguments (core-ipc 2.8). The same request again, with any `op_id`, gets the same `approval_id` instead of a second card. Event: an agent repeats a command in a loop.
+1. The request arrives without `approval`. The core runs the operation's checks first and asks last, right before admission, so the owner never approves something that would fail anyway. For `ignored_files` the core lists the ignored files before it asks; a digest that does not match gives `worktree_has_ignored` with the new one and no question. It answers `approval_required`, not admitted, with `approval_id`, `reasons` (all that apply) and `expires_at`.
+2. The approval is `pending`. It is bound to the caller (the role, the session, or "outside"), the operation, the hash of the canonical arguments (core-ipc 2.8), and the `terms`: what the core resolved from them and showed the owner (5.3). The same request again, with any `op_id`, gets the same `approval_id` instead of a second card. Event: an agent repeats a command in a loop.
 3. «Ждёт вас» shows it on the window and the phone, and a notice goes out as for a waiting agent (core-ipc 4.9), naming the project and the role only.
 4. The owner approves or denies (`control.approval.decide`).
-5. The caller waits with `control.approval.wait` and sends the request again with `approval: {approval_id}`. The core marks the approval `used` at admission, or when an operation without an `op_id` takes effect. If the request fails before that, the approval stays good until it expires.
+5. The caller waits with `control.approval.wait` and sends the request again with `approval: {approval_id}`. At admission, under the same store lock that commits the spawn or the removal, the core works out the terms and the reasons once more. If they are the ones the owner saw, the approval is `used` and the operation goes on. If one differs, nothing starts: `approval_invalid` with `reason: "terms_changed"` and the names of the changed fields, the approval is `expired`, and the next request asks anew. A relaunch that waits for rest is admitted before the wait, so its terms are checked again after it, before the running generation is stopped, and once more with the spawn; a difference then fails the admitted operation with the same error. An operation without an `op_id` is checked when it takes effect. If the request fails for another reason before that, the approval stays good until it expires.
 
-`ade` does steps 1 and 5 by itself and prints once that it waits for the owner. After `--timeout` it exits 6; running the same command later finds the same approval. An agent that wants to be woken by the decision runs the command in the background with a longer `--timeout`.
+Event for the terms: a lead starts a worker without naming an account, the card shows the subscription, and before the owner answers the project's preferred account becomes one that is paid per use. The arguments are still the same; the account is not.
+
+`ade` does steps 1 and 5 by itself and prints once that it waits for the owner. After `terms_changed` it says what changed and asks once more. After `--timeout` it exits 6; running the same command later finds the same approval. An agent that wants to be woken by the decision runs the command in the background with a longer `--timeout`.
 
 | State | Ends |
 | --- | --- |
@@ -291,7 +320,19 @@ Approvals live in the core's memory. A restart ends the role tabs that asked, an
 
 `ControlApproval`: `id`, `project_id` (null for none), `requester` (`{kind: "role", role_id, key, title}` or `{kind: "cli", session?}`), `op`, `reasons`, `subject`, `state`, `created_at`, `expires_at`, `decided_at`.
 
-`subject` holds the fields that apply: `role_key`, `role_title`, `set`, `client`, `account_id`, `account_label`, `model`, `effort`, `worktree_path`, `branch`, `session_name`, `session_expires_at`, and `text`, the first 2,000 characters of a brief or message with `text_truncated`. The core never logs `subject`.
+`subject` has two parts, and the core logs neither.
+
+- `terms`, which bind (5.2): `set`, `client`, `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
+- What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), and `text`, the first 2,000 characters of a brief or message with `text_truncated`. The arguments' hash covers the whole text.
+
+### 5.4 Consent to spending past a plan
+
+Approving each start is right for API credit, which every start spends. For a subscription it would ask on every worker although the answer is the same, so the owner can consent once for an account in a project: `control.overage.set {project_id, account_id, allowed: true}`, from the approval's second button or the project's settings.
+
+- The consent stores the `overage` value it was given for. If that value was `unknown` and ADE later sets `possible` on evidence (accounts 1.4), the consent no longer counts and the next start asks again. Event: the owner consented because they believed the account could not spend.
+- It ends when the owner takes it back, when the account's kind changes, and with the account or the project. It allows nothing else: it is no preference, no target for a move and no cap.
+- `api_key` and `prepaid` accounts take no consent (`invalid_argument`, `reason: "not_a_subscription"`).
+- A start that relied on a consent checks it again at admission, like the terms.
 
 ## 6. Operations
 
@@ -314,7 +355,7 @@ Columns as in core-ipc 4.1; callers are in 4.3. Any operation can also return th
 | `agent.stop` (`op_id`) | `{role_id, expect_generation, grace_ms?}` | `{role, terminal, outcome}` | `not_found`, `generation_mismatch` | |
 | `role.remove` (`op_id`) | `{role_id}` | `{role_id}` | `not_found`, `conflict` | |
 | `worktree.create` (`op_id`) | `{project_id, task, branch{name, mode}, base?}` | `{worktree}` | `path_outside_root`, `path_too_long`, `worktree_path_taken`, `invalid_branch_name`, `branch_exists`, `branch_not_found`, `branch_checked_out`, `base_not_found`, `base_moved`, `repository_identity_mismatch`, `git_failed`, `not_found`, `timeout`, `unavailable` (core-ipc 4.4.4) | |
-| `worktree.remove` (`op_id`) | `{worktree_id, delete_branch?, confirm_external?, ignored_digest?}` | `{removed_path, evidence, branch}` | `worktree_is_main`, `worktree_locked`, `worktree_dirty`, `worktree_has_ignored`, `worktree_has_holders`, `worktree_has_survivors`, `branch_not_merged_or_pushed`, `branch_not_merged`, `external_needs_confirm`, the two identity mismatches, `git_failed`, `not_found`, `timeout`, `unavailable` (core-ipc 4.4.5) | `confirm_external` needs approval (5.1) |
+| `worktree.remove` (`op_id`) | `{worktree_id, delete_branch?, confirm_external?, ignored_digest?}` | `{removed_path, evidence, branch}` | `worktree_is_main`, `worktree_locked`, `worktree_dirty`, `worktree_has_ignored`, `worktree_has_holders`, `worktree_has_survivors`, `branch_not_merged_or_pushed`, `branch_not_merged`, `external_needs_confirm`, the two identity mismatches, `git_failed`, `not_found`, `timeout`, `unavailable` (core-ipc 4.4.5) | `confirm_external` and `ignored_digest` need approval (5.1) |
 
 Receipts. Admission stores the requester with the scope: the role id, the session name, or "outside". A retry is answered to the same requester and to the owner, whatever generation the role is in; anyone else gets `permission_denied`. This is the rule of core-ipc 2.6 step 6 for the new callers. Rows without a requester are the owner's.
 
@@ -328,6 +369,8 @@ The family is `control` (`control.schema.json`). Definitions are `control_<name>
 | `control.approval.wait` | read | approval | none needed | `{approval_id, wait_ms}` (0 to 60,000) | `{approval}`, after the decision or the wait | `not_found` |
 | `control.approval.list` | read | none | none needed | `{project_id?}` | `{approvals}`: pending ones, and up to 50 decided since the core started | `not_found` |
 | `control.approval.decide` | write | approval | by value | `{approval_id, decision: "approve" \| "deny"}` | `{approval}` | `not_found`, `conflict` (`state` when it is no longer pending) |
+| `control.overage.list` | read | project | none needed | `{project_id}` | `{consents}`: `account_id`, `overage`, `consented_at`, `in_force` | `not_found` |
+| `control.overage.set` | write | project | by value | `{project_id, account_id, allowed}` | `{consents}` | `not_found`, `invalid_argument` |
 | `control.session.open` | write | project | by value | `{name, project_id, set}` | `{session, proof}` | `not_found` |
 | `control.session.list` | read | none | none needed | `{}` | `{sessions}` | none |
 | `control.session.end` | write | session | by value | `{name}` | `{session}` | `not_found` |
@@ -339,7 +382,7 @@ The family is `control` (`control.schema.json`). Definitions are `control_<name>
 | `terminal.send` | input | role tab | `op_id` | 7.2 | 7.2 | 7.2 |
 | `terminal.wait` | read | terminals | none needed | 7.3 | 7.3 | 7.3 |
 
-- `control.context`: `project` is `{id, key, name, path, agent_mode}` or null outside; `role` is the caller's `AdapterRole` or null; `operations` lists the names of 4.3 the caller may use, each with `ask: true` where every call needs approval. An operation whose card has not landed is left out.
+- `control.context`: `project` is `{id, key, name, path, default_branch, agent_mode}`, or null for a caller outside without a session; `role` is the caller's `AdapterRole` or null; `operations` lists the names of 4.3 the caller may use, each with `ask: true` where every call needs approval. An operation whose card has not landed is left out.
 - `control.session.open` carries no `op_id` because its result holds the proof, which must not be kept in a receipt. `session` is `ControlSession`: `name`, `project_id`, `set`, `created_at`, `expires_at`.
 - `project.set_agent_mode` exists because a registered project is `single` and nothing changes that today (section 0), so an existing repository could hold no workers. It restarts nothing. The role `agent` keeps its key, its tab and its set until the owner changes the set.
 - `terminal.read` takes its text from the core's emulator after it has drained the ring: the last `lines` rows of history and screen without colours, trailing empty rows left out. `screen` is `normal` or `alternate`; on the alternate screen there is no history, and `ade dialogue` gives the conversation. The text is at most 256 KiB, the newest kept, with `truncated: true`. A `lost` tab has no text: `lines: []`.
@@ -351,11 +394,40 @@ No new code. The reserved codes of core-ipc 2.9 come into use, and `DetailsByCod
 | Code | Details |
 | --- | --- |
 | `permission_denied` | optional `reason`: `not_in_set`, `outside_scope`, `self`, `owner_only`, `capability_required`; `set` when the caller has one |
-| `unauthenticated` (`bye`) | optional `reason`: `capability_unknown`, `capability_required`, `session_unknown` |
+| `unauthenticated` (`bye`) | optional `reason`: `capability_unknown`, `capability_required`, `session_unknown`, `peer_gone`, `control_unavailable` with `cause` |
 | `approval_required` | `approval_id`, `reasons`, `expires_at` |
-| `approval_invalid` | `approval_id`, `reason`: `pending`, `denied`, `expired`, `used`, `mismatch`, `unknown` |
+| `approval_invalid` | `approval_id`, `reason`: `pending`, `denied`, `expired`, `used`, `mismatch` (another caller, operation or arguments), `terms_changed` (with `changed`, the field names), `unknown` |
 | `session_expired` (`bye`) | `name` |
 | `not_idle` | optional `reason`: `working`, `draft_possible`, `needs_owner`, `no_source` (7.1) |
+
+### 6.4 The result of a launch
+
+`agent.start` and `agent.relaunch` answer when the process exists. That is no sign that the brief arrived: in a folder the client does not know, it first shows its trust dialog, runs no hook ([Claude Code, workspace trust](https://code.claude.com/docs/en/hooks#workspace-trust)) and waits. `ControlLaunch` says how far a launch came: `{generation, state, reason?, evidence?, spawned_at, at}`. It belongs to one generation and lives in the core's memory, as the generation does.
+
+| `state` | Meaning |
+| --- | --- |
+| `spawned` | The process runs; no evidence yet, and less than 30 s have passed. |
+| `brief_running` | The client reported that the prompt of this launch reached it. `evidence` names the report. |
+| `exited` | The generation is over. |
+| `unverified` | 30 s passed without evidence (`reason: "no_report"`), or the client can give none this early (`reason: "no_source"`, at once). Later evidence still changes it to `brief_running`. |
+
+| Client | Evidence, from the verified session of this generation |
+| --- | --- |
+| Claude Code, Qwen Code | the first `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Stop` or `StopFailure`. `SessionStart` is none: it comes before the prompt is sent (adapters 6.2, 6.4). |
+| Antigravity CLI | the root `SessionStart`, which fires at the first message, or `PreInvocation` (adapters 6.5) |
+| Codex | `agent-turn-complete`, so only when its first turn is over: `no_source` until then |
+
+A start without a prompt has nothing to confirm and goes from `spawned` to `exited` only.
+
+`ade role start` and `ade role relaunch` with a brief wait for the condition `launch_settled` (7.3), which holds after 30 s at the latest, and print the role's key, the terminal id, the generation and the state:
+
+| State | Exit | Printed besides |
+| --- | --- | --- |
+| `brief_running` | 0 | the agent's state, and `last_error` when the first turn has already failed, for example at a limit |
+| `exited` | 1 | the last 40 lines of the tab |
+| `unverified` | 5 | the last 40 lines of the tab, and: `Started, brief not confirmed. Do not start it again. Look at the screen, then: ade terminal wait <role> --until brief_running` |
+
+Event: a lead starts a worker in a project this account never opened, takes the started process for a working agent, and waits an hour for its report. Second event: it takes silence for a failure and starts a second worker in the same checkout. The screen is for the lead to read; ADE draws no conclusion from it (rule 4) and answers no trust dialog (adapters 5.3). The owner answers it in the tab, or beforehand: Claude Code keeps the answer per repository ("In a worktree, it uses the main checkout's root", [permissions](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust)), so accepting it once in the project folder with that account covers the worktrees of every later task.
 
 ## 7. Typing into a role tab and waiting for it
 
@@ -366,16 +438,16 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 | Client | Evidence |
 | --- | --- |
 | Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the generation's last `UserPromptSubmit` report. This is the rule "Eligible now" of handover 2.5. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
-| Codex | Its latest `agent-turn-complete` report came after the tab's latest input, and the tab printed nothing later than 2 s after that report. Output within 2 s after a resize does not count. Event: the owner queued a follow-up with Tab; the next turn starts and stops at an approval dialog, and typed text would answer it. |
+| Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
 
 Focus reports (`ESC [ I`, `ESC [ O`) do not count as input here and no longer clear confirmed idle. Event: the owner opens a finished worker's tab to look at it, the client has asked for focus reports, and the lead can no longer reach the worker. A focus report types nothing. Mouse reports and keys count as before.
 
-The Codex row rests on two assumptions that only a recording can prove: that an idle Codex tab prints nothing, and that a queued turn prints for longer than 2 s. Card CT-6 records both; until it does, Codex is treated like Qwen Code.
+Why Codex has no row. Its `notify` program runs after a turn ([legacy_notify.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs)) and says nothing about what the screen shows next. When a turn ends, the TUI may start a queued follow-up or open a question of its own, such as the one about carrying out a plan ([turn_runtime.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272)), and such a dialog is drawn once and then waits in silence. A quiet tab after the report is therefore no proof, and text with a carriage return would answer the dialog. Codex gets a row when its adapter can show, for the current generation and its root thread, that the prompt is empty and no dialog waits. That needs the bound session and the trusted hooks of adapters O-2, and tests with a queued, a modal and an interrupted turn. Until then nothing is typed into a Codex tab and none is removed while it runs.
 
 ### 7.2 `terminal.send`
 
-`{terminal_id, expect_generation?, text}` with an `op_id`. `text` is 1 to 16,384 bytes without control characters other than line feed and tab (`invalid_argument`, `reason: "control_characters"`; event: text copied from a log carries an escape sequence that acts as keys). The operation does not wait for the tab: `ade terminal send --wait-rest` waits with `terminal.wait` first, and again when the tab became busy in between.
+`{terminal_id, expect_generation?, text}` with an `op_id`. `text` is 1 to 16,384 bytes without control characters other than line feed and tab (`invalid_argument`, `reason: "control_characters"`; event: text copied from a log carries an escape sequence that acts as keys). The operation does not wait for the tab: `ade terminal send --wait-rest` waits with `terminal.wait` first, and again when the tab became busy in between. `not_idle` from this operation always means that nothing was typed. It may come admitted (step 3), and then its `op_id` is spent, because a retry returns the stored refusal; `ade` waits for rest again and sends with a new `op_id` until `--wait-rest` is over.
 
 Steps:
 
@@ -386,11 +458,11 @@ Steps:
 3. Admit. Then, under the writer's lock and only if no input arrived since the check, queue one item: the line, a pause of 300 ms, a carriage return. Input that arrives meanwhile waits behind it, so the owner's keys are neither lost nor mixed in. If input did arrive, the operation fails with `not_idle`, admitted, nothing typed.
 4. Watch for proof for 15 s: a `UserPromptSubmit` report of the generation whose `prompt` contains `[adehq message <op_id>`.
 
-Result: `{terminal_id, generation, sent_at, submission, file?}`. `submission` is `confirmed`, `unconfirmed` (a client that reports prompts sent no report) or `no_source` (Codex). `ade` exits 5 for `unconfirmed` and says not to send again. A core that dies after admission leaves the operation `interrupted`, which is also exit 5.
+Result: `{terminal_id, generation, sent_at, submission, file?}`. `submission` is `confirmed` or `unconfirmed` (no such report within 15 s). `ade` exits 5 for `unconfirmed` and says not to send again. A core that dies after admission leaves the operation `interrupted`, which is also exit 5.
 
-Why a file for longer text. Claude Code collapses a paste of "more than 800 characters or more than three lines" and shows it to Claude "marked as text you pasted from somewhere else rather than typed" ([terminal configuration](https://code.claude.com/docs/en/terminal-config#how-claude-treats-pasted-text)), and the same page advises a file for large inputs. A message from the lead would then weigh less than a typed one. `@` opens the file suggestions, and `/` and `!` at the start switch the prompt's mode ([interactive mode](https://code.claude.com/docs/en/interactive-mode#quick-commands)), where the carriage return could accept a suggestion instead of sending. The pause is longer than the 120 ms in which Codex reads Enter after fast text as a line break ([paste_burst.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/bottom_pane/paste_burst.rs#L161)).
+Why a file for longer text. Claude Code collapses a paste of "more than 800 characters or more than three lines" and shows it to Claude "marked as text you pasted from somewhere else rather than typed" ([terminal configuration](https://code.claude.com/docs/en/terminal-config#how-claude-treats-pasted-text)), and the same page advises a file for large inputs. A message from the lead would then weigh less than a typed one. `@` opens the file suggestions, and `/` and `!` at the start switch the prompt's mode ([interactive mode](https://code.claude.com/docs/en/interactive-mode#quick-commands)), where the carriage return could accept a suggestion instead of sending.
 
-The core deletes a message file when the role is removed. A role started without a brief has finished no turn and is not at rest, so the first instruction belongs in `--brief`. Qwen Code and Antigravity roles get more work through `ade role relaunch --resume --brief`, or `--new` where the session cannot be resumed.
+The core deletes a message file when the role is removed, and `worktree.remove` already leaves everything under `.adehq/` out of its ignored files (core-ipc 16.6). A role started without a brief has finished no turn and is not at rest, so the first instruction belongs in `--brief`. Roles on the other clients get more work through `ade role relaunch --resume --brief`, or `--new` where the session cannot be resumed, as with Codex today (adapters 5.2).
 
 Writing to an agent in the middle of a turn is not offered: the text could land in a dialog. Mail that waits for the tab is ADE-139's (section 11).
 
@@ -400,56 +472,62 @@ Writing to an agent in the middle of a turn is not offered: the text could land 
 
 | Condition | Holds when | Clients |
 | --- | --- | --- |
-| `started` | the state has left `starting`, or the generation ended | all |
-| `turn_ended` | the state is `waiting_input`, or the Codex report of 7.1 is the latest event | all |
-| `at_rest` | 7.1 | Claude Code, Codex |
+| `launch_settled` | the launch state (6.4) is not `spawned` | all |
+| `brief_running` | the launch state is `brief_running` | all; Codex when its first turn is over |
+| `turn_ended` | the state is `waiting_input`, or for Codex an `agent-turn-complete` report came after the tab's latest input | all |
+| `at_rest` | 7.1 | Claude Code |
 | `needs_owner` | the state is `waiting_approval` or `at_limit` | as adapters 6 reports them |
 | `ended` | the generation is over: the process ended, the tab was closed, or a newer generation runs | all |
 
-`turn_ended` is the display state. A client's hook may still continue the turn, so it can come early; that costs a look and nothing else. `at_rest` is the one to use before sending or reaping. With `after`, `turn_ended`, `at_rest` and `needs_owner` count only evidence later than that time. Event: a lead sends a message and waits, and the end of the previous turn answers at once. `ade terminal send` prints `sent_at` for this.
+`turn_ended` is the display state and an invitation to look: a client's hook may still continue the turn, and a Codex tab may show a dialog. Nothing is typed or removed on it. `at_rest` is the one for that. With `after`, `turn_ended`, `at_rest` and `needs_owner` count only evidence later than that time. Event: a lead sends a message and waits, and the end of the previous turn answers at once. `ade terminal send` prints `sent_at` for this.
 
-Result: `{met: [{terminal_id, generation, condition, at}], tabs, as_of}`, with `met` empty when the time is over. `tabs` has one entry per watched tab: `terminal_id`, `generation`, `state`, `agent_state`, `at_rest` (true, false, or null where the client has no evidence) and `limit`. Errors: `not_found` or `permission_denied` for a tab, `invalid_argument` for an empty or too long list, `unsupported` (`what: "at_rest"`) when `until` is only `at_rest` and no watched client has evidence for it, `too_many_requests` above 256 waits in the core.
+Result: `{met: [{terminal_id, generation, condition, at}], tabs, as_of}`, with `met` empty when the time is over. `tabs` has one entry per watched tab: `terminal_id`, `generation`, `state`, `agent_state`, `launch` (6.4), `at_rest` (true, false, or null where the client has no evidence), `last_error` and `limit`. Errors: `not_found` or `permission_denied` for a tab, `invalid_argument` for an empty or too long list, `unsupported` (`what: "at_rest"`) when `until` is only `at_rest` and no watched client has evidence for it, `too_many_requests` above 256 waits in the core.
 
 A wait holds no thread: the request completes through the dispatcher's asynchronous path, as `terminal.input` does (`Execution::Input`). It ends when the connection closes, and at an ordered stop of the core it is answered with `shutting_down` at once. `control.approval.wait` works the same way and counts toward the 256. One call lasts at most a minute, so an update of the core never waits for one; `ade` repeats it until `--timeout`, connects again when the core restarted, and exits 4 when nothing came. A restart ends every role tab, so a wait for one from outside then answers `ended`.
 
 ## 8. Reaping finished workers
 
-`role.reap` removes `worker` and `reviewer` roles whose work is over. The vendor session, the dialogue file and the worktree stay.
+`role.reap` removes `worker` and `reviewer` roles whose work is over. The vendor session, the dialogue file and the worktree stay, but the running session ends, so the rule is that somebody or something said the work is finished. A quiet tab says nothing: an author who waits an hour for a review looks the same as one who is done.
 
-Request: `{project_id, role_ids?, quiet_min?, dry_run?}`. `role_ids` has 1 to 20 entries. `quiet_min` is 0 to 1,440, default 60.
+Request: `{project_id, role_ids?, dry_run?}`, with 1 to 20 `role_ids`.
 
-| | With `role_ids` | Without |
-| --- | --- | --- |
-| Considers | the named roles | every `worker` and `reviewer` in the caller's scope, up to 20 per call |
-| Removes a role that | has ended or never started, or is at rest | has ended, or is at rest, for at least `quiet_min` minutes |
+| | Named: with `role_ids` | Unnamed: without | Automatic: after a task closes |
+| --- | --- | --- | --- |
+| Who says it is finished | the caller, by naming the role | the journal: every task for which the role ever held a `work` or `review` assignment is closed | the close of the task (tasks 2.6) |
+| Exists from | CT-5 | CT-8; before that `unsupported`, `what: "reap_without_role_ids"` | CT-8 |
+| Considers | the named roles in the caller's scope | `worker` and `reviewer` roles in the caller's scope, up to 20 per call | the `worker` and `reviewer` roles that held a `work` or `review` assignment of that task |
+| Never removes | a standing role; a role that still holds an open assignment | the same, and a role the owner started, one that ever held a `work` or `review` assignment for a task that is open now, and one that never had a task | as unnamed |
 
-Naming a role says that its task is done, so no quiet time is needed. Each removal runs under the tab's lifecycle lock with the check of 7.1 and the writer's "only if no input arrived" (`stop_if_unchanged`), then does what `role.remove` does. Event: the lead sends one more question in the same second.
+A standing role is one whose set is not `worker` or `reviewer`, or that has the `standing` record of projects 5, whatever its set. Event: a designer with the set `worker` finishes one task, and the close removes the seat the owner set up for the project.
+
+In every case the role goes only if its generation has ended or never started, or if it is at rest (7.1) at the moment of removal. Each removal runs under the tab's lifecycle lock with the check of 7.1 and the writer's "only if no input arrived" (`stop_if_unchanged`), then does what `role.remove` does. Event: the lead sends one more question in the same second.
 
 Result: `{reaped, kept, more}`. `reaped` has `role_id`, `key`, `worktree_id` and `outcome`. `kept` has `role_id`, `key` and `reason`:
 
 | `reason` | Meaning |
 | --- | --- |
 | `kept` | a `role.keep` is in force; `until` when it has an end |
+| `standing` | see above; `role.remove` is the way to remove one on purpose |
+| `task_open` | named: it still holds an open assignment, so recall or close that first. Unnamed and automatic: any task it ever worked on is open, for example in review. Event: an author waiting for a review helped on a second task, and that one closes |
+| `owner_started`, `no_task` | unnamed and automatic only |
 | `working`, `draft_possible`, `needs_owner` | not at rest (7.1) |
-| `no_source` | the client gives no evidence of rest and the generation still runs: stop it first |
-| `quiet` | at rest or ended for less than `quiet_min`, or never started; only without `role_ids` |
-| `waiting` | the role itself has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open, so it has not finished; only without `role_ids` |
-| `standing` | the role's set is not `worker` or `reviewer` |
+| `no_source` | the client gives no evidence of rest and the generation still runs |
+| `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only |
 | `busy` | a handover or a move runs |
 | `failed` | the stop failed; `error` |
 | `gone` | the role was already removed |
 
-`dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe.
+A running Codex, Qwen Code or Antigravity role is therefore kept with `no_source`. The lead that has its report ends it on purpose with `ade role stop <role>` and then reaps it by name.
 
-`role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a long build in a background shell and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
+`dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe. `role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a long build in a background shell and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
 
-`ade role reap --remove-worktree` then calls `worktree.remove` for each reaped role's worktree that no other role holds and prints the refusals; a worktree with unsaved or unmerged work stays (core-ipc 4.4.5).
+`ade role reap --remove-worktree` then calls `worktree.remove` for each reaped role's worktree that no other role holds and prints the refusals; a worktree with unsaved, unmerged or ignored files stays (core-ipc 4.4.5).
 
-After a task closes. When `task.close` or `merge.record` closes a task (tasks 2.6), the core runs the same function, as if the closer had named them, for the `worker` and `reviewer` roles that held an assignment of that task and have no open assignment left. What it keeps is written to the trace and stays for the next `ade role reap`; `role.keep` and the checks of 7.1 hold as always. Worktrees stay. This is how finished workers go away without anyone asking, and it needs the facts of tasks 2, so it is its own card (CT-8). There is no timer: without a closed task nothing is reaped by itself.
+After a task closes, by `task.close` or `merge.record`, the core runs the automatic column. What it keeps is written to the trace and stays for the next `ade role reap`. Worktrees stay, and a failed stop does not undo the close. There is no timer.
 
 ## 9. Wire, store and other contracts
 
-Wire. `common.schema.json` gains one block at the end of `$defs` with the types above, names starting with `Control` or `control_`; `control.schema.json` gets the request and response wrappers with `control.valid.json` and `control.invalid.json`. The topic `control` has two events, for the owner and phones only: `control.approval.updated` (`{approval}`) and `control.session.updated` (`{session, ended}`). It has no snapshot; a view lists after subscribing. Changes of `AdapterRole.control` publish `role.updated`, and `project.set_agent_mode` publishes `project.updated`.
+Wire. `common.schema.json` gains one block at the end of `$defs` with the types above, names starting with `Control` or `control_`; `control.schema.json` gets the request and response wrappers with `control.valid.json` and `control.invalid.json`. The topic `control` has two events, for the owner and phones only: `control.approval.updated` (`{approval}`) and `control.session.updated` (`{session, ended}`). It has no snapshot; a view lists after subscribing. Changes of `AdapterRole.control`, the launch state included, publish `role.updated`, and `project.set_agent_mode` publishes `project.updated`.
 
 Store. One migration step to the next schema version when card CT-1 lands (core-ipc 6.4). `roles.seat` is the column tasks 6.1 also names: whichever card lands first adds it, the other leaves that line out, and CT-1 fills it. Every write of a role sets it from then on.
 
@@ -466,9 +544,16 @@ CREATE TABLE control_sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE control_overage (
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  overage TEXT NOT NULL CHECK (overage IN ('possible','unknown')),  -- the value consented to
+  consented_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, account_id)
+) STRICT;
 ```
 
-Ending a session deletes its row, and its proof is then `session_unknown`. An expired row stays 30 days, so its caller is told `session_expired`; start-up deletes older ones. `project.remove` deletes the project's sessions. `OperationScope` gains the requester (6.1) inside its JSON, with no column.
+Ending a session deletes its row, and its proof is then `session_unknown`. An expired row stays 30 days, so its caller is told `session_expired`; start-up deletes older ones. `project.remove` deletes the project's sessions and consents, and `account.remove` the account's consents. `OperationScope` gains the requester (6.1) inside its JSON, with no column.
 
 Configuration. `config.toml` gains `cli_session_ms` (604,800,000) and `approval_pending_ms` (43,200,000). The other times of this contract are constants.
 
@@ -481,6 +566,7 @@ What changes in other contracts, each with the card that does it:
 | Contract | Change | Card |
 | --- | --- | --- |
 | core-ipc | section 18; pointers in 2.1, 2.9, 3.1 and 3.2 | this task |
+| core-ipc 4.2 | `core.status` carries `control` (3.3) | CT-2 |
 | adapters 2.1, 8 | `control` on `agent.start`, `AdapterRole.control`, the private folder for every client | CT-1, CT-2 |
 | adapters 6.1 | focus reports do not clear confirmed idle; `terminal.send` joins the operations that need it | CT-6 |
 | adapters 9 | switching to a team is `project.set_agent_mode` | CT-1 |
@@ -491,7 +577,9 @@ What changes in other contracts, each with the card that does it:
 
 Screens are designed in code by the card.
 
-- «Ждёт вас» in the overview and its notice: one row per pending approval with who asks, what for and why, and «Разрешить» and «Отклонить» in the opened row. For `agent.start` the row names the client, the account, the model and the first lines of the brief. For `overage_account` a second button opens the project's accounts, where adding the account answers the question for good.
+- «Ждёт вас» in the overview and its notice: one row per pending approval with who asks, what for and why, and «Разрешить» and «Отклонить» in the opened row. For `agent.start` the row names the client, the account, the model and the first lines of the brief. A card about money names the account, its kind and whether it can spend past its plan. For `overage_account` a second button, «Разрешать в этом проекте», gives the consent of 5.4 and approves; the project's accounts list the consents and take them back.
+- A role whose launch is `unverified` says so in its header and roster row, with «Открыть вкладку». Event: the trust dialog waits in a tab nobody looks at.
+- Where role control is not offered, the sets, the sessions and the approvals are absent, and Settings gives the cause of 3.3 in one sentence.
 - The role's header and the roster show the set, who started the role and an active keep. The owner changes the set in the role's menu.
 - Project settings: «Один агент» or «Команда» (`project.set_agent_mode`).
 - Settings, «Доступ из командной строки»: the sessions with project, set and end time, and «Завершить».
@@ -502,14 +590,23 @@ With `docs/contracts/tasks.md` (ADE-139), read as a draft on 2026-12-12. That co
 
 | Here | There |
 | --- | --- |
-| who is calling: `Caller::Role {role_id, terminal_id, generation, seat}` is filled by CT-2 from the capability; a third value, `Caller::Cli`, stands for callers outside | what a known caller may do with a task |
+| who is calling: `Caller::Role {role_id, terminal_id, generation, seat}` is filled by CT-2 from the capability; a third value, `Caller::Cli {project_id?, seat?, session?}`, stands for callers outside, with the three fields only for a session | what a known caller may do with a task |
 | `terminal.wait`: a fact about a tab now, with no memory | `event.wait`: stored facts such as a return, a verdict, a CI result or mail, and the record `worker_ended` with its quiet time |
-| `terminal.send`: one text for a tab at rest, with proof that it was submitted | `mail.send`: a stored message that waits for its reader and is confirmed by the reader's own call. The line that tells a role to read its mail is typed by the function behind steps 3 and 4 of 7.2, which CT-6 and that contract's mail card share: the first to land writes it. Between roles, mail is the normal way; `terminal.send` serves callers outside and roles that do not read mail. |
-| `role.reap`, also after a closed task (section 8) | the facts it uses: assignments and their ends, the close |
+| `terminal.send`: one text for a tab at rest, with proof that it was submitted | `mail.send`: a stored message that waits for its reader and is confirmed by the reader's own call. The line that tells a role to read its mail is typed by the function behind steps 3 and 4 of 7.2, which CT-6 and that contract's mail card share: the first to land writes it, and either needs `pty/rest.rs` of CT-9. That the line was submitted is not yet that the mail was read; the reader's own call says that. Between roles, mail is the normal way; `terminal.send` serves callers outside and roles that do not read mail. |
+| `role.reap`, also after a closed task (section 8) | the facts it uses: which tasks a role worked on, its open assignment, the close |
 | `started_by`: who started a role | which task a role works on and who dispatched it; the member `task` of `agent.start`, which `ade role start --task <KEY> --for work\|review` passes |
 | approvals of one request by the owner | review, CI and merge receipts |
 
-The operation sets take the rows of tasks 7.3 as that contract gives them for `pm`, `lead`, `worker`, `reviewer` and `duty`, with three additions. `agent` has the reading operations for its project. Callers outside, with or without a session, read and get `permission_denied`, `owner_only` for the rest, because they hold no assignment. A standing role of another area that hands out work gets the set `lead` from the owner; with `worker` it takes and returns tasks.
+The operation sets take the rows of tasks 7.3 as that contract gives them, with its scopes H and O. For callers outside:
+
+- A session of the set `pm` or `lead` has the task operations of a role of that set in its project. It can hold a task for `plan` or `lead`, has a mailbox, waits, reads receipts and merges. It never holds `work` or `review`, because a review and an author are judged by the generation that did the work. This lets the workers and reviewers move into ADE before their lead does.
+- The holder is the session's name in its project, so a lead that opens its session again after seven days still holds its tasks.
+- A session of the set `duty` reads, and reads and sends mail.
+- `ade` without a session reads the journal of every project. The rest is `permission_denied`, `owner_only`, and is not put to the owner as an approval: a task needs a holder that can be told about its return.
+
+No task operation asks the owner. `agent.start` with a `task` keeps the approvals and the consent of section 5. While an approval is pending nothing is assigned; the assignment is written at admission, when the checks of tasks run again.
+
+A standing role of another area that hands out work gets the set `lead` from the owner; with `worker` it takes and returns tasks.
 
 Text of a mail message follows 2.4: `ade mail send --text-file <file|->`. Short values such as `--why`, `--note` and `--summary` may be arguments.
 
@@ -517,31 +614,61 @@ Not covered: the task journal, mail and receipts (ADE-139); the native choice of
 
 ## 12. Cards
 
-Sizes are my estimate of changed lines, tests included. Every card adds tests, fixtures or browser specs, which are protected paths (AGENTS.md), so each card's task names them. CT-1 lands every wire type and dispatcher arm, so the later cards touch no shared file except as listed; an operation whose card has not landed answers `unsupported` with `what` its name. CT-8 comes after CT-5 and tasks card S3-T2. Order: CT-1, CT-2, then CT-3, with the core parts of CT-4 and CT-6 beside it and their commands after it; CT-5 after CT-3 and CT-4. CT-7 starts on demo data after CT-1. CT-1 to CT-4 and CT-7 are the control surface and its reads, CT-5 and CT-6 the starting, typing and reaping. A first worker started from outside ADE needs all but CT-6.
+### 12.1 The cards
+
+Sizes are my estimate of changed lines, tests included: 8,000 to 10,900 in all. Every card adds tests, fixtures or browser specs, which are protected paths (AGENTS.md), so each card's task names them. CT-1 lands every wire type and dispatcher arm, so the later cards touch no shared file except as listed; an operation whose card has not landed answers `unsupported` with `what` its name. A card proves the exit codes it introduces, and each test runs the real `ade` against a real core process.
+
+Tests that create or remove worktrees use an ordinary temporary repository, registered and switched to `team`, with the fixture programs named `claude` and `codex` that the adapter tests already put on the path. The sandbox project refuses `worktree.create` (core-ipc 4.3) and stays as it is.
 
 | # | Card | Files | Size | Needs | Acceptance |
 | --- | --- | --- | --- | --- | --- |
-| CT-1 | Wire, store and sets: the feature `control`, all types, wrappers, events and error details of sections 5 to 9; the migration; `AdapterRole.control` with the rules of 4.1; `control` on `agent.start`; `role.set_control`, `role.keep`, `project.set_agent_mode`. | `contracts/core-ipc/*`, `crates/ade-core/src/wire/control.rs` (new), `wire/{common,requests,decoder,agents}.rs`, `ipc/dispatch.rs`, `store/*`, `pty/lifecycle/roles.rs`, `projects/mod.rs`, `ui/src/ipc/generate-wire.mjs` | 1,100-1,500 | this contract | Every valid case round-trips and every invalid one is refused. Without `control` the operations are `unknown_op` and `AdapterRole` has no `control`. A store of the previous version with the roles `pm`, `lead`, `agent` and `design` migrates to the sets `pm`, `lead`, `agent`, `worker`, all started by the owner. A set on an existing role that differs gives `set_fixed`. A registered project switched to `team` starts a second role; `single` with two live roles is refused and changes nothing. |
-| CT-2 | Callers: the capability file, the `Caller` type of tasks 0.1, variables and `PATH` (2.2, 3.2); `role-capability` and `cli-approval` in `hello`; `ProcessTree::contains` and 3.3; grants per request, scopes, `self` and the project rule of `usage.*`; the requester in receipts; `control.context`. | `ipc/mod.rs`, `ipc/control.rs` (new), `ipc/receipts.rs`, `pty/lifecycle.rs`, `crates/ade-platform/src/{api,linux,fake}/process.rs` | 1,100-1,500 | CT-1 | A table-driven test walks every operation of 4.3 and 4.4 against every column, with a target inside and outside the scope, and compares with the table; an operation missing from the table fails the test. Two leads: neither can stop the other's worker, and both can stop one whose starter was removed. A capability of generation 1 is refused after generation 2 starts, and its open connection gets `bye` `capability_revoked`. From a process in a role tab's cgroup without variables: `peer` gets `capability_required` for `agent.stop`, `cli-approval` is refused, and the hook forwarder's report still arrives. The environment of the tab and the trace hold no proof. A retry by the restarted role gets the stored outcome; another role does not. |
-| CT-3 | The `ade` program: the third mode and its link, the RPM's script, connection, output, exit codes, the unknown outcome of 2.5, every reading command of 2.6; `terminal.read`. | `crates/ade-core/src/cli/*` (new), `main.rs`, `pty/screen.rs`, `pty/read.rs` (new), `app/src-tauri/tauri.rpm.conf.json`, `scripts/bundle-linux.sh` | 1,200-1,600 | CT-2 | Each exit code of 2.5 is produced by a test against a real core process. The link survives a moved core binary. A core killed between request and answer: the command sends the same `op_id` again and prints the stored outcome. `terminal read` returns the last lines of a normal screen with history, of an alternate screen, and of an exited tab, and stays within 256 KiB for a tab 500 columns wide. `ade` with an incomplete set of variables exits 3 and opens no connection. The RPM holds `/usr/bin/ade`. |
-| CT-4 | Approvals and sessions in the core: section 5, `control.session.*`, the topic, the notice; `ade session open` and the approval wait of every command. | `crates/ade-core/src/control/{approvals,sessions}.rs` (new), `notifications/*`, `cli/approval.rs` (new) | 900-1,200 | CT-2, CT-3 for the command | Every row of 5.1 asks, and the same request by the owner does not. The same request twice gives one approval. Approve, then the request runs once; a second use is `used`; other arguments are `mismatch`. A request that fails its own check asks nobody. Denied: the repeat within 10 minutes gives no new card. An `overage_account` start runs without asking once the project's list names the account. A session works after a core restart, is refused after its end and after its time, and its proof is in no receipt, trace or event. |
-| CT-5 | Writing commands: `role start`, `relaunch`, `stop`, `remove`, `keep`, `reap`, `worktree create` and `remove`; `role.reap` in the core; the function for 7.1 with its Claude Code row, as confirmed idle stands today. | `cli/{roles,worktrees}.rs` (new), `pty/lifecycle/reap.rs` (new), `pty/rest.rs` (new) | 900-1,200 | CT-3, CT-4 | On the sandbox project with the replay client: a lead's tab creates a worktree, starts a worker in it with a brief, sees it end, reaps it and removes the worktree; each step is an `ade` command run inside the tab. A worker's tab is refused for every writing command. `role.reap` gives each reason of section 8 at least once (`waiting` with `terminal.wait` once CT-6 is in), and input that arrives between the check and the stop keeps the role. A worktree with an uncommitted file survives `--remove-worktree`. |
-| CT-6 | Typing and waiting: 7.1 in full, with focus reports and the Codex row, `terminal.send`, `terminal.wait` and their commands. | `pty/input.rs`, `pty/send.rs`, `pty/wait.rs` (new), `pty/rest.rs`, `pty/mod.rs`, `agents/claude.rs`, `cli/terminals.rs` (new) | 1,000-1,400 | CT-2, CT-3, CT-5's `pty/rest.rs`; a recording of a Claude Code and a Codex tab, which the lead schedules | Recorded first: a focus report on an idle Claude Code tab; a typed line of 600 characters and a pointer line, each submitted and reported as one prompt; an idle Codex tab over ten minutes, and a queued Codex turn that ends in an approval dialog. If the recording contradicts 7.1 for Codex, its row is `no_source`. Tests: a draft, a dialog, a running turn and a held tab each refuse with their reason and type nothing. Keys sent during the 300 ms arrive after the carriage return, in order. A text with a line break, with `@` and with 601 characters each go to a file Git ignores. `after` hides the previous turn's end. 256 waits hold no thread. |
-| CT-7 | Window: section 10, on demo data and then on the core. | `ui/src/overview/*`, `ui/src/core/*`, `ui/src/i18n/{ru,en}.ts`, `ui/e2e/*` | 700-1,000 | CT-1 for demo data, CT-4 for the core | Screenshots at 390 × 844 and 1440 × 900 in Chromium and WebKit of each approval reason, a long brief, ten pending approvals, the sessions list empty and full. A browser spec approves one request and denies another on the sandbox project's core. Keyboard reachable with visible focus. |
-| CT-8 | Reaping after a closed task (section 8). | `pty/lifecycle/reap.rs`, the close function of tasks card S3-T2 | 200-350 | CT-5, S3-T2 | Closing a task removes its ended worker and its reviewer at rest, and leaves a worker with another open assignment, one with `keep`, one in the middle of a turn, and every lead. Each kept role is in the trace with its reason. A failed stop does not undo the close. |
+| CT-1 | Wire, store and sets: the feature `control`, all types, wrappers, events and error details of sections 3 to 9; the migration; `AdapterRole.control` with the rules of 4.1; `control` on `agent.start`; `role.set_control`, `role.keep`, `project.set_agent_mode`, `control.overage.list` and `control.overage.set`. | `contracts/core-ipc/*`, `crates/ade-core/src/wire/control.rs` (new), `wire/{common,requests,decoder,agents}.rs`, `ipc/dispatch.rs`, `store/*`, `pty/lifecycle/roles.rs`, `projects/mod.rs`, `ui/src/ipc/generate-wire.mjs` | 1,200-1,600 | this contract | Every valid case round-trips and every invalid one is refused. Without `control` the operations are `unknown_op` and `AdapterRole` has no `control`. A store of the previous version with the roles `pm`, `lead`, `agent` and `design` migrates to the sets `pm`, `lead`, `agent`, `worker`, all started by the owner. A set on an existing role that differs gives `set_fixed`. A registered project switched to `team` starts a second role; `single` with two live roles is refused and changes nothing. A consent to `unknown` is not in force once the account is `possible`. |
+| CT-2 | Callers: where role control is offered, with `core.status`; the capability file, the `Caller` type of tasks 0.1, variables and `PATH` (2.2, 3.2); `role-capability` and `cli-approval` in `hello`; `ProcessTree::contains` and 3.3; grants per request, scopes, `self`, the project rule of `usage.*` and the phone's list; the requester in receipts; `control.context`. | `ipc/mod.rs`, `ipc/control.rs` (new), `ipc/receipts.rs`, `pty/lifecycle.rs`, `crates/ade-platform/src/{api,linux,fake}/process.rs` | 1,200-1,600 | CT-1 | A table-driven test walks every operation of 4.3 and 4.4 against every column and the phone, with a target inside and outside the scope, and compares with the table; an operation missing from the table fails the test. Two leads: neither can stop the other's worker, and both can stop one whose starter was removed. A capability of generation 1 is refused after generation 2 starts, and its open connection gets `bye` `capability_revoked`. From a process in a role tab's cgroup without variables: `hello` with `peer` and `hello` without `auth` each get `capability_required` for `agent.stop`, `cli-approval` is refused, the forwarder's report for its own generation arrives, and one that names another tab is dropped. With session containment: no `control` in `welcome`, `control_unavailable` for both schemes, the cause in `core.status`, no capability file, and a role still starts from the window. The environment of the tab and the trace hold no proof. A retry by the restarted role gets the stored outcome, also when the target has left its scope; another role does not. Where the core has `tasks`, a role and a session negotiate it, and a session of the set `lead` reaches the operations of tasks 7.3 as the role does. |
+| CT-3 | The `ade` program: the mode and its link, the RPM's script, connection, output, the unknown outcome of 2.5, every reading command of 2.6 but `terminal wait`; `terminal.read`. | `crates/ade-core/src/cli/*` (new), `main.rs`, `pty/screen.rs`, `pty/read.rs` (new), `app/src-tauri/tauri.rpm.conf.json`, `scripts/bundle-linux.sh` | 1,100-1,500 | CT-2 | Exit codes 0, 1, 2, 3 and 7, each cause of 7 with its own line. `ade operation` prints a stored outcome. The link survives a moved core binary. `terminal read` returns the last lines of a normal screen with history, of an alternate screen, and of an exited tab, and stays within 256 KiB for a tab 500 columns wide. `ade` with an incomplete set of variables exits 3 and opens no connection. `ade worktree list` prints an id for an external worktree. The RPM holds `/usr/bin/ade`. |
+| CT-9 | Waiting and launch results: `terminal.wait` with every condition of 7.3 and its command; `ControlLaunch` with the evidence of 6.4; the function for 7.1 with its Claude Code row, as confirmed idle stands today. | `pty/wait.rs` (new), `pty/launch_state.rs` (new), `pty/rest.rs` (new), `pty/mod.rs`, `cli/terminals.rs` (new) | 700-1,000 | CT-3 | Exit code 4. With the adapters' recorded reports: a Claude Code launch that sends `SessionStart` alone is `unverified` after 30 s, and `brief_running` when `UserPromptSubmit` follows; one that ends before any report is `exited`; a Codex launch is `unverified` with `no_source` at once and `brief_running` after its first turn. Evidence of generation 1 says nothing about generation 2. `after` hides the previous turn's end. A Codex tab is never `at_rest`. 256 waits hold no thread, and an ordered stop answers them all. |
+| CT-4 | Approvals, consents and sessions in the core: section 5, `control.session.*`, the topic, the notice; `ade session open` and the approval wait of every command. | `crates/ade-core/src/control/{approvals,sessions,consent}.rs` (new), `pty/lifecycle/roles.rs` (the check at admission), `notifications/*`, `cli/approval.rs` (new) | 1,100-1,500 | CT-3 | Exit code 6, and 3 for an expired session. Every row of 5.1 asks, and the same request by the owner does not. The same request twice gives one approval. Approve, then the request runs once; a second use is `used`; other arguments are `mismatch`. While a start without an account is pending, the test changes in turn the role's saved account, the project's list, the client's default and the account's `overage`: each gives `terms_changed` and no process. The same change during the wait of a relaunch leaves the old generation running. An account on the project's list without a consent asks; with one it does not; after the account turns `possible` it asks again. A relaunch that is a move to a metered account is `metered_target` and asks nobody. A request that fails its own check asks nobody. Denied: the repeat within 10 minutes gives no new card. A session works after a core restart, is refused after its end and after its time, and its proof is in no receipt, trace or event. A second opening of a name shows `replaces`, and its approval ends the first proof. |
+| CT-7 | Window: section 10, on demo data and then on the core. | `ui/src/overview/*`, `ui/src/core/*`, `ui/src/i18n/{ru,en}.ts`, `ui/e2e/*` | 800-1,100 | CT-1 for demo data, CT-4 and CT-9 for the core | Screenshots at 390 × 844 and 1440 × 900 in Chromium and WebKit of each approval reason, a long brief, ten pending approvals, an unverified launch, the sessions and consents empty and full, and Settings without role control. A browser spec approves one request and denies another on the sandbox project's core. Keyboard reachable with visible focus. |
+| CT-5 | Writing commands: `role start`, `relaunch`, `stop`, `remove`, `keep`, `reap` with named roles, `worktree create` and `remove`; `role.reap` with `role_ids` in the core. | `cli/{roles,worktrees}.rs` (new), `pty/lifecycle/reap.rs` (new) | 1,000-1,300 | CT-9, CT-4 | Exit code 5 for an unverified launch, for a stop with survivors `possible`, and for a lost answer: a core killed after it admitted `role start` gets the same `op_id` again and the command prints the stored outcome, and without a core it exits 5 after 30 s with the `op_id`. In the temporary repository a lead's tab creates a worktree, starts a Claude Code fixture in it with a brief, gets `brief_running`, names it in `reap` after its report, and removes the worktree; each step is an `ade` command run inside the tab. `worktree create` without `--base` starts at the project's default branch, asks for `--base` when there is none, and refuses `--base` with `--existing-branch`. An external worktree is chosen by its id for a start, and for a removal that asks the owner. A worktree with ignored files is refused with its digest, asks the owner with `--accept-ignored`, and asks again when a file was added meanwhile. A stop for generation 1 leaves generation 2 running. `reap` without a role is `unsupported`. Named: a standing role with the set `worker` is kept, an idle author that nobody names stays, a running Codex role is `no_source` and goes after `role stop`, and input between the check and the stop keeps the role. A worker's tab is refused for every writing command. |
+| CT-6 | Typing for Claude Code: focus reports (7.1), `terminal.send` and its command. | `pty/input.rs`, `pty/send.rs` (new), `pty/rest.rs`, `agents/claude.rs`, `cli/terminals.rs` | 600-850 | CT-9; a recording of a Claude Code tab, which the lead schedules | Exit code 5 for `unconfirmed`. Recorded first: a focus report on an idle tab; a typed line of 600 characters and a pointer line, each submitted and reported as one prompt. Tests: a draft, a dialog, a running turn, a held tab and a Codex tab each refuse with their reason and type nothing. Keys sent during the 300 ms arrive after the carriage return, in order. A text with a line break, with `@` and with 601 characters each go to a file Git ignores. `--wait-rest` after an admitted `not_idle` sends once, under a new `op_id`. |
+| CT-8 | Reaping by the journal: without `role_ids`, and after a closed task, whether `task.close` or `merge.record` closed it (section 8). | `pty/lifecycle/reap.rs`, the close function of tasks card S3-T2 | 300-450 | CT-5, S3-T2; S3-T5 for the close by merge | A closed task removes its ended worker and its reviewer at rest. Kept, each with its reason in the trace: an idle author whose task is in review, the same author when a second task it helped on closes, a standing designer whose own task was just closed, a worker the owner started, one with another open task, one with `keep`, one in the middle of a turn, and every lead. The same list through `ade role reap` without a role. A failed stop does not undo the close. The case of `merge.record` is added with S3-T5 if that lands later. |
+
+### 12.2 Order, and the first worker started from outside
+
+The order of acceptance is CT-1, CT-2, CT-3, then CT-9 and CT-4 side by side, CT-7, CT-5. With these seven, 7,100 to 9,600 lines, a lead that still runs outside ADE can start its first worker in it. CT-6 may land any time after CT-9 and is not needed for that. CT-8 comes after the task journal (S3-T1, S3-T2), so it belongs to the stage in which the whole team moves.
+
+The first worker uses one configuration, and the steps below are its acceptance run: Linux with role control offered (3.3), Claude Code with its sandbox off, which is its default, and a subscription account registered in ADE under the label the outside pick uses. Pick, mail and full access stay outside.
+
+| # | Who | Step | It went well when |
+| --- | --- | --- | --- |
+| 1 | owner, once | Register the project, switch it to «Команда», accept Claude Code's trust dialog in the project folder with that account (6.4), and approve the session that the lead asks for with `ade session open <name> --project <key> --set lead`. | `ade context --session <name>` shows the project and the set |
+| 2 | lead | Pick account, model and effort with today's tool, without its launch. | the account's label is in `ade limits` |
+| 3 | lead | `ade worktree create <task> --base <ref>` | it prints the path and the base commit |
+| 4 | lead | Write the brief. Its first instruction is to run `ade context` and put the answer into the report. `ade role start <key> --worktree <task> --client claude_code --account <label> --model <m> --effort <e> --brief <file>` | exit 0, `brief_running` |
+| 5 | lead | On exit 5, read the screen. At a trust dialog, ask the owner to answer it in the tab, then `ade terminal wait <key> --until brief_running`. At any other screen that does not move on, and on exit 1, go to step 8. | `brief_running` |
+| 6 | lead | Only now start today's wait for the report file. | the report arrives, with the role, project and generation that `ade context` gave the worker |
+| 7 | lead | `ade role reap <key>`, then `ade worktree remove <task>` after the merge. | the role is gone, the checkout too |
+| 8 | lead, to fall back | `ade role stop <key> --generation <n>`. Only after exit 0 start the same task with today's tool in the same worktree, then `ade role remove <key>`. On exit 5 something may still run there: use another worktree. | `survivors` is `none` |
+
+Event for step 8: the second agent starts while the first still writes, and two workers edit one checkout.
+
+A configuration that cannot call ADE. If `ade context` in the worker's tab exits 7 (a sandbox blocks the socket: Codex with its network off, Claude Code with its sandbox on) or 3 (a client setting removed `ADE_CONTROL_FILE` and `ADE_ROLE_ID`, such as Codex's `inherit = "core"`), that configuration is not supported for roles that use `ade`. The worker can still do its task and write its report file, and it says in the report which code it got. The lead finishes or stops it from outside as above and does not count the run as a pass.
 
 ## 13. Risks and open items
 
 | # | Risk | What happens and what ADE does |
 | --- | --- | --- |
 | R1 | A client's sandbox blocks the socket. | `ade` exits 7 and says so (2.3). The role works, and cannot call ADE. |
-| R2 | A client changes how its prompt treats fast text. | `submission` becomes `unconfirmed` for Claude Code, which the sender sees. For Codex it stays unseen until its sessions are bound (adapters 5.2). |
-| R3 | The owner has never said whether a subscription can spend past its plan, so its `overage` stays `unknown` (accounts 1.4). | Each start asks until the account is on the project's list; the approval's second button leads there (section 10). |
+| R2 | Claude Code changes how its prompt treats fast text. | `submission` becomes `unconfirmed`, which the sender sees. |
+| R3 | The owner has never said whether a subscription can spend past its plan, so its `overage` stays `unknown` (accounts 1.4). | Each start asks until the owner says `none` for the account or consents for the project (5.4). |
 | R4 | The owner types half a reply into a worker's tab and leaves it. | The tab is never at rest, `send` says `draft_possible`, and the lead uses `relaunch`. |
 | R5 | ADE's own window, started by an agent from its tab, is treated as that role (3.3). | It shows `capability_required`. The owner starts it from the desktop. |
+| R6 | Every worktree with build output asks the owner before it is removed (5.1). | The worker deletes its build output before it returns the task. If that is not enough in practice, a list of harmless folders per project is a change of core-ipc 4.4.5 and the owner's decision. |
 
 | # | Open item | Recommendation |
 | --- | --- | --- |
 | O-1 | Roles whose client must keep its sandbox. | Offer the same operations as an ADE tool server later: Claude Code's "local MCP servers run outside the sandbox" ([sandboxing](https://code.claude.com/docs/en/sandboxing#tools-and-programs-that-run-outside-the-sandbox)). Rule 1 makes that a second client with no new rules. Decide after the full-access card. |
 | O-2 | How an agent learns that `ade` exists. | The brief names the commands for now; a section in the homes ADE writes (homes 2) can carry it later. |
-| O-3 | Reaping on a timer, for roles that never had a task. | Leave it out until CT-8 is in use; `ade role reap` covers the rest. |
+| O-3 | Reaping on a timer, for roles that never had a task. | Leave it out; a named `ade role reap` covers them. |
+| O-4 | Which characters in a short message really change what Claude Code does. `@` opens the file suggestions; for `/`, `!`, `#` and `$` after ADE's prefix there is no evidence yet. | CT-6's recording includes a line with each. Keep only the ones that change something (7.2, step 2). |
+| O-5 | The capability is proven with ADE's fixtures, not with a real client. | Add to CT-3 or the run of 12.2: `ade context` as a tool command of an npm-installed client, the file's mode, its end with the generation, the same with filtered variables, and `/usr/bin/ade --version` from the installed RPM, which proves the script's mode and target. |
+| O-6 | A `UserPromptSubmit` that nobody typed: Claude Code also sends it when a background subagent reports back or a scheduled task fires ([hooks](https://code.claude.com/docs/en/hooks#userpromptsubmit)), so a draft typed before it would pass the draft rule of 7.1. | CT-6's recording checks whether `idle_prompt` still comes with a draft in the prompt. If it does, the rule counts only reports whose text was typed or sent by ADE. |

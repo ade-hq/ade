@@ -1698,7 +1698,7 @@ Task ADE-138, 2026-12-12. `docs/contracts/control.md` gives the meaning of every
 
 ### 18.1 Feature and operations
 
-The feature name is `control` (2.7). A core enables it only on a connection that also negotiated `agents` and `accounts`; without it the operations below stay `unknown_op` (2.6 step 2). Columns as in 4.1; who may call each one is control.md 4.
+The feature name is `control` (2.7). A core enables it only on a connection that also negotiated `agents` and `accounts`, and only where every role tab has its own cgroup (control.md 3.3); without it the operations below stay `unknown_op` (2.6 step 2). Columns as in 4.1; who may call each one is control.md 4.
 
 | Operation | Family | Class | Target | Idempotency | Meaning |
 | --- | --- | --- | --- | --- | --- |
@@ -1706,6 +1706,8 @@ The feature name is `control` (2.7). A core enables it only on a connection that
 | `control.approval.wait` | control | read | approval | none needed | control.md 5.2 |
 | `control.approval.list` | control | read | none | none needed | control.md 6.2 |
 | `control.approval.decide` | control | write | approval | by value | control.md 5.2 |
+| `control.overage.list` | control | read | project | none needed | control.md 5.4 |
+| `control.overage.set` | control | write | project | by value | control.md 5.4 |
 | `control.session.open` | control | write | project | by value | control.md 3.4 |
 | `control.session.list` | control | read | none | none needed | control.md 6.2 |
 | `control.session.end` | control | write | session | by value | control.md 3.4 |
@@ -1723,12 +1725,13 @@ With the feature, `agent.start` takes `control` and `AdapterRole` carries it (co
 
 - 2.6: steps 5 and 7 compute the grants of `role` and `cli` principals from the store for each request. Step 6 answers a stored receipt to the requester that admitted it and to the owner. The owner's approval is checked last, right before admission (control.md 5.2).
 - 2.9: no new code. `permission_denied`, `unauthenticated` and `not_idle` gain an optional `reason`; `approval_required`, `approval_invalid` and `session_expired` get their details (control.md 6.3).
-- 3.1: a connection on the local endpoint whose process runs inside a live role generation's cgroup is no longer the owner through `peer`; it can only send `adapter.report` (control.md 3.3). The window's `peer` stays. This replaces, for roles, the rule of 13.6 that they reach the endpoint as the owner.
+- 3.1: where the feature is offered, a connection on the local endpoint whose process runs inside a role generation's cgroup is no longer the owner, whether its `hello` names `peer` or has no `auth`; it can only send `adapter.report` for that terminal and generation (control.md 3.3). The window's `peer` stays. This replaces, for roles, the rule of 13.6 that they reach the endpoint as the owner. Where the feature is not offered, 3.1 and 13.6 hold as they are, and `core.status` says why in `control: {available, cause?}`.
 - 3.2, hand-over: the capability is a 0600 file in the generation's private folder (13.5), and the environment names only its path. An inherited descriptor does not survive the agent CLIs' launchers (control.md 3.2).
 - 3.2, principals and scopes: `Principal` gains `set` and `session`, `role` may come via `peer`, and `Scope` gains the kinds `team`, `role`, `leads` and `requester`. `owner-credential` and the kind `duty` stay reserved, and `participant` stays a later kind.
 - 3.2, default grants: control.md 4.3 replaces the table. Reads of the caller's own project are open to every role, and reads by the CLI need no approved session.
 - 3.2, CLI: one approval can open a named session with the operation set of a lead, a PM or a duty role in one project; without a session every write needs its own `req.approval` (control.md 3.4).
 - 3.2, filtering: roles and the CLI cannot subscribe in this version, so only responses and `bye` reach them.
+- 4.4.5: for a role or a CLI session, the agreement to `ignored_digest` and `confirm_external` is the owner's approval of that request (control.md 5.1). The window's confirmation stays.
 - 4.3: `project.set_agent_mode` changes `Project.agent_mode` after registration and publishes `project.updated`.
 - 4.5.5: `terminal.send` types into a role tab without an attachment, so it claims no size. Its line, pause and carriage return are one item of the writer's queue (5.4), and other input waits behind it.
 - 7.1: the topic `control` joins the table, for the owner and paired devices only, with `control.approval.updated` and `control.session.updated`. It has no snapshot.
@@ -1736,4 +1739,4 @@ With the feature, `agent.start` takes `control` and `AdapterRole` carries it (co
 
 ### 18.3 Store and configuration
 
-One migration step to the next schema version (6.4) adds `seat`, `started_by` and `keep` to `roles` and the table `control_sessions`; control.md 9 gives the SQL. `config.toml` (6.1) gains `cli_session_ms` (604,800,000) and `approval_pending_ms` (43,200,000). Approvals and capabilities are kept in memory only.
+One migration step to the next schema version (6.4) adds `seat`, `started_by` and `keep` to `roles` and the tables `control_sessions` and `control_overage`; control.md 9 gives the SQL. `config.toml` (6.1) gains `cli_session_ms` (604,800,000) and `approval_pending_ms` (43,200,000). Approvals, capabilities and launch results are kept in memory only.
