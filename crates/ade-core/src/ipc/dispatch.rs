@@ -17,6 +17,7 @@ use super::{
     error, internal, not_found, object, receipts,
 };
 use crate::{
+    control::{approvals, consent, sessions},
     events::{ConnectionId, response_failure},
     git,
     pty::{InputCompletion, TerminalWait},
@@ -90,6 +91,7 @@ enum Execution {
     Replied,
     Input(InputCompletion),
     TerminalWait(TerminalWait),
+    ApprovalWait(approvals::Wait),
     CiWait(crate::tasks::ci_receipts::CiWait),
 }
 
@@ -351,6 +353,21 @@ impl Service {
                 });
                 return;
             }
+            Ok(Execution::ApprovalWait(wait)) => {
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let _active = active;
+                    let result = wait.finish(connection).await;
+                    service.finish_call(
+                        connection,
+                        id,
+                        trace,
+                        result.map(|result| Some(object(result))),
+                    );
+                });
+                return;
+            }
             Ok(Execution::CiWait(wait)) => {
                 drop(active);
                 let service = self.clone();
@@ -501,8 +518,24 @@ impl Service {
             );
             self.trace_control_refusal(principal, op, scoped)?;
         }
-        if request.has_approval() {
+        if request.has_approval()
+            && !matches!(
+                request,
+                Request::AgentStart(_)
+                    | Request::AgentRelaunch(_)
+                    | Request::AgentStop(_)
+                    | Request::RoleKeep(_)
+                    | Request::RoleRemove(_)
+                    | Request::WorktreeCreate(_)
+                    | Request::WorktreeRemove(_)
+                    | Request::ControlSessionOpen(_)
+            )
+        {
             return Err(unsupported(op));
+        }
+        if let Some(approval_id) = request.approval_id() {
+            let approval = approvals::Request::by_value(principal, op, args, Some(approval_id))?;
+            self.approvals.validate_token(self, &approval)?;
         }
         if let Request::EventWait(request) = request {
             return crate::tasks::ci_receipts::prepare_wait(self, &Caller::Owner, &request.args)
@@ -767,16 +800,22 @@ impl Service {
                     receipt.as_ref().ok_or_else(internal)?,
                     caller,
                     &call.args,
+                    call.approval
+                        .as_ref()
+                        .map(|approval| approval.approval_id.as_str()),
                 )?
             }
             Request::RoleRemove(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                self.pty.remove_role(
+                self.pty.remove_role_with_approval(
                     self,
                     &store,
                     receipt.as_ref().ok_or_else(internal)?,
                     caller,
                     &call.args.role_id,
+                    call.approval
+                        .as_ref()
+                        .map(|approval| approval.approval_id.as_str()),
                 )?
             }
             Request::TerminalRead(call) => object(self.pty.read(
@@ -789,14 +828,28 @@ impl Service {
             Request::TerminalWait(call) => {
                 return TerminalWait::prepare(self, &call.args).map(Execution::TerminalWait);
             }
-            Request::ControlApprovalWait(_)
-            | Request::ControlApprovalList(_)
-            | Request::ControlApprovalDecide(_)
-            | Request::ControlSessionOpen(_)
-            | Request::ControlSessionList(_)
-            | Request::ControlSessionEnd(_)
-            | Request::RoleReap(_)
-            | Request::TerminalSend(_) => return Err(unsupported(op)),
+            Request::ControlApprovalWait(call) => {
+                return approvals::Wait::prepare(self, principal, &call.args)
+                    .map(Execution::ApprovalWait);
+            }
+            Request::ControlApprovalList(call) => object(self.approvals.list(self, &call.args)?),
+            Request::ControlApprovalDecide(call) => {
+                object(self.approvals.decide(self, principal, &call.args)?)
+            }
+            Request::ControlSessionOpen(call) => {
+                let approval = approvals::Request::by_value(
+                    principal,
+                    op,
+                    args,
+                    call.approval
+                        .as_ref()
+                        .map(|approval| approval.approval_id.as_str()),
+                )?;
+                object(sessions::open(self, principal, &approval, &call.args)?)
+            }
+            Request::ControlSessionList(_) => object(sessions::list(self)?),
+            Request::ControlSessionEnd(call) => object(sessions::end(self, principal, &call.args)?),
+            Request::RoleReap(_) | Request::TerminalSend(_) => return Err(unsupported(op)),
             request => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 dispatch_module(
@@ -1058,14 +1111,36 @@ fn dispatch_module(
         }),
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
+            let approval = approvals::Request::for_receipt(
+                request,
+                call.approval
+                    .as_ref()
+                    .map(|approval| approval.approval_id.as_str()),
+            );
             service.with_git_context(store, |context| {
-                git_response(git::create_worktree(context, request, call.args.clone()))
+                git_response(git::create_worktree_with_approval(
+                    context,
+                    request,
+                    call.args.clone(),
+                    Some((service, &approval)),
+                ))
             })
         }
         Request::WorktreeRemove(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
+            let approval = approvals::Request::for_receipt(
+                request,
+                call.approval
+                    .as_ref()
+                    .map(|approval| approval.approval_id.as_str()),
+            );
             service.with_git_context(store, |context| {
-                git_response(git::remove_worktree(context, request, call.args.clone()))
+                git_response(git::remove_worktree_with_approval(
+                    context,
+                    request,
+                    call.args.clone(),
+                    Some((service, &approval)),
+                ))
             })
         }
         Request::ProjectList(call) => service.with_git_context(store, |context| {
@@ -1134,24 +1209,42 @@ fn dispatch_module(
             .pty
             .set_role_control(service, store, principal, &call.args)
             .map(object),
-        Request::RoleKeep(call) => service
-            .pty
-            .keep_role(service, store, principal, &call.args)
-            .map(object),
-        Request::ControlOverageList(call) => super::control::list(store, &call.args).map(object),
+        Request::RoleKeep(call) => {
+            let approval = approvals::Request::by_value(
+                principal,
+                "role.keep",
+                &features.args,
+                call.approval
+                    .as_ref()
+                    .map(|approval| approval.approval_id.as_str()),
+            )?;
+            service
+                .pty
+                .keep_role(service, store, principal, &call.args, &approval)
+                .map(object)
+        }
+        Request::ControlOverageList(call) => consent::list(store, &call.args).map(object),
         Request::ControlOverageSet(call) => {
-            super::control::set(service, store, principal, &call.args).map(object)
+            consent::set(service, store, principal, &call.args).map(object)
         }
-        Request::AgentRelaunch(call) => {
-            service
-                .pty
-                .relaunch_role(service, store, receipt.ok_or_else(internal)?, &call.args)
-        }
-        Request::AgentStop(call) => {
-            service
-                .pty
-                .stop_role(service, store, receipt.ok_or_else(internal)?, &call.args)
-        }
+        Request::AgentRelaunch(call) => service.pty.relaunch_role(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+            call.approval
+                .as_ref()
+                .map(|approval| approval.approval_id.as_str()),
+        ),
+        Request::AgentStop(call) => service.pty.stop_role(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+            call.approval
+                .as_ref()
+                .map(|approval| approval.approval_id.as_str()),
+        ),
         Request::AgentHandoverConfirm(call) => {
             service
                 .pty

@@ -242,28 +242,38 @@ wire_struct!(ControlSession {
     created_at: Timestamp,
     expires_at: Timestamp
 });
-wire_struct!(ControlTerms {
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlTerms {
     #[serde(skip_serializing_if = "Option::is_none")]
-    set: Option<ControlSet>,
+    pub set: Option<ControlSet>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    client: Option<AccountClient>,
+    pub client: Option<AccountClient>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    account_id: Option<Uuid7>,
+    pub account_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    account_kind: Option<AccountKind>,
+    pub account_kind: Option<AccountKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    overage: Option<AccountOverage>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::present_nullable")]
-    model: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::present_nullable")]
-    effort: Option<Option<String>>,
+    pub overage: Option<AccountOverage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_nullable"
+    )]
+    pub model: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_nullable"
+    )]
+    pub effort: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    worktree_id: Option<Uuid7>,
+    pub worktree_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ignored_digest: Option<String>,
+    pub ignored_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    session_name: Option<String>,
-});
+    pub session_name: Option<String>,
+}
 wire_struct!(ControlIgnoredGroup {
     path: String,
     files: u64
@@ -273,29 +283,31 @@ wire_struct!(ControlReplaces {
     created_at: Timestamp,
     open_tasks: u64
 });
-wire_struct!(ControlApprovalSubject {
-    terms: ControlTerms,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlApprovalSubject {
+    pub terms: ControlTerms,
     #[serde(skip_serializing_if = "Option::is_none")]
-    role_key: Option<String>,
+    pub role_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    role_title: Option<String>,
+    pub role_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    account_label: Option<String>,
+    pub account_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    worktree_path: Option<String>,
+    pub worktree_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    branch: Option<String>,
+    pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ignored: Option<ControlIgnored>,
+    pub ignored: Option<ControlIgnored>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    session_expires_at: Option<Timestamp>,
+    pub session_expires_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    replaces: Option<ControlReplaces>,
+    pub replaces: Option<ControlReplaces>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
+    pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    text_truncated: Option<bool>,
-});
+    pub text_truncated: Option<bool>,
+}
 wire_struct!(ControlApproval {
     id: Uuid7, project_id: Option<Uuid7>, requester: ControlRequester, op: String,
     reasons: Vec<ControlApprovalReason>, subject: ControlApprovalSubject, state: ControlApprovalState,

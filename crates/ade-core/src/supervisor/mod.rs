@@ -153,6 +153,9 @@ pub(crate) struct Service {
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
+    pub(crate) approvals: crate::control::approvals::Approvals,
+    pub(crate) approval_pending_ms: i64,
+    pub(crate) cli_session_ms: i64,
     pub(crate) control_roles: crate::ipc::control::callers::Roles,
     pub(crate) control_availability: crate::wire::control::ControlAvailability,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
@@ -254,6 +257,9 @@ impl Service {
         );
         Ok(Self {
             control_availability,
+            approvals: Default::default(),
+            approval_pending_ms: crate::control::approvals::DEFAULT_PENDING_MS,
+            cli_session_ms: crate::control::sessions::DEFAULT_SESSION_MS,
             control_roles: Default::default(),
             platform,
             decoder,
@@ -516,6 +522,8 @@ struct Config {
     note_submit: Duration,
     handover_build: Duration,
     worker_ended_quiet_ms: i64,
+    approval_pending_ms: i64,
+    cli_session_ms: i64,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -536,6 +544,8 @@ const CONFIG_KEYS: &[&str] = &[
     "note_submit_ms",
     "handover_build_ms",
     "worker_ended_quiet_ms",
+    "approval_pending_ms",
+    "cli_session_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -663,6 +673,18 @@ impl Config {
             snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
             note_submit: Duration::from_millis(number("note_submit_ms", 15_000, 1, 900_000)? as u64),
             worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
+            approval_pending_ms: number(
+                "approval_pending_ms",
+                crate::control::approvals::DEFAULT_PENDING_MS,
+                1,
+                i64::MAX,
+            )?,
+            cli_session_ms: number(
+                "cli_session_ms",
+                crate::control::sessions::DEFAULT_SESSION_MS,
+                1,
+                i64::MAX,
+            )?,
             handover_build: Duration::from_millis(
                 number("handover_build_ms", 30_000, 1, 900_000)? as u64
             ),
@@ -834,6 +856,8 @@ pub(crate) fn run_service(
     service.note_submit = config.note_submit;
     service.handover_build = config.handover_build;
     service.worker_ended_quiet_ms = config.worker_ended_quiet_ms;
+    service.approval_pending_ms = config.approval_pending_ms;
+    service.cli_session_ms = config.cli_session_ms;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {

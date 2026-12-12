@@ -1,0 +1,106 @@
+//! Project consent for subscription overage.
+
+use serde_json::json;
+
+use crate::ipc::{Fault, error, internal, not_found};
+use crate::{
+    store::Store,
+    supervisor::{Service, now},
+    wire::{
+        accounts::AccountKind,
+        common::{Error, ErrorCode, Principal},
+        control::{ControlOverage, OverageListArgs, OverageResult, OverageSetArgs},
+    },
+};
+use std::sync::Mutex;
+
+pub(super) fn require_project(store: &Store, project: &str) -> Result<(), Error<ErrorCode>> {
+    if !store
+        .project(project)
+        .map_err(|_| internal())?
+        .is_some_and(|row| row.removed_at.is_none())
+    {
+        return Err(not_found("project", project));
+    }
+    Ok(())
+}
+
+pub(crate) fn list(
+    store: &Mutex<Store>,
+    args: &OverageListArgs,
+) -> Result<OverageResult, Error<ErrorCode>> {
+    let store = store.lock().expect("store poisoned");
+    require_project(&store, &args.project_id)?;
+    Ok(OverageResult {
+        consents: store
+            .control_consents(&args.project_id)
+            .map_err(|_| internal())?,
+    })
+}
+
+pub(crate) fn set(
+    service: &Service,
+    store: &Mutex<Store>,
+    principal: &Principal,
+    args: &OverageSetArgs,
+) -> Result<OverageResult, Error<ErrorCode>> {
+    let store = store.lock().expect("store poisoned");
+    let _pass = service
+        .lan
+        .fence
+        .pass(principal)
+        .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+    require_project(&store, &args.project_id)?;
+    let account = store
+        .account(&args.account_id)
+        .map_err(|_| internal())?
+        .ok_or_else(|| not_found("account", &args.account_id))?;
+    if account.account.kind != AccountKind::Subscription {
+        return Err(invalid_account("not_a_subscription"));
+    }
+    let overage = args
+        .allowed
+        .then(|| {
+            ControlOverage::try_from(account.account.overage)
+                .map_err(|()| invalid_account("no_overage"))
+        })
+        .transpose()?;
+    store
+        .set_control_consent(&args.project_id, &args.account_id, overage, now())
+        .map_err(|_| internal())?;
+    Ok(OverageResult {
+        consents: store
+            .control_consents(&args.project_id)
+            .map_err(|_| internal())?,
+    })
+}
+
+fn invalid_account(reason: &str) -> Error<ErrorCode> {
+    error(
+        ErrorCode::InvalidArgument,
+        "The account cannot take overage consent",
+        false,
+        json!({"pointer": "/args/account_id", "reason": reason}),
+    )
+}
+
+/// The current account kind and policy decide whether the owner must be asked.
+pub(crate) fn launch_reason(
+    store: &Store,
+    project: &str,
+    account: &crate::store::AccountRecord,
+) -> Result<Option<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
+    use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
+    if account.account.kind != AccountKind::Subscription {
+        return Ok(Some(ControlApprovalReason::ApiAccount));
+    }
+    if account.account.overage == AccountOverage::None {
+        return Ok(None);
+    }
+    let allowed = store
+        .control_consents(project)
+        .map_err(|_| internal())?
+        .iter()
+        .any(|consent| consent.account_id == account.account.id && consent.in_force);
+    Ok((!allowed).then_some(ControlApprovalReason::OverageAccount))
+}

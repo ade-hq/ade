@@ -11,6 +11,7 @@ mod rest;
 mod screen;
 mod wait;
 pub(crate) use wait::TerminalWait;
+pub(crate) use wait::WaitSlot;
 
 pub(crate) use lifecycle::GateScope;
 
@@ -75,7 +76,7 @@ pub(crate) struct Manager {
     /// The threads of account moves that run (accounts.md 5.4).
     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     gate_clock: Arc<lifecycle::GateClock>,
-    wait_changed: Arc<tokio::sync::Notify>,
+    pub(crate) wait_changed: Arc<tokio::sync::Notify>,
     wait_count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -604,7 +605,7 @@ impl Manager {
         Err(stream_not_found(key.1))
     }
 
-    fn check_stopping(&self) -> Result<()> {
+    pub(crate) fn check_stopping(&self) -> Result<()> {
         if self.stopping.load(Ordering::Acquire) {
             Err(Fault::ShuttingDown.into_error())
         } else {

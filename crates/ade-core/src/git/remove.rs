@@ -28,6 +28,17 @@ pub fn remove_worktree(
     request: &OperationRequest,
     args: RemoveArgs,
 ) -> Result<RemoveResult, Error> {
+    remove_worktree_with_approval(context, request, args, None)
+}
+
+pub(crate) fn remove_worktree_with_approval(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    args: RemoveArgs,
+    approval: Option<super::operation::Approval<'_>>,
+) -> Result<RemoveResult, Error> {
+    use crate::wire::control::{ControlApprovalReason, ControlApprovalSubject, ControlTerms};
+
     if let Some(replay) = lookup(context, request)? {
         return Ok(replay);
     }
@@ -134,6 +145,44 @@ pub fn remove_worktree(
             }),
         ));
     }
+    let approval = approval
+        .map(|approval| {
+            let mut reasons = approval.1.cli_write();
+            if args.confirm_external == Some(true) {
+                reasons.push(ControlApprovalReason::ExternalWorktree);
+            }
+            if args.ignored_digest.is_some() {
+                reasons.push(ControlApprovalReason::IgnoredFiles);
+            }
+            let ignored = if !reasons.is_empty() || request.scope.requester.is_some() {
+                let audited = status(
+                    context.runner,
+                    path,
+                    &["--untracked-files=all", "--ignored=traditional"],
+                )?;
+                check_clean(&audited)?;
+                check_ignored(&audited, args.ignored_digest.as_deref())?
+            } else {
+                None
+            };
+            let terms = crate::control::approvals::Terms {
+                project: project.id.clone(),
+                subject: ControlApprovalSubject {
+                    terms: ControlTerms {
+                        worktree_id: Some(row.id.clone()),
+                        ignored_digest: args.ignored_digest.clone(),
+                        ..Default::default()
+                    },
+                    worktree_path: Some(row.path.clone()),
+                    branch: checkout.branch.clone(),
+                    ignored,
+                    ..Default::default()
+                },
+                reasons,
+            };
+            Ok::<_, Error>((approval, terms))
+        })
+        .transpose()?;
     let effect = Effect::Remove(Box::new(RemovePlan {
         evidence,
         repository: (&project).into(),
@@ -149,7 +198,9 @@ pub fn remove_worktree(
     row.failure = None;
     row.updated_at = now();
     let mut operation = Pending::new(request, row, "checked", effect)?;
-    if let Some(replay) = operation.admit(context, Some(Change::PutWorktree(&operation.row)))? {
+    if let Some(replay) =
+        operation.admit(context, Some(Change::PutWorktree(&operation.row)), approval)?
+    {
         return Ok(replay);
     }
 
@@ -161,7 +212,7 @@ pub fn remove_worktree(
     )
     .and_then(|status| {
         check_clean(&status)?;
-        check_ignored(&status, args.ignored_digest.as_deref())
+        check_ignored(&status, args.ignored_digest.as_deref()).map(|_| ())
     });
     if let Err(failure) = last {
         operation.clear_launch();
@@ -276,14 +327,19 @@ fn check_clean(status: &GitStatus) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_ignored(status: &GitStatus, confirmed: Option<&str>) -> Result<(), Error> {
+fn check_ignored(
+    status: &GitStatus,
+    confirmed: Option<&str>,
+) -> Result<Option<crate::wire::control::ControlIgnored>, Error> {
+    use crate::wire::control::{ControlIgnored, ControlIgnoredGroup};
+
     let ignored = status
         .ignored
         .iter()
         .filter(|path| path.as_slice() != b".adehq" && !path.starts_with(b".adehq/"));
     let count = ignored.clone().count();
-    if count == 0 {
-        return Ok(());
+    if count == 0 && confirmed.is_none() {
+        return Ok(None);
     }
     let mut hasher = Sha256::new();
     let mut counts = BTreeMap::<&[u8], u64>::new();
@@ -297,17 +353,27 @@ fn check_ignored(status: &GitStatus, confirmed: Option<&str>) -> Result<(), Erro
     for byte in hasher.finalize() {
         write!(&mut digest, "{byte:02x}").map_err(|_| internal())?;
     }
+    let groups = counts
+        .iter()
+        .take(100)
+        .map(|(path, files)| ControlIgnoredGroup {
+            path: String::from_utf8_lossy(path).chars().take(4096).collect(),
+            files: *files,
+        })
+        .collect();
+    let ignored = ControlIgnored {
+        count: count as u64,
+        groups,
+        truncated: counts.len() > 100,
+    };
     if confirmed == Some(digest.as_str()) {
-        return Ok(());
+        return Ok(Some(ignored));
     }
-    let groups: Vec<_> = counts.iter().take(100).map(|(path, files)| {
-        json!({"path": String::from_utf8_lossy(path).chars().take(4096).collect::<String>(), "files": files})
-    }).collect();
     Err(error(
         "worktree_has_ignored",
         "Ignored files need removal confirmation",
         json!({
-            "count": count, "digest": digest, "groups": groups, "truncated": counts.len() > 100,
+            "count": ignored.count, "digest": digest, "groups": ignored.groups, "truncated": ignored.truncated,
         }),
     ))
 }

@@ -44,7 +44,11 @@ macro_rules! requests {
 
         impl Request {
             pub(crate) fn has_approval(&self) -> bool {
-                match self { $(Self::$variant(call) => call.approval.is_some(),)* }
+                self.approval_id().is_some()
+            }
+
+            pub(crate) fn approval_id(&self) -> Option<&str> {
+                match self { $(Self::$variant(call) => call.approval.as_ref().map(|approval| approval.approval_id.as_str()),)* }
             }
         }
 

@@ -25,6 +25,9 @@ mod codex;
 #[path = "../qwen/role_tabs.rs"]
 mod qwen;
 
+#[path = "control_approvals.rs"]
+mod control_approvals;
+
 #[path = "limit_gates.rs"]
 mod limit_gates;
 

@@ -6,7 +6,7 @@ compile_error!("test-loopback cannot be enabled in a release build");
 pub(crate) mod control;
 mod dispatch;
 mod local;
-mod receipts;
+pub(crate) mod receipts;
 pub(crate) mod websocket;
 
 use std::{sync::Arc, time::Duration};

@@ -666,3 +666,7 @@ fn shell(owner: &mut Owner, project_id: &str, script: &str, cols: u16, rows: u16
 
 #[path = "fixtures/cli_wait.rs"]
 mod waiting;
+
+#[cfg(target_os = "linux")]
+#[path = "fixtures/cli_approvals.rs"]
+mod approvals;

@@ -14,7 +14,7 @@ fn project(owner: &mut Owner, root: &Root) -> String {
         .into()
 }
 
-fn in_delegated_scope(test: &str) -> bool {
+pub(super) fn in_delegated_scope(test: &str) -> bool {
     if host_os() != HostOs::Linux {
         return false;
     }

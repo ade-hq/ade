@@ -10,7 +10,7 @@ use crate::{
     wire::{
         JsonObject,
         common::Error,
-        envelope::{Failure as ErrorResponse, RequestEnvelope, RequestTag, Success},
+        envelope::{Approval, Failure as ErrorResponse, RequestEnvelope, RequestTag, Success},
         session::{Auth, Bye, ClientInfo, Hello, HelloTag, ProtocolOffer, Welcome},
     },
 };
@@ -27,6 +27,7 @@ pub(super) struct Client<'a> {
     auth: Auth,
     wire: Local,
     pub welcome: Welcome,
+    pub approval_timeout: Duration,
     id: u32,
 }
 
@@ -80,32 +81,56 @@ impl<'a> Client<'a> {
             auth,
             wire,
             welcome,
+            approval_timeout: Duration::from_secs(540),
             id: 0,
         })
     }
 
     pub async fn call(&mut self, op: &str, args: Value) -> Result<Value, Failure> {
-        self.request(op, args, None, ANSWER_BOUND).await
+        super::approval::call(self, op, args, None).await
     }
 
     pub async fn wait_call(&mut self, args: Value, wait_ms: u32) -> Result<Value, Failure> {
         let bound = Duration::from_millis(u64::from(wait_ms)) + CONNECT_BOUND;
-        self.request("terminal.wait", args, None, bound).await
+        self.request("terminal.wait", args, None, None, Some(bound))
+            .await
     }
 
     pub async fn reconnect(&mut self) -> Result<(), Failure> {
-        *self = Self::connect(self.platform, self.auth.clone()).await?;
+        let mut connected = Self::connect(self.platform, self.auth.clone()).await?;
+        connected.approval_timeout = self.approval_timeout;
+        *self = connected;
         Ok(())
     }
 
+    pub(super) fn save_session(
+        &self,
+        opened: &crate::wire::control::SessionOpenResult,
+    ) -> Result<(), Failure> {
+        ade_platform::portable::names::check_slug(&opened.session.name)
+            .map_err(|_| Failure::unknown(None))?;
+        let paths = self.platform.paths.as_ref();
+        let file = paths.dirs().state.join("cli").join(&opened.session.name);
+        crate::lan::records::write_private(paths, &file, opened.proof.as_bytes()).map_err(|_| {
+            Failure::new(
+                1,
+                "session_save_failed",
+                "The core opened the session, but ade could not save its proof",
+                "Check the ADE state directory and open the session again.",
+            )
+        })
+    }
+
     // Reuse the same operation id and arguments if the first connection lost its answer.
-    async fn request(
+    pub(super) async fn request(
         &mut self,
         op: &str,
         args: Value,
         op_id: Option<Uuid>,
-        answer_bound: Duration,
+        approval_id: Option<&str>,
+        answer_bound: Option<Duration>,
     ) -> Result<Value, Failure> {
+        let answer_bound = answer_bound.unwrap_or(ANSWER_BOUND);
         self.id = self.id.wrapping_add(1);
         let request = RequestEnvelope {
             t: RequestTag::Req,
@@ -113,12 +138,11 @@ impl<'a> Client<'a> {
             op: op.into(),
             args: serde_json::from_value(args).expect("request args are an object"),
             op_id: op_id.map(|id| id.to_string()),
-            approval: None,
+            approval: approval_id.map(|approval_id| Approval {
+                approval_id: approval_id.into(),
+            }),
             extensions: JsonObject::new(),
         };
-        if let Some(id) = op_id {
-            eprintln!("op_id: {id}");
-        }
         let frame = serde_json::to_string(&request).expect("request serializes");
         let first = self
             .exchange(&frame, request.id, Instant::now() + answer_bound)

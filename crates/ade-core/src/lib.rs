@@ -3,6 +3,7 @@ pub mod ade_mcp;
 mod agents;
 mod ci;
 pub mod cli;
+mod control;
 pub mod dialogue;
 pub mod events;
 pub mod git;

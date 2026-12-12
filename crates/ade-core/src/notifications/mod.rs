@@ -222,6 +222,33 @@ impl Notifications {
         }
     }
 
+    pub(crate) fn control_approval(
+        &self,
+        service: &Arc<Service>,
+        store: &crate::store::Store,
+        card: &crate::wire::control::ControlApproval,
+    ) {
+        use crate::wire::control::ControlRequester;
+        let project = card
+            .project_id
+            .as_ref()
+            .and_then(|id| store.project(id).ok().flatten());
+        let project = project.map_or_else(|| "ADE".into(), |project| project.name);
+        let agent = match &card.requester {
+            ControlRequester::Role { title, .. } => title.clone(),
+            ControlRequester::Cli { .. } => "CLI".into(),
+        };
+        self.dispatch(
+            service,
+            Reason::Approval,
+            Message {
+                project,
+                agent,
+                link: None,
+            },
+        );
+    }
+
     fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {
         let (title, text) = message.render(reason);
         self.deliver(service, reason, (title, text), message.link);

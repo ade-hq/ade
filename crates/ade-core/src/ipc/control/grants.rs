@@ -300,9 +300,6 @@ pub(crate) fn start_scope(
     {
         return Err(out());
     }
-    if existing.is_none() && matches!(set, ControlSet::Pm | ControlSet::Lead | ControlSet::Duty) {
-        return Err(super::super::dispatch::unsupported(op));
-    }
     if args.cwd.is_none() && matches!(set, ControlSet::Worker | ControlSet::Reviewer) {
         return Err(error(
             ErrorCode::InvalidArgument,
@@ -354,7 +351,10 @@ pub(crate) fn check_role_mutation(
     if !matches!(
         principal.kind,
         crate::wire::common::PrincipalKind::Role | crate::wire::common::PrincipalKind::Cli
-    ) {
+    ) || (principal.kind == crate::wire::common::PrincipalKind::Cli
+        && principal.session.is_none()
+        && cell(None, op) == Some(b'?'))
+    {
         return Ok(());
     }
     let principal = current_set(store, principal)?;
@@ -381,33 +381,6 @@ pub(crate) fn current_set(
         }
     }
     Ok(principal)
-}
-
-pub(crate) fn account_approval(
-    store: &Store,
-    principal: &Principal,
-    op: &str,
-    project: &str,
-    account: &crate::store::AccountRecord,
-) -> Result<(), Error<ErrorCode>> {
-    use crate::wire::accounts::{AccountKind, AccountOverage};
-    if matches!(
-        principal.kind,
-        crate::wire::common::PrincipalKind::Owner | crate::wire::common::PrincipalKind::Phone
-    ) {
-        return Ok(());
-    }
-    if account.account.kind != AccountKind::Subscription
-        || (account.account.overage != AccountOverage::None
-            && !store
-                .control_consents(project)
-                .map_err(|_| internal())?
-                .iter()
-                .any(|consent| consent.account_id == account.account.id && consent.in_force))
-    {
-        return Err(super::super::dispatch::unsupported(op));
-    }
-    Ok(())
 }
 
 fn terminal_target(
@@ -442,10 +415,10 @@ pub(in crate::ipc) fn scope(
     }
     let out = || denied(caller.seat(), op, "outside_scope");
     let scope = cell(caller.seat(), scoped_op(op, request)).ok_or_else(out)?;
-    if scope == b'?' || request.has_approval() {
+    if scope == b'?' && matches!(request, Request::TerminalSend(_) | Request::RoleReap(_)) {
         return Err(super::super::dispatch::unsupported(op));
     }
-    if matches!(scope, b'R' | b'a') || op == "control.context" {
+    if matches!(scope, b'R' | b'a' | b'?') || op == "control.context" {
         return Ok(());
     }
     let project = principal.project_id.as_deref().ok_or_else(out)?;
@@ -512,15 +485,10 @@ pub(in crate::ipc) fn scope(
             }
             true
         }
-        Request::WorktreeRemove(remove) => {
-            if remove.args.confirm_external == Some(true) || remove.args.ignored_digest.is_some() {
-                return Err(super::super::dispatch::unsupported(op));
-            }
-            store
-                .worktree(&remove.args.worktree_id)
-                .map_err(|_| internal())?
-                .is_some_and(|tree| tree.project_id == project)
-        }
+        Request::WorktreeRemove(remove) => store
+            .worktree(&remove.args.worktree_id)
+            .map_err(|_| internal())?
+            .is_some_and(|tree| tree.project_id == project),
         Request::UsageSpend(_) | Request::UsageModels(_) => is_project(
             args.get("filter")
                 .and_then(|filter| filter.get("project_id"))
@@ -973,6 +941,8 @@ pub(in crate::ipc) fn context(
             matches!(
                 *op,
                 "control.context"
+                    | "control.approval.wait"
+                    | "control.session.open"
                     | "operation.get"
                     | "project.list"
                     | "project.ci"

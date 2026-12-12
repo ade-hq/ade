@@ -1,5 +1,6 @@
 //! The local `ade` command, dispatched before the core's instance lock.
 
+mod approval;
 mod args;
 mod commands;
 mod output;
@@ -81,6 +82,11 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
         env::var_os("ADE_ROLE_ID").is_some(),
         args.session.as_deref(),
     )?;
+    if matches!(args.command, Command::SessionOpen(..)) && !matches!(identity, Identity::Outside) {
+        return Err(Failure::usage(
+            "Session open is only available outside role tabs",
+        ));
+    }
     if matches!(identity, Identity::Outside)
         && args.command.needs_project()
         && args.project.is_none()
@@ -118,6 +124,7 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
         })?;
     runtime.block_on(async {
         let mut client = Client::connect(&platform, auth).await?;
+        client.approval_timeout = args.approval_timeout;
         commands::execute(&mut client, args).await
     })
 }
@@ -231,6 +238,18 @@ impl Failure {
         let (exit, hint) = match error.code.as_str() {
             "permission_denied" | "unauthenticated" | "capability_revoked" | "session_expired" => {
                 (3, "Ask a role whose set allows this operation.")
+            }
+            "approval_required" => (6, "Run the same command after the owner decides."),
+            "approval_invalid"
+                if error
+                    .details
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|reason| {
+                        matches!(reason, "pending" | "denied" | "expired" | "terms_changed")
+                    }) =>
+            {
+                (6, "Run the same command after the owner decides.")
             }
             "not_found" => (1, "Check the key or id and the selected project."),
             _ => (1, "Check the reported error before trying again."),

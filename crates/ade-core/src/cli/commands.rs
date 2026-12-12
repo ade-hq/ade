@@ -86,6 +86,20 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
                 .call(if spend { "usage.spend" } else { "usage.models" }, input)
                 .await?
         }
+        Command::SessionOpen(name, set) => {
+            let project =
+                project.ok_or_else(|| Failure::usage("Session open requires --project"))?;
+            let opened = client
+                .call(
+                    "control.session.open",
+                    json!({"name":name,"project_id":project,"set":set}),
+                )
+                .await?;
+            let opened: crate::wire::control::SessionOpenResult =
+                serde_json::from_value(opened).map_err(|_| Failure::unknown(None))?;
+            client.save_session(&opened)?;
+            json!({"session": opened.session})
+        }
         Command::Operation(id) => client.call("operation.get", json!({"op_id":id})).await?,
         Command::Help | Command::Version => unreachable!("handled before connecting"),
     };

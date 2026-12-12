@@ -27,6 +27,7 @@ use crate::wire::events::SubscriptionData;
 use crate::wire::worktrees::Lock;
 
 pub use create::create_worktree;
+pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;
 pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
@@ -37,6 +38,7 @@ pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };
 pub use remove::remove_worktree;
+pub(crate) use remove::remove_worktree_with_approval;
 pub(crate) use review::{ProjectedTree, commit_tree, review_diff, transplant_tree};
 pub(crate) use runner::{
     CommandResult, IsolatedReads, read_isolated, redact_url_userinfo, run_git_read_bounded,

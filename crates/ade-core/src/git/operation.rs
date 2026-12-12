@@ -107,6 +107,12 @@ pub(super) struct Pending {
     created_at: Millis,
 }
 
+pub(crate) type Approval<'a> = (
+    &'a std::sync::Arc<crate::supervisor::Service>,
+    &'a crate::control::approvals::Request,
+);
+type AdmissionApproval<'a> = (Approval<'a>, crate::control::approvals::Terms);
+
 impl Pending {
     pub fn new(
         request: &OperationRequest,
@@ -157,12 +163,32 @@ impl Pending {
         &self,
         context: &GitContext<'_>,
         entity: Option<Change<'_>>,
+        approval: Option<AdmissionApproval<'_>>,
     ) -> Result<Option<T>, Error> {
         let before = entity
             .as_ref()
             .and_then(|_| summary(context, &self.row.project_id));
-        let admission = context
-            .store()?
+        let mut store = context.store()?;
+        let checked = approval
+            .map(|((service, request), terms)| {
+                service
+                    .approvals
+                    .check(service, &store, request, terms)
+                    .map(|checked| (service, checked))
+                    .map_err(|cause| Error {
+                        code: serde_json::to_value(cause.code)
+                            .expect("code serializes")
+                            .as_str()
+                            .expect("code name")
+                            .into(),
+                        message: cause.message,
+                        details: cause.details,
+                        retryable: cause.retryable,
+                        admitted: cause.admitted,
+                    })
+            })
+            .transpose()?;
+        let admission = store
             .admit(
                 &self.request,
                 &self.progress,
@@ -170,6 +196,12 @@ impl Pending {
                 entity.as_slice(),
             )
             .map_err(store_error)?;
+        if matches!(admission, Admission::Admitted)
+            && let Some((service, checked)) = checked
+        {
+            service.approvals.consume(service, &checked);
+        }
+        drop(store);
         match admission {
             Admission::Admitted => {
                 if let Some(change) = entity {

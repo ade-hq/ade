@@ -25,6 +25,15 @@ pub fn create_worktree(
     request: &OperationRequest,
     args: CreateArgs,
 ) -> Result<CreateResult, Error> {
+    create_worktree_with_approval(context, request, args, None)
+}
+
+pub(crate) fn create_worktree_with_approval(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    args: CreateArgs,
+    approval: Option<super::operation::Approval<'_>>,
+) -> Result<CreateResult, Error> {
     if let Some(replay) = lookup(context, request)? {
         return Ok(replay);
     }
@@ -196,7 +205,21 @@ pub fn create_worktree(
         verified: None,
     });
     let mut operation = Pending::new(request, row, "prepared", effect)?;
-    if let Some(replay) = operation.admit(context, Some(Change::PutWorktree(&operation.row)))? {
+    let approval = approval.map(|approval| {
+        let terms = crate::control::approvals::Terms {
+            project: project.id.clone(),
+            subject: crate::wire::control::ControlApprovalSubject {
+                worktree_path: Some(operation.row.path.clone()),
+                branch: operation.row.branch.clone(),
+                ..Default::default()
+            },
+            reasons: approval.1.cli_write(),
+        };
+        (approval, terms)
+    });
+    if let Some(replay) =
+        operation.admit(context, Some(Change::PutWorktree(&operation.row)), approval)?
+    {
         return Ok(replay);
     }
 

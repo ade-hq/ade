@@ -218,7 +218,7 @@ pub(super) fn get_visible(
     }
 }
 
-fn requester(principal: &Principal) -> Option<Requester> {
+pub(crate) fn requester(principal: &Principal) -> Option<Requester> {
     match principal.kind {
         PrincipalKind::Role => principal
             .role_id

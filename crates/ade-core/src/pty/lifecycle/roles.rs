@@ -2,6 +2,11 @@
 
 use std::sync::MutexGuard;
 
+use crate::control::approvals::{Checked, Request as ApprovalRequest};
+#[path = "roles_approval.rs"]
+mod roles_approval;
+use roles_approval::LaunchApproval;
+
 use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript},
     projects::sandbox,
@@ -31,6 +36,7 @@ pub(super) struct RoleLaunch {
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     task_start: Option<TaskStart>,
+    approval: Option<LaunchApproval>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
     pub(super) saves_account: bool,
@@ -44,6 +50,30 @@ pub(super) struct RoleLaunch {
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
+}
+
+impl RoleLaunch {
+    fn approval_check(
+        &self,
+        receipt: &Receipt,
+        approval_id: Option<&str>,
+        account_id: Option<String>,
+        registered_role: bool,
+        prompt: Option<String>,
+    ) -> LaunchApproval {
+        LaunchApproval {
+            request: ApprovalRequest::for_receipt(&receipt.request, approval_id),
+            selection: self.account.as_ref().map(|_| ResolveArgs {
+                client: self.role.client,
+                account_id,
+                role_id: registered_role.then(|| self.role.id.clone()),
+                project_id: Some(self.role.project_id.clone()),
+            }),
+            new_role: !registered_role,
+            prompt,
+            checked: None,
+        }
+    }
 }
 
 struct TaskStart {
@@ -116,17 +146,18 @@ impl Manager {
                     return Err(control_invalid("/args/set", "set_not_allowed_in_mode"));
                 }
                 control.set = args.set;
-                Ok(())
+                Ok(None)
             },
         )
     }
 
     pub(crate) fn keep_role(
         &self,
-        service: &Service,
+        service: &Arc<Service>,
         store: &SharedStore,
         principal: &Principal,
         args: &KeepArgs,
+        approval: &ApprovalRequest,
     ) -> Result<RoleResult> {
         self.update_role_control(
             service,
@@ -143,7 +174,10 @@ impl Manager {
                 control.keep = args.keep.then(|| ControlKeep {
                     until: args.until.clone(),
                 });
-                Ok(())
+                service
+                    .approvals
+                    .check(service, store, approval, approval.role_terms(role))
+                    .map(Some)
             },
         )
     }
@@ -154,7 +188,7 @@ impl Manager {
         store: &SharedStore,
         principal: &Principal,
         role_id: &str,
-        update: impl FnOnce(&Store, &AdapterRole, &mut ControlRole) -> Result<()>,
+        update: impl FnOnce(&Store, &AdapterRole, &mut ControlRole) -> Result<Option<Checked>>,
     ) -> Result<RoleResult> {
         let project = role_project(store, role_id)?;
         let operations = self.project_role_operations(&project);
@@ -167,7 +201,7 @@ impl Manager {
             .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
         let mut role = live_role(&store, role_id)?;
         let mut control = role.control.clone().ok_or_else(internal)?;
-        update(&store, &role, &mut control)?;
+        let checked = update(&store, &role, &mut control)?;
         if role.control.as_ref() != Some(&control) {
             let at = now();
             store
@@ -183,6 +217,9 @@ impl Manager {
         } else {
             self.live_role_view(&store, &mut role);
         }
+        if let Some(checked) = &checked {
+            service.approvals.consume(service, checked);
+        }
         Ok(RoleResult { role })
     }
 
@@ -193,7 +230,14 @@ impl Manager {
         receipt: &Receipt,
         args: &StartArgs,
     ) -> Result<JsonObject> {
-        self.start_role_as(service, store, receipt, &crate::ipc::Caller::Owner, args)
+        self.start_role_as(
+            service,
+            store,
+            receipt,
+            &crate::ipc::Caller::Owner,
+            args,
+            None,
+        )
     }
 
     pub(crate) fn start_role_as(
@@ -203,6 +247,7 @@ impl Manager {
         receipt: &Receipt,
         caller: &crate::ipc::Caller,
         args: &StartArgs,
+        approval_id: Option<&str>,
     ) -> Result<JsonObject> {
         if let Some(task) = &args.task {
             let store = store.lock().expect("store poisoned");
@@ -235,7 +280,9 @@ impl Manager {
             let has_role = !roles.is_empty();
             let existing = roles.into_iter().find(|role| role.key == args.role.key);
             let started_by = crate::ipc::control::grants::started_by(principal);
-            if started_by != crate::wire::control::ControlStartedBy::Owner {
+            if started_by != crate::wire::control::ControlStartedBy::Owner
+                && !ApprovalRequest::for_receipt(&receipt.request, approval_id).outside()
+            {
                 let principal = crate::ipc::control::grants::current_set(&store, principal)?;
                 crate::ipc::control::grants::start_scope(
                     &store,
@@ -477,6 +524,17 @@ impl Manager {
             },
         )?;
         launch.task_start = task_start;
+        launch.approval = Some(
+            launch.approval_check(
+                receipt,
+                approval_id,
+                args.account_id.clone(),
+                registered_role,
+                task_prompt
+                    .or_else(|| args.prompt.clone())
+                    .or(stored_prompt),
+            ),
+        );
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         self.launch_role(
@@ -495,6 +553,7 @@ impl Manager {
         store: &SharedStore,
         receipt: &Receipt,
         args: &RelaunchArgs,
+        approval_id: Option<&str>,
     ) -> Result<JsonObject> {
         refuse_handover_arguments(args)?;
         if let Some(request) = &args.handover {
@@ -524,6 +583,29 @@ impl Manager {
                     return Err(invalid("/args/client"));
                 }
                 check_lease(&store, &role, &row, binding, true)?;
+                if let Some(source) = store
+                    .claude_account(&row.id, row.generation)
+                    .map_err(store_failure)?
+                {
+                    let (target, _) = crate::accounts::select(
+                        &store,
+                        &ResolveArgs {
+                            account_id: args.account_id.clone(),
+                            client: args.client.unwrap_or(role.client),
+                            role_id: Some(role.id.clone()),
+                            project_id: Some(role.project_id.clone()),
+                        },
+                    )?;
+                    if target != source.account_id {
+                        let account = store
+                            .account(&target)
+                            .map_err(store_failure)?
+                            .ok_or_else(|| not_found("account", &target))?;
+                        if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
+                            return Err(refusal);
+                        }
+                    }
+                }
                 Some(binding.clone())
             } else {
                 None
@@ -566,37 +648,49 @@ impl Manager {
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
         }
+        let mut approval = launch.approval_check(
+            receipt,
+            approval_id,
+            args.account_id.clone(),
+            true,
+            args.prompt.clone(),
+        );
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
             check_waiting_resume(&store, resume.as_ref().map(|expected| (&launch, expected)))?;
-            if let Some(account) = &launch.account {
-                let record = store
-                    .account(&account.account_id)
-                    .map_err(store_failure)?
-                    .ok_or_else(|| not_found("account", &account.account_id))?;
-                crate::ipc::control::grants::account_approval(
-                    &store,
-                    &receipt.request.principal,
-                    "agent.relaunch",
-                    &project,
-                    &record,
-                )?;
-            }
+            let terms = approval.terms(&store, &launch.role, &launch.row)?;
+            let checked =
+                service
+                    .approvals
+                    .check(service, &store, &approval.request, terms.clone())?;
+            LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
+            service.approvals.consume(service, &checked);
+            approval.checked = Some(checked);
             publish_receipt(service, &store, &receipt)?;
         }
+        launch.approval = Some(approval);
         let result = (|| {
             let _fence = self.wait_and_fence(
                 service,
                 store,
                 &session,
                 args.wait_ms.unwrap_or(0),
-                resume.as_ref().map(|expected| (&launch, expected)),
+                |store| {
+                    check_waiting_resume(
+                        store,
+                        resume.as_ref().map(|expected| (&launch, expected)),
+                    )?;
+                    if let Some(approval) = &launch.approval {
+                        approval.recheck(service, store, &launch.role, &launch.row)?;
+                    }
+                    Ok(())
+                },
             )?;
             self.stop_role_process(service, store, &session, args.grace_ms, None)?;
             let turn = repository_turn(service, store, &project)?;
@@ -627,12 +721,22 @@ impl Manager {
 
     pub(crate) fn stop_role(
         &self,
-        service: &Service,
+        service: &Arc<Service>,
         store: &SharedStore,
         receipt: &Receipt,
         args: &StopArgs,
+        approval_id: Option<&str>,
     ) -> Result<JsonObject> {
-        self.end_role(service, store, receipt, &args.role_id, Some(args), None)
+        let approval = ApprovalRequest::for_receipt(&receipt.request, approval_id);
+        self.end_role(
+            service,
+            store,
+            receipt,
+            &args.role_id,
+            Some(args),
+            None,
+            Some((service, &approval)),
+        )
     }
 
     pub(crate) fn remove_role(
@@ -644,9 +748,32 @@ impl Manager {
         id: &str,
     ) -> Result<JsonObject> {
         let by = crate::tasks::caller_holder(caller);
-        self.end_role(service, store, receipt, id, None, by.as_ref())
+        self.end_role(service, store, receipt, id, None, by.as_ref(), None)
     }
 
+    pub(crate) fn remove_role_with_approval(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        caller: &crate::ipc::Caller,
+        id: &str,
+        approval_id: Option<&str>,
+    ) -> Result<JsonObject> {
+        let by = crate::tasks::caller_holder(caller);
+        let approval = ApprovalRequest::for_receipt(&receipt.request, approval_id);
+        self.end_role(
+            service,
+            store,
+            receipt,
+            id,
+            None,
+            by.as_ref(),
+            Some((service, &approval)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn end_role(
         &self,
         service: &Service,
@@ -655,6 +782,7 @@ impl Manager {
         id: &str,
         stop: Option<&StopArgs>,
         by: Option<&TaskHolder>,
+        approval: Option<(&Arc<Service>, &ApprovalRequest)>,
     ) -> Result<JsonObject> {
         let project = role_project(store, id)?;
         let operations = self.project_role_operations(&project);
@@ -673,7 +801,7 @@ impl Manager {
             )?;
         }
         if stop.is_none()
-            && let Some(result) = remove_waiting_role(service, store, receipt, id, by)?
+            && let Some(result) = remove_waiting_role(service, store, receipt, id, by, approval)?
         {
             return Ok(result);
         }
@@ -695,8 +823,6 @@ impl Manager {
             let role = live_role(&store, id)?;
             let row = role_terminal(&store, &role)?;
             expect_generation(row.generation, stop.map(|args| args.expect_generation))?;
-            // A close wins over a move: it ends at its next step (accounts.md 5.4).
-            session.cancel_move();
             let task = row
                 .worktree_id
                 .as_ref()
@@ -706,9 +832,21 @@ impl Manager {
                 .flatten()
                 .and_then(|worktree| worktree.task);
             let receipt = role_receipt(receipt, &row, &role, task);
+            let checked = approval
+                .map(|(service, request)| {
+                    service
+                        .approvals
+                        .check(service, &store, request, request.role_terms(&role))
+                })
+                .transpose()?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
+            if let Some(checked) = &checked {
+                service.approvals.consume(service, checked);
+            }
+            // A close wins over a move: it ends at its next step (accounts.md 5.4).
+            session.cancel_move();
             super::handovers::interrupt(service, &mut store, &role)?;
             publish_receipt(service, &store, &receipt)?;
             receipt
@@ -856,6 +994,7 @@ impl Manager {
             task,
             task_cause,
             task_start,
+            approval,
             saves_account,
             gated,
             rollback,
@@ -904,15 +1043,6 @@ impl Manager {
                 .map_err(store_failure)?
                 {
                     return Err(refusal);
-                }
-                if let Some(receipt) = &receipt {
-                    crate::ipc::control::grants::account_approval(
-                        &store,
-                        &receipt.request.principal,
-                        &receipt.request.op,
-                        &role.project_id,
-                        &record,
-                    )?;
                 }
             }
             if row.generation > 1 {
@@ -1009,6 +1139,24 @@ impl Manager {
             if let Some((task, planned)) = &task_change {
                 changes.push(Change::MutateTask(task, &planned.mutation));
             }
+            let checked = if let Some(approval) = &approval {
+                if admitted {
+                    approval.recheck(service, &store, &role, &row)?;
+                    None
+                } else {
+                    let terms = approval.terms(&store, &role, &row)?;
+                    let checked = service.approvals.check(
+                        service,
+                        &store,
+                        &approval.request,
+                        terms.clone(),
+                    )?;
+                    LaunchApproval::require_planned_account(&terms, account.as_ref())?;
+                    Some(checked)
+                }
+            } else {
+                None
+            };
             match &receipt {
                 None => store.apply(&changes).map_err(store_failure)?,
                 Some(receipt) if admitted => store
@@ -1019,6 +1167,9 @@ impl Manager {
                         return Ok(result);
                     }
                 }
+            }
+            if let Some(checked) = &checked {
+                service.approvals.consume(service, checked);
             }
             crate::tasks::publish(service, &store, since);
             let view = self.load_view(service, &store, row.clone())?;
@@ -1096,7 +1247,7 @@ impl Manager {
         store: &SharedStore,
         session: &'a Session,
         wait_ms: u32,
-        resume: Option<(&RoleLaunch, &AdapterSession)>,
+        recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
@@ -1109,7 +1260,7 @@ impl Manager {
             {
                 let store = store.lock().expect("store poisoned");
                 if wait_ms == 0 || process.is_none() {
-                    check_waiting_resume(&store, resume)?;
+                    recheck(&store)?;
                     return Ok(fence);
                 }
                 if let Some(process) = process
@@ -1119,7 +1270,7 @@ impl Manager {
                 {
                     let last_write = process.writer.last_write();
                     if adapter.confirmed_idle(last_write) {
-                        check_waiting_resume(&store, resume)?;
+                        recheck(&store)?;
                         if process.writer.stop_if_unchanged(last_write) {
                             return Ok(fence);
                         }
@@ -1492,6 +1643,7 @@ pub(super) fn plan_role(
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,
+        approval: None,
         saves_account: true,
         gated: options.gated,
         rollback: false,
@@ -1725,6 +1877,7 @@ fn remove_waiting_role(
     receipt: &Receipt,
     id: &str,
     by: Option<&TaskHolder>,
+    approval: Option<(&Arc<Service>, &ApprovalRequest)>,
 ) -> Result<Option<JsonObject>> {
     let mut store = store.lock().expect("store poisoned");
     if let Some(result) = receipt.check(&*store)? {
@@ -1746,8 +1899,18 @@ fn remove_waiting_role(
     };
     let receipt = Receipt { request };
     let progress = progress("removing");
+    let checked = approval
+        .map(|(service, request)| {
+            service
+                .approvals
+                .check(service, &store, request, request.role_terms(&role))
+        })
+        .transpose()?;
     if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
         return Ok(Some(result));
+    }
+    if let Some(checked) = &checked {
+        service.approvals.consume(service, checked);
     }
     let at = now();
     let result = object(json!({"role_id": id}));

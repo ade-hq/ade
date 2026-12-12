@@ -1,0 +1,321 @@
+use super::*;
+
+const SESSION: &str = "control-lead";
+
+use super::waiting::in_delegated_scope as delegated;
+
+fn project(root: &Root, owner: &mut Owner, key: &str) -> (PathBuf, Value) {
+    let repo = root.temp.path().join("projects").join(key);
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Fixture",
+        ],
+    );
+    let id = owner.call(
+        "project.register",
+        json!({"path":repo,"key":key}),
+        Some(Uuid::now_v7()),
+    )["project"]["id"]
+        .clone();
+    (repo, id)
+}
+
+fn cli_connection(root: &Root) -> Owner {
+    session_connection(root, None)
+}
+
+fn session_connection(root: &Root, proof: Option<&str>) -> Owner {
+    let runtime = runtime();
+    let stream = runtime
+        .block_on(root.platform.ipc.connect(BOUND))
+        .unwrap()
+        .stream;
+    let mut connection = Owner {
+        stream,
+        runtime,
+        id: 0,
+    };
+    let mut auth = json!({"scheme":"cli-approval"});
+    if let Some(proof) = proof {
+        auth["proof"] = json!(proof);
+    }
+    connection.send(&json!({"t":"hello","protocol":{"versions":[1]},
+        "client":{"name":"ade-test","version":"1"},
+        "features":["agents","accounts","control"], "auth":auth}));
+    assert_eq!(connection.receive()["t"], "welcome");
+    connection
+}
+
+fn send(client: &mut Owner, op: &str, args: &Value, approval: Option<&Value>) -> Value {
+    client.id += 1;
+    let mut request = json!({"t":"req","id":client.id,"op":op,"args":args});
+    if op == "worktree.remove" {
+        request["op_id"] = json!(Uuid::now_v7());
+    }
+    if let Some(id) = approval {
+        request["approval"] = json!({"approval_id":id});
+    }
+    client.send(&request);
+    let response = client.receive();
+    assert_eq!(response["id"], client.id);
+    response
+}
+
+fn decision(owner: &mut Owner, id: &Value, decision: &str) {
+    owner.call(
+        "control.approval.decide",
+        json!({"approval_id":id,"decision":decision}),
+        None,
+    );
+}
+
+fn pending(owner: &mut Owner, project: &Value) -> Value {
+    poll(|| {
+        owner.call("control.approval.list", json!({"project_id":project}), None)["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["state"] == "pending")
+            .cloned()
+    })
+}
+
+fn session_command(root: &Root, timeout: &str) -> Command {
+    root.cli(
+        Path::new(CORE),
+        &[
+            "session",
+            "open",
+            SESSION,
+            "--project",
+            "alpha",
+            "--set",
+            "lead",
+            "--timeout",
+            timeout,
+            "--json",
+        ],
+    )
+}
+
+fn complete_open(root: &Root, owner: &mut Owner, project: &Value) -> (Value, Value) {
+    let child = session_command(root, "5")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let card = pending(owner, project);
+    decision(owner, &card["id"], "approve");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "session command failed");
+    let reply = read_json(&output.stdout);
+    assert!(reply.get("proof").is_none());
+    assert_eq!(reply["session"]["name"], SESSION);
+    assert_eq!(reply["session"]["project_id"], *project);
+    (reply["session"].clone(), card)
+}
+
+#[test]
+fn session_approval_reuses_the_card_and_persists_only_a_private_proof() {
+    if !delegated("approvals::session_approval_reuses_the_card_and_persists_only_a_private_proof") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    let mut owner = core.owner();
+    let (_, project_id) = project(&root, &mut owner, "alpha");
+    project(&root, &mut owner, "beta");
+
+    let timed = result(&mut session_command(&root, "0"), 6);
+    let needle = pending(&mut owner, &project_id);
+    assert!(String::from_utf8_lossy(&timed.stderr).contains(needle["id"].as_str().unwrap()));
+    assert!(
+        needle["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cli_session"))
+    );
+    let (_, card) = complete_open(&root, &mut owner, &project_id);
+    assert_eq!(card["id"], needle["id"]);
+
+    let proof_path = root.platform.paths.dirs().state.join("cli").join(SESSION);
+    let proof = fs::read_to_string(&proof_path).unwrap();
+    assert_eq!(
+        fs::metadata(&proof_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let context = &["--session", SESSION, "context", "--json"];
+    let cli = Path::new(CORE);
+    assert_eq!(
+        read_json(&result(&mut root.cli(cli, context), 0).stdout)["project"]["id"],
+        project_id
+    );
+    result(
+        &mut root.cli(
+            cli,
+            &[
+                "--session",
+                SESSION,
+                "--project",
+                "beta",
+                "worktree",
+                "list",
+            ],
+        ),
+        2,
+    );
+    let mut bound = session_connection(&root, Some(&proof));
+    let (replaced, replacement) = complete_open(&root, &mut owner, &project_id);
+    assert!(replacement["subject"]["replaces"]["created_at"].is_string());
+    assert_eq!(replacement["subject"]["replaces"]["open_tasks"], 0);
+    let bye = bound.receive();
+    assert_eq!(bye["code"], "capability_revoked");
+    let current = fs::read_to_string(&proof_path).unwrap();
+    assert!(current != proof, "replacement must rotate the proof");
+    fs::write(&proof_path, proof).unwrap();
+    result(&mut root.cli(cli, context), 3);
+    fs::write(&proof_path, current).unwrap();
+
+    let db =
+        rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    let receipt_count: u32 = db
+        .query_row(
+            "SELECT count(*) FROM operations WHERE op = 'control.session.open'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(receipt_count, 0);
+    drop(db);
+    drop(owner);
+    drop(core);
+
+    let core = root.core(cli);
+    let mut owner = core.owner();
+    result(&mut root.cli(cli, context), 0);
+    let sessions = owner.call("control.session.list", json!({}), None);
+    assert_eq!(sessions["sessions"], json!([replaced]));
+    assert!(sessions["sessions"][0].get("proof").is_none());
+    owner.call("control.session.end", json!({"name":SESSION}), None);
+    result(&mut root.cli(cli, context), 3);
+}
+
+#[test]
+fn denied_cards_are_reused_and_expired_sessions_exit_three() {
+    if !delegated("approvals::denied_cards_are_reused_and_expired_sessions_exit_three") {
+        return;
+    }
+    let root = Root::new();
+    let cli = Path::new(CORE);
+    let core = root.core(cli);
+    let mut owner = core.owner();
+    let (_, project) = project(&root, &mut owner, "alpha");
+    complete_open(&root, &mut owner, &project);
+    let args = json!({"project_id":project,"name":"another","set":"lead"});
+    let mut outside = cli_connection(&root);
+    let first = send(&mut outside, "control.session.open", &args, None);
+    assert_eq!(first["error"]["code"], "approval_required");
+    let approval = &first["error"]["details"]["approval_id"];
+    decision(&mut owner, approval, "deny");
+    let repeated = send(&mut outside, "control.session.open", &args, None);
+    assert_eq!(
+        repeated["error"]["details"],
+        json!({"approval_id":approval,"reason":"denied"})
+    );
+
+    // Advance the persisted deadline deterministically. The session and proof
+    // themselves came through the full CLI and core flow above.
+    let db =
+        rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE control_sessions SET expires_at = created_at WHERE name = ?1",
+        [SESSION],
+    )
+    .unwrap();
+    let failed = result(
+        &mut root.cli(cli, &["--session", SESSION, "context", "--json"]),
+        3,
+    );
+    assert_eq!(read_json(&failed.stderr)["code"], "session_expired");
+}
+
+#[test]
+fn worktree_confirmation_needs_one_matching_approval_and_no_receipt_when_refused() {
+    if !delegated(
+        "approvals::worktree_confirmation_needs_one_matching_approval_and_no_receipt_when_refused",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    let mut owner = core.owner();
+    let (repo, project) = project(&root, &mut owner, "alpha");
+    let tree = root.temp.path().join("external");
+    git(
+        &repo,
+        &["worktree", "add", "--detach", tree.to_str().unwrap()],
+    );
+    fs::write(repo.join(".git/info/exclude"), "scratch/\n").unwrap();
+    fs::create_dir(tree.join("scratch")).unwrap();
+    fs::write(tree.join("scratch/item"), "fixture").unwrap();
+    let list = owner.call("worktree.list", json!({"project_id":project}), None);
+    let id = list["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worktree| worktree["location"] == "external")
+        .unwrap()["id"]
+        .clone();
+    let mut outside = cli_connection(&root);
+    let mut args = json!({"worktree_id":id,"confirm_external":true});
+    let ignored = send(&mut outside, "worktree.remove", &args, None);
+    assert_eq!(ignored["error"]["code"], "worktree_has_ignored");
+    assert_eq!(ignored["error"]["admitted"], false);
+    assert_eq!(
+        owner.call("control.approval.list", json!({}), None)["approvals"],
+        json!([])
+    );
+    args["ignored_digest"] = ignored["error"]["details"]["digest"].clone();
+    let first = send(&mut outside, "worktree.remove", &args, None);
+    let second = send(&mut outside, "worktree.remove", &args, None);
+    assert_eq!(first["error"]["code"], "approval_required");
+    assert_eq!(first["error"]["details"], second["error"]["details"]);
+    let details = &first["error"]["details"];
+    for reason in ["cli_write", "external_worktree", "ignored_files"] {
+        assert!(
+            details["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(reason))
+        );
+    }
+    let id = &details["approval_id"];
+    decision(&mut owner, id, "approve");
+    let changed = send(
+        &mut outside,
+        "worktree.remove",
+        &json!({
+            "worktree_id":args["worktree_id"],"confirm_external":true
+        }),
+        Some(id),
+    );
+    assert_eq!(changed["error"]["details"]["reason"], "mismatch");
+    let done = send(&mut outside, "worktree.remove", &args, Some(id));
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(!tree.exists());
+    let used = send(&mut outside, "worktree.remove", &args, Some(id));
+    assert_eq!(used["error"]["details"]["reason"], "used");
+}

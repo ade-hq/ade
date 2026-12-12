@@ -83,6 +83,11 @@ pub enum Stage {
     ControlAvailability {
         cause: Option<&'static str>,
     },
+    ControlApproval {
+        op: String,
+        reasons: Vec<String>,
+        decision: String,
+    },
     ControlRefused {
         role: Option<String>,
         op: String,
@@ -173,6 +178,16 @@ impl Stage {
                     put("cause", json!(cause));
                 }
                 "control.availability"
+            }
+            Stage::ControlApproval {
+                op,
+                reasons,
+                decision,
+            } => {
+                put("op", json!(op));
+                put("reasons", json!(reasons));
+                put("decision", json!(decision));
+                "control.approval"
             }
             Stage::ControlRefused { role, op, reason } => {
                 put("role", json!(role));

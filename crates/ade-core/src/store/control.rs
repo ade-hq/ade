@@ -8,7 +8,10 @@ use crate::{
     supervisor::timestamp,
     wire::{
         accounts::AccountKind,
-        control::{ControlConsent, ControlKeep, ControlOverage, ControlSet},
+        control::{
+            ControlConsent, ControlKeep, ControlOverage, ControlSession, ControlSet,
+            SessionOpenArgs,
+        },
     },
 };
 
@@ -38,6 +41,57 @@ impl Store {
                 })
             },
         )
+    }
+
+    pub(crate) fn control_session(&self, name: &str) -> Result<Option<ControlSession>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT name, project_id, seat, created_at, expires_at FROM control_sessions WHERE name = ?1",
+            [name],
+            session_view,
+        )
+    }
+
+    pub(crate) fn control_sessions(&self, at: Millis) -> Result<Vec<ControlSession>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT name, project_id, seat, created_at, expires_at FROM control_sessions
+             WHERE expires_at > ?1 ORDER BY name",
+            [at],
+            session_view,
+        )
+    }
+
+    pub(crate) fn put_control_session(
+        &self,
+        args: &SessionOpenArgs,
+        digest: &[u8; 32],
+        at: Millis,
+        expires: Millis,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO control_sessions (name, project_id, seat, proof_sha256, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(name) DO UPDATE SET
+             project_id = excluded.project_id, seat = excluded.seat, proof_sha256 = excluded.proof_sha256,
+             created_at = excluded.created_at, expires_at = excluded.expires_at",
+            params![args.name, args.project_id, enum_text(args.set)?, digest.as_slice(), at, expires],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn end_control_session(&self, name: &str) -> Result<(), StoreError> {
+        self.connection
+            .execute("DELETE FROM control_sessions WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
+    pub(crate) fn open_session_tasks(&self, project: &str, name: &str) -> Result<u64, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT count(DISTINCT t.id) FROM tasks t JOIN task_assignments a ON t.id = a.task_id
+             WHERE t.project_id = ?1 AND t.state = 'open' AND a.session = ?2 AND a.ended_at IS NULL",
+            params![project, name],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn has_control_mailbox(
@@ -124,4 +178,14 @@ pub(super) fn prune_expired_sessions(
         [at.saturating_sub(EXPIRED_RETENTION_MS)],
     )?;
     Ok(())
+}
+
+fn session_view(row: &rusqlite::Row<'_>) -> Result<ControlSession, StoreError> {
+    Ok(ControlSession {
+        name: row.get("name")?,
+        project_id: row.get("project_id")?,
+        set: from_text(row, "seat")?,
+        created_at: timestamp(row.get("created_at")?),
+        expires_at: timestamp(row.get("expires_at")?),
+    })
 }

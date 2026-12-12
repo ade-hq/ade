@@ -89,6 +89,7 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
                 &["client", "model", "counted_tokens", "sessions"],
             );
         }
+        Command::SessionOpen(..) => row(&result["session"], &["name", "set", "expires_at"]),
         Command::Operation(_) => {
             let operation = &result["operation"];
             println!("{}", field(operation, "state"));

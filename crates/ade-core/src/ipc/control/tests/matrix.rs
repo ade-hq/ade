@@ -312,7 +312,18 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                     .and_then(|()| grants::scope(&store, &caller, &principal, op, &request, args));
                 let code = match expected {
                     b'-' => Some(ErrorCode::PermissionDenied),
-                    b'?' => Some(ErrorCode::Unsupported),
+                    b'?' => match op {
+                        "agent.start"
+                        | "agent.relaunch"
+                        | "agent.stop"
+                        | "role.remove"
+                        | "role.keep"
+                        | "worktree.create"
+                        | "worktree.remove"
+                        | "control.session.open" => None,
+                        "terminal.send" | "role.reap" => Some(ErrorCode::Unsupported),
+                        _ => panic!("Missing approval admission contract for {op}"),
+                    },
                     b'a' | b'R' => None, // Receipt ownership is checked before target scope.
                     _ if inside || op == "control.context" => None,
                     _ => Some(ErrorCode::PermissionDenied),

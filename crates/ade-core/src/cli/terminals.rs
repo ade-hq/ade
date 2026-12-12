@@ -48,15 +48,7 @@ impl Wait {
                     .map_err(|_| Failure::usage("--after needs an RFC 3339 timestamp"))
             })
             .transpose()?;
-        let seconds = timeout
-            .as_deref()
-            .unwrap_or("540")
-            .parse::<u64>()
-            .map_err(|_| Failure::usage("--timeout needs a whole number of seconds"))?;
-        let timeout = Duration::from_secs(seconds);
-        if Instant::now().checked_add(timeout).is_none() {
-            return Err(Failure::usage("--timeout is too large"));
-        }
+        let timeout = super::args::timeout_duration(timeout.as_deref())?;
         Ok(Self {
             tabs: tabs.iter().map(|tab| (*tab).into()).collect(),
             until: conditions,
