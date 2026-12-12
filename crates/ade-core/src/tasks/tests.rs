@@ -2770,7 +2770,7 @@ fn verify_ci_after_rebase(stacked: bool) {
 fn same_maker_exception_refuses_available_account_and_records_active_limit() {
     use std::ffi::OsStr;
 
-    use crate::supervisor::timestamp;
+    use crate::{supervisor::timestamp, wire::accounts::AccountSignIn};
 
     run(async {
         let core = Core::start();
@@ -2803,9 +2803,10 @@ fn same_maker_exception_refuses_available_account_and_records_active_limit() {
         let home = core.root.path().join("account-home");
         std::fs::create_dir(&home).unwrap();
         let canonical = home.canonicalize().unwrap();
+        let sign_in = serde_json::to_string(&AccountSignIn::default()).unwrap();
         db.execute(
-            "UPDATE accounts SET home_path = ?2, home_canonical = ?2 WHERE id = ?1",
-            params![account, canonical.to_str().unwrap()],
+            "UPDATE accounts SET home_path = ?2, home_canonical = ?2, sign_in = ?3 WHERE id = ?1",
+            params![account, canonical.to_str().unwrap(), sign_in],
         )
         .unwrap();
         let call = |caller: &Caller, op: &str, args: Value| {
