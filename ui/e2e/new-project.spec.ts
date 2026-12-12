@@ -1086,6 +1086,15 @@ function coreBridge(setup: Setup) {
                   ),
                 });
                 break;
+              case "account.model_options":
+                reply({
+                  default_model: "claude-opus-5-5",
+                  models: [
+                    { id: "opus", output_micros_per_mtok: null, efforts: null },
+                  ],
+                  efforts: ["low", "high"],
+                });
+                break;
               case "account.list":
                 reply({ accounts });
                 break;
@@ -2074,8 +2083,18 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await tabTo(page, configure);
   await page.keyboard.press("Enter");
   await expect(configure).toHaveAttribute("aria-expanded", "true");
-  await tabTo(page, box.getByRole("textbox", { name: "Модель" }).first());
-  await page.keyboard.type("opus");
+  const model = box
+    .getByRole("combobox", { name: "Модель", exact: true })
+    .first();
+  await tabTo(page, model);
+  await expect(model).toHaveText("По умолчанию · claude-opus-5-5");
+  await page.keyboard.press("Enter");
+  await expect(
+    box.getByRole("option", { name: /opus.*Из настроек/ }),
+  ).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(model).toHaveText("opus");
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(

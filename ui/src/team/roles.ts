@@ -26,6 +26,7 @@ export interface RoleDraft {
   customName: string;
   client: ClientId;
   model: string;
+  effort?: string;
   account: string | null;
   reason: StandingReason | null;
   instruction: string;
@@ -37,6 +38,7 @@ export interface RoleChoice {
   name: string;
   client: ClientId;
   model: string;
+  effort?: string;
   account: string;
   reason: StandingReason;
   instruction: string;
@@ -235,6 +237,7 @@ export function toChoice(
     name: roleName(draft),
     client: draft.client,
     model: draft.model,
+    ...(draft.effort ? { effort: draft.effort } : {}),
     account: draft.account,
     reason: draft.reason,
     instruction: draft.instruction.trim().slice(0, maxInstruction),

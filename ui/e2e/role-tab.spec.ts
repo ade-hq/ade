@@ -267,6 +267,24 @@ function coreBridge({
               case "worktree.list":
                 reply(frame.id, { worktrees: [] });
                 break;
+              case "account.model_options":
+                reply(frame.id, {
+                  default_model: "claude-opus-5-5",
+                  models: [
+                    {
+                      id: "claude-opus-5-5",
+                      output_micros_per_mtok: 25_000_000,
+                      efforts: null,
+                    },
+                    {
+                      id: "claude-sonnet-5-5",
+                      output_micros_per_mtok: 15_000_000,
+                      efforts: null,
+                    },
+                  ],
+                  efforts: ["low", "medium", "high", "xhigh", "max"],
+                });
+                break;
               case "account.list":
                 reply(frame.id, {
                   accounts: accounts ?? [
@@ -905,6 +923,76 @@ test.describe("account move", () => {
   };
 
   for (const width of [390, 1440]) {
+    test(`restart and move panels can be dismissed at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      const more = header.getByRole("button", { name: "Ещё действия" });
+      const menu = header.getByRole("group", { name: "Ещё действия" });
+      for (const name of [
+        "Параметры перезапуска",
+        "Перенести на другой аккаунт",
+      ]) {
+        const form = header.getByRole("form", { name, exact: true });
+        const dismiss = [
+          () => form.getByRole("button", { name: "Отмена" }).click(),
+          () => form.getByRole("button", { name: "Закрыть параметры" }).click(),
+          () => page.keyboard.press("Escape"),
+          () => more.click(),
+          () => form.getByRole("button", { name, exact: true }).click(),
+        ];
+        for (const close of dismiss) {
+          await more.click();
+          await menu.getByRole("button", { name, exact: true }).click();
+          await expect(form).toBeVisible();
+          await expect(form.getByRole("combobox").first()).toBeFocused();
+          await close();
+          await expect(form).toHaveCount(0);
+          await expect(more).toBeFocused();
+        }
+      }
+
+      await more.click();
+      await menu.getByRole("button", { name: "Параметры перезапуска" }).click();
+      const restart = header.getByRole("form", {
+        name: "Параметры перезапуска",
+      });
+      await restart.getByRole("combobox", { name: "Модель" }).click();
+      await restart
+        .getByRole("option", { name: "По умолчанию · claude-opus-5-5" })
+        .click();
+      await restart.getByRole("combobox", { name: "Усилие" }).click();
+      await restart.getByRole("option", { name: "По умолчанию" }).click();
+      await restart
+        .getByRole("button", { name: "Перезапустить", exact: true })
+        .click();
+      await expect(restart).toBeVisible();
+      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await expect(restart).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([
+        {
+          role_id: roleId,
+          expect_generation: 1,
+          session: "new",
+          model: null,
+          effort: null,
+        },
+      ]);
+    });
+
     test(`a session at the limit prompt moves to another account at ${width}px`, async ({
       page,
     }, info) => {
@@ -943,7 +1031,18 @@ test.describe("account move", () => {
       });
       // The keyboard alone: Tab from «⋯» reaches the picker, the arrows
       // change the choice, Escape keeps it, Enter takes it.
+      const moveForm = header.getByRole("form", {
+        name: "Перенести на другой аккаунт",
+      });
       await more.focus();
+      await page.keyboard.press("Tab");
+      await expect(
+        moveForm.getByRole("button", { name: "Перенести на другой аккаунт" }),
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(
+        moveForm.getByRole("button", { name: "Закрыть параметры" }),
+      ).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(picker).toBeFocused();
       await page.keyboard.press("ArrowDown");
@@ -991,6 +1090,7 @@ test.describe("account move", () => {
       await expect(
         header.getByText("Сеанс перенесён на «Третья подписка»."),
       ).toBeVisible({ timeout: 5000 });
+      await expect(moveForm).toHaveCount(0);
       expect(
         await page.evaluate(
           () =>

@@ -15,6 +15,7 @@ import {
   onSettled,
 } from "solid-js";
 import { ceilingText } from "../accounts/gates";
+import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { ErrorMessage } from "../core/parts";
 import type {
@@ -122,14 +123,24 @@ function AgentRow(props: {
   /** An added role can leave the team again. */
   onRemove?: () => void;
   accounts: readonly Common_Account[];
+  actions: AccountActions | null;
 }) {
   const [open, setOpen] = createSignal(false);
   const ids = {
     fields: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
-    model: createUniqueId(),
   };
+  const options = createModelOptions(
+    () => props.actions,
+    () =>
+      open()
+        ? {
+            client: props.pick.client,
+            account_id: props.pick.account || undefined,
+          }
+        : undefined,
+  );
   const own = () =>
     props.accounts.filter((account) => account.client === props.pick.client);
   const accountLabel = () =>
@@ -187,7 +198,9 @@ function AgentRow(props: {
               label: strings.accounts.clients[client],
               icon: () => <ClientMark client={client} />,
             }))}
-            onChange={(client) => props.onPick({ client, account: "" })}
+            onChange={(client) =>
+              props.onPick({ client, account: "", model: "", effort: "" })
+            }
           />
         </div>
         <div class="single-agent-field">
@@ -210,21 +223,17 @@ function AgentRow(props: {
             <p class="role-hint">{text.noAccounts}</p>
           </Show>
         </div>
-        <div class="single-agent-field">
-          <label for={ids.model}>{text.model}</label>
-          <input
-            id={ids.model}
-            class="role-input"
-            maxlength={200}
-            autocomplete="off"
-            spellcheck={false}
-            placeholder={text.modelDefault}
-            value={props.pick.model}
-            onInput={(event) =>
-              props.onPick({ model: event.currentTarget.value })
-            }
-          />
-        </div>
+        <Show when={props.pick.client} keyed>
+          {(_client) => (
+            <ModelPicker
+              options={options()}
+              model={props.pick.model}
+              effort={props.pick.effort}
+              onModel={(model) => props.onPick({ model, effort: "" })}
+              onEffort={(effort) => props.onPick({ effort })}
+            />
+          )}
+        </Show>
       </div>
     </li>
   );
@@ -442,6 +451,7 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
               pick={draft().agents[member.key]}
               onPick={(patch) => changeAgent(member.key, patch)}
               accounts={accounts()}
+              actions={props.accounts}
             />
           )}
         </For>
@@ -463,6 +473,7 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
                   focus(ids.add);
                 }}
                 accounts={accounts()}
+                actions={props.accounts}
               />
             )}
           </For>

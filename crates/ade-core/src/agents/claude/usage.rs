@@ -49,6 +49,16 @@ impl Generation {
         transcript.path.starts_with(self.home.join(folder))
     }
 
+    /// Claude's startup hook can verify a new session before it writes its first message.
+    pub(crate) fn awaiting_first_transcript(&self) -> bool {
+        self.binding.client == AccountClient::ClaudeCode
+            && self.binding.session.bound_by == Some(AdapterBoundBy::Launch)
+            && !self.binding.session.resumable
+            && !self.prompt_passed
+            && self.last_prompt_submit.is_none()
+            && self.usage_ends.is_empty()
+    }
+
     pub fn transcript(&self) -> io::Result<Option<Transcript>> {
         let session = &self.binding.session;
         if session.verification != AdapterVerification::Verified {

@@ -104,7 +104,7 @@ export function createProjectTerminals(
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
-  >(op: K, args: Args<K>) {
+  >(op: K, args: Args<K>, onSuccess?: () => void) {
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
@@ -114,6 +114,7 @@ export function createProjectTerminals(
       track(operation.opId);
       const result = await operation.attempt(connected);
       if ("terminal" in result) setChosen(result.terminal.id);
+      onSuccess?.();
     });
   }
 
@@ -133,7 +134,7 @@ export function createProjectTerminals(
   const setMoved = (move: Common_AccountMove) =>
     setMoves((held) => withMove(held, move));
 
-  function moveAccount(args: Args<"account.move">) {
+  function moveAccount(args: Args<"account.move">, onSuccess?: () => void) {
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
@@ -142,6 +143,7 @@ export function createProjectTerminals(
       const operation = prepareOperation("account.move", args);
       track(operation.opId);
       setMoved((await operation.attempt(connected)).move);
+      onSuccess?.();
     });
   }
 

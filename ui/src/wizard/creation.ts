@@ -110,6 +110,7 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       title,
       client: pick.client,
       ...(model ? { model } : {}),
+      ...(pick.effort ? { effort: pick.effort } : {}),
       ...(pick.account ? { account_id: pick.account } : {}),
       start,
     };
@@ -123,6 +124,7 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       title: addedTitle(choice),
       client: choice.pick.client,
       ...(model ? { model } : {}),
+      ...(choice.pick.effort ? { effort: choice.pick.effort } : {}),
       ...(choice.pick.account ? { account_id: choice.pick.account } : {}),
       start: "later" as const,
       standing: { area: choice.area, reason: choice.reason },

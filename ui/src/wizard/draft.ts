@@ -23,8 +23,9 @@ export interface AgentPick {
   client: Common_AccountClient;
   /** An account id, or empty for the launch order (accounts.md 3.1). */
   account: string;
-  /** Free text; empty for the client's default. */
+  /** Empty uses the client's default. */
   model: string;
+  effort?: string;
 }
 
 /** A standing role the owner adds to a team on the real core (projects.md 1). */

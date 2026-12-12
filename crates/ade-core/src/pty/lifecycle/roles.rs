@@ -501,7 +501,17 @@ impl Manager {
             .client
             .or_else(|| resume.as_ref().map(|binding| binding.client))
             .unwrap_or(role.client);
-        select_client(&mut role, client, args.model.clone(), args.effort.clone());
+        if role.client != client {
+            role.model = None;
+            role.effort = None;
+        }
+        role.client = client;
+        if let Some(model) = &args.model {
+            role.model.clone_from(model);
+        }
+        if let Some(effort) = &args.effort {
+            role.effort.clone_from(effort);
+        }
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
         let mut launch = plan_role(

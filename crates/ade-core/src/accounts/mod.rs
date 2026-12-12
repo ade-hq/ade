@@ -10,6 +10,7 @@ mod generator_choices;
 pub(crate) mod icons;
 pub(crate) mod install;
 mod launch;
+mod models;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable, plain_home};
 pub(crate) mod limits;
 pub(crate) mod moves;

@@ -1188,12 +1188,14 @@ for (const { width, height } of [
       const models = page.getByRole("dialog", {
         name: "Модель агента «Воркер 1»",
       });
-      await expect(
-        models.getByRole("radio", { checked: true }),
-      ).toHaveAccessibleName("GPT-6.2 mini");
-      await expect(
-        models.getByRole("radio", { name: /^GPT-6\.2 сейчас$/ }),
-      ).toBeDisabled();
+      const model = models.getByRole("combobox", {
+        name: "Модель",
+        exact: true,
+      });
+      await expect(model).toHaveText("GPT-6.2");
+      await model.click();
+      await models.getByRole("option", { name: /^GPT-6\.2 mini/ }).click();
+      await expect(model).toHaveText("GPT-6.2 mini");
       await models
         .getByRole("button", { name: "Сменить модель", exact: true })
         .click();
@@ -1206,8 +1208,11 @@ for (const { width, height } of [
         name: "Заменить агента «Воркер 1»?",
       });
       await expect(
-        replace.getByRole("radio", { checked: true }),
-      ).toHaveAccessibleName("Claude · Opus 5.5");
+        replace.getByRole("combobox", { name: "Клиент", exact: true }),
+      ).toHaveText("Claude");
+      await expect(
+        replace.getByRole("combobox", { name: "Модель", exact: true }),
+      ).toHaveText("По умолчанию · Opus 5.5");
       await replace
         .getByRole("button", { name: "Заменить", exact: true })
         .click();

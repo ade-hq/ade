@@ -13,6 +13,8 @@ import {
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
 import { teamClientIcon } from "../clients/marks";
+import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
+import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import {
   ChatIcon,
@@ -39,8 +41,6 @@ const tabs: readonly Tab[] = ["terminal", "dialogue"];
 interface Choice {
   value: string;
   label: string;
-  /** The client a choice starts, marked before its label. */
-  client?: ClientId;
   detail: string | null;
   /** Why this choice will not work now: a spent account. */
   warning: string | null;
@@ -76,10 +76,6 @@ function hint(agent: Agent, removedAt: string | null): string | null {
     default:
       return null;
   }
-}
-
-function isClient(value: string | undefined): value is ClientId {
-  return value !== undefined && value in text.clients;
 }
 
 /** A control button; one element for its whole life, so focus stays on it. */
@@ -193,6 +189,14 @@ function AgentPanel(props: {
   const dialogTextId = createUniqueId();
   const [tab, setTab] = createSignal<Tab>("terminal");
   const [pending, setPending] = createSignal<Action | null>(null);
+  const clientId = createUniqueId();
+  const [pickedClient, setPickedClient] = createSignal(props.agent.client);
+  const [model, setModel] = createSignal("");
+  const [effort, setEffort] = createSignal("");
+  const modelOptions = () =>
+    demoModelOptions(pickedClient(), props.session.team.models[pickedClient()]);
+  const pickedModel = () => model().trim() || modelOptions().default_model;
+  const clients = Object.keys(text.clients) as ClientId[];
   const tabRefs: Partial<Record<Tab, HTMLButtonElement>> = {};
   const tabIds = { terminal: createUniqueId(), dialogue: createUniqueId() };
   const panelIds = { terminal: createUniqueId(), dialogue: createUniqueId() };
@@ -212,31 +216,6 @@ function AgentPanel(props: {
     const agent = props.agent;
     const team = props.session.team;
     switch (pending()) {
-      case "replace": {
-        const clients = Object.keys(team.models).filter(isClient);
-        return clients.flatMap((client) =>
-          (team.models[client] ?? [])
-            .filter(
-              (model) => !(client === agent.client && model === agent.model),
-            )
-            .map((model) => ({
-              value: `${client}|${model}`,
-              label: text.clientModel(text.clients[client], model),
-              client,
-              detail: null,
-              warning: null,
-              current: false,
-            })),
-        );
-      }
-      case "model":
-        return (team.models[agent.client] ?? []).map((model) => ({
-          value: model,
-          label: model,
-          detail: model === agent.model ? confirm.model.current : null,
-          warning: null,
-          current: model === agent.model,
-        }));
       case "account":
         return team.accounts
           .filter((account) => account.client === agent.client)
@@ -261,6 +240,21 @@ function AgentPanel(props: {
 
   const ask = (action: Action, button: HTMLButtonElement) => {
     opener = button;
+    if (action === "replace") {
+      setPickedClient(
+        clients.find(
+          (client) =>
+            client !== props.agent.client &&
+            props.session.team.models[client].length > 0,
+        ) ?? props.agent.client,
+      );
+      setModel("");
+      setEffort("");
+    } else if (action === "model") {
+      setPickedClient(props.agent.client);
+      setModel(props.agent.model);
+      setEffort(props.agent.effort ?? "");
+    }
     setPending(action);
     onSettled(() => dialog?.showModal());
   };
@@ -275,13 +269,15 @@ function AgentPanel(props: {
         props.session.restart(id);
         return;
       case "replace": {
-        const [client, model] = (choice ?? "").split("|");
-        if (isClient(client) && model) props.session.replace(id, client, model);
+        const model = pickedModel();
+        if (model) props.session.replace(id, pickedClient(), model, effort());
         return;
       }
-      case "model":
-        if (choice) props.session.setModel(id, choice);
+      case "model": {
+        const model = pickedModel();
+        if (model) props.session.setModel(id, model, effort());
         return;
+      }
       case "account":
         if (choice) props.session.setAccount(id, choice);
         return;
@@ -355,13 +351,6 @@ function AgentPanel(props: {
           : action === "model"
             ? confirm.model.confirm
             : confirm.account.confirm;
-
-  const legend = (action: Action) =>
-    action === "replace"
-      ? confirm.replace.choice
-      : action === "model"
-        ? confirm.model.choice
-        : confirm.account.choice;
 
   return (
     <div class="team-view agent-view" role="group" aria-labelledby={titleId}>
@@ -560,16 +549,48 @@ function AgentPanel(props: {
             >
               <h4 id={dialogTitleId}>{dialogTitle(action())}</h4>
               <p id={dialogTextId}>{dialogText(action())}</p>
-              <Show
-                when={
-                  (action() === "replace" ||
-                    action() === "model" ||
-                    action() === "account") &&
-                  choices().length > 0
-                }
-              >
+              <Show when={action() === "replace" || action() === "model"}>
+                <div class="single-agent-fields">
+                  <Show when={action() === "replace"}>
+                    <div class="single-agent-field">
+                      <label for={clientId}>
+                        {strings.terminal.single.client}
+                      </label>
+                      <Dropdown
+                        id={clientId}
+                        label={strings.terminal.single.client}
+                        value={pickedClient()}
+                        options={clients.map((client) => ({
+                          value: client,
+                          label: text.clients[client],
+                        }))}
+                        onChange={(client) => {
+                          setPickedClient(client);
+                          setModel("");
+                          setEffort("");
+                        }}
+                      />
+                    </div>
+                  </Show>
+                  <Show when={pickedClient()} keyed>
+                    {(client) => (
+                      <ModelPicker
+                        options={demoModelOptions(
+                          client,
+                          props.session.team.models[client],
+                        )}
+                        model={model()}
+                        effort={effort()}
+                        onModel={setModel}
+                        onEffort={setEffort}
+                      />
+                    )}
+                  </Show>
+                </div>
+              </Show>
+              <Show when={action() === "account" && choices().length > 0}>
                 <fieldset class="choices">
-                  <legend>{legend(action())}</legend>
+                  <legend>{confirm.account.choice}</legend>
                   <For each={choices()}>
                     {(choice) => (
                       <label class="choice">
@@ -583,13 +604,7 @@ function AgentPanel(props: {
                         />
                         <span class="choice-text">
                           <span class="choice-label" translate="no">
-                            <Show when={choice.client} fallback={choice.label}>
-                              {(client) => (
-                                <ClientName client={teamClientIcon[client()]}>
-                                  {choice.label}
-                                </ClientName>
-                              )}
-                            </Show>
+                            {choice.label}
                           </span>{" "}
                           <Show when={choice.detail}>
                             {(detail) => (
@@ -620,7 +635,9 @@ function AgentPanel(props: {
                   when={
                     action() === "stop" ||
                     action() === "restart" ||
-                    firstChoice() !== null
+                    firstChoice() !== null ||
+                    ((action() === "model" || action() === "replace") &&
+                      pickedModel() !== null)
                   }
                 >
                   <button

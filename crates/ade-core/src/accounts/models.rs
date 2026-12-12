@@ -1,0 +1,168 @@
+//! Read-only launch choices from the account's home and the S4 rate table.
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+
+use serde_json::Value;
+
+use super::{Result, get, internal, invalid, select};
+use crate::{
+    supervisor::{Service, now},
+    wire::{
+        accounts::{AccountClient, AccountModelOption, ModelOptionsResult, ResolveArgs},
+        common::ErrorCode,
+    },
+};
+
+impl Service {
+    pub(crate) fn account_model_options(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let account = {
+            let store = store.lock().expect("store poisoned");
+            match select(&store, args) {
+                Ok((id, _)) => {
+                    let row = get(&store, &id)?;
+                    if row.account.client != args.client {
+                        return Err(invalid("/args/account_id", "client_mismatch"));
+                    }
+                    Some(row)
+                }
+                Err(error) if error.code == ErrorCode::NoAccount => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let mut models = BTreeMap::new();
+        let default_model = account.as_ref().and_then(|row| {
+            let home = row.canonical.as_path();
+            match args.client {
+                AccountClient::ClaudeCode | AccountClient::Antigravity => {
+                    let settings = json(&home.join("settings.json"), false)?;
+                    model_id(settings["model"].as_str()?)
+                }
+                AccountClient::Codex => {
+                    if let Some(cache) = json(&home.join("models_cache.json"), false)
+                        && let Some(entries) = cache["models"].as_array()
+                    {
+                        for entry in entries.iter().filter(|entry| entry["visibility"] == "list") {
+                            let Some(id) = entry["slug"].as_str().and_then(model_id) else {
+                                continue;
+                            };
+                            let efforts =
+                                entry["supported_reasoning_levels"]
+                                    .as_array()
+                                    .map(|levels| {
+                                        levels
+                                            .iter()
+                                            .filter_map(|level| {
+                                                level["effort"]
+                                                    .as_str()
+                                                    .filter(|value| valid_effort(value))
+                                                    .map(str::to_owned)
+                                            })
+                                            .collect()
+                                    });
+                            models.insert(id, efforts);
+                        }
+                    }
+                    let config =
+                        toml::from_str::<toml::Value>(&read(&home.join("config.toml"))?).ok()?;
+                    model_id(config.get("model")?.as_str()?)
+                }
+                AccountClient::QwenCode => {
+                    let settings = json(&home.join("settings.json"), true)?;
+                    let auth =
+                        if row.account.kind == crate::wire::accounts::AccountKind::Subscription {
+                            Some("qwen-subscription")
+                        } else {
+                            settings["security"]["auth"]["selectedType"].as_str()
+                        };
+                    if let Some(auth) = auth
+                        && let Some(entries) = settings["modelProviders"][auth].as_array()
+                    {
+                        for id in entries
+                            .iter()
+                            .filter_map(|entry| entry["id"].as_str().and_then(model_id))
+                        {
+                            models.insert(id, None);
+                        }
+                    }
+                    model_id(settings["model"]["name"].as_str()?)
+                }
+            }
+        });
+        let at = now();
+        let rates = &self.usage.rates;
+        let priced = rates.models_for(args.client, at);
+        for rate in priced {
+            models.entry(rate.model.clone()).or_insert(None);
+        }
+        if let Some(id) = &default_model {
+            models.entry(id.clone()).or_insert(None);
+        }
+        let models = models
+            .into_iter()
+            .map(|(id, efforts)| AccountModelOption {
+                output_micros_per_mtok: rates
+                    .lookup(args.client, &id, at)
+                    .map(|rate| rate.micros_per_mtok.output),
+                id,
+                efforts,
+            })
+            .collect();
+        let efforts = match args.client {
+            AccountClient::ClaudeCode => {
+                &["low", "medium", "high", "xhigh", "max", "ultracode"][..]
+            }
+            AccountClient::Codex => &["low", "medium", "high", "xhigh", "max", "ultra"],
+            AccountClient::QwenCode => &["low", "medium", "high", "xhigh", "max"],
+            AccountClient::Antigravity => &["none", "low", "medium", "high", "xhigh", "max"],
+        };
+        Ok(ModelOptionsResult {
+            default_model,
+            models,
+            efforts: efforts.iter().map(|level| (*level).to_owned()).collect(),
+        })
+    }
+}
+
+fn valid_effort(value: &str) -> bool {
+    value.len() <= 32
+        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+fn model_id(value: &str) -> Option<String> {
+    (value.len() <= 200
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/@+[]-".contains(&byte)))
+    .then(|| value.to_owned())
+}
+
+fn read(path: &Path) -> Option<String> {
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+    if !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    let bytes = File::open(path)
+        .ok()?
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (bytes as u64 <= MAX_BYTES).then_some(text)
+}
+
+fn json(path: &Path, comments: bool) -> Option<Value> {
+    let text = read(path)?;
+    let text = if comments {
+        crate::agents::qwen::strip_comments(&text)
+    } else {
+        text
+    };
+    serde_json::from_str(&text).ok()
+}

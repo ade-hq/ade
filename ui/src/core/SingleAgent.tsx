@@ -17,6 +17,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
+import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type {
   Common_AccountClient,
@@ -345,7 +346,6 @@ export function StartForm(props: {
     lead: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
-    model: createUniqueId(),
     folder: createUniqueId(),
     reason: createUniqueId(),
   };
@@ -390,6 +390,7 @@ export function StartForm(props: {
           const values = new FormData(event.currentTarget);
           const account = String(values.get("account") ?? "");
           const model = String(values.get("model") ?? "").trim();
+          const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
           const selected = client();
           props.controls.mutateRole("agent.start", {
@@ -407,6 +408,7 @@ export function StartForm(props: {
               : { kind: "project" },
             ...(account ? { account_id: account } : {}),
             ...(model ? { model } : {}),
+            ...(effort ? { effort } : {}),
           });
           props.onStarted?.();
         }}
@@ -450,6 +452,17 @@ export function StartForm(props: {
           <Show when={client()} keyed>
             {(selected) => {
               const [account, setAccount] = createSignal("");
+              const [model, setModel] = createSignal("");
+              const [effort, setEffort] = createSignal("");
+              const options = createModelOptions(props.controls.accounts, () =>
+                props.open && !props.collapsed
+                  ? {
+                      client: selected,
+                      project_id: props.controls.projectId(),
+                      account_id: account() || undefined,
+                    }
+                  : undefined,
+              );
               return (
                 <>
                   <div class="single-agent-field">
@@ -471,17 +484,19 @@ export function StartForm(props: {
                       onChange={setAccount}
                     />
                   </div>
-                  <div class="single-agent-field">
-                    <label for={ids.model}>{text.model}</label>
-                    <input
-                      id={ids.model}
-                      name="model"
-                      maxlength={200}
-                      autocomplete="off"
-                      placeholder={text.modelDefault}
-                      disabled={busy()}
-                    />
-                  </div>
+                  <ModelPicker
+                    options={options()}
+                    model={model()}
+                    effort={effort()}
+                    onModel={(value) => {
+                      setModel(value);
+                      setEffort("");
+                    }}
+                    onEffort={setEffort}
+                    modelName="model"
+                    effortName="effort"
+                    disabled={busy()}
+                  />
                 </>
               );
             }}

@@ -5,6 +5,7 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
+import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
@@ -134,7 +135,7 @@ export function RoleForm(props: {
     name: createUniqueId(),
     nameHint: createUniqueId(),
     nameError: createUniqueId(),
-    model: createUniqueId(),
+    client: createUniqueId(),
     modelHint: createUniqueId(),
     account: createUniqueId(),
     accountHint: createUniqueId(),
@@ -155,12 +156,20 @@ export function RoleForm(props: {
   const change = (patch: Partial<RoleDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
 
+  const plannedDraft = () => {
+    const current = draft();
+    return {
+      ...current,
+      model:
+        current.model.trim() || props.options.models[current.client][0] || "",
+    };
+  };
   const errors = createMemo((): FormErrors =>
-    formErrors(draft(), props.options, props.team, props.planned),
+    formErrors(plannedDraft(), props.options, props.team, props.planned),
   );
   const shown = (key: keyof FormErrors) => (checked() ? errors()[key] : null);
   const outlook = createMemo(() =>
-    forecast(props.options, draft(), props.planned),
+    forecast(props.options, plannedDraft(), props.planned),
   );
   const accounts = createMemo(() =>
     props.options.accounts.filter(
@@ -186,7 +195,7 @@ export function RoleForm(props: {
       isExhausted(account) ? (account.reset ?? null) : null,
     );
   });
-  const modelLabel = () => clientModel(draft());
+  const modelLabel = () => clientModel(plannedDraft());
 
   const nameError = () => {
     const problem = shown("name");
@@ -213,7 +222,7 @@ export function RoleForm(props: {
           ? `#${ids.name}`
           : `input[name="${ids.area}"]:checked`
         : found.account
-          ? `input[name="${ids.account}"]:checked, input[name="${ids.account}"], #${ids.model}`
+          ? `input[name="${ids.account}"]:checked, input[name="${ids.account}"], #${ids.client}`
           : found.reason
             ? `input[name="${ids.reason}"]`
             : null;
@@ -225,7 +234,12 @@ export function RoleForm(props: {
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     setChecked(true);
-    const role = toChoice(draft(), props.options, props.team, props.planned);
+    const role = toChoice(
+      plannedDraft(),
+      props.options,
+      props.team,
+      props.planned,
+    );
     if (role) {
       props.onSubmit(role);
       return;
@@ -315,42 +329,50 @@ export function RoleForm(props: {
             </div>
           </Show>
 
-          <div class="role-field">
-            <label for={ids.model}>{text.model}</label>
-            <Dropdown
-              id={ids.model}
-              class="role-dropdown"
-              label={text.model}
-              describedBy={ids.modelHint}
-              value={`${draft().client}|${draft().model}`}
-              options={clients.flatMap((client) =>
-                props.options.models[client].map((model) => ({
-                  value: `${client}|${model}`,
-                  label: strings.team.clientModel(
-                    strings.team.clients[client],
-                    model,
-                  ),
-                  group: strings.team.clients[client],
-                })),
+          <div class="single-agent-fields">
+            <div class="single-agent-field">
+              <label for={ids.client}>{strings.terminal.single.client}</label>
+              <Dropdown
+                id={ids.client}
+                label={strings.terminal.single.client}
+                value={draft().client}
+                options={clients.map((client) => ({
+                  value: client,
+                  label: strings.team.clients[client],
+                }))}
+                onChange={(client) =>
+                  change({
+                    client,
+                    model: props.options.models[client][0] ?? "",
+                    effort: "",
+                    account: roomiestAccount(
+                      props.options,
+                      client,
+                      props.planned,
+                    ),
+                  })
+                }
+              />
+            </div>
+            <Show when={draft().client} keyed>
+              {(client) => (
+                <ModelPicker
+                  options={demoModelOptions(
+                    client,
+                    props.options.models[client],
+                  )}
+                  model={draft().model}
+                  effort={draft().effort}
+                  onModel={(model) => change({ model, effort: "" })}
+                  onEffort={(effort) => change({ effort })}
+                  describedBy={ids.modelHint}
+                />
               )}
-              onChange={(value) => {
-                const [client, model] = value.split("|");
-                const picked = clients.find((item) => item === client);
-                if (!picked || !model) return;
-                change({
-                  client: picked,
-                  model,
-                  account:
-                    picked === draft().client
-                      ? draft().account
-                      : roomiestAccount(props.options, picked, props.planned),
-                });
-              }}
-            />
-            <p id={ids.modelHint} class="role-hint">
-              {text.modelHint}
-            </p>
+            </Show>
           </div>
+          <p id={ids.modelHint} class="role-hint">
+            {text.modelHint}
+          </p>
 
           <fieldset
             class="role-field"

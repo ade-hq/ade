@@ -147,6 +147,26 @@ pub(crate) fn read_with(
     let (client, located) = locate(generation);
     let path = match located {
         Ok(path) => path,
+        Err(DialogueUnavailable::FileMissing) if generation.awaiting_first_transcript() => {
+            if args.after.is_some_and(|offset| offset > 0)
+                || args.before.is_some_and(|offset| offset > 0)
+            {
+                return Err(ReadError::Expired);
+            }
+            return Ok(DialogueReadResult {
+                state: DialogueState::Available,
+                client,
+                reason: None,
+                session_id: generation.binding.session.id.clone(),
+                generation: Some(generation.generation),
+                items: Some(Vec::new()),
+                start: Some(0),
+                end: Some(0),
+                size: Some(0),
+                older: Some(false),
+                more: Some(false),
+            });
+        }
         Err(reason) => return Ok(DialogueReadResult::unavailable(client, reason)),
     };
     let source = source(client);

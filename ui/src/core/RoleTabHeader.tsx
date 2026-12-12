@@ -9,9 +9,9 @@ import {
   onSettled,
 } from "solid-js";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
+import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
-import { noValue } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
@@ -65,13 +65,16 @@ export function RoleTabHeader(props: {
   onDialog?: () => void;
 }) {
   const heading = createUniqueId();
-  const [settings, setSettings] = createSignal(false);
-  let settingsForm: HTMLFormElement | undefined;
+  const [panel, setPanel] = createSignal<"restart" | "move">();
+  const settings = () => panel() === "restart";
+  const moving = () => panel() === "move";
+  const [model, setModel] = createSignal("");
+  const [effort, setEffort] = createSignal("");
+  let optionsForm: HTMLFormElement | undefined;
   /** The account «Перезапустить» asks for; empty keeps the role's own. */
   const [restartTo, setRestartTo] = createSignal("");
   const restartToId = createUniqueId();
   const [removing, setRemoving] = createSignal(false);
-  const [moving, setMoving] = createSignal(false);
   /** The account the move dialog names; empty names its first target. */
   const [moveTo, setMoveTo] = createSignal("");
   const moveToId = createUniqueId();
@@ -149,6 +152,16 @@ export function RoleTabHeader(props: {
       ? moveTo()
       : (targets[0]?.id ?? "");
   };
+  const modelOptions = createModelOptions(props.controls.accounts, () =>
+    settings()
+      ? {
+          client: agent().client,
+          account_id: restartTo() || undefined,
+          project_id: props.terminal.project_id ?? undefined,
+          role_id: agent().role_id,
+        }
+      : undefined,
+  );
   const restartAccount = createMemo(async () => {
     const client = props.controls.client();
     if (
@@ -317,10 +330,27 @@ export function RoleTabHeader(props: {
   const relaunch = (at: RoleTarget, session: "new" | "resume") =>
     props.controls.mutateRole("agent.relaunch", { ...at, session });
   const total = () => {
-    if (agent().notes.includes("usage_unreadable")) return text.usageIncomplete;
-    return agent().usage
-      ? strings.number(usageTotal(props.terminal))
-      : text.dash;
+    if (!agent().usage) return undefined;
+    const count = strings.number(usageTotal(props.terminal));
+    return agent().notes.includes("usage_unreadable")
+      ? `${count} · ${text.usageIncomplete}`
+      : count;
+  };
+  const limit = () => {
+    if (agent().limit) return text.limitReached;
+    const windows =
+      (
+        liveAccount() ??
+        accounts().find((account) => account.id === currentAccount())
+      )?.limits?.windows ?? [];
+    const current = windows.filter(
+      (window) => !window.resets_at || Date.parse(window.resets_at) > clock(),
+    );
+    if (current.some((window) => window.reached)) return text.limitReached;
+    const usage = current.flatMap((window) => window.used_percent ?? []);
+    return usage.length
+      ? strings.overview.percent(Math.max(...usage))
+      : undefined;
   };
 
   // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». The one
@@ -340,7 +370,39 @@ export function RoleTabHeader(props: {
   const menuOpen = () => menu() !== undefined;
   // Keep the action strip and the menu's rows in the same places until close.
   const shownLead = () => menu()?.lead ?? lead();
-  const toggleMenu = () =>
+  const menuId = createUniqueId();
+  const optionsId = createUniqueId();
+  let actionsBox: HTMLDivElement | undefined;
+  let menuButton: HTMLButtonElement | undefined;
+  let menuPanel: HTMLDivElement | undefined;
+  const closeOptions = () => {
+    setPanel(undefined);
+    setPending(undefined);
+    menuButton?.focus();
+  };
+  const toggleOptions = (kind: "restart" | "move") => {
+    if (panel() === kind) {
+      closeOptions();
+      return;
+    }
+    if (kind === "restart") {
+      setRestartTo("");
+      setModel(agent().model ?? "");
+      setEffort(agent().effort ?? "");
+    } else {
+      setMoveTo("");
+    }
+    setPanel(kind);
+    onSettled(() =>
+      optionsForm?.querySelector<HTMLElement>('[role="combobox"]')?.focus(),
+    );
+  };
+  const toggleMenu = () => {
+    if (panel()) {
+      closeOptions();
+      setMenu(undefined);
+      return;
+    }
     setMenu(
       menuOpen()
         ? undefined
@@ -352,10 +414,7 @@ export function RoleTabHeader(props: {
             stopReason: stopReason(),
           },
     );
-  const menuId = createUniqueId();
-  let actionsBox: HTMLDivElement | undefined;
-  let menuButton: HTMLButtonElement | undefined;
-  let menuPanel: HTMLDivElement | undefined;
+  };
   // Review 2, B2: placed as the other «⋯» panels, inside the window and
   // scrolling inside when it is taller than the room it gets.
   placeUnder(
@@ -458,15 +517,22 @@ export function RoleTabHeader(props: {
                 <dd>{agent().effort ?? text.default}</dd>
               </div>
             </Show>
-            <div>
-              <dt>{text.limit}</dt>
-              {/* ADE-73: no reading yet is a dash, as on the overview. */}
-              <dd>{agent().limit ? text.limitReached : noValue}</dd>
-            </div>
-            <div>
-              <dt>{text.usage}</dt>
-              <dd>{total()}</dd>
-            </div>
+            <Show when={limit()}>
+              {(value) => (
+                <div>
+                  <dt>{text.limit}</dt>
+                  <dd>{value()}</dd>
+                </div>
+              )}
+            </Show>
+            <Show when={total()}>
+              {(value) => (
+                <div>
+                  <dt>{text.usage}</dt>
+                  <dd>{value()}</dd>
+                </div>
+              )}
+            </Show>
           </dl>
           {/* ADE-75: why a ceiling or a project share holds the role. */}
           <Show when={gateReason()}>
@@ -517,8 +583,8 @@ export function RoleTabHeader(props: {
             class="icon-button role-tab-more"
             ref={(element) => (menuButton = element)}
             aria-label={text.more}
-            aria-expanded={menuOpen() ? "true" : "false"}
-            aria-controls={menuId}
+            aria-expanded={menuOpen() || panel() ? "true" : "false"}
+            aria-controls={panel() ? optionsId : menuId}
             onClick={toggleMenu}
           >
             <MoreIcon />
@@ -541,18 +607,7 @@ export function RoleTabHeader(props: {
                 label={text.restart}
                 reason={busyReason()}
                 openingReason={menu()?.busyReason}
-                run={closeThen(() => {
-                  setRestartTo("");
-                  const opening = !settings();
-                  setSettings(opening);
-                  // Review N3: the form takes the focus the menu had.
-                  if (opening)
-                    onSettled(() =>
-                      settingsForm
-                        ?.querySelector<HTMLElement>("input")
-                        ?.focus(),
-                    );
-                })}
+                run={closeThen(() => toggleOptions("restart"))}
                 expanded={settings()}
               />
               <RoleAction
@@ -564,10 +619,7 @@ export function RoleTabHeader(props: {
                 label={text.moveAction}
                 reason={moveReason()}
                 openingReason={menu()?.moveReason}
-                run={closeThen(() => {
-                  setMoveTo("");
-                  setMoving(!moving());
-                })}
+                run={closeThen(() => toggleOptions("move"))}
                 expanded={moving()}
               />
             </Show>
@@ -591,113 +643,155 @@ export function RoleTabHeader(props: {
           </div>
         </div>
       </div>
-      <Show when={settings()}>
+      <Show when={panel()}>
         <form
+          id={optionsId}
           class="core-form role-tab-settings"
-          ref={(element) => (settingsForm = element)}
+          aria-label={settings() ? text.restart : text.moveAction}
+          ref={(element) => (optionsForm = element)}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            event.preventDefault();
+            closeOptions();
+          }}
           onSubmit={(event) => {
             event.preventDefault();
             const values = new FormData(event.currentTarget);
-            const account = String(values.get("account") ?? "");
-            const model = String(values.get("model") ?? "").trim();
-            const effort = String(values.get("effort") ?? "").trim();
-            const args = {
-              ...target(),
-              session: "new" as const,
-              account_id: account || undefined,
-              model: model || undefined,
-              effort: effort || undefined,
-            };
-            setSettings(false);
-            guarded(text.applyRestart, (at) =>
-              props.controls.mutateRole("agent.relaunch", { ...args, ...at }),
-            )();
-          }}
-        >
-          <label>
-            {text.model}
-            <input name="model" value={agent().model ?? ""} maxlength={200} />
-          </label>
-          <label>
-            {text.effort}
-            <input name="effort" value={agent().effort ?? ""} maxlength={200} />
-          </label>
-          <Show when={accounts().length > 0}>
-            <div class="role-tab-field">
-              <label for={restartToId}>{text.account}</label>
-              <Dropdown
-                id={restartToId}
-                label={text.account}
-                name="account"
-                value={restartTo()}
-                options={[
-                  {
-                    value: "",
-                    label: restartAccount()
-                      ? `${text.keepAccount} · ${restartAccount()}`
-                      : text.keepAccount,
+            if (settings()) {
+              const selectedModel = String(values.get("model") ?? "").trim();
+              const selectedEffort = values.get("effort");
+              const args = {
+                session: "new" as const,
+                account_id: restartTo() || undefined,
+                ...(selectedModel === ""
+                  ? { model: null }
+                  : selectedModel !== agent().model
+                    ? { model: selectedModel }
+                    : {}),
+                ...(selectedEffort === ""
+                  ? { effort: null }
+                  : typeof selectedEffort === "string" &&
+                      selectedEffort !== agent().effort
+                    ? { effort: selectedEffort }
+                    : {}),
+              };
+              guarded(text.applyRestart, (at) =>
+                props.controls.mutateRole(
+                  "agent.relaunch",
+                  { ...args, ...at },
+                  () => {
+                    if (settings()) closeOptions();
                   },
-                  ...accounts().map((account) => ({
-                    value: account.id,
-                    label: account.label,
-                  })),
-                ]}
-                onChange={setRestartTo}
-              />
-            </div>
-          </Show>
-          <button
-            type="submit"
-            class="primary"
-            disabled={Boolean(busyReason())}
-          >
-            {text.applyRestart}
-          </button>
-        </form>
-      </Show>
-      <Show when={moving()}>
-        <form
-          class="core-form role-tab-settings"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const to = String(
-              new FormData(event.currentTarget).get("to") ?? "",
-            );
-            if (!to) return;
-            setMoving(false);
-            // A new move is followed from its first read.
-            setFailedReads(0);
-            guarded(text.moveApply, (at) =>
-              props.controls.moveAccount({
-                terminal_id: props.terminal.id,
-                expect_generation: at.expect_generation,
-                to_account_id: to,
-              }),
-            )();
+                ),
+              )();
+            } else {
+              const to = moveChoice();
+              if (!to) return;
+              setFailedReads(0);
+              guarded(text.moveApply, (at) =>
+                props.controls.moveAccount(
+                  {
+                    terminal_id: props.terminal.id,
+                    expect_generation: at.expect_generation,
+                    to_account_id: to,
+                  },
+                  () => {
+                    if (moving()) closeOptions();
+                  },
+                ),
+              )();
+            }
           }}
         >
-          {/* ADE-96: the app's dropdown, as «Аккаунт» of «Перезапустить». */}
-          <div class="role-tab-field">
-            <label for={moveToId}>{text.moveTo}</label>
-            <Dropdown
-              id={moveToId}
-              label={text.moveTo}
-              name="to"
-              value={moveChoice()}
-              options={moveTargets().map((account) => ({
-                value: account.id,
-                label: account.label,
-              }))}
-              onChange={setMoveTo}
-            />
+          <div class="single-agent-start-head">
+            <button
+              type="button"
+              class="quiet"
+              aria-expanded="true"
+              onClick={closeOptions}
+            >
+              {settings() ? text.restart : text.moveAction}
+            </button>
+            <button
+              type="button"
+              class="icon-button quiet"
+              aria-label={text.closeOptions}
+              onClick={closeOptions}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
           </div>
-          <button
-            type="submit"
-            class="primary"
-            disabled={Boolean(moveReason())}
-          >
-            {text.moveApply}
-          </button>
+          <div class="single-agent-fields">
+            <Show
+              when={settings()}
+              fallback={
+                <div class="single-agent-field">
+                  <label for={moveToId}>{text.moveTo}</label>
+                  <Dropdown
+                    id={moveToId}
+                    label={text.moveTo}
+                    value={moveChoice()}
+                    options={moveTargets().map((account) => ({
+                      value: account.id,
+                      label: account.label,
+                    }))}
+                    disabled={props.controls.busy()}
+                    onChange={setMoveTo}
+                  />
+                </div>
+              }
+            >
+              <ModelPicker
+                options={modelOptions()}
+                model={model()}
+                effort={effort()}
+                modelName="model"
+                effortName="effort"
+                onModel={(value) => {
+                  setModel(value);
+                  setEffort("");
+                }}
+                onEffort={setEffort}
+                disabled={props.controls.busy()}
+              />
+              <div class="single-agent-field">
+                <label for={restartToId}>{text.account}</label>
+                <Dropdown
+                  id={restartToId}
+                  label={text.account}
+                  value={restartTo()}
+                  disabled={props.controls.busy()}
+                  options={[
+                    {
+                      value: "",
+                      label: restartAccount()
+                        ? `${text.keepAccount} · ${restartAccount()}`
+                        : text.keepAccount,
+                    },
+                    ...accounts().map((account) => ({
+                      value: account.id,
+                      label: account.label,
+                    })),
+                  ]}
+                  onChange={setRestartTo}
+                />
+              </div>
+            </Show>
+          </div>
+          <div class="core-form-actions">
+            <button
+              type="submit"
+              class="primary"
+              disabled={Boolean(
+                pending() || (settings() ? busyReason() : moveReason()),
+              )}
+            >
+              {settings() ? text.applyRestart : text.moveApply}
+            </button>
+            <button type="button" class="quiet" onClick={closeOptions}>
+              {text.cancel}
+            </button>
+          </div>
         </form>
       </Show>
       <Show when={moveLine()}>
@@ -714,7 +808,9 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.confirmRunning}
             onKeyDown={(event) => {
-              if (event.key === "Escape") setPending(undefined);
+              if (event.key !== "Escape") return;
+              if (panel()) closeOptions();
+              else setPending(undefined);
             }}
           >
             <p>{text.confirmDetail(action().label)}</p>

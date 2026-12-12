@@ -2051,7 +2051,7 @@
       ]
     },
     "AdapterModel": {
-      "description": "S2 agents feature, docs/contracts/adapters.md. A model name or alias passed to the agent CLI as written (4.3); ADE keeps no list of models.",
+      "description": "S2 agents feature, docs/contracts/adapters.md. A model name or alias passed to the agent CLI as written (4.3). The model picker reads account.model_options.",
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\[\\]-]{0,199}$"
     },
@@ -2740,8 +2740,8 @@
         "session": { "$ref": "#/$defs/AdapterSessionMode" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "model": { "$ref": "#/$defs/AdapterModel" },
-        "effort": { "$ref": "#/$defs/AdapterEffort" },
+        "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
         "wait_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
         "grace_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
@@ -3894,6 +3894,32 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "project_id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "additionalProperties": false
+    },
+    "account_model_options_result": {
+      "type": "object",
+      "required": ["default_model", "models", "efforts"],
+      "properties": {
+        "default_model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "models": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AccountModelOption" }
+        },
+        "efforts": { "type": "array", "items": { "$ref": "#/$defs/AdapterEffort" } }
+      },
+      "additionalProperties": false
+    },
+    "AccountModelOption": {
+      "type": "object",
+      "required": ["id", "output_micros_per_mtok", "efforts"],
+      "properties": {
+        "id": { "$ref": "#/$defs/AdapterModel" },
+        "output_micros_per_mtok": { "type": ["integer", "null"], "minimum": 0 },
+        "efforts": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/AdapterEffort" }
+        }
       },
       "additionalProperties": false
     },

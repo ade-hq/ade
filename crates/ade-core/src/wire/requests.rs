@@ -85,6 +85,7 @@ requests! {
     AccountCheckSignIn(Call<accounts::AccountIdArgs>) => "account.check_sign_in", "accounts", "check_sign_in_request";
     AccountReadLimits(Call<accounts::AccountIdArgs>) => "account.read_limits", "accounts", "read_limits_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
+    AccountModelOptions(Call<accounts::ResolveArgs>) => "account.model_options", "accounts", "model_options_request";
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";

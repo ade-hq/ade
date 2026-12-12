@@ -265,12 +265,17 @@ impl Fixture {
     }
 
     fn verify(&mut self, result: &Value, source: &str) {
-        let terminal = &result["terminal"];
-        let id = terminal["agent"]["session"]["id"].as_str().unwrap();
         let transcript = self.transcript(result);
         if !transcript.exists() {
             fs::write(&transcript, "").unwrap();
         }
+        self.verify_with_transcript_state(result, source, true);
+    }
+
+    fn verify_with_transcript_state(&mut self, result: &Value, source: &str, resumable: bool) {
+        let terminal = &result["terminal"];
+        let id = terminal["agent"]["session"]["id"].as_str().unwrap();
+        let transcript = self.transcript(result);
         let payload = json!({"session_id":id,"source":source,"transcript_path":transcript});
         self.core.write(&mut *self.connection, &json!({
             "t":"ntf","op":"adapter.report","args":{
@@ -281,7 +286,9 @@ impl Fixture {
         let bound = Instant::now() + BOUND;
         loop {
             if self.listed().iter().any(|tab| {
-                tab["id"] == terminal["id"] && tab["agent"]["session"]["resumable"] == true
+                tab["id"] == terminal["id"]
+                    && tab["agent"]["session"]["verification"] == "verified"
+                    && tab["agent"]["session"]["resumable"] == resumable
             }) {
                 return;
             }
@@ -480,6 +487,94 @@ fn restart_keeps_the_tab_and_records_session_history() {
         replacement["role"]["history"][1]["id"],
         first["terminal"]["agent"]["session"]["id"]
     );
+}
+
+#[test]
+fn restart_distinguishes_omitted_settings_from_explicit_defaults() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let mut args = fixture.start_args();
+    args["model"] = json!("fixture-model");
+    args["effort"] = json!("high");
+    let first = ok(fixture.write("agent.start", args));
+    let kept = ok(fixture.relaunch(&first, "new", json!({})));
+    assert_eq!(kept["role"]["model"], "fixture-model");
+    assert_eq!(kept["role"]["effort"], "high");
+    assert_eq!(kept["terminal"]["agent"]["model"], "fixture-model");
+    assert_eq!(kept["terminal"]["agent"]["effort"], "high");
+
+    let reset = ok(fixture.relaunch(&kept, "new", json!({"model": null, "effort": null})));
+    assert_eq!(reset["role"].get("model"), Some(&Value::Null));
+    assert_eq!(reset["role"].get("effort"), Some(&Value::Null));
+    assert_eq!(reset["terminal"]["agent"].get("model"), Some(&Value::Null));
+    assert_eq!(reset["terminal"]["agent"].get("effort"), Some(&Value::Null));
+    let restarted = ok(fixture.relaunch(&reset, "new", json!({})));
+    assert_eq!(restarted["role"].get("model"), Some(&Value::Null));
+    assert_eq!(restarted["role"].get("effort"), Some(&Value::Null));
+}
+
+#[test]
+fn model_options_follows_account_selection_without_starting_an_agent() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    fs::write(
+        fixture.account_home.join("settings.json"),
+        r#"{"model":"default-fixture"}"#,
+    )
+    .unwrap();
+    let other_home = fixture.account_home.with_file_name("other-claude");
+    fs::create_dir(&other_home).unwrap();
+    fs::write(
+        other_home.join("settings.json"),
+        r#"{"model":"other-fixture"}"#,
+    )
+    .unwrap();
+    let other = ok(fixture.write(
+        "account.register",
+        json!({
+            "client":"claude_code","path":other_home,"kind":"subscription","label":"Other"
+        }),
+    ))["account"]["id"]
+        .clone();
+
+    let launch_order = ok(fixture.read("account.model_options", json!({"client":"claude_code"})));
+    assert_eq!(launch_order["default_model"], "default-fixture");
+    assert!(
+        launch_order["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| {
+                model["id"] == "claude-opus-5-5" && model["output_micros_per_mtok"].is_number()
+            })
+    );
+    let selected = ok(fixture.read(
+        "account.model_options",
+        json!({
+            "client":"claude_code", "account_id": other,
+        }),
+    ));
+    assert_eq!(selected["default_model"], "other-fixture");
+    assert!(fixture.listed().is_empty());
+}
+
+#[test]
+fn dialogue_waits_for_the_first_message_in_a_verified_claude_session() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
+    fixture.verify_with_transcript_state(&first, "startup", false);
+    let transcript = fixture.transcript(&first);
+    assert!(!transcript.exists());
+    let args = json!({"terminal_id": first["terminal"]["id"]});
+    let empty = ok(fixture.read("dialogue.read", args.clone()));
+    assert_eq!(empty["state"], "available");
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["size"], 0);
+    let line = json!({"type":"user","message":{"content":"First message"}});
+    fs::write(transcript, format!("{line}\n")).unwrap();
+    let visible = ok(fixture.read("dialogue.read", args));
+    assert_eq!(visible["items"][0]["text"], "First message");
 }
 
 #[test]

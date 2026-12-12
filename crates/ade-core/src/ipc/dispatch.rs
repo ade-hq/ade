@@ -100,6 +100,7 @@ impl Call {
                 | Request::AccountDetect(_)
                 | Request::AccountProbeHome(_)
                 | Request::AccountResolve(_)
+                | Request::AccountModelOptions(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
                 | Request::AccountUpdate(_)
@@ -664,6 +665,7 @@ impl Service {
             Request::AccountClientIcons(_) => object(ClientIconsResult {
                 icons: self.client_icons.clone(),
             }),
+            Request::AccountModelOptions(call) => object(self.account_model_options(&call.args)?),
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
                 object(self.check_sign_in(&call.args.account_id, Some(principal))?)

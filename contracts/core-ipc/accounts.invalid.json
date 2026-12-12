@@ -1,6 +1,18 @@
 {
   "cases": [
     {
+      "name": "model options requires a client",
+      "ref": "accounts.schema.json#/$defs/model_options_request",
+      "message": { "t": "req", "id": 146, "op": "account.model_options", "args": {} }
+    },
+    {
+      "name": "each model option must say whether it has a price",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": { "default_model": null, "efforts": [],
+          "models": [{ "id": "example-model", "efforts": null }] } }
+    },
+    {
       "name": "invalid account detect request",
       "ref": "accounts.schema.json#/$defs/detect_request",
       "message": {

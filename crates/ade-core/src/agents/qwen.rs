@@ -357,7 +357,7 @@ fn load(path: &Path) -> Option<Value> {
 
 /// What `strip-json-comments` does with its defaults: comments outside strings are removed
 /// (a line comment keeps its line break), and so is a leading byte order mark.
-fn strip_comments(text: &str) -> String {
+pub(crate) fn strip_comments(text: &str) -> String {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();

@@ -300,8 +300,8 @@ impl Manager {
             let _turn = repository_turn(service, store, &project)?;
             let target = AdapterHandoverTarget {
                 client: args.client,
-                model: args.model.clone(),
-                effort: args.effort.clone(),
+                model: args.model.clone().flatten(),
+                effort: args.effort.clone().flatten(),
                 account_id: args.account_id.clone(),
                 session: AdapterSessionMode::New,
             };
@@ -315,7 +315,13 @@ impl Manager {
                 let terminal = role_terminal(&db, &role)?;
                 expect_generation(terminal.generation, Some(args.expect_generation))?;
                 let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
-                let snapshot = Snapshot::read(&db, &role.id, &target, None)?;
+                let mut snapshot = Snapshot::read(&db, &role.id, &target, None)?;
+                if matches!(args.model, Some(None)) {
+                    snapshot.to.model = None;
+                }
+                if matches!(args.effort, Some(None)) {
+                    snapshot.to.effort = None;
+                }
                 (role, terminal, snapshot, location)
             };
             let session = self.session(&terminal)?;
@@ -1086,7 +1092,9 @@ impl Flow<'_> {
             (role, terminal, location, project)
         };
         let to = &self.row.request.to;
-        select_client(&mut role, to.client, to.model.clone(), to.effort.clone());
+        role.client = to.client;
+        role.model.clone_from(&to.model);
+        role.effort.clone_from(&to.effort);
         let prompt = handover::first_prompt(
             &role.title,
             &self.row.request.from,

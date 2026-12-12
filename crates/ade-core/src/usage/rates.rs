@@ -401,6 +401,17 @@ impl RateTable {
             .find(|rate| rate.from <= day)
     }
 
+    pub(crate) fn models_for(
+        &self,
+        client: AccountClient,
+        at: i64,
+    ) -> impl Iterator<Item = &UsageRate> {
+        self.index
+            .keys()
+            .filter(move |(owner, _)| *owner == client)
+            .filter_map(move |(_, model)| self.lookup(client, model, at))
+    }
+
     /// The entries named by `ids`, in id order.
     pub(crate) fn entries_for(&self, ids: &BTreeSet<String>) -> Vec<UsageRate> {
         let by_id: BTreeMap<&str, &UsageRate> = self

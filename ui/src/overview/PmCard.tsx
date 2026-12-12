@@ -2,7 +2,7 @@
 // model (the picker changes it in the session, as «Агенты» does), state and
 // account, the way to its dialogue, the team's size with a link to «Агенты»,
 // and the agents that hold work up (stopped, stuck, at a limit, no account).
-import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import { For, Show, createSignal, createUniqueId } from "solid-js";
 import {
   ChatIcon,
   ChevronDown,
@@ -12,6 +12,7 @@ import {
 } from "../shell/icons";
 import { ClientMark } from "../clients/ClientMark";
 import { teamClientIcon } from "../clients/marks";
+import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { agentStateText, agentTone } from "../team/parts";
@@ -22,57 +23,35 @@ import { blockedCounts, projectPm } from "./team-view";
 
 const text = strings.overview.pm;
 
-function ModelPicker(props: { session: TeamSession; agent: Agent }) {
+function PmModel(props: { session: TeamSession; agent: Agent }) {
   const notice = useNotice();
-  const menuId = createUniqueId();
+  const panel = createUniqueId();
   const [open, setOpen] = createSignal(false);
+  const [model, setModel] = createSignal("");
+  const [effort, setEffort] = createSignal("");
   let trigger: HTMLButtonElement | undefined;
-  let menu: HTMLDivElement | undefined;
-  const models = () => props.session.team.models[props.agent.client];
-
+  const options = () =>
+    demoModelOptions(
+      props.agent.client,
+      props.session.team.models[props.agent.client],
+    );
   const close = () => {
     setOpen(false);
     trigger?.focus();
   };
-
-  const choose = (model: string) => {
-    if (model !== props.agent.model) {
-      props.session.setModel(props.agent.id, model);
-      notice.say(text.modelChanged(model));
-    }
-    close();
-  };
-
   return (
-    <div
-      class="ov-picker"
-      onFocusOut={(event) => {
-        const next = event.relatedTarget;
-        if (!(next instanceof Node) || !event.currentTarget.contains(next))
-          setOpen(false);
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !open()) return;
-        event.stopPropagation();
-        close();
-      }}
-    >
+    <div class="ov-picker">
       <button
         type="button"
         class="ov-picker-button"
         aria-label={text.modelLabel(clientModel(props.agent))}
         aria-expanded={open() ? "true" : "false"}
-        aria-controls={menuId}
+        aria-controls={panel}
         ref={(element) => (trigger = element)}
         onClick={() => {
-          const opening = !open();
-          setOpen(opening);
-          if (opening)
-            onSettled(() =>
-              menu
-                ?.querySelector<HTMLElement>('[aria-pressed="true"], button')
-                ?.focus(),
-            );
+          setModel(props.agent.model);
+          setEffort(props.agent.effort ?? "");
+          setOpen(!open());
         }}
       >
         <ClientMark client={teamClientIcon[props.agent.client]} />
@@ -80,25 +59,40 @@ function ModelPicker(props: { session: TeamSession; agent: Agent }) {
         <ChevronDown />
       </button>
       <Show when={open()}>
-        <div
-          id={menuId}
-          class="ov-picker-menu"
-          role="group"
-          aria-label={text.model}
-          ref={(element) => (menu = element)}
+        <form
+          id={panel}
+          class="core-form"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.defaultPrevented) close();
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const chosen = model().trim() || options().default_model;
+            if (chosen) {
+              props.session.setModel(props.agent.id, chosen, effort());
+              notice.say(text.modelChanged(chosen));
+            }
+            close();
+          }}
         >
-          <For each={models()}>
-            {(model) => (
-              <button
-                type="button"
-                aria-pressed={model === props.agent.model ? "true" : "false"}
-                onClick={() => choose(model)}
-              >
-                {model}
-              </button>
-            )}
-          </For>
-        </div>
+          <div class="single-agent-fields">
+            <ModelPicker
+              options={options()}
+              model={model()}
+              effort={effort()}
+              onModel={setModel}
+              onEffort={setEffort}
+            />
+          </div>
+          <div class="core-form-actions">
+            <button type="submit" class="primary">
+              {strings.team.confirm.model.confirm}
+            </button>
+            <button type="button" class="quiet" onClick={close}>
+              {strings.team.confirm.cancel}
+            </button>
+          </div>
+        </form>
       </Show>
     </div>
   );
@@ -115,7 +109,7 @@ function PmBody(props: {
         <SparkIcon />
       </span>
       <div class="ov-pm-text">
-        <ModelPicker session={props.session} agent={props.agent} />
+        <PmModel session={props.session} agent={props.agent} />
         <p class="ov-pm-state" data-tone={agentTone[props.agent.state]}>
           <span class="state-dot" aria-hidden="true" />
           <span>{agentStateText(props.agent)}</span>

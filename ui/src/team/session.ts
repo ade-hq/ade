@@ -65,8 +65,13 @@ export interface TeamSession {
   notice(agentId: string): string | null;
   toggleRun(agentId: string): void;
   restart(agentId: string): void;
-  replace(agentId: string, client: ClientId, model: string): void;
-  setModel(agentId: string, model: string): void;
+  replace(
+    agentId: string,
+    client: ClientId,
+    model: string,
+    effort?: string,
+  ): void;
+  setModel(agentId: string, model: string, effort?: string): void;
   setAccount(agentId: string, account: string): void;
   send(agentId: string, message: string): void;
   /** Roles taken out of the team, the latest last; their history stays. */
@@ -289,7 +294,7 @@ export function createTeamSession(initial: Team): TeamSession {
       tell(agentId, text.done.restart(agent.name));
     },
 
-    replace(agentId, client, model) {
+    replace(agentId, client, model, effort) {
       const agent = find(agentId);
       if (!agent) return;
       const before = clientModel(agent);
@@ -304,6 +309,7 @@ export function createTeamSession(initial: Team): TeamSession {
       update(agentId, (draft) => {
         draft.client = client;
         draft.model = model;
+        draft.effort = effort || undefined;
         draft.account = account;
       });
       const taskId = agent.taskId;
@@ -328,15 +334,19 @@ export function createTeamSession(initial: Team): TeamSession {
       tell(agentId, text.done.replace(agent.name, before, after));
     },
 
-    setModel(agentId, model) {
+    setModel(agentId, model, effort) {
       const agent = find(agentId);
-      if (!agent || agent.model === model) return;
+      if (!agent) return;
+      const effortChanged =
+        effort !== undefined && (agent.effort ?? "") !== effort;
+      if (agent.model === model && !effortChanged) return;
       print(agentId, {
         kind: "dim",
         text: text.events.model(agent.model, model),
       });
       update(agentId, (draft) => {
         draft.model = model;
+        if (effortChanged) draft.effort = effort || undefined;
       });
       tell(agentId, text.done.model(agent.name, model));
     },
@@ -422,6 +432,7 @@ export function createTeamSession(initial: Team): TeamSession {
           };
       agent.client = role.client;
       agent.model = role.model;
+      agent.effort = role.effort;
       agent.account = role.account;
       agent.state = "starting";
       // The roster shows what the role keeps doing; the first task is a message.

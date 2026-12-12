@@ -1341,6 +1341,8 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 
 A role's operations run in its serial order, and their spawn and close steps are those of 4.5.3 and 4.5.9; admission records the role, its terminal and the generation in the scope (2.8). The role is a new scope kind for S12's grants (3.2); S2 adds no grant kinds, since every S2 principal is the owner. The owner's paired devices (3.3, 3.4) negotiate `agents` as the desktop window does, so the phone starts and stops the project's agent too (ADE-65). `sandbox` (4.3) and `adapter.report` stay on the local endpoint (3.1), where the forwarder runs: a report from another connection is dropped as from a connection without the feature.
 
+On `agent.relaunch`, omitted `model` and `effort` keep the role's saved settings when the client stays the same. A string replaces that setting. An explicit JSON `null` clears it so the client chooses its default. On a client change there is no saved model or effort to inherit from the previous client.
+
 ### 13.2 Entities and events
 
 - `Terminal.agent` (`AdapterBinding`): present exactly when the terminal is a role tab (adapters.md 1.1). `Terminal.accounts` is ADE-14's.
@@ -1481,6 +1483,12 @@ The core reads the folder once at start, after `Paths::dirs()` and before it ser
 Part of the `accounts` feature (accounts.md 6.2): read, target none, none needed. `{}` returns `{icons}`, at most one `ClientIcon` per client in `ClientIconId` order: `{client, media_type, data}`, where `media_type` is `image/svg+xml` or `image/png` and `data` is base64 of the file. Seven icons at the size limit come to about 2.45 MB of base64, inside `max_frame_bytes` (4 MiB, 2.4). No errors beyond those any operation can return, no events. A paired device gets it with the other accounts operations (3.3, 3.4).
 
 The UI asks once per connection and shows each icon as a `data:` URL in an `img` element, never as inline markup, so an SVG from the folder runs no script. The desktop window's content security policy allows `img-src 'self' data:` for this. A core without the feature or without the operation leaves the shipped marks.
+
+### 14.3 `account.model_options`
+
+A read in the `accounts` feature, with the same arguments and account selection order as `account.resolve`. No launch admission, sign-in or client probe runs. With no account to resolve, the result still includes that client's shipped choices. No state changes or events.
+
+The result contains `default_model` (the configured home model when available), `models` (each with `id`, `output_micros_per_mtok`, and optional-by-value model-specific `efforts`), and the client's general `efforts`. A null price means no current exact match in S4. A null model-specific effort list uses the client list. An empty list means the model advertises no effort options. Codex choices include visible entries from its local model cache. Qwen choices include explicit home entries for its selected provider. The read neither refreshes a vendor catalogue nor returns its settings files.
 
 ## 15. S5a additions: feature `create_project` (ADE-99)
 

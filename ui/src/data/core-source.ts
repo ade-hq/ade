@@ -388,6 +388,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await perform("account.remove", { account_id: accountId }, track);
     },
     resolve: (args) => live().request("account.resolve", args),
+    modelOptions: (args) => live().request("account.model_options", args),
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
     getProject: (projectId) =>

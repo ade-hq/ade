@@ -268,6 +268,8 @@ A rename alone does not trigger a request; labels refresh with the next one.
 
 ## 4. «Модели»
 
+The launch picker reads `account.model_options` ([core-ipc 14.3](core-ipc.md#143-accountmodel_options)). That read uses the current S4 rate entries for exact model IDs and published output rates, plus the client metadata ADE reads in the selected home. The activity view below still counts only models with recorded usage in its period.
+
 ### 4.1 What the data supports today
 
 Per model (client and model id) over a period (3.1), from `usage_buckets` alone:

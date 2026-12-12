@@ -41,6 +41,7 @@ pub(crate) const OPS: &[&str] = &[
     "account.read_limits",
     "account.sign_in",
     "account.resolve",
+    "account.model_options",
     "account.project.get",
     "account.project.set",
     "account.move",
@@ -697,6 +698,20 @@ pub struct DetectArgs {
     pub rescan: Option<bool>,
 }
 args!(ProbeHomeArgs { client: AccountClient, path: String } optional {});
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountModelOption {
+    pub id: String,
+    pub output_micros_per_mtok: Option<u64>,
+    pub efforts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOptionsResult {
+    pub default_model: Option<String>,
+    pub models: Vec<AccountModelOption>,
+    pub efforts: Vec<String>,
+}
+
 args!(ResolveArgs { client: AccountClient } optional {
     account_id: Uuid7, role_id: Uuid7, project_id: Uuid7,
 });

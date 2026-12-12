@@ -315,6 +315,28 @@ export const ru = {
     unexpected: "Неожиданная ошибка",
   },
 
+  modelPicker: {
+    model: "Модель",
+    effort: "Усилие",
+    default: "По умолчанию",
+    namedDefault: (model: string) => `По умолчанию · ${model}`,
+    other: "Другая модель…",
+    custom: "Идентификатор модели",
+    clientModel: "Из настроек или каталога клиента",
+    saved: "Текущая модель",
+    outputRate: (usd: number) =>
+      `Ответ API · ${usd.toLocaleString("ru-RU", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1 млн токенов`,
+    levels: {
+      none: "Без усилия",
+      low: "Низкое",
+      medium: "Среднее",
+      high: "Высокое",
+      xhigh: "Очень высокое",
+      max: "Максимальное",
+      ultra: "Ultra",
+      ultracode: "Ultracode",
+    },
+  },
   terminal: {
     changingRole: "Меняем сеанс агента…",
     role: {
@@ -322,6 +344,7 @@ export const ru = {
       resume: "Продолжить",
       newSession: "Новый сеанс",
       restart: "Параметры перезапуска",
+      closeOptions: "Закрыть параметры",
       applyRestart: "Перезапустить",
       replace: "Заменить агент",
       stop: "Остановить",

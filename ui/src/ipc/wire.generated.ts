@@ -501,6 +501,11 @@ export type Wire = {
       result: Common_account_install_get_result;
       idempotent: false;
     };
+    "account.model_options": {
+      args: Common_account_resolve_args;
+      result: Common_account_model_options_result;
+      idempotent: false;
+    };
     "account.resolve": {
       args: Common_account_resolve_args;
       result: Common_account_resolve_result;
@@ -1193,8 +1198,8 @@ export type Common_adapter_relaunch_args = {
   session: Common_AdapterSessionMode;
   client?: Common_AccountClient;
   account_id?: Common_Uuid7;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
+  model?: Common_AdapterModel | null;
+  effort?: Common_AdapterEffort | null;
   prompt?: Common_AdapterPrompt;
   wait_ms?: number;
   grace_ms?: number;
@@ -1465,6 +1470,12 @@ export type Common_account_resolve_args = {
   account_id?: Common_Uuid7;
   role_id?: Common_Uuid7;
   project_id?: Common_Uuid7;
+};
+
+export type Common_account_model_options_result = {
+  default_model: Common_AdapterModel | null;
+  models: Common_AccountModelOption[];
+  efforts: Common_AdapterEffort[];
 };
 
 export type Common_account_resolve_result = {
@@ -2890,6 +2901,12 @@ export type Common_AccountInstall = {
   version: string | null;
   started_at: Common_Timestamp;
   finished_at: Common_Timestamp | null;
+};
+
+export type Common_AccountModelOption = {
+  id: Common_AdapterModel;
+  output_micros_per_mtok: number | null;
+  efforts: Common_AdapterEffort[] | null;
 };
 
 export type Common_AccountLimitReading = {

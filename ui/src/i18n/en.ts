@@ -321,6 +321,28 @@ export const en = {
     unexpected: "Unexpected error",
   },
 
+  modelPicker: {
+    model: "Model",
+    effort: "Effort",
+    default: "Default",
+    namedDefault: (model: string) => `Default · ${model}`,
+    other: "Other model…",
+    custom: "Model ID",
+    clientModel: "From client settings or catalogue",
+    saved: "Current model",
+    outputRate: (usd: number) =>
+      `API output · ${usd.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1M tokens`,
+    levels: {
+      none: "None",
+      low: "Low",
+      medium: "Medium",
+      high: "High",
+      xhigh: "Extra high",
+      max: "Maximum",
+      ultra: "Ultra",
+      ultracode: "Ultracode",
+    },
+  },
   terminal: {
     changingRole: "Updating the agent session…",
     role: {
@@ -328,6 +350,7 @@ export const en = {
       resume: "Resume",
       newSession: "New session",
       restart: "Restart options",
+      closeOptions: "Close options",
       applyRestart: "Restart",
       replace: "Replace agent",
       stop: "Stop",

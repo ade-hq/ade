@@ -1,6 +1,18 @@
 {
   "cases": [
     {
+      "name": "read model choices for the account chosen by launch order",
+      "ref": "accounts.schema.json#/$defs/model_options_request",
+      "message": { "t": "req", "id": 146, "op": "account.model_options", "args": { "client": "codex" } }
+    },
+    {
+      "name": "model options with a named default, an output rate and advertised effort",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": { "default_model": "example-model", "efforts": ["low", "high"],
+          "models": [{ "id": "example-model", "output_micros_per_mtok": 1000000, "efforts": ["high"] }] } }
+    },
+    {
       "name": "account detect request",
       "ref": "accounts.schema.json#/$defs/detect_request",
       "message": {

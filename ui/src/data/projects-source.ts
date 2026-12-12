@@ -347,6 +347,9 @@ export interface AccountActions {
   ): Promise<Common_AccountInstall>;
   remove(accountId: string, track?: (opId: string) => void): Promise<void>;
   resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
+  modelOptions(
+    args: Args<"account.model_options">,
+  ): Promise<Result<"account.model_options">>;
   projectRevision(projectId: string): number | undefined;
   /** The project's settings and its current shares (accounts.md 4.4). */
   getProject(projectId: string): Promise<Result<"account.project.get">>;

@@ -294,36 +294,6 @@
   transform: rotate(180deg);
 }
 
-.ov-picker-menu {
-  position: absolute;
-  z-index: 5;
-  inset-block-start: 100%;
-  inset-inline-start: calc(-1 * var(--space-2));
-  display: grid;
-  min-inline-size: 12rem;
-  padding: var(--space-1);
-  border: 1px solid var(--border);
-  border-radius: 0.625rem;
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-menu);
-}
-
-.ov-picker-menu button {
-  justify-content: flex-start;
-  padding-inline: var(--space-3);
-  border: 0;
-  border-radius: 0.5rem;
-  background: transparent;
-  color: var(--text);
-  font-weight: 500;
-  text-align: start;
-}
-
-.ov-picker-menu button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent-primary) 30%, transparent);
-  font-weight: 600;
-}
-
 .ov-pm-state {
   display: flex;
   align-items: center;
@@ -1598,9 +1568,5 @@
 
   .ov-picker-button:hover {
     border-color: var(--border);
-  }
-
-  .ov-picker-menu button:not([aria-pressed="true"]):hover {
-    background: color-mix(in srgb, var(--text) 7%, transparent);
   }
 }

@@ -190,6 +190,7 @@ export interface Agent {
   role: AgentRole;
   client: ClientId;
   model: string;
+  effort?: string;
   /** Account name; null when none is set, so the agent cannot run. */
   account: string | null;
   state: AgentState;
