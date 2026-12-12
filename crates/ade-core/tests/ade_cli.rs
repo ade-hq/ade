@@ -502,6 +502,128 @@ fn cli_reads_live_core_in_delegated_scope() {
     result(&mut root.cli(&cli, &["context"]), 0);
 }
 
+// ADE-162 (ADE-151 N5): `ade role show` must run Command::RoleShow against a
+// role whose tab is closed and print that tab, not `terminal: null`. Reverting
+// the call site to a plain `terminal.list` drops the closed tab and fails here.
+#[test]
+fn role_show_prints_a_closed_role_tab() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    const IN_SCOPE: &str = "ADE_CLI_ROLE_SHOW_SCOPE";
+    if std::env::var_os(IN_SCOPE).is_none() {
+        let uid = result(Command::new("id").arg("-u"), 0);
+        let runtime = format!("/run/user/{}", String::from_utf8_lossy(&uid.stdout).trim());
+        let status = Command::new("systemd-run")
+            .args([
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "-p",
+                "Delegate=yes",
+                "--",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "role_show_prints_a_closed_role_tab",
+                "--nocapture",
+            ])
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={runtime}/bus"),
+            )
+            .env(IN_SCOPE, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "delegated CLI test: {status}");
+        return;
+    }
+
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    let mut owner = core.owner();
+    let repo = root.temp.path().join("projects/roleshow");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Fixture",
+        ],
+    );
+    let project = owner.call(
+        "project.register",
+        json!({"path":repo, "key":"roleshow"}),
+        Some(Uuid::now_v7()),
+    )["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cli = root.platform.paths.dirs().data.join("bin/ade");
+
+    // A real tab that has exited, then bound to a role and closed: the shape
+    // where `role show` must still print the tab.
+    let tab = shell(&mut owner, &project, "exit 0", 80, 24);
+    poll(|| {
+        let list = owner.call("terminal.list", json!({"project_id":project}), None);
+        list["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|terminal| terminal["id"] == tab && terminal["state"] == "exited")
+            .map(|_| ())
+    });
+    let role_id = Uuid::now_v7().to_string();
+    seed_closed_role_tab(&root, &project, &role_id, "worker", &tab);
+
+    let shown = read_json(
+        &result(
+            &mut root.cli(
+                &cli,
+                &["role", "show", "worker", "--project", "roleshow", "--json"],
+            ),
+            0,
+        )
+        .stdout,
+    );
+    assert_eq!(shown["role"]["key"], "worker");
+    assert_eq!(shown["role"]["terminal_id"], tab);
+    assert_eq!(shown["terminal"]["id"], tab);
+    assert_eq!(shown["terminal"]["state"], "closed");
+}
+
+fn seed_closed_role_tab(root: &Root, project: &str, role_id: &str, key: &str, tab: &str) {
+    let state = &root.platform.paths.dirs().state;
+    let db = rusqlite::Connection::open(state.join("ade.sqlite3")).unwrap();
+    let at = chrono::Utc::now().timestamp_millis();
+    db.execute(
+        "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?3, 'claude_code', 'never_started', ?4, ?4)",
+        rusqlite::params![role_id, project, key, at],
+    )
+    .unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE terminals SET role_id = ?1, state = 'closed', closed_at = ?2 WHERE id = ?3",
+            rusqlite::params![role_id, at, tab],
+        )
+        .unwrap(),
+        1
+    );
+}
+
 fn seed_session_and_receipt(root: &Root, project: &str, op: Uuid) {
     let state = &root.platform.paths.dirs().state;
     let cli = state.join("cli");
