@@ -18,7 +18,11 @@ struct MoveFixture {
 
 impl MoveFixture {
     fn new(source_used: u8, old_source: bool, old_target: bool) -> Self {
-        let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        let mut fixture = Fixture::with_config(FakeContainment::Cgroup, None, |config| {
+            let dir = config.root.join("ade/config");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.toml"), "move_confirm_ms = 1000\n").unwrap();
+        });
         let program = fixture.bin.join("codex");
         fs::create_dir_all(&fixture.bin).unwrap();
         fs::write(&program, "").unwrap();
@@ -87,35 +91,25 @@ impl MoveFixture {
     }
 
     // The fake PTY has no native process stamp. Seed the same durable evidence as the
-    // Codex SessionStart adapter. The adapter tests exercise how the hook sets it.
-    fn verified(&self, generation: i64, resumed: bool) {
+    // Codex SessionStart adapter for the source, which has already run a turn.
+    fn verified(&self) {
         let at = (Utc::now() - chrono::TimeDelta::seconds(5))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
         let session = json!({
             "client":"codex","id":SESSION_ID,"bound_by":"launch","bound_at":at,
             "verification":"verified","resumable":false,
         });
-        let confirmation = if resumed {
-            json!({"Confirmed":{
-                "generation":generation,"source":"resume","session_id":SESSION_ID,"transcript_path":null,
-            }})
-        } else {
-            Value::Null
-        };
         let mut db = self.fixture.db();
         let tx = db.transaction().unwrap();
         assert_eq!(
             tx.execute(
                 "UPDATE generations SET launch = json_set(launch,
-                '$.adapter.binding.session', json(?3),
-                '$.adapter.confirmation', json(?4),
-                '$.adapter.leased_sessions', json(?5))
-             WHERE terminal_id = ?1 AND n = ?2",
+                '$.adapter.binding.session', json(?2),
+                '$.adapter.leased_sessions', json(?3))
+             WHERE terminal_id = ?1 AND n = 1",
                 params![
                     self.tab().as_str(),
-                    generation,
                     session.to_string(),
-                    confirmation.to_string(),
                     json!([SESSION_ID]).to_string()
                 ],
             )
@@ -160,7 +154,7 @@ impl MoveFixture {
     }
 
     fn at_limit(&mut self) {
-        self.verified(1, false);
+        self.verified();
         self.rollout(json!({
             "type":"task_complete","turn_id":"fixture-turn",
             "error":{"message":"Fixture limit","codex_error_info":"usage_limit_exceeded"},
@@ -249,7 +243,7 @@ fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 }
 
 #[test]
-fn a_codex_role_at_its_limit_moves_to_chatgpt_and_resumes_the_same_session() {
+fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     let mut setup = MoveFixture::new(100, false, false);
     setup.at_limit();
     poll("resumable Codex rollout", || {
@@ -277,7 +271,6 @@ fn a_codex_role_at_its_limit_moves_to_chatgpt_and_resumes_the_same_session() {
     let sqlite = OsStr::new("CODEX_SQLITE_HOME");
     assert!(env.get(sqlite).is_some());
     assert_eq!(env.get(sqlite), first.0.get(sqlite));
-    setup.verified(2, true);
     let done = poll("completed Codex move", || {
         let row = ok(setup
             .fixture
@@ -290,6 +283,7 @@ fn a_codex_role_at_its_limit_moves_to_chatgpt_and_resumes_the_same_session() {
     let tab = &setup.fixture.listed()[0];
     assert_eq!(tab["id"], setup.started["terminal"]["id"]);
     assert_eq!(tab["generation"], 2);
+    assert_eq!(tab["agent"]["session"]["verification"], "pending");
     assert_eq!(tab["accounts"][0]["account_id"], setup.target["id"]);
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
 }
@@ -306,7 +300,7 @@ fn old_codex_homes_are_refused_on_both_sides() {
 #[test]
 fn a_codex_completion_needs_both_a_usage_limit_and_a_full_account_reading() {
     let mut no_error = MoveFixture::new(100, false, false);
-    no_error.verified(1, false);
+    no_error.verified();
     no_error.rollout(json!({"type":"task_complete","turn_id":"fixture-turn"}));
     no_error.refused("not_at_limit");
 
@@ -318,7 +312,7 @@ fn a_codex_completion_needs_both_a_usage_limit_and_a_full_account_reading() {
 #[test]
 fn a_codex_turn_in_progress_cannot_move() {
     let mut setup = MoveFixture::new(100, false, false);
-    setup.verified(1, false);
+    setup.verified();
     setup.rollout(json!({"type":"task_started","turn_id":"fixture-turn"}));
     setup.refused("not_idle");
 }
@@ -326,7 +320,7 @@ fn a_codex_turn_in_progress_cannot_move() {
 #[test]
 fn a_verified_codex_binding_without_a_rollout_is_not_resumable_or_movable() {
     let mut setup = MoveFixture::new(100, false, false);
-    setup.verified(1, false);
+    setup.verified();
     let tab = &setup.fixture.listed()[0];
     assert_eq!(tab["agent"]["session"]["verification"], "verified");
     assert_eq!(tab["agent"]["session"]["resumable"], false);
