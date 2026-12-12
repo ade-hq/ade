@@ -65,8 +65,15 @@ linux_only() {
 
 apt_install() {
   linux_only apt
-  sudo apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" >/dev/null
+  local ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+  local -a sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
+  echo 'Runner apt sources before restriction:'
+  grep -rh '^deb\|^URIs' /etc/apt/sources.list /etc/apt/sources.list.d/
+  echo 'Active apt sources for ADE:'
+  grep -h '^deb\|^URIs' "$ubuntu_sources"
+  sudo apt-get "${sources[@]}" -o APT::Update::Error-Mode=any update
+  sudo DEBIAN_FRONTEND=noninteractive apt-get "${sources[@]}" install -y -qq --no-install-recommends "$@" >/dev/null
+  echo 'ADE system packages installed successfully'
 }
 
 # Release assets and SHA-256 values as on the maintainers' CI machines; the Windows and macOS
