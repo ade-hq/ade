@@ -49,36 +49,38 @@ export function WindowCloseSetting(props: {
   return (
     <div
       class="settings-group window-close-setting"
-      role="radiogroup"
+      role="group"
       aria-labelledby={group}
     >
       <h4 id={group}>{text.title}</h4>
-      <For each={closeBehaviors}>
-        {(behavior) => {
-          const label = createUniqueId();
-          const hint = createUniqueId();
-          return (
-            <label class="settings-row">
-              <span class="settings-row-text">
-                <span id={label}>{text.choices[behavior]}</span>
-                <span id={hint} class="muted">
-                  {text.phone[behavior]}
+      <div class="settings-group" role="radiogroup" aria-labelledby={group}>
+        <For each={closeBehaviors}>
+          {(behavior) => {
+            const label = createUniqueId();
+            const hint = createUniqueId();
+            return (
+              <label class="settings-row">
+                <span class="settings-row-text">
+                  <span id={label}>{text.choices[behavior]}</span>
+                  <span id={hint} class="muted">
+                    {text.phone[behavior]}
+                  </span>
                 </span>
-              </span>
-              <input
-                type="radio"
-                name={group}
-                value={behavior}
-                checked={(draft() ?? props.behavior) === behavior}
-                disabled={props.disabled || pending()}
-                aria-labelledby={label}
-                aria-describedby={hint}
-                onChange={() => void choose(behavior)}
-              />
-            </label>
-          );
-        }}
-      </For>
+                <input
+                  type="radio"
+                  name={group}
+                  value={behavior}
+                  checked={(draft() ?? props.behavior) === behavior}
+                  disabled={props.disabled || pending()}
+                  aria-labelledby={label}
+                  aria-describedby={hint}
+                  onChange={() => void choose(behavior)}
+                />
+              </label>
+            );
+          }}
+        </For>
+      </div>
       <Show when={failed()}>
         <p class="settings-row" role="alert">
           {text.saveFailed}
