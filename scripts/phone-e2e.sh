@@ -24,6 +24,12 @@ version="$("$core" --version)"
 build=${version#ade-core }
 bash scripts/build-phone.sh "$build"
 
+# ADE-167: the control suite starts its core in a delegated scope of the
+# systemd user manager, which a hosted runner starts only once it is set up.
+if [[ ${GITHUB_ACTIONS:-} == true && ! -S /run/user/$(id -u)/bus ]]; then
+  bash scripts/ci/hosted-setup.sh user-bus
+fi
+
 projects=(chromium webkit)
 if [[ $# -gt 0 ]]; then
   projects=("$1")

@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -412,9 +413,15 @@ process.stdin.resume();
     // 3.3), so the control suite starts it in a delegated scope of the
     // runner's systemd user manager, as the core's own tests do
     // (crates/ade-core/tests/fixtures/cli_wait.rs). `systemd-run --scope`
-    // runs the command in its own process, so the pid stays the core's; the
-    // core keeps this run's scratch runtime folder and no session bus.
+    // runs the command in its own process, so the pid stays the core's. The
+    // core keeps the user bus and its runtime folder: its delegation probe
+    // asks systemd over that bus. Its own runtime files stay under the test
+    // root, which --test-root sets.
     const userRuntime = `/run/user/${process.getuid()}`;
+    if (control && !existsSync(`${userRuntime}/bus`))
+      throw new Error(
+        `No user bus at ${userRuntime}/bus: the control suite needs the systemd user manager`,
+      );
     core = control
       ? spawn(
           "systemd-run",
@@ -426,10 +433,6 @@ process.stdin.resume();
             "-p",
             "Delegate=yes",
             "--",
-            "env",
-            "-u",
-            "DBUS_SESSION_BUS_ADDRESS",
-            `XDG_RUNTIME_DIR=${runtime}`,
             binary,
             ...serve,
           ],
