@@ -270,22 +270,22 @@ pub struct RestoreEntry {
     pub outcome: RestoreOutcome,
 }
 
-#[derive(Serialize)]
-pub(crate) struct WindowCloseResult {
+#[derive(Serialize, Deserialize)]
+pub struct WindowCloseResult {
     pub stopped: Vec<WindowCloseRole>,
     pub failures: Vec<WindowCloseFailure>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct WindowCloseRole {
+#[derive(Serialize, Deserialize)]
+pub struct WindowCloseRole {
     pub role_id: Uuid7,
     pub project_id: Uuid7,
     pub title: String,
     pub interrupted: bool,
 }
 
-#[derive(Serialize)]
-pub(crate) struct WindowCloseFailure {
+#[derive(Serialize, Deserialize)]
+pub struct WindowCloseFailure {
     pub role_id: Uuid7,
     pub project_id: Uuid7,
     pub title: String,

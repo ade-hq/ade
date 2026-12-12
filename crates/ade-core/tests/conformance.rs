@@ -350,6 +350,16 @@ fn response(example: &Example) -> Value {
         "session.schema.json#/$defs/status_response" => {
             round_trip::<session::StatusResponse>(example)
         }
+        "session.schema.json#/$defs/set_close_behavior_response" => {
+            round_trip::<Success<session::SetCloseBehaviorArgs>>(example)
+        }
+        "session.schema.json#/$defs/prepare_window_close_response" => {
+            round_trip::<Success<session::WindowCloseResult>>(example)
+        }
+        "session.schema.json#/$defs/cancel_window_close_response"
+        | "session.schema.json#/$defs/dismiss_restore_summary_response" => {
+            round_trip::<Success<ade_core::wire::requests::EmptyArgs>>(example)
+        }
         "session.schema.json#/$defs/set_projects_root_response" => {
             round_trip::<session::SetProjectsRootResponse>(example)
         }
@@ -1037,6 +1047,14 @@ fn session_examples_drive_the_service_dispatcher_and_its_strict_outputs() {
     ))
     .unwrap();
 
+    let greet_session = |core: &service_helpers::Core, socket: &mut dyn ade_platform::IpcStream| {
+        let mut greeting = service_helpers::hello();
+        greeting["features"] = json!(["window_close"]);
+        core.write(socket, &greeting);
+        let reply = core.read(socket);
+        assert_eq!(reply["features"], greeting["features"], "{reply}");
+    };
+
     for example in valid.cases {
         let mut request = example.message;
         if request["t"] == "hello" {
@@ -1101,13 +1119,14 @@ fn session_examples_drive_the_service_dispatcher_and_its_strict_outputs() {
             continue;
         }
         let mut socket = core.connect();
-        core.greet(&mut *socket);
+        greet_session(&core, &mut *socket);
         let op = request["op"].as_str().unwrap().to_string();
         let mut expected_error = None;
         match op.as_str() {
             "core.status" if request.get("trace").is_some() => {
                 expected_error = Some("invalid_argument")
             }
+            "core.prepare_window_close" => request["op_id"] = json!(uuid::Uuid::now_v7()),
             "core.set_projects_root" => {
                 let folder = root.path().join("new-projects-root");
                 fs::create_dir(&folder).unwrap();
@@ -1164,7 +1183,7 @@ fn session_examples_drive_the_service_dispatcher_and_its_strict_outputs() {
         }
         let mut socket = core.connect();
         if request["t"] == "req" {
-            core.greet(&mut *socket);
+            greet_session(&core, &mut *socket);
         }
         core.write(&mut *socket, &request);
         let reply = core.read(&mut *socket);

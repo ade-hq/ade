@@ -77,6 +77,7 @@ fn verify_current_schema(db: &Connection) {
         "adapter_cursors",
         "project_creations",
         "role_handovers",
+        "window_restore_limits",
     ] {
         let sql = format!("SELECT count(*) FROM {table}");
         let count: i64 = db.query_row(&sql, [], |row| row.get(0)).unwrap();
@@ -135,7 +136,8 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
                     (6, 7),
                     (7, 8),
                     (8, 9),
-                    (9, 10)
+                    (9, 10),
+                    (10, 11)
                 ]
             );
         } else {
