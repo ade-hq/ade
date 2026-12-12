@@ -430,7 +430,7 @@ impl Manager {
                             ),
                         }
                     }
-                };
+                }
             };
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
