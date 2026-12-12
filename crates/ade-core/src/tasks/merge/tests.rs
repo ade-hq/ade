@@ -628,9 +628,9 @@ fn merge_stack_uses_the_last_head_and_closes_members_in_order() {
 fn merge_checks_the_upper_task_after_the_lower_merges_alone() {
     run(async {
         let repo = Repo::new().await;
-        repo.no_ci();
         repo.commit("first.txt", "first", "first");
         let (first, first_head) = repo.task(None);
+        repo.no_ci();
         repo.review(&first, &first_head, "approve", "Read first.txt");
         repo.git(&["switch", "-c", "upper"]);
         repo.commit("second.txt", "second", "second");
