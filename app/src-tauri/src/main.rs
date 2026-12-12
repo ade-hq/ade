@@ -93,10 +93,10 @@ fn main() {
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => window.state::<Bridge>().close_label(window.label()),
             #[cfg(not(feature = "e2e"))]
-            WindowEvent::CloseRequested { api, .. } => {
-                if window.state::<window_close::CloseRequests>().ask_webview() {
-                    api.prevent_close();
-                }
+            WindowEvent::CloseRequested { api, .. }
+                if window.state::<window_close::CloseRequests>().ask_webview() =>
+            {
+                api.prevent_close();
             }
             #[cfg(feature = "e2e")]
             WindowEvent::CloseRequested { api, .. } => e2e::close_requested(api),
