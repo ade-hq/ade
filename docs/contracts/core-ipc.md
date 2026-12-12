@@ -448,6 +448,10 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | Operation | Family | Class | Target | Idempotency | Request / response `$defs` |
 | --- | --- | --- | --- | --- | --- |
 | `core.status` | session | read | none | none needed | `status_request` / `status_response` |
+| `core.set_close_behavior` | session | write | none (owner only) | by value | `set_close_behavior_request` / `set_close_behavior_response` |
+| `core.prepare_window_close` | session | control | none (local owner only) | `op_id` | `prepare_window_close_request` / `prepare_window_close_response` |
+| `core.cancel_window_close` | session | control | none (local owner only) | by state | `cancel_window_close_request` / `cancel_window_close_response` |
+| `core.dismiss_restore_summary` | session | write | none (owner only) | by value | `dismiss_restore_summary_request` / `dismiss_restore_summary_response` |
 | `core.set_projects_root` | session | write | none (owner only) | by value | `set_projects_root_request` / `set_projects_root_response` |
 | `core.reload_environment` | session | control | none | by value | `reload_env_request` / `reload_env_response` |
 | `events.subscribe` | session | read | topics, project | connection | `subscribe_request` / `subscribe_response` |
@@ -896,7 +900,7 @@ and from this provisioned-install implementation.
 | `core.cancel_window_close` | Local owner | `{}` | `{}` after attempting to restore the entries already stopped and clearing the pending restore list. |
 | `core.dismiss_restore_summary` | Local owner and paired phone | `{}` | `{}` after dismissing the summary. |
 
-Preparation writes the open tab IDs in order and the live role generations, vendor sessions, launch accounts, models, efforts, worktrees and working folders to the store with the request receipt. It waits for each agent to settle, sends its interactive interrupt if needed, and uses the existing orderly stop for the settled generations. The desktop runs the platform stop after preparation succeeds or the owner chooses **Закрыть всё равно** after a named failure. Ordered stop in 1.5 finishes the remaining generations and records them as interrupted for restore. **Оставить работать** cancels the close and restores the stopped entries immediately.
+Preparation writes the open tab IDs in order and the live role generations, vendor sessions, launch accounts, models, efforts, worktrees and working folders to the store with the request receipt. It waits for each agent to settle, sends its interactive interrupt if needed, and uses the existing orderly stop for the settled generations. The desktop runs the platform stop after preparation succeeds or the owner chooses **Закрыть всё равно** after a named failure. Ordered stop in 1.5 finishes the remaining generations and records them as interrupted for restore. If the platform must force the core to exit after preparation, the completed prepare receipt still marks the remaining entries for restore as interrupted. **Оставить работать** cancels the close and restores the stopped entries immediately.
 
 At the next start, after ordinary recovery, the core consumes the committed list once. It uses the same tab and the client's resume command with no prompt. It retains the account and never moves a role automatically. A role at its limit keeps its tab and session and shows the reset. A stopped generation with recorded restore-limit evidence can be moved through the existing owner-authorized account move. A client with no resume starts a new session in the same tab. Removed roles and projects are reported as skipped. An ordinary crash or ordered stop with no prepared list creates no restore list.
 

@@ -40,7 +40,7 @@ fn terminal_id(role: &Value) -> &str {
     role["terminal"]["id"].as_str().unwrap()
 }
 
-fn launch(fixture: &Fixture, role: &Value, generation: u64) -> Value {
+fn launch(fixture: &Fixture, role: &Value, generation: i64) -> Value {
     let json: String = fixture
         .db()
         .query_row(
@@ -194,6 +194,12 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
             assert_eq!(tab["agent"]["session"]["id"], *original_id);
         }
     }
+    let refusal = failed(
+        fixture.relaunch(&limited, "resume", json!({})),
+        "account_unusable",
+        false,
+    );
+    assert_eq!(refusal["resets_at"], RESET);
     let cleared: bool = fixture
         .db()
         .query_row(
