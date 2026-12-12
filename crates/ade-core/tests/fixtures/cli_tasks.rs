@@ -852,13 +852,25 @@ fn event_wait_reconnects_across_core_restart_and_returns_the_hand_in() {
     let proof =
         fs::read_to_string(root.platform.paths.dirs().state.join("cli/control-pm")).unwrap();
     probe.send(&json!({"t":"hello","protocol":{"versions":[1]},
-        "client":{"name":"ade-test","version":"1"},"features":["control","tasks"],
+        "client":{"name":"ade-test","version":"1"},
+        "features":["agents","accounts","usage","control","tasks"],
         "auth":{"scheme":"cli-approval","proof":proof}}));
-    assert_eq!(probe.receive()["t"], "welcome");
+    let welcome = probe.receive();
+    assert_eq!(welcome["t"], "welcome");
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "tasks")
+    );
     probe.send(&json!({"t":"req","id":41,"op":"event.wait","args":{
         "for":[{"kind":"task","task_id":task["task"]["id"]}],"wait_ms":20000
     }}));
-    probe.call("control.context", json!({}), None);
+    probe.send(&json!({"t":"req","id":42,"op":"control.context","args":{}}));
+    let barrier = probe.receive();
+    assert_eq!(barrier["id"], 42, "{barrier}");
+    assert_eq!(barrier["ok"], true, "{barrier}");
     let started = Instant::now();
     let waiter = session(
         &root,
@@ -877,7 +889,8 @@ fn event_wait_reconnects_across_core_restart_and_returns_the_hand_in() {
     .stderr(Stdio::piped())
     .spawn()
     .unwrap();
-    assert_eq!(probe.receive()["result"]["state"], "replaced");
+    let replaced = probe.receive();
+    assert_eq!(replaced["result"]["state"], "replaced", "{replaced}");
     drop(probe);
     drop(owner);
     drop(core);
