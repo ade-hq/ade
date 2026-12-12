@@ -52,6 +52,26 @@ fn allowed(fixture: &mut Fixture, account: &Value) {
     })));
 }
 
+fn open_session(
+    fixture: &Fixture,
+    owner: &mut dyn IpcStream,
+    outside: &mut dyn IpcStream,
+) -> Box<dyn IpcStream> {
+    let mut request = json!({
+        "t":"req","id":11,"op":"control.session.open",
+        "args":{"name":"desk","project_id":fixture.project,"set":"pm"}
+    });
+    fixture.core.write(outside, &request);
+    let approval = failed(fixture.core.read(outside), "approval_required", false);
+    decide(fixture, owner, &approval["approval_id"]);
+    request["approval"] = json!({"approval_id":approval["approval_id"]});
+    fixture.core.write(outside, &request);
+    let session = fixture.core.read(outside);
+    assert_eq!(session["ok"], true, "session open failed");
+    let proof = session["result"]["proof"].as_str().unwrap();
+    connect_control(fixture, json!({"scheme":"cli-approval","proof":proof}))
+}
+
 #[test]
 fn launch_gate_and_consent_precede_the_owner_card() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
@@ -125,12 +145,16 @@ fn launch_gate_and_consent_precede_the_owner_card() {
     assert_eq!(fixture.listed().len(), 1);
 
     ok(fixture.write("agent.stop", target(&started)));
+    let mut session = open_session(&fixture, &mut *owner, &mut *outside);
+    let next = ok(send(&fixture, &mut *session, "agent.start", &args, None));
+    assert_eq!(next["terminal"]["generation"], 2);
+    ok(fixture.write("agent.stop", target(&next)));
     ok(fixture.read(
         "account.update",
         json!({"account_id":account,"overage":"possible"}),
     ));
     let approval = failed(
-        send(&fixture, &mut *outside, "agent.start", &args, None),
+        send(&fixture, &mut *session, "agent.start", &args, None),
         "approval_required",
         false,
     );
@@ -141,7 +165,7 @@ fn launch_gate_and_consent_precede_the_owner_card() {
             .contains(&json!("overage_account"))
     );
     let owner_start = ok(fixture.write("agent.start", args));
-    assert_eq!(owner_start["terminal"]["generation"], 2);
+    assert_eq!(owner_start["terminal"]["generation"], 3);
 }
 
 #[test]

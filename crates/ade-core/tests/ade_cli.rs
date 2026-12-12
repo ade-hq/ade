@@ -51,6 +51,10 @@ impl Root {
     }
 
     fn core(&self, executable: &Path) -> Core<'_> {
+        self.core_with_trace(executable, None)
+    }
+
+    fn core_with_trace(&self, executable: &Path, trace: Option<&Path>) -> Core<'_> {
         let dirs = self.platform.paths.dirs();
         fs::create_dir_all(&dirs.config).unwrap();
         let projects = self.temp.path().join("projects");
@@ -61,7 +65,11 @@ impl Root {
         )
         .unwrap();
         let root = self.temp.path();
-        let child = Command::new(executable)
+        let mut command = Command::new(executable);
+        if let Some(path) = trace {
+            command.env("ADE_PLATFORM_TRACE", path);
+        }
+        let child = command
             .args(["--service", "--test-loopback"])
             .arg(root.join("port.json"))
             .args(["--test-origin", "http://ade-test.invalid", "--test-root"])
@@ -667,6 +675,5 @@ fn shell(owner: &mut Owner, project_id: &str, script: &str, cols: u16, rows: u16
 #[path = "fixtures/cli_wait.rs"]
 mod waiting;
 
-#[cfg(target_os = "linux")]
 #[path = "fixtures/cli_approvals.rs"]
 mod approvals;

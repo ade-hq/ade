@@ -132,10 +132,12 @@ fn session_approval_reuses_the_card_and_persists_only_a_private_proof() {
     if !delegated("approvals::session_approval_reuses_the_card_and_persists_only_a_private_proof") {
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     let root = Root::new();
-    let core = root.core(Path::new(CORE));
+    let trace = root.temp.path().join("approval-trace.jsonl");
+    let core = root.core_with_trace(Path::new(CORE), Some(&trace));
     let mut owner = core.owner();
+    let mut observer = core.owner();
+    observer.call("events.subscribe", json!({"topics":["control"]}), None);
     let (_, project_id) = project(&root, &mut owner, "alpha");
     project(&root, &mut owner, "beta");
 
@@ -154,7 +156,7 @@ fn session_approval_reuses_the_card_and_persists_only_a_private_proof() {
     let proof_path = root.platform.paths.dirs().state.join("cli").join(SESSION);
     let proof = fs::read_to_string(&proof_path).unwrap();
     assert_eq!(
-        fs::metadata(&proof_path).unwrap().permissions().mode() & 0o777,
+        ade_platform::fixture_fs::file_mode(&proof_path).unwrap(),
         0o600
     );
     let context = &["--session", SESSION, "context", "--json"];
@@ -178,6 +180,19 @@ fn session_approval_reuses_the_card_and_persists_only_a_private_proof() {
         2,
     );
     let mut bound = session_connection(&root, Some(&proof));
+    let opened_event = loop {
+        let event = observer.receive();
+        assert_eq!(event["t"], "evt", "{event}");
+        if event["name"] == "control.session.updated" {
+            break event;
+        }
+    };
+    assert_eq!(opened_event["data"]["ended"], false);
+    assert_eq!(opened_event["data"]["session"]["name"], SESSION);
+    assert!(
+        !opened_event.to_string().contains(&proof),
+        "event carried a proof"
+    );
     let (replaced, replacement) = complete_open(&root, &mut owner, &project_id);
     assert!(replacement["subject"]["replaces"]["created_at"].is_string());
     assert_eq!(replacement["subject"]["replaces"]["open_tasks"], 0);
@@ -202,6 +217,13 @@ fn session_approval_reuses_the_card_and_persists_only_a_private_proof() {
     drop(db);
     drop(owner);
     drop(core);
+    let logged = fs::read_to_string(&trace).unwrap();
+    assert!(logged.contains("control.approval"));
+    assert!(!logged.contains(&proof), "trace carried a proof");
+    assert!(
+        !logged.contains(&current),
+        "trace carried a replacement proof"
+    );
 
     let core = root.core(cli);
     let mut owner = core.owner();

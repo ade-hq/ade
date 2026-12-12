@@ -77,9 +77,6 @@ async fn wait(
 ) -> Result<Option<String>, Failure> {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(pending);
-        }
         let wait_ms = remaining.as_millis().min(60_000) as u32;
         let bound = Duration::from_millis(u64::from(wait_ms)) + Duration::from_secs(2);
         let result = client
@@ -94,6 +91,7 @@ async fn wait(
         match result {
             Ok(result) => match result["approval"]["state"].as_str() {
                 Some("approved") => return Ok(Some(id.into())),
+                Some("pending") if Instant::now() >= deadline => return Err(pending),
                 Some("pending") => {}
                 Some(state @ ("denied" | "expired")) => {
                     let mut failure = Failure::new(
