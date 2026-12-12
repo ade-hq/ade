@@ -126,7 +126,9 @@ export function createAddAccount(props: {
             count={props.accounts.length}
             hasDefault={props.accounts.some((account) => account.is_default)}
             onDone={(message) => {
-              setForm(null);
+              // The account list can update before this form's request replies.
+              // A newer form may already be open by then.
+              if (form() === mode) setForm(null);
               setNotice(message);
               props.onChanged();
             }}
