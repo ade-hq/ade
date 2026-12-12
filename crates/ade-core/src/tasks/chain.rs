@@ -355,6 +355,14 @@ pub(crate) fn dispatch(
     } else {
         None
     };
+    let review_round = if purpose == TaskPurpose::Review {
+        store
+            .task_used_review_rounds(task)
+            .map_err(|_| internal())?
+            + 1
+    } else {
+        0
+    };
     let prompt = prompt(
         task,
         &assignment,
@@ -362,6 +370,7 @@ pub(crate) fn dispatch(
         &project.name,
         &policy,
         prior_title.as_deref(),
+        review_round,
     );
     let mut mutation = TaskMutation::default();
     let cause = args
@@ -436,6 +445,7 @@ fn prompt(
     project: &str,
     policy: &TaskPolicy,
     prior: Option<&str>,
+    review_round: u64,
 ) -> String {
     use std::fmt::Write as _;
     let key = &task.summary.key;
@@ -463,7 +473,7 @@ fn prompt(
             let _ = writeln!(
                 prompt,
                 "Review commit {head} against {base}.\nThis is round {} of {}.\nSubmit the verdict: ade review submit {key} --head {head} --findings <file> --report <file>, with --approve or --changes",
-                assignment.attempt,
+                review_round,
                 task.max_review_rounds.unwrap_or(policy.max_review_rounds)
             );
         }
@@ -471,7 +481,7 @@ fn prompt(
             let _ = writeln!(
                 prompt,
                 "Review the report: ade task report {report_id}\nThis is round {} of {}.\nSubmit the verdict: ade review submit {key} --of-report {report_id} --findings <file> --report <file>, with --approve or --changes",
-                assignment.attempt,
+                review_round,
                 task.max_review_rounds.unwrap_or(policy.max_review_rounds)
             );
         }
@@ -489,6 +499,11 @@ fn prompt(
                 let _ = writeln!(
                     prompt,
                     "Then run: ade task return {key} --ready --head <commit> --summary \"<what changed>\" --report <file>"
+                );
+            } else if let Some(head) = &task.summary.head {
+                let _ = writeln!(
+                    prompt,
+                    "When you are done, run: ade task return {key} --ready --head {head} --summary \"<what changed>\" --report <file>"
                 );
             } else {
                 let _ = writeln!(
@@ -527,10 +542,39 @@ pub(crate) fn notice(
     result: Option<&str>,
     text: String,
 ) {
+    notice_at(
+        mutation,
+        mutation.events.len() - 1,
+        to,
+        event,
+        id,
+        result,
+        text,
+    );
+}
+
+fn notice_at(
+    mutation: &mut TaskMutation,
+    event_index: usize,
+    to: Option<TaskHolder>,
+    event: TaskNoticeEvent,
+    id: &str,
+    result: Option<&str>,
+    text: String,
+) {
+    let Some(recipient) = &to else { return };
+    let acted = match (&mutation.events[event_index].by, recipient) {
+        (TaskActor::Role { role_id: actor, .. }, TaskHolder::Role { role_id }) => actor == role_id,
+        (TaskActor::Cli { session: actor }, TaskHolder::Cli { session }) => actor == session,
+        _ => false,
+    };
+    if acted || mutation.notices.iter().any(|notice| notice.to == to) {
+        return;
+    }
     mutation.notices.push(Notice {
         to,
         text,
-        event_index: mutation.events.len() - 1,
+        event_index,
         data: TaskNotice {
             subject: None,
             event,
@@ -649,7 +693,9 @@ pub(crate) fn withdraw(
     ids: &[String],
     reason: TaskAssignmentEndReason,
     entry: &TaskJournalEntry,
+    notify_dispatchers: bool,
 ) {
+    let mut dispatcher_notices = Vec::new();
     for (index, id) in ids.iter().enumerate().rev() {
         let Some(assignment) = list.iter().find(|assignment| assignment.id == *id) else {
             continue;
@@ -680,19 +726,28 @@ pub(crate) fn withdraw(
             },
         );
         let text = format!("{}: {result}", task.summary.key);
-        for recipient in [
+        notice(
+            mutation,
             Some(assignment.holder.clone()),
-            dispatcher(list, assignment),
-        ] {
-            notice(
-                mutation,
-                recipient,
-                TaskNoticeEvent::Withdrawn,
-                id,
-                Some(result),
-                text.clone(),
-            );
+            TaskNoticeEvent::Withdrawn,
+            id,
+            Some(result),
+            text.clone(),
+        );
+        if notify_dispatchers {
+            dispatcher_notices.push((mutation.events.len() - 1, assignment, result, text));
         }
+    }
+    for (event_index, assignment, result, text) in dispatcher_notices {
+        notice_at(
+            mutation,
+            event_index,
+            dispatcher(list, assignment),
+            TaskNoticeEvent::Withdrawn,
+            &assignment.id,
+            Some(result),
+            text,
+        );
     }
 }
 
@@ -737,6 +792,7 @@ pub(crate) fn recall(
                 ..Default::default()
             },
         },
+        true,
     );
     let parent = root
         .parent_id
@@ -773,6 +829,7 @@ pub(crate) fn reassign(
         return Err(invalid("/args/task_ids", "Select at most 500 tasks"));
     }
     let mut changes = Vec::new();
+    let mut notified = false;
     for id in selected {
         if !ids.contains(id) {
             return Err(missing(caller, OP, "task", id));
@@ -813,14 +870,17 @@ pub(crate) fn reassign(
                     ..Default::default()
                 },
             );
-            notice(
-                &mut mutation,
-                Some(args.to.clone()),
-                TaskNoticeEvent::Reassigned,
-                &assignment.id,
-                None,
-                format!("{} was reassigned to you.", task.summary.key),
-            );
+            if !notified {
+                notice(
+                    &mut mutation,
+                    Some(args.to.clone()),
+                    TaskNoticeEvent::Reassigned,
+                    &assignment.id,
+                    None,
+                    format!("{} was reassigned to you.", task.summary.key),
+                );
+                notified = true;
+            }
         }
         let current = list.iter().find(|a| active.as_ref() == Some(&a.id));
         project_holder(&mut task, current, working(store, current)?);

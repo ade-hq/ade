@@ -22,6 +22,11 @@ pub(crate) struct Checkout {
     stacked_head: Option<String>,
 }
 
+pub(crate) struct ReadyCheckout {
+    pub(crate) branch: String,
+    report_untracked: Option<u64>,
+}
+
 impl Checkout {
     pub(crate) fn load(
         store: &Store,
@@ -119,8 +124,11 @@ impl Checkout {
         service: &Service,
         expected: Option<&str>,
         has_report: bool,
-        handin: bool,
-    ) -> Result<String, TaskFault> {
+        worker_handin: bool,
+    ) -> Result<ReadyCheckout, TaskFault> {
+        if expected.is_some() && self.tree.location == crate::wire::worktrees::Location::Main {
+            return Err(task_worktree_required());
+        }
         let actual = self.tip(service)?;
         if let Some(expected) = expected {
             check_tip(expected, &actual)?;
@@ -142,7 +150,7 @@ impl Checkout {
                 json!({"count": count}),
             ));
         }
-        if handin && let Some(head) = expected {
+        if worker_handin && let Some(head) = expected {
             if self.policy.handin.pushed {
                 let remote = self
                     .policy
@@ -172,7 +180,10 @@ impl Checkout {
             }
             handin_ci(service, &self.policy, head)?;
         }
-        Ok(branch)
+        Ok(ReadyCheckout {
+            branch,
+            report_untracked: expected.is_none().then_some(untracked),
+        })
     }
 }
 
@@ -187,6 +198,15 @@ pub(crate) fn git_unavailable() -> TaskFault {
         "Git could not read the task checkout",
         true,
         json!({"dependency":"git"}),
+    )
+}
+
+pub(crate) fn task_worktree_required() -> TaskFault {
+    error(
+        ErrorCode::Conflict,
+        "A commit hand-in requires a task worktree. The project's main checkout cannot be used.",
+        false,
+        json!({"reason": "task_worktree_required"}),
     )
 }
 
@@ -247,7 +267,7 @@ pub(crate) fn return_task(
     caller: &Caller,
     task: &mut TaskRecord,
     args: &TaskReturnArgs,
-    branch: Option<String>,
+    checkout: Option<ReadyCheckout>,
     at: Millis,
 ) -> Result<(TaskMutation, String), TaskFault> {
     let list = chain::assignments(store, task)?;
@@ -280,8 +300,8 @@ pub(crate) fn return_task(
         } else {
             None
         };
-        if branch.is_some() {
-            task.summary.branch = branch;
+        if let Some(checkout) = &checkout {
+            task.summary.branch = Some(checkout.branch.clone());
         }
     } else if args.head.is_some() {
         return Err(invalid(
@@ -319,13 +339,18 @@ pub(crate) fn return_task(
         TaskReturnResult::Blocked => "blocked",
         TaskReturnResult::Declined => "declined",
     };
+    let mut text = format!("{}: {}", task.summary.key, args.summary);
+    if let Some(count) = checkout.and_then(|checkout| checkout.report_untracked) {
+        use std::fmt::Write as _;
+        let _ = write!(text, "\nUntracked files in the worktree: {count}.");
+    }
     chain::notice(
         &mut mutation,
         chain::dispatcher(&list, assignment),
         TaskNoticeEvent::HandIn,
         &id,
         Some(result),
-        format!("{}: {}", task.summary.key, args.summary),
+        text,
     );
     let parent = assignment
         .parent_id

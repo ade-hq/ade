@@ -70,11 +70,12 @@ impl Activity {
         if self.waiting || adapter.binding.state == AdapterState::Ended {
             return None;
         }
-        let (reason, evidence) = if adapter
-            .binding
-            .limit
-            .as_ref()
-            .is_some_and(|limit| limit.kind == AdapterLimitKind::UsageLimit)
+        let (reason, evidence) = if adapter.binding.state == AdapterState::AtLimit
+            && adapter
+                .binding
+                .limit
+                .as_ref()
+                .is_some_and(|limit| limit.kind == AdapterLimitKind::UsageLimit)
         {
             (Reason::AtLimit, Evidence::AdapterState)
         } else if elapsed < quiet_ms {
@@ -137,11 +138,12 @@ pub(crate) fn observe(
             .last()
             .and_then(|g| millis(&g.started_at).ok())
             .unwrap_or(at);
+        let state_since = millis(&adapter.binding.state_since).unwrap_or(started);
         let last = activity
             .latest
             .unwrap_or(started)
             .max(started)
-            .max(millis(&adapter.binding.state_since).unwrap_or(started));
+            .max(state_since);
         let new_end = activity.stopped(
             adapter,
             at,
@@ -150,7 +152,16 @@ pub(crate) fn observe(
         );
         let mut mutation = TaskMutation::default();
         if let Some(previous) = &assignment.worker_ended {
-            if last <= millis(&previous.at).unwrap_or(at) {
+            let recorded_at = millis(&previous.at).unwrap_or(at);
+            let same_episode = if previous.reason == TaskWorkerEndedReason::AtLimit {
+                adapter.binding.state == AdapterState::AtLimit && state_since <= recorded_at
+            } else {
+                last <= recorded_at
+                    && !new_end
+                        .as_ref()
+                        .is_some_and(|ended| ended.reason == TaskWorkerEndedReason::AtLimit)
+            };
+            if same_episode {
                 continue;
             }
             mutation

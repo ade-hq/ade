@@ -248,7 +248,10 @@ pub(super) fn put_notice(
     sequence: u64,
     notice: &Notice,
 ) -> Result<(), StoreError> {
-    let (role, session) = holder_columns(notice.to.as_ref());
+    let Some(recipient) = &notice.to else {
+        return Ok(());
+    };
+    let (role, session) = holder_columns(Some(recipient));
     let mut data = notice.data.clone();
     data.n = Some(sequence);
     connection.execute(
@@ -352,6 +355,8 @@ pub(in crate::store) fn remove_holders(
             ))
         },
     )?;
+    let mut holder_notices = Vec::new();
+    let mut dispatcher_notices = Vec::new();
     for (id, task, project, key) in rows {
         let chain = read_many(
             connection,
@@ -397,28 +402,30 @@ pub(in crate::store) fn remove_holders(
                 &crate::tasks::chain::end(reason, at),
             )?;
             let n = assignment_event(connection, &task, &project, at, "withdrawn", &assignment)?;
-            for to in [Some(receiver), dispatcher] {
-                put_notice(
-                    connection,
-                    &project,
-                    &task,
-                    at,
-                    n,
-                    &Notice {
-                        to,
-                        text: format!("{key}: {result}"),
-                        event_index: 0,
-                        data: TaskNotice {
-                            event: TaskNoticeEvent::Withdrawn,
-                            n: None,
-                            subject: None,
-                            assignment_id: Some(assignment.clone()),
-                            receipt_id: None,
-                            result: Some(result.into()),
-                        },
-                    },
-                )?;
+            let notice = |recipient| Notice {
+                to: Some(recipient),
+                text: format!("{key}: {result}"),
+                event_index: 0,
+                data: TaskNotice {
+                    event: TaskNoticeEvent::Withdrawn,
+                    n: None,
+                    subject: None,
+                    assignment_id: Some(assignment.clone()),
+                    receipt_id: None,
+                    result: Some(result.into()),
+                },
+            };
+            holder_notices.push((project.clone(), task.clone(), n, notice(receiver)));
+            if let Some(dispatcher) = dispatcher {
+                dispatcher_notices.push((project.clone(), task.clone(), n, notice(dispatcher)));
             }
+        }
+    }
+    let mut seen = Vec::new();
+    for (project, task, n, notice) in holder_notices.into_iter().chain(dispatcher_notices) {
+        if !seen.contains(&notice.to) {
+            put_notice(connection, &project, &task, at, n, &notice)?;
+            seen.push(notice.to);
         }
     }
     Ok(())

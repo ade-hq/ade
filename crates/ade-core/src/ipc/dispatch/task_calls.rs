@@ -327,16 +327,15 @@ impl Service {
                 _ => return Err(internal()),
             };
             let mut task = chain::find(&store, caller, op, task_id)?;
-            let mut branch = None;
+            let mut ready_checkout = None;
             let mut subject = None;
-            let handin = match request {
+            let ready_return = match request {
                 Request::TaskReturn(call) => {
                     let assignments = chain::assignments(&store, &task)?;
                     let holder = returns::holder(caller, &task, &assignments)?;
-                    call.args.result == TaskReturnResult::Ready
-                        && holder.purpose == TaskPurpose::Work
+                    (call.args.result == TaskReturnResult::Ready).then_some(holder.purpose)
                 }
-                _ => false,
+                _ => None,
             };
             let dispatch = matches!(request, Request::TaskDispatch(_));
             let review = matches!(request, Request::TaskDispatch(call) if call.args.purpose == TaskDispatchPurpose::Review);
@@ -345,7 +344,7 @@ impl Service {
                 chain::planner_in_chain(&store, caller, op, &task)?;
                 record::require_open(&task)?;
             }
-            if handin || update || dispatch && task.summary.head.is_some() {
+            if ready_return.is_some() || update || dispatch && task.summary.head.is_some() {
                 let checkout = returns::Checkout::load(&store, &task, override_tree)?;
                 let journal = store
                     .latest_task_event(task_id)
@@ -369,23 +368,24 @@ impl Service {
                             };
                             return Ok((None, Some(tip), review.then_some(reviewed)));
                         }
-                        let branch = match request {
+                        let ready = match request {
                             Request::TaskReturn(call) => checkout.ready(
                                 self,
                                 call.args.head.as_deref(),
                                 call.args.report.is_some(),
-                                true,
+                                ready_return == Some(TaskPurpose::Work),
                             )?,
                             Request::TaskUpdate(call) => {
                                 checkout.ready(self, call.args.head.as_deref(), false, false)?
                             }
                             _ => return Err(internal()),
                         };
-                        Ok((Some(branch), None, None))
-                    } else if update
-                        || review
-                        || matches!(request, Request::TaskReturn(call) if call.args.head.is_some())
+                        Ok((Some(ready), None, None))
+                    } else if matches!(request, Request::TaskReturn(call) if call.args.head.is_some())
+                        && task.summary.worktree_id.is_none()
                     {
+                        Err(returns::task_worktree_required())
+                    } else if update || review || task.summary.worktree_id.is_some() {
                         Err(returns::git_unavailable())
                     } else {
                         Ok((None, None, None))
@@ -411,7 +411,7 @@ impl Service {
                 {
                     continue;
                 }
-                let (seen_branch, tip, reviewed) = observation?;
+                let (ready, tip, reviewed) = observation?;
                 if let Some(tip) = tip {
                     let since = store.task_max_event().map_err(|_| internal())?;
                     store
@@ -420,7 +420,7 @@ impl Service {
                     tasks::publish(self, &store, since);
                     task = chain::find(&store, caller, op, task_id)?;
                 }
-                branch = seen_branch;
+                ready_checkout = ready;
                 subject = reviewed.transpose()?;
             }
             let at = now();
@@ -464,8 +464,14 @@ impl Service {
                     (plan.mutation, Some(plan.id))
                 }
                 Request::TaskReturn(call) => {
-                    let (mutation, id) =
-                        returns::return_task(&store, caller, &mut task, &call.args, branch, at)?;
+                    let (mutation, id) = returns::return_task(
+                        &store,
+                        caller,
+                        &mut task,
+                        &call.args,
+                        ready_checkout,
+                        at,
+                    )?;
                     (mutation, Some(id))
                 }
                 Request::TaskUpdate(call) => {
@@ -473,7 +479,7 @@ impl Service {
                     if let Some(mut event) =
                         record::update(&store, caller, &mut task, &call.args, at)?
                     {
-                        if let Some(branch) = branch
+                        if let Some(branch) = ready_checkout.map(|ready| ready.branch)
                             && task.summary.branch.as_ref() != Some(&branch)
                         {
                             task.summary.branch = Some(branch);

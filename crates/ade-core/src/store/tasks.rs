@@ -835,6 +835,14 @@ pub(crate) struct CloseEvidence {
 }
 
 impl Store {
+    pub(crate) fn task_used_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
+        unsigned(self.connection.query_row(
+            "SELECT count(*) FROM review_receipts WHERE task_id = ?1 AND at >= ?2",
+            params![task.summary.id, task.opened_at],
+            |row| row.get::<_, i64>(0),
+        )?)
+    }
+
     pub(crate) fn task_close_evidence(
         &self,
         task: &TaskRecord,
@@ -854,7 +862,7 @@ impl Store {
                 "SELECT data FROM fix_verifications WHERE task_id = ?1 AND at >= ?2
                  ORDER BY at DESC, id DESC LIMIT 1", since, |row| from_json(row, "data"))?,
             checks: read_many(&self.connection,
-                "SELECT data FROM ci_receipts WHERE project_id = ?1 AND final = 1 AND read_at >= ?3
+                "SELECT data FROM ci_receipts WHERE project_id = ?1 AND read_at >= ?3
                  AND (head = ?4 OR head IN (
                     SELECT json_extract(data, '$.head') FROM task_events
                     WHERE task_id = ?2 AND at >= ?3 AND kind IN ('returned','updated')

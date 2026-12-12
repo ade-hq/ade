@@ -59,6 +59,8 @@ impl Core {
                     Some("remote")
                 } else if args.iter().any(|arg| arg == "symbolic-ref") {
                     Some("branch")
+                } else if args.iter().any(|arg| arg == "merge-base") {
+                    Some("base")
                 } else if args.last().is_some_and(|arg| arg == "HEAD^{commit}") {
                     Some("tip")
                 } else {
@@ -974,6 +976,25 @@ fn journal_round_trip_with_role_and_cli_leads() {
             withdraw["withdraw"] = json!(true);
             let closed = call(lead, "task.close", withdraw).unwrap();
             assert_eq!(closed["task"]["status"], "closed");
+            call(
+                &Caller::Owner,
+                "task.reopen",
+                json!({"task_id":id,"why":"Recheck the report"}),
+            )
+            .unwrap();
+            let review = dispatch(lead, &reviewer, "review");
+            let prompt: String = db.query_row(
+                "SELECT text FROM messages WHERE task_id = ?1 AND json_extract(notice, '$.assignment_id') = ?2",
+                params![id.as_str().unwrap(), review["assignment_id"].as_str().unwrap()],
+                |row| row.get(0),
+            ).unwrap();
+            assert!(prompt.contains("This is round 1 of "));
+            call(
+                lead,
+                "task.close",
+                json!({"task_id":id,"outcome":"abandoned","withdraw":true}),
+            )
+            .unwrap();
         }
         for (op, args) in [
             (
@@ -1013,6 +1034,171 @@ fn journal_round_trip_with_role_and_cli_leads() {
 }
 
 #[test]
+fn journal_notices_are_unique_and_exclude_the_actor_and_owner() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "pm", "pm");
+        let lead = running_role(&db, &project, "lead", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let replacement = running_role(&db, &project, "replacement", "worker");
+        let call = |caller: &Caller, op: &str, args: Value| {
+            core.service.dispatch_task_as(
+                caller,
+                &principal,
+                json!({"t":"req","id":1,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            )
+        };
+        let create = || {
+            call(
+                &pm,
+                "task.create",
+                json!({"project_id":project,"title":"Work","kind":"routine"}),
+            )
+            .unwrap()
+        };
+        let dispatch = |caller: &Caller, target: &Caller, id: &str, purpose: &str| {
+            call(
+                caller,
+                "task.dispatch",
+                json!({"task_id":id,"to":super::caller_holder(target),"purpose":purpose}),
+            )
+            .unwrap()
+        };
+        let assignment = |response: Value| response["assignment_id"].as_str().unwrap().to_owned();
+        let chain = |with_worker: bool| {
+            let id = create()["task"]["id"].as_str().unwrap().to_owned();
+            let lead_assignment = assignment(dispatch(&pm, &lead, &id, "lead"));
+            let work = with_worker.then(|| assignment(dispatch(&lead, &worker, &id, "work")));
+            (id, lead_assignment, work)
+        };
+        let last_event = || {
+            db.query_row("SELECT max(n) FROM task_events", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        let notices = |id: &str, since: i64| -> Vec<(Option<String>, String, String)> {
+            db.prepare(
+                "SELECT coalesce(to_role_id, to_session), json_extract(notice, '$.event'),
+                        json_extract(notice, '$.assignment_id') FROM messages WHERE task_id = ?1
+                        AND json_extract(notice, '$.n') > ?2 ORDER BY json_extract(notice, '$.n')",
+            )
+            .unwrap()
+            .query_map(params![id, since], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let expected = |recipient: &Caller, event: &str, id: &str| {
+            let super::TaskHolder::Role { role_id } = super::caller_holder(recipient).unwrap()
+            else {
+                unreachable!()
+            };
+            (Some(role_id), event.to_owned(), id.to_owned())
+        };
+        let recall = |caller: &Caller, id: &str| {
+            call(
+                caller,
+                "task.recall",
+                json!({"assignment_id":id,"why":"Change of plan"}),
+            )
+            .unwrap()
+        };
+        let close = |id: &str, withdraw| {
+            call(
+                &lead,
+                "task.close",
+                json!({"task_id":id,"outcome":"abandoned","withdraw":withdraw}),
+            )
+            .unwrap()
+        };
+
+        let (id, lead_assignment, work) = chain(true);
+        let work = work.unwrap();
+        let Caller::Role { terminal_id, .. } = &worker else {
+            unreachable!()
+        };
+        db.execute("INSERT INTO generations (terminal_id,n,state,boot,unit_kind,cwd_canonical,core_instance,started_at)
+                    SELECT id,1,'running','fixture-boot','unknown',cwd_canonical,'fixture-core',1 FROM terminals WHERE id = ?1",
+            [terminal_id]).unwrap();
+        let take_over = || {
+            call(
+                &lead,
+                "task.dispatch",
+                json!({
+                    "task_id":id,"to":super::caller_holder(&replacement),"purpose":"work",
+                    "continues":{"assignment_id":work,"cause":"limit"}
+                }),
+            )
+        };
+        assert_eq!(take_over().unwrap_err().details["reason"], "author_running");
+        db.execute("UPDATE generations SET state = 'ended', ended_at = 2, end_reason = 'closed' WHERE terminal_id = ?1", [terminal_id]).unwrap();
+        let replacement_assignment = assignment(take_over().unwrap());
+        let since = last_event();
+        let recalled = recall(&lead, &replacement_assignment);
+        assert_eq!(recalled["task"]["holder"]["assignment_id"], lead_assignment);
+        assert_eq!(
+            notices(&id, since),
+            [expected(&replacement, "withdrawn", &replacement_assignment)]
+        );
+
+        let (id, lead_assignment, work) = chain(true);
+        let since = last_event();
+        recall(&pm, &lead_assignment);
+        assert_eq!(
+            notices(&id, since),
+            [
+                expected(&worker, "withdrawn", &work.unwrap()),
+                expected(&lead, "withdrawn", &lead_assignment)
+            ]
+        );
+
+        for withdraw in [true, false] {
+            let (id, _, work) = chain(withdraw);
+            let pm_assignment: String = db
+                .query_row(
+                    "SELECT id FROM task_assignments WHERE task_id = ?1 AND purpose = 'plan'",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let since = last_event();
+            close(&id, withdraw);
+            let mut want = Vec::new();
+            if let Some(work) = work {
+                want.push(expected(&worker, "withdrawn", &work));
+            }
+            want.push(expected(&pm, "closed", &pm_assignment));
+            assert_eq!(notices(&id, since), want);
+        }
+
+        let task = create();
+        let id = task["task"]["id"].as_str().unwrap();
+        recall(&Caller::Owner, task["assignment_id"].as_str().unwrap());
+        dispatch(&Caller::Owner, &worker, id, "work");
+        let since = last_event();
+        let refused = call(&worker, "task.return", json!({"task_id":id,"result":"ready","summary":"Done","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(!refused.retryable);
+        assert_eq!(refused.details["reason"], "task_worktree_required");
+        call(
+            &worker,
+            "task.return",
+            json!({"task_id":id,"result":"blocked","summary":"Waiting"}),
+        )
+        .unwrap();
+        assert!(notices(id, since).is_empty());
+    });
+}
+
+#[test]
 fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
     run(async {
         let core = Core::start();
@@ -1023,6 +1209,7 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         let db = Connection::open(core.database()).unwrap();
         let pm = running_role(&db, &project, "planner", "pm");
         let worker = running_role(&db, &project, "builder", "worker");
+        let lead = running_role(&db, &project, "lead", "lead");
         let role = super::caller_holder(&worker).unwrap();
         let call = |caller: &Caller, op: &str, args: Value| {
             core.service.dispatch_task_as(
@@ -1060,6 +1247,12 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         call(
             &pm,
             "task.dispatch",
+            json!({"task_id":id,"to":super::caller_holder(&lead),"purpose":"lead"}),
+        )
+        .unwrap();
+        call(
+            &lead,
+            "task.dispatch",
             json!({"task_id":id,"to":role,"purpose":"work"}),
         )
         .unwrap();
@@ -1074,6 +1267,7 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         let write =
             |file: &str, value: &[u8]| std::fs::write(core.root.path().join(file), value).unwrap();
         write("tip", tip.as_bytes());
+        write("base", other.as_bytes());
         write("branch", b"topic\n");
         let handin = |head| {
             call(
@@ -1094,6 +1288,64 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         write("status", b"? .adehq/scratch\0");
         write("remote", format!("{tip}\trefs/heads/topic\n").as_bytes());
         assert_eq!(handin(tip).unwrap()["task"]["head"], tip);
+        let lead_ready = |head: Option<&str>| {
+            let mut args =
+                json!({"task_id":id,"result":"ready","summary":"Done","report":"Lead report"});
+            if let Some(head) = head {
+                args["head"] = json!(head);
+            }
+            call(&lead, "task.return", args)
+        };
+        let rejected = lead_ready(None).unwrap_err();
+        assert_eq!(rejected.details["pointer"], "/args/head");
+        assert_eq!(
+            lead_ready(Some(other)).unwrap_err().code,
+            ErrorCode::StaleHead
+        );
+        write("status", b"? new-file\0");
+        assert_eq!(
+            lead_ready(Some(tip)).unwrap_err().code,
+            ErrorCode::WorktreeDirty
+        );
+        write("status", b"");
+        write("remote", b"");
+        assert_eq!(lead_ready(Some(tip)).unwrap()["task"]["head"], tip);
+        write("tip", other.as_bytes());
+        let lead_again = call(
+            &pm,
+            "task.dispatch",
+            json!({"task_id":id,"to":super::caller_holder(&lead),"purpose":"lead"}),
+        )
+        .unwrap();
+        let observed: String = db.query_row("SELECT json_extract(data, '$.head') FROM task_events WHERE task_id = ?1 AND kind = 'head_changed'", [id], |row| row.get(0)).unwrap();
+        assert_eq!(observed, other);
+        let prompt: String = db.query_row("SELECT text FROM messages WHERE task_id = ?1 AND json_extract(notice, '$.assignment_id') = ?2", params![id, lead_again["assignment_id"].as_str().unwrap()], |row| row.get(0)).unwrap();
+        assert!(prompt.contains(&format!("--ready --head {tip}")));
+
+        let report = call(
+            &lead,
+            "task.create",
+            json!({"project_id":project,"kind":"research","title":"Read the design"}),
+        )
+        .unwrap();
+        let report_task = report["task"]["id"].as_str().unwrap();
+        call(
+            &lead,
+            "task.dispatch",
+            json!({"task_id":report_task,"to":role,"purpose":"work"}),
+        )
+        .unwrap();
+        write("tip", tip.as_bytes());
+        write("base", tip.as_bytes());
+        write("status", b"? first.txt\0? second.txt\0");
+        call(
+            &worker,
+            "task.return",
+            json!({"task_id":report_task,"result":"ready","summary":"Done","report":"Report body"}),
+        )
+        .unwrap();
+        let notice: String = db.query_row("SELECT text FROM messages WHERE task_id = ?1 AND json_extract(notice, '$.event') = 'hand_in'", [report_task], |row| row.get(0)).unwrap();
+        assert!(notice.contains("Untracked files in the worktree: 2."));
     });
 }
 
@@ -1255,21 +1507,29 @@ fn merge_close_counts_the_evidence_from_the_journal_and_receipts() {
             params![id, head],
         )
         .unwrap();
-        let mut last_receipt = String::new();
-        for (check_id, conclusion, accepted) in [(1, "failure", false), (2, "success", true)] {
+        let mut newest_receipts = Vec::new();
+        for (check_id, check, conclusion) in [
+            (1, "format", Some("success")),
+            (2, "tests", None),
+            (3, "tests", Some("success")),
+        ] {
             let receipt = Uuid::now_v7().to_string();
             let read_at = at + check_id + 4;
+            let completed = conclusion.is_some();
             let data = json!({
-                "id":receipt,"project_id":project,"head":head,"check":"gate","check_id":check_id,
-                "app":null,"status":"completed","conclusion":conclusion,"run":null,"runner":null,
-                "accepted":accepted,"refused":if accepted { None } else { Some("conclusion") },
+                "id":receipt,"project_id":project,"head":head,"check":check,"check_id":check_id,
+                "app":null,"status":if completed { "completed" } else { "running" },
+                "conclusion":conclusion,"run":null,"runner":null,
+                "accepted":completed,"refused":null,
                 "superseded_by":null,"read_at":timestamp(read_at)
             })
             .to_string();
             db.execute("INSERT INTO ci_receipts (id,project_id,head,check_name,check_id,data,accepted,final,read_at)
-                        VALUES (?1,?2,?3,'gate',?4,?5,?6,1,?7)",
-                params![receipt, project, head, check_id, data, accepted, read_at]).unwrap();
-            last_receipt = receipt;
+                        VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8)",
+                params![receipt, project, head, check, check_id, data, completed, read_at]).unwrap();
+            if completed {
+                newest_receipts.push(receipt);
+            }
         }
         db.execute(
             "INSERT INTO task_events (task_id,project_id,kind,by_actor,at,data)
@@ -1280,7 +1540,7 @@ fn merge_close_counts_the_evidence_from_the_journal_and_receipts() {
         let gate = TaskCloseGate {
             result: TaskCloseGateResult::Pass,
             head: Some(head.into()),
-            receipt_ids: vec![last_receipt],
+            receipt_ids: newest_receipts,
         };
         let size = TaskCloseSize {
             files: 2,
@@ -1298,6 +1558,31 @@ fn merge_close_counts_the_evidence_from_the_journal_and_receipts() {
             withdraw: None,
             typed: None,
         };
+        let mut pending = task.clone();
+        close(
+            &store,
+            &Caller::Owner,
+            &mut pending,
+            &args,
+            Some(MergeEvidence {
+                gate: Some(gate.clone()),
+                commits: vec![head.into()],
+                size: Some(size.clone()),
+            }),
+            at + 8,
+        )
+        .unwrap();
+        let pending = pending.close.unwrap();
+        assert_eq!(pending.first_gate, None);
+        assert!(pending.missing.contains(&TaskCloseMissingItem::FirstGate));
+        db.execute(
+            "UPDATE ci_receipts SET final = 1, read_at = ?2,
+                    data = json_set(data, '$.status', 'completed', '$.conclusion', 'failure',
+                                    '$.refused', 'conclusion', '$.read_at', ?3)
+                    WHERE project_id = ?1 AND check_id = 2",
+            params![project, at + 9, timestamp(at + 9)],
+        )
+        .unwrap();
         let mutation = close(
             &store,
             &Caller::Owner,
@@ -1581,17 +1866,34 @@ fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
         );
         let next = next + 300_010;
         adapter.binding.state = AdapterState::AtLimit;
+        adapter.binding.state_since = crate::supervisor::timestamp(next);
         adapter.binding.limit = Some(AdapterLimit {
             kind: AdapterLimitKind::UsageLimit,
             resets_at: None,
             source: AdapterLimitSource::Forwarder,
         });
+        let limit = tick(&adapter, episode(next, false, false), next).unwrap();
+        assert_eq!(limit.reason, TaskWorkerEndedReason::AtLimit);
         assert_eq!(
-            tick(&adapter, episode(next, false, false), next)
-                .unwrap()
-                .reason,
-            TaskWorkerEndedReason::AtLimit
+            tick(&adapter, episode(next + 1, false, false), next + 2),
+            Some(limit)
         );
+        adapter.binding.state = AdapterState::Running;
+        adapter.binding.state_since = crate::supervisor::timestamp(next + 3);
+        assert!(tick(&adapter, episode(next + 4, false, false), next + 5).is_none());
+        adapter.binding.state = AdapterState::AtLimit;
+        adapter.binding.state_since = crate::supervisor::timestamp(next + 6);
+        assert_eq!(
+            tick(&adapter, episode(next + 6, false, false), next + 6)
+                .unwrap()
+                .at,
+            crate::supervisor::timestamp(next + 6)
+        );
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM messages WHERE task_id = ?1 AND json_extract(notice, '$.result') = 'at_limit'",
+            [task_id], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(count, 2);
         let next = next + 10;
         {
             let mut store = shared.lock().unwrap();

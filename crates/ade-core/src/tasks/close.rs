@@ -111,6 +111,7 @@ pub(crate) fn close(
                     ..Default::default()
                 },
             },
+            false,
         );
     }
     for assignment in open.iter().rev().filter(|a| !outstanding.contains(&a.id)) {
@@ -185,6 +186,12 @@ pub(crate) fn close(
         let pass = match &policy.ci {
             TaskCiChecks::None => return None,
             TaskCiChecks::All => {
+                if receipts
+                    .iter()
+                    .any(|receipt| receipt.status != TaskCiReceiptStatus::Completed)
+                {
+                    return None;
+                }
                 receipts.iter().all(|r| {
                     matches!(
                         r.conclusion.as_deref(),
@@ -216,21 +223,59 @@ pub(crate) fn close(
             receipt_ids: receipts.iter().map(|r| r.id.clone()).collect(),
         })
     };
-    let mut by_head: std::collections::BTreeMap<&str, Vec<&TaskCiReceipt>> = Default::default();
+    type ChecksByHead<'a> = std::collections::BTreeMap<&'a str, Vec<&'a TaskCiReceipt>>;
+    let mut by_head = ChecksByHead::new();
+    let mut first_attempts = ChecksByHead::new();
+    let all_checks = policy.ci == TaskCiChecks::All;
     let mut first_gate = None;
     for receipt in &evidence.checks {
+        if all_checks {
+            let first = first_attempts.entry(&receipt.head).or_default();
+            if let Some(previous) = first
+                .iter_mut()
+                .find(|previous| previous.check == receipt.check)
+            {
+                if receipt.check_id < previous.check_id {
+                    *previous = receipt;
+                }
+            } else {
+                first.push(receipt);
+            }
+        }
+        if receipt.status != TaskCiReceiptStatus::Completed && !all_checks {
+            continue;
+        }
         let receipts = by_head.entry(&receipt.head).or_default();
-        receipts.retain(|previous: &&TaskCiReceipt| previous.check != receipt.check);
-        receipts.push(receipt);
-        if first_gate.is_none()
+        if let Some(previous) = receipts
+            .iter_mut()
+            .find(|previous| previous.check == receipt.check)
+        {
+            if !all_checks || receipt.check_id > previous.check_id {
+                *previous = receipt;
+            }
+        } else {
+            receipts.push(receipt);
+        }
+        if !all_checks
+            && first_gate.is_none()
             && let Some(gate) = calculate_gate(receipts.clone())
         {
-            first_gate = match gate.result {
-                TaskCloseGateResult::Pass => Some(TaskCloseFirstGate::Pass),
-                TaskCloseGateResult::Fail => Some(TaskCloseFirstGate::Fail),
-                TaskCloseGateResult::None => None,
-            };
+            first_gate = gate_to_first(gate.result);
         }
+    }
+    if all_checks {
+        first_gate = first_attempts
+            .into_values()
+            .filter_map(|receipts| {
+                let completed_at = receipts
+                    .iter()
+                    .map(|&receipt| receipt.read_at.as_str())
+                    .max()?;
+                let result = gate_to_first(calculate_gate(receipts)?.result)?;
+                Some((completed_at, result))
+            })
+            .min_by_key(|(completed_at, _)| *completed_at)
+            .map(|(_, result)| result);
     }
     let report = task.summary.report_id.is_some();
     let gate = if report || policy.ci == TaskCiChecks::None {
@@ -363,6 +408,14 @@ pub(crate) fn close(
         );
     }
     Ok(mutation)
+}
+
+fn gate_to_first(result: TaskCloseGateResult) -> Option<TaskCloseFirstGate> {
+    match result {
+        TaskCloseGateResult::Pass => Some(TaskCloseFirstGate::Pass),
+        TaskCloseGateResult::Fail => Some(TaskCloseFirstGate::Fail),
+        TaskCloseGateResult::None => None,
+    }
 }
 
 fn fill_typed(record: &mut TaskClose, typed: &TaskCloseArgsTyped) -> Result<(), TaskFault> {
