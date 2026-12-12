@@ -115,6 +115,8 @@ impl Call {
                 | Request::AccountProjectionRollback(_)
                 | Request::AccountProjectionResolve(_)
                 | Request::CoreSetProjectsRoot(_)
+                | Request::CorePrepareWindowClose(_)
+                | Request::CoreCancelWindowClose(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
@@ -177,6 +179,7 @@ impl Service {
             usage,
             control,
             tasks,
+            ..
         } = features;
         let received_at = Instant::now();
         let fields = message.as_object().ok_or(Fault::BadFrame("syntax"))?;
@@ -290,15 +293,6 @@ impl Service {
                 return;
             }
         };
-        let Ok(active) = self.active_requests.clone().try_read_owned() else {
-            self.finish_call(
-                connection,
-                id,
-                call.trace,
-                Err(Fault::ShuttingDown.into_error()),
-            );
-            return;
-        };
         let caller = match binding.caller(self, principal) {
             Ok(caller) => caller,
             Err(fault) => {
@@ -308,6 +302,45 @@ impl Service {
         };
         let mut principal = principal.clone();
         principal.set = caller.seat();
+        let window_turn = matches!(
+            request,
+            Request::CorePrepareWindowClose(_) | Request::CoreCancelWindowClose(_)
+        ) && matches!(caller, Caller::Owner)
+            && principal.kind == PrincipalKind::Owner
+            && principal.via == crate::wire::common::AuthScheme::Peer
+            && call.features.window_close;
+        let (_exclusive, active) = if window_turn {
+            let lock = self.active_requests.clone();
+            let ready = tokio::runtime::Handle::current().block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), lock.write_owned()).await
+            });
+            let Ok(guard) = ready else {
+                self.finish_call(
+                    connection,
+                    id,
+                    call.trace,
+                    Err(error(
+                        ErrorCode::Conflict,
+                        "The core is busy. Try closing again.",
+                        true,
+                        json!({}),
+                    )),
+                );
+                return;
+            };
+            (Some(guard), None)
+        } else {
+            let Ok(guard) = self.active_requests.clone().try_read_owned() else {
+                self.finish_call(
+                    connection,
+                    id,
+                    call.trace,
+                    Err(Fault::ShuttingDown.into_error()),
+                );
+                return;
+            };
+            (None, Some(guard))
+        };
         let result = match self.execute(connection, &principal, &caller, &call, request) {
             Ok(Execution::Input(completion)) => {
                 // Enqueue in request order on the sequential lane. The PTY
@@ -449,6 +482,27 @@ impl Service {
             op,
             grants::coarse(caller, principal, op, request, call.control),
         )?;
+        let local_close = matches!(
+            request,
+            Request::CorePrepareWindowClose(_) | Request::CoreCancelWindowClose(_)
+        );
+        let close_feature = local_close
+            || matches!(
+                request,
+                Request::CoreSetCloseBehavior(_) | Request::CoreDismissRestoreSummary(_)
+            );
+        if close_feature && !call.features.window_close {
+            return Err(unsupported(op));
+        }
+        if local_close
+            && (principal.kind != PrincipalKind::Owner
+                || principal.via != crate::wire::common::AuthScheme::Peer)
+        {
+            return Err(grants::denied(caller.seat(), op, "owner_only"));
+        }
+        if self.window_close_pending() && !(local_close || status_or_unsubscribe) {
+            return Err(Fault::ShuttingDown.into_error());
+        }
         // A request its device sent before a revoke gets no further (core IPC §4.7); the effects
         // below pass the fence again as they take place.
         if self.lan.fence.pass(principal).is_err() {
@@ -494,10 +548,35 @@ impl Service {
 
         let result = match request {
             Request::CoreStatus(_) => object(StatusResult {
+                close_behavior: call
+                    .features
+                    .window_close
+                    .then(|| self.close_behavior())
+                    .flatten(),
+                restore_summary: call
+                    .features
+                    .window_close
+                    .then(|| self.restore_summary())
+                    .flatten(),
                 state,
                 limits: self.limits.clone(),
                 control: Some(self.control_availability.clone()),
             }),
+            Request::CoreSetCloseBehavior(call) => {
+                self.set_close_behavior(principal, call.args.behavior)?;
+                object(json!({"behavior": call.args.behavior}))
+            }
+            Request::CorePrepareWindowClose(_) => {
+                self.prepare_window_close(receipt.as_ref().ok_or_else(internal)?)?
+            }
+            Request::CoreCancelWindowClose(_) => {
+                self.cancel_window_close()?;
+                object(json!({}))
+            }
+            Request::CoreDismissRestoreSummary(_) => {
+                self.dismiss_restore_summary(principal)?;
+                object(json!({}))
+            }
             Request::CoreSetProjectsRoot(call) => object(self.set_projects_root(&call.args.path)?),
             Request::CoreReloadEnvironment(_) => {
                 let environment = self.reload_environment(true).map_err(|cause| match cause {

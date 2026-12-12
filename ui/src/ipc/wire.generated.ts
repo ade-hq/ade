@@ -2,6 +2,30 @@
 
 export type Wire = {
   operations: {
+    "core.set_close_behavior": {
+      args: {
+        behavior: Session_CloseBehavior;
+      };
+      result: {
+        behavior: Session_CloseBehavior;
+      };
+      idempotent: false;
+    };
+    "core.prepare_window_close": {
+      args: Session_Empty;
+      result: Session_window_close_result;
+      idempotent: true;
+    };
+    "core.cancel_window_close": {
+      args: Session_Empty;
+      result: Session_Empty;
+      idempotent: false;
+    };
+    "core.dismiss_restore_summary": {
+      args: Session_Empty;
+      result: Session_Empty;
+      idempotent: false;
+    };
     "core.status": {
       args: Session_Empty;
       result: Session_status_result;
@@ -796,7 +820,24 @@ export type Wire = {
   lagged: Events_events_lagged;
 };
 
+export type Session_CloseBehavior = "keep" | "stop" | "ask";
+
 export type Session_Empty = Record<string, never>;
+
+export type Session_window_close_result = {
+  stopped: {
+    role_id: Common_Uuid7;
+    project_id: Common_Uuid7;
+    title: string;
+    interrupted: boolean;
+  }[];
+  failures: {
+    role_id: Common_Uuid7;
+    project_id: Common_Uuid7;
+    title: string;
+    reason: string;
+  }[];
+};
 
 export type Session_status_result = {
   core: Common_CoreInfo;
@@ -805,6 +846,8 @@ export type Session_status_result = {
   environment: Common_EnvInfo;
   projects_root: Common_AbsPath;
   limits: Session_Limits;
+  close_behavior?: Session_CloseBehavior;
+  restore_summary?: Session_RestoreEntry[];
   control?: Common_ControlAvailability;
 };
 
@@ -2272,6 +2315,24 @@ export type Session_Limits = {
   max_sub_pending: number;
   max_outbound_bytes: number;
   hello_timeout_ms: number;
+};
+
+export type Session_RestoreEntry = {
+  role_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  title: string;
+  terminal_id: Common_Uuid7;
+  generation: number;
+  client: Common_AccountClient;
+  account_label: string | null;
+  state:
+    | "continued"
+    | "interrupted"
+    | "waiting_limit"
+    | "started_new"
+    | "removed"
+    | "unavailable";
+  resets_at?: Common_Timestamp | null;
 };
 
 export type Common_ControlAvailability = {

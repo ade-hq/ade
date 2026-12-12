@@ -12,6 +12,7 @@ import {
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
+import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
 import { CreateSandbox } from "./core/SettingsPanel";
 import type { TerminalCommands } from "./core/ProjectTerminals";
@@ -544,6 +545,7 @@ export function App(props: {
           </Errored>
         </main>
       </div>
+      <DesktopWindowClose />
     </NoticeProvider>
   );
 }

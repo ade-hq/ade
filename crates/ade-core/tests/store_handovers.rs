@@ -700,8 +700,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
-    assert_eq!(store.status().unwrap().schema_version, Some(10));
+    assert_eq!(version, 11);
+    assert_eq!(store.status().unwrap().schema_version, Some(11));
 
     // What v7 wrote is still there.
     assert_eq!(

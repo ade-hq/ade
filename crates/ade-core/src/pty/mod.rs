@@ -3,6 +3,7 @@
 mod handover_note;
 mod input;
 mod lifecycle;
+pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
 mod screen;

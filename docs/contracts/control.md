@@ -288,6 +288,8 @@ A caller never stops, relaunches, removes or reaps itself, or sends to itself: `
 - `agent` is the single agent of a project (adapters 9). It reads.
 - A request for `usage.*` by a role or a session must name its own project (`project_id` or `filter.project_id`); without one it is `permission_denied`, `outside_scope`.
 
+The `window_close` operations are owner-only (core-ipc 4.10). The local owner can prepare or cancel a window close. The local owner and paired phone can save the close behavior and dismiss the restore summary. Role, CLI and guest grants carry none of these operations.
+
 ### 4.4 Owner only
 
 Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.

@@ -10,6 +10,8 @@ mod e2e;
 mod frames;
 mod repositories;
 mod upgrade;
+#[cfg(not(feature = "e2e"))]
+mod window_close;
 mod window_frame;
 
 use ade_platform::PlatformConfig;
@@ -48,6 +50,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         bridge::core_send,
         bridge::core_close,
         upgrade::core_restart,
+        window_close::window_watch_close,
+        window_close::window_finish_close,
         upgrade::desktop_build,
         repositories::list_repositories,
         window_frame::window_action,
@@ -77,7 +81,10 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(feature = "e2e"))]
+    let builder = builder.manage(window_close::CloseRequests::default());
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Bridge::new(platform_config()))
@@ -85,6 +92,12 @@ fn main() {
         .setup(|app| window_frame::open(app.handle()))
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => window.state::<Bridge>().close_label(window.label()),
+            #[cfg(not(feature = "e2e"))]
+            WindowEvent::CloseRequested { api, .. } => {
+                if window.state::<window_close::CloseRequests>().ask_webview() {
+                    api.prevent_close();
+                }
+            }
             #[cfg(feature = "e2e")]
             WindowEvent::CloseRequested { api, .. } => e2e::close_requested(api),
             _ => {}

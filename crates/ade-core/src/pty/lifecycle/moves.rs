@@ -236,7 +236,7 @@ impl Manager {
         receipt: &Receipt,
         args: &MoveArgs,
     ) -> Result<JsonObject> {
-        let (row, role, adapter, source, project, session, resume) = {
+        let (row, role, adapter, source, project, session, resume, restored) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -293,15 +293,27 @@ impl Manager {
             let running = process
                 .as_ref()
                 .is_some_and(|process| process.generation == row.generation);
-            idle_at_limit(
-                &adapter,
-                running,
-                process.and_then(|process| process.writer.last_write()),
-                now(),
-            )
-            .map_err(unsupported)?;
+            let restore_limit = restore_move_limit(&store, receipt, &row)?;
+            if restore_limit.is_none() {
+                idle_at_limit(
+                    &adapter,
+                    running,
+                    process.and_then(|process| process.writer.last_write()),
+                    now(),
+                )
+                .map_err(unsupported)?;
+            }
             let source = source.ok_or_else(|| unsupported("no_resume"))?;
-            (row, role, adapter, source, project, session, resume)
+            (
+                row,
+                role,
+                adapter,
+                source,
+                project,
+                session,
+                resume,
+                restore_limit.is_some(),
+            )
         };
         if args.to_account_id == source.account_id {
             return Err(invalid_argument("/args/to_account_id", "same_account"));
@@ -315,7 +327,7 @@ impl Manager {
             project: Some(&role.project_id),
             confirm_spend: args.confirm_spend.unwrap_or(false),
         })?;
-        if role.client == AccountClient::Codex {
+        if role.client == AccountClient::Codex && !restored {
             service.read_account_limits(&source.account_id)?;
         }
         let id = resume.id.clone().ok_or_else(internal)?;
@@ -362,37 +374,63 @@ impl Manager {
                 .as_ref()
                 .is_some_and(|process| process.generation == row.generation);
             let at = now();
-            let resets = idle_at_limit(
-                &adapter,
-                running,
-                process.and_then(|process| process.writer.last_write()),
-                at,
-            )
-            .map_err(unsupported)?;
+            let restore_limit = restore_move_limit(&store, receipt, &current)?;
+            if restored != restore_limit.is_some() {
+                return Err(unsupported("not_at_limit"));
+            }
+            let resets = if restored {
+                None
+            } else {
+                idle_at_limit(
+                    &adapter,
+                    running,
+                    process.and_then(|process| process.writer.last_write()),
+                    at,
+                )
+                .map_err(unsupported)?
+            };
             let reading = store
                 .account(&source.account_id)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
-            let (signal, detail) = match client {
-                AccountClient::Codex => {
-                    limit_until =
-                        codex_limit_reset(reading.as_ref(), at, service.accounts.limits.fresh_ms)
-                            .map_err(unsupported)?;
-                    (MoveSignal::CodexUsageLimitExceeded, "Codex ended the turn at a usage limit; the account reading corroborates it".into())
-                }
-                _ => {
-                    limit_until = resets.as_deref().and_then(parse_limit_timestamp);
-                    match resets {
-                        Some(resets) => (
-                            MoveSignal::ClaudeStopFailureRateLimit,
-                            format!("status line: a usage limit window at 100%, resets {resets}"),
-                        ),
-                        None => (
-                            MoveSignal::QwenQuotaExhausted,
-                            "the subscription's quota error (402); no input since".into(),
-                        ),
+            let (signal, detail) = if let Some(reset) = restore_limit {
+                limit_until = reset.as_deref().and_then(parse_limit_timestamp);
+                let signal = match client {
+                    AccountClient::Codex => MoveSignal::CodexUsageLimitLine,
+                    AccountClient::QwenCode => MoveSignal::QwenQuotaExhausted,
+                    _ => MoveSignal::ClaudeUsageLimitLine,
+                };
+                (
+                    signal,
+                    "The window restore stopped at this account's limit".into(),
+                )
+            } else {
+                match client {
+                    AccountClient::Codex => {
+                        limit_until = codex_limit_reset(
+                            reading.as_ref(),
+                            at,
+                            service.accounts.limits.fresh_ms,
+                        )
+                        .map_err(unsupported)?;
+                        (MoveSignal::CodexUsageLimitExceeded, "Codex ended the turn at a usage limit; the account reading corroborates it".into())
                     }
-                }
+                    _ => {
+                        limit_until = resets.as_deref().and_then(parse_limit_timestamp);
+                        match resets {
+                            Some(resets) => (
+                                MoveSignal::ClaudeStopFailureRateLimit,
+                                format!(
+                                    "status line: a usage limit window at 100%, resets {resets}"
+                                ),
+                            ),
+                            None => (
+                                MoveSignal::QwenQuotaExhausted,
+                                "the subscription's quota error (402); no input since".into(),
+                            ),
+                        }
+                    }
+                };
             };
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
@@ -454,6 +492,7 @@ impl Manager {
             binding: resume,
             limit_until,
             spawned: None,
+            stopped_source: restored,
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -480,6 +519,31 @@ impl Manager {
             let _ = thread.join();
         }
     }
+}
+
+fn restore_move_limit(
+    store: &Store,
+    receipt: &Receipt,
+    row: &TerminalRecord,
+) -> Result<Option<Option<String>>> {
+    use crate::wire::common::PrincipalKind;
+    if !matches!(
+        receipt.request.principal.kind,
+        PrincipalKind::Owner | PrincipalKind::Phone
+    ) || !matches!(row.state, State::Exited | State::Lost)
+    {
+        return Ok(None);
+    }
+    let ended = store
+        .generation(&row.id, row.generation)
+        .map_err(store_failure)?
+        .is_some_and(|record| record.ended_at.is_some() && record.survivors == Survivors::None);
+    if !ended {
+        return Ok(None);
+    }
+    store
+        .restore_limit(&row.id, row.generation)
+        .map_err(store_failure)
 }
 
 fn invalid_argument(pointer: &str, reason: &str) -> Failure {
@@ -515,6 +579,7 @@ struct Run {
     /// The latest generation the move itself started. The move ends this one
     /// and no other (accounts.md 5.4).
     spawned: Option<u64>,
+    stopped_source: bool,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -553,8 +618,10 @@ impl Run {
     }
 
     fn forward(&mut self) -> Step {
-        self.wait_turn_end()?;
-        self.stop()?;
+        if !self.stopped_source {
+            self.wait_turn_end()?;
+            self.stop()?;
+        }
         let carried = self.prepare().map_err(rollback)?;
         let generation = self.start().map_err(rollback)?;
         self.verify(generation, &carried).map_err(rollback)?;
@@ -1106,6 +1173,9 @@ impl Run {
             self.ended(generation).map_err(Exit::Failed)?;
         }
         self.begin_step()?;
+        if self.stopped_source {
+            return Ok(());
+        }
         let expected = if self.record.client == AccountClient::Codex {
             Verify::CodexShared
         } else if self.record.client == AccountClient::QwenCode {

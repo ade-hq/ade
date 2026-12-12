@@ -57,6 +57,10 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
     environment: { source: "login_shell", warning: null, read_at: at },
   };
   let root = folders.initial;
+  let behavior = "keep";
+  const closeCalls: string[] = [];
+  let requestClose: ((message: unknown) => void) | undefined;
+  let closeIndex = 0;
   let ev = 1;
   const terminal = (index: number) => ({
     id: `01a254bc-f780-7003-8003-5eed0000000${index}`,
@@ -66,6 +70,7 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
     "core.status": () => ({
       ...coreData,
       projects_root: root,
+      close_behavior: behavior,
       limits,
     }),
     "events.subscribe": () => ({
@@ -80,6 +85,24 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
       },
     }),
     "events.unsubscribe": () => ({ sub: 1 }),
+    "core.prepare_window_close": () => {
+      closeCalls.push("prepare");
+      return {
+        stopped: [],
+        failures: [
+          {
+            role_id: epoch,
+            project_id: epoch,
+            title: "Fixture role",
+            reason: "not_idle",
+          },
+        ],
+      };
+    },
+    "core.cancel_window_close": () => {
+      closeCalls.push("cancel");
+      return {};
+    },
     "terminal.list": () => ({
       terminals: Array.from({ length: running }, (_, index) => terminal(index)),
     }),
@@ -107,6 +130,17 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
         : [],
     desktop_build: () => ({ own, development: false, sibling: own }),
     core_close: () => null,
+    window_watch_close: (args) => {
+      const { channel: opened } = args as { channel: { id: number } };
+      requestClose = callbacks.get(opened.id);
+      return null;
+    },
+    window_finish_close: (args) => {
+      closeCalls.push(
+        (args as { stopCore: boolean }).stopCore ? "stop" : "keep",
+      );
+      return null;
+    },
     core_restart: () => {
       restarts.push("restart");
       return null;
@@ -123,19 +157,24 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
         t: string;
         id?: number;
         op?: string;
-        args?: { path?: string };
+        args?: { path?: string; behavior?: string };
       };
       if (frame.t === "hello")
         send({
           t: "welcome",
           protocol: 1,
           core,
-          features: [],
+          features: ["window_close"],
           limits,
           principal: { kind: "owner", via: "peer" },
           grants: [{ ops: ["*"], scope: { kind: "all" } }],
         });
       else if (frame.t === "req") {
+        if (frame.op === "core.set_close_behavior" && frame.args?.behavior) {
+          behavior = frame.args.behavior;
+          send({ t: "res", id: frame.id, ok: true, ev, result: { behavior } });
+          return null;
+        }
         if (frame.op === "core.set_projects_root") {
           const path = frame.args?.path;
           if (path !== folders.next) {
@@ -197,6 +236,9 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
   Object.assign(window, {
     isTauri: true,
     ADE_FAKE_RESTARTS: restarts,
+    ADE_FAKE_CLOSE_CALLS: closeCalls,
+    ADE_FAKE_REQUEST_CLOSE: () =>
+      requestClose?.({ index: closeIndex++, message: null }),
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = nextCallback++;
@@ -304,4 +346,47 @@ test("settings keeps the saved projects folder on refusal and scans the accepted
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
+});
+
+test("desktop close remembers the choice and restores stopped roles when the window stays open", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, { own, old: own, running: 0, folders });
+  await page.goto("./?section=settings&settings=general");
+  const choices = page.getByRole("group", { name: "При закрытии окна" });
+  await expect(choices.getByRole("radio")).toHaveCount(3);
+  await expect(
+    choices.getByRole("radio", { name: "Оставить агентов работать" }),
+  ).toBeChecked();
+  await choices.getByRole("radio", { name: "Спрашивать каждый раз" }).check();
+
+  const close = () =>
+    page.evaluate(() => {
+      (
+        window as unknown as { ADE_FAKE_REQUEST_CLOSE: () => void }
+      ).ADE_FAKE_REQUEST_CLOSE();
+    });
+  await close();
+  const dialog = page.getByRole("dialog", { name: "При закрытии окна" });
+  await dialog.getByRole("checkbox", { name: "Запомнить выбор" }).check();
+  await dialog.getByRole("button", { name: "Остановить всех агентов" }).click();
+  await expect(dialog.getByText("Fixture role")).toBeVisible();
+  await dialog.getByRole("button", { name: "Оставить работать" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    choices.getByRole("radio", { name: "Остановить всех агентов" }),
+  ).toBeChecked();
+
+  await close();
+  await expect(dialog.getByText("Fixture role")).toBeVisible();
+  await dialog.getByRole("button", { name: "Закрыть всё равно" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_FAKE_CLOSE_CALLS: string[] })
+            .ADE_FAKE_CLOSE_CALLS,
+      ),
+    )
+    .toEqual(["prepare", "cancel", "prepare", "stop"]);
 });

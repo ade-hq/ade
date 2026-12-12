@@ -6,6 +6,7 @@ mod machine;
 mod recovery;
 mod settings;
 mod views;
+mod window_close;
 
 use std::{
     ffi::OsStr,
@@ -128,6 +129,7 @@ pub(crate) struct Service {
     // Dispatchers share read permits. The supervisor drains them after setting Stopping.
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
     projects_root_change: Mutex<()>,
+    window_close_pending: std::sync::atomic::AtomicBool,
     pub(crate) sandbox_operations: Mutex<()>,
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
     pub(crate) creation_lock: Mutex<()>,
@@ -261,6 +263,7 @@ impl Service {
             store: RwLock::new(None),
             active_requests: Arc::default(),
             projects_root_change: Mutex::new(()),
+            window_close_pending: Default::default(),
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
@@ -474,14 +477,17 @@ impl Service {
         match opened {
             Ok((store, status, installation_id)) => {
                 let mut slot = self.store.write().expect("store slot poisoned");
-                *slot = Some(store);
+                *slot = Some(store.clone());
+                drop(slot);
+                if self.restore_window_close(&store, false).is_err() {
+                    self.trace("window_close.restore_failed");
+                }
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
-                    drop(slot);
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
                     crate::projects::create::resume_cancels(self);
                 } else {
-                    slot.take();
+                    self.store.write().expect("store slot poisoned").take();
                 }
             }
             Err(cause) => {
@@ -993,9 +999,14 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             service.trace("requests.drain_timeout");
         }
         let stopping = service.clone();
-        tokio::task::spawn_blocking(move || stopping.pty.stop_all(&stopping))
-            .await
-            .map_err(|_| StartError::internal())?;
+        tokio::task::spawn_blocking(move || {
+            stopping.pty.stop_all(&stopping);
+            if stopping.commit_window_close().is_err() {
+                stopping.trace("window_close.commit_failed");
+            }
+        })
+        .await
+        .map_err(|_| StartError::internal())?;
         let installing = service.clone();
         let idle = tokio::task::spawn_blocking(move || {
             installing.accounts.installs.wait_idle(INSTALL_STOP_BOUND)

@@ -53,7 +53,7 @@ A missing Git is not a core state: `git.available` is false, Git operations retu
 
 ### 1.4 Window or phone closes: detach
 
-Closing or reloading the desktop window ends the bridge's connection; closing the phone tab ends its WebSocket. Both are a detach: the core drops that connection's subscriptions and attachments and nothing else. Terminals, their children and their rings keep running, and a later `terminal.attach` gets a replay or a snapshot (section 5). The core never stops a child because a view went away. platform.md 3.3 confirms this on all three systems.
+Closing or reloading the desktop window ends the bridge's connection; closing the phone tab ends its WebSocket. Both are a detach: the core drops that connection's subscriptions and attachments and nothing else. Terminals, their children and their rings keep running, and a later `terminal.attach` gets a replay or a snapshot (section 5). The core never stops a child merely because the connection went away. platform.md 3.3 confirms this on all three systems. The desktop setting **При закрытии окна** can instead request the deliberate stop described in 4.10. `keep` is the default. `ask` asks at each close and can save the selected action.
 
 ### 1.5 Ordered stop
 
@@ -73,6 +73,7 @@ platform.md 3.3 states that a core crash, a logout without lingering and a reboo
 | Event | What happens | Restored | Not restorable |
 | --- | --- | --- | --- |
 | Core crash | Every terminal ends. Who restarts the core differs (platform.md 3.3): on Linux the user unit's `Restart=on-failure` when the core runs under systemd; a detached core (no user manager) and the core on Windows and macOS are started again by the app's next `CoreLifetime::start`. | Store: projects, worktrees, terminal rows (tabs) and generations, operations. Terminal rows come back `lost`, ready for `terminal.respawn` in the same tab, cwd, shell and size. | Running processes, their screens and scrollback (output is not persisted, open choice O2), input queued but not yet written (4.5.5). |
+| Stop-all on window close | The desktop prepares the agent generations, then requests the platform’s ordered stop. Phone connections end until a new core starts. | The stored tab IDs and order, plus the role sessions selected by 4.10. A role at its account limit stays stopped. | The old processes, scrollback, and in-flight turns. |
 | Ordered stop (logout, service stop, upgrade) | 1.5. | As for a crash. | As for a crash. |
 | Logout | The core lives as long as the user's service manager does (platform.md 3.3): on Linux it ends with the last session unless an administrator turned lingering on, in which case the core and its terminals keep running. ADE does not turn lingering on (open choice O3). | As for an ordered stop. | As for a crash. |
 | Reboot or power loss | Nothing runs. A reboot counts only when `BootId::proves_reboot_since` says so: the generation's recorded boot (`BootId::parse` of its `ProcessIdentity.boot`) and `ProcessSupervisor::boot_id()` are both `Known` and differ (lead decision 18, platform.md 1.3). Then the generation ends with `reboot` and its survivor flag clears, because nothing survives a reboot. When either is `Unknown` the core assumes no reboot: the generation ends with `core_crash` and keeps its flag. Windows reports `Unknown` always, so there a reboot looks like a crash; its Job Objects end every tree with the old core anyway (platform.md 1.5.2). | As for a crash. | As for a crash, plus store transactions not yet synced (6.3 uses `synchronous=FULL`). |
@@ -213,6 +214,8 @@ Request schemas are the core's input contract and are strict. Response and event
 ### 2.7 Version negotiation and features
 
 `hello.protocol.versions` lists the major versions the client speaks; the core picks the highest one it also speaks and returns it in `welcome.protocol`. None in common: `bye` with `unsupported_version` and `details.supported`. Within a major version, additions are opt-in by feature name: `hello.features` lists what the client understands, `welcome.features` what the core enables, which is the intersection. A core sends a field, event, error code or operation that a feature adds only to a connection that negotiated that feature. Protocol 1 defines no optional features; S7 and S12 add theirs without a new major version. A major version changes only for a breaking change to the envelope, the framing or an existing operation's meaning. A feature name is 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter (`Feature` in `session.schema.json`); `create_project` (15.1) has an underscore.
+
+`window_close` is available to the local owner and paired phone. It adds the optional close preference and restore summary to `core.status` and enables the operations in 4.10.
 
 ### 2.8 Operation ids: admission, idempotency, expiry
 
@@ -883,6 +886,21 @@ per-user-bot model, Telegram would also require each user to approve bot
 creation. The shared service will need its own authorization and
 notification data handling. It is separate from the encrypted relay
 and from this provisioned-install implementation.
+
+### 4.10 Desktop window close and restore
+
+| Operation | Caller | Args | Result |
+| --- | --- | --- | --- |
+| `core.set_close_behavior` | Local owner and paired phone | `{behavior}` with `keep`, `stop` or `ask` | The stored `{behavior}`. Idempotent by value. |
+| `core.prepare_window_close` | Local owner | `{}` with `op_id` | `{stopped, failures}`. Both arrays identify the role, project and title. Stopped entries say whether the turn was interrupted. Failures name the reason. |
+| `core.cancel_window_close` | Local owner | `{}` | `{}` after attempting to restore the entries already stopped and clearing the pending restore list. |
+| `core.dismiss_restore_summary` | Local owner and paired phone | `{}` | `{}` after dismissing the summary. |
+
+Preparation writes the open tab IDs in order and the live role generations, vendor sessions, launch accounts, models, efforts, worktrees and working folders to the store with the request receipt. It waits for each agent to settle, sends its interactive interrupt if needed, and uses the existing orderly stop for the settled generations. The desktop runs the platform stop after preparation succeeds or the owner chooses **Закрыть всё равно** after a named failure. Ordered stop in 1.5 finishes the remaining generations and records them as interrupted for restore. **Оставить работать** cancels the close and restores the stopped entries immediately.
+
+At the next start, after ordinary recovery, the core consumes the committed list once. It uses the same tab and the client's resume command with no prompt. It retains the account and never moves a role automatically. A role at its limit keeps its tab and session and shows the reset. A stopped generation with recorded restore-limit evidence can be moved through the existing owner-authorized account move. A client with no resume starts a new session in the same tab. Removed roles and projects are reported as skipped. An ordinary crash or ordered stop with no prepared list creates no restore list.
+
+With the feature negotiated, `core.status` includes optional `close_behavior` and `restore_summary`. The summary describes each role's outcome and is available until dismissal or the next stop-all. The core also delivers one summary to enabled notification channels under 4.9.
 
 ## 5. Terminal streams
 

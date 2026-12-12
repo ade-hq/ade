@@ -1,6 +1,10 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family session. Each case must fail its ref (section 2.10).",
   "cases": [
+    {"name":"set_close_behavior bad arguments","ref":"session.schema.json#/$defs/set_close_behavior_request","message":{"t":"req","id":15,"op":"core.set_close_behavior","args":{"behavior":"restart"}}},
+    {"name":"prepare_window_close bad arguments","ref":"session.schema.json#/$defs/prepare_window_close_request","message":{"t":"req","id":15,"op":"core.prepare_window_close","args":{}}},
+    {"name":"cancel_window_close bad arguments","ref":"session.schema.json#/$defs/cancel_window_close_request","message":{"t":"req","id":15,"op":"core.cancel_window_close","args":{"extra":true}}},
+    {"name":"dismiss_restore_summary bad arguments","ref":"session.schema.json#/$defs/dismiss_restore_summary_request","message":{"t":"req","id":15,"op":"core.dismiss_restore_summary","args":{"extra":true}}},
     {"name": "hello without protocol", "ref": "session.schema.json#/$defs/hello", "why": "protocol is required",
      "message": { "t": "hello", "client": { "name": "ade-desktop", "version": "0.1.0" }, "features": [], "auth": { "scheme": "peer" } }},
     {"name": "hello with protocol version 0", "ref": "session.schema.json#/$defs/hello", "why": "versions start at 1",

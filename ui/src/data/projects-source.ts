@@ -16,6 +16,8 @@ import type {
   Common_ProjectCreationRef,
   Common_Terminal,
   Common_Worktree,
+  Session_CloseBehavior,
+  Session_RestoreEntry,
 } from "../ipc/wire.generated";
 
 export type ProjectState =
@@ -200,6 +202,15 @@ export interface CoreActions {
   /** The projects folder the core reads, once connected. */
   projectsRoot(): string | null;
   setProjectsRoot(path: string): Promise<void>;
+  closeBehavior(): Session_CloseBehavior | undefined;
+  setCloseBehavior(behavior: Session_CloseBehavior): Promise<void>;
+  readCloseStatus(): Promise<void>;
+  runningRoleCount(): number;
+  prepareWindowClose(): Promise<Result<"core.prepare_window_close">>;
+  cancelWindowClose(): Promise<void>;
+  restoreSummary(): readonly Session_RestoreEntry[];
+  restoredRoles(): readonly Session_RestoreEntry[];
+  dismissRestoreSummary(): Promise<void>;
   /**
    * ADE-10r: the live core is from another build than this window, and what
    * the window can do about it; null when they match or the window has no

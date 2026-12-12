@@ -16,6 +16,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
 import { strings } from "../strings";
+import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { keepsFollowing, moveStepText } from "./moves";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -65,6 +66,22 @@ export function RoleTabHeader(props: {
   onDialog?: () => void;
 }) {
   const heading = createUniqueId();
+  const restored = () =>
+    props.controls
+      .restoredRoles()
+      .find(
+        (entry) =>
+          entry.terminal_id === props.terminal.id &&
+          entry.generation +
+            (["continued", "interrupted", "started_new"].includes(entry.state)
+              ? 1
+              : 0) ===
+            props.terminal.generation,
+      );
+  const restoreLimit = () => {
+    const entry = restored();
+    return entry?.state === "waiting_limit" ? entry : undefined;
+  };
   const [settings, setSettings] = createSignal(false);
   let settingsForm: HTMLFormElement | undefined;
   /** The account «Перезапустить» asks for; empty keeps the role's own. */
@@ -206,12 +223,18 @@ export function RoleTabHeader(props: {
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () => roleGateLine(agent().gate_stop, gates(), clock());
   createEffect(
-    () => nextGateReset(agent().gate_stop, gates(), clock()),
+    () => {
+      const gate = nextGateReset(agent().gate_stop, gates(), clock());
+      const reset = Date.parse(restoreLimit()?.resets_at ?? "");
+      return [gate, reset]
+        .filter((at): at is number => at != null && at > clock())
+        .sort((a, b) => a - b)[0];
+    },
     (at) => {
       if (at == null) return;
       const timer = setTimeout(
         () => setClock(Date.now()),
-        Math.max(0, at - Date.now()),
+        Math.min(2_147_483_647, Math.max(0, at - Date.now())),
       );
       return () => clearTimeout(timer);
     },
@@ -235,6 +258,13 @@ export function RoleTabHeader(props: {
         ? text.missing
         : text.notWritten;
   const resumeReason = () => {
+    const limit = restoreLimit();
+    if (limit && (!limit.resets_at || Date.parse(limit.resets_at) > clock())) {
+      return strings.windowClose.waiting(
+        limit.account_label,
+        restoreResetTime(limit.resets_at),
+      );
+    }
     const busy = busyReason();
     if (busy) return busy;
     const { session, notes } = agent();
@@ -261,6 +291,10 @@ export function RoleTabHeader(props: {
       client !== "codex"
     )
       return text.moveClient;
+    if (restoreLimit()) {
+      const file = sessionFileReason();
+      return file ?? (moveTargets().length ? undefined : text.moveNoTarget);
+    }
     if (props.terminal.state !== "running" || agent().state !== "at_limit")
       return text.moveNotAtLimit;
     if (client === "claude_code" && !agent().idle_confirmed_at)
@@ -315,7 +349,13 @@ export function RoleTabHeader(props: {
     expect_generation: props.terminal.generation,
   });
   const relaunch = (at: RoleTarget, session: "new" | "resume") =>
-    props.controls.mutateRole("agent.relaunch", { ...at, session });
+    props.controls.mutateRole("agent.relaunch", {
+      ...at,
+      session,
+      ...(restoreLimit() && currentAccount()
+        ? { account_id: currentAccount() }
+        : {}),
+    });
   const total = () => {
     if (agent().notes.includes("usage_unreadable")) return text.usageIncomplete;
     return agent().usage
@@ -327,7 +367,7 @@ export function RoleTabHeader(props: {
   // shown stops a working agent; else it resumes, if it can, or starts anew.
   const lead = (): "stop" | "resume" | "new" => {
     if (props.terminal.state === "running") return "stop";
-    if (!props.sandbox && !resumeReason()) return "resume";
+    if (restoreLimit() || (!props.sandbox && !resumeReason())) return "resume";
     return "new";
   };
   const [menu, setMenu] = createSignal<{
@@ -421,6 +461,9 @@ export function RoleTabHeader(props: {
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
     >
+      <Show when={restored()}>
+        {(entry) => <RestoreTabNote entry={entry()} />}
+      </Show>
       <div class="role-tab-row">
         <Show when={props.single}>
           <span class="role-tab-tile" aria-hidden="true">

@@ -34,6 +34,9 @@ mod move_by_hand;
 #[path = "memory.rs"]
 mod memory;
 
+#[path = "window_close.rs"]
+mod window_close;
+
 const BOUND: Duration = Duration::from_secs(4);
 
 type ResolveHook = dyn Fn(&OsStr, &Environment) + Send + Sync;
@@ -371,7 +374,7 @@ fn connect_with_core(
     let core = start(platform, machine, bin);
     let mut connection = core.connect();
     let mut greeting = hello();
-    greeting["features"] = json!(["agents", "accounts"]);
+    greeting["features"] = json!(["agents", "accounts", "window_close"]);
     core.write(&mut *connection, &greeting);
     assert_eq!(
         core.read(&mut *connection)["features"],

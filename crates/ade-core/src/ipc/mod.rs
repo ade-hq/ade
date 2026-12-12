@@ -294,6 +294,8 @@ pub(crate) enum Authentication {
 /// owner at the machine uses, and `core.reload_environment`, which runs the owner's login shell
 /// and no screen of the browser asks for (core IPC §4.7).
 pub(crate) const PHONE_OPS: &[&str] = &[
+    "core.set_close_behavior",
+    "core.dismiss_restore_summary",
     "core.status",
     "events.subscribe",
     "events.unsubscribe",
@@ -340,6 +342,7 @@ struct Features {
     usage: bool,
     control: bool,
     tasks: bool,
+    window_close: bool,
 }
 
 impl Features {
@@ -352,6 +355,7 @@ impl Features {
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
             tasks: has(crate::wire::tasks::FEATURE),
+            window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
         }
     }
 }
@@ -365,6 +369,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         usage,
         tasks,
         control,
+        window_close,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -402,6 +407,13 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
     vec![Grant {
         ops: ops
             .iter()
+            .filter(|op| {
+                window_close
+                    || !matches!(
+                        **op,
+                        "core.set_close_behavior" | "core.dismiss_restore_summary"
+                    )
+            })
             .chain(usage_ops)
             .chain(account_ops)
             .chain(agent_ops)
@@ -452,6 +464,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     // The core offers `usage` only with `agents` and `accounts`, as its results carry their types (usage.md 5.1).
     let usage = requested.usage && agents && accounts;
     let tasks = requested.tasks && agents;
+    let window_close = requested.window_close && owner;
     let control = requested.control
         && agents
         && accounts
@@ -468,6 +481,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
+            .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
@@ -480,6 +494,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 usage,
                 tasks,
                 control,
+                window_close,
             },
         ),
         session: None,

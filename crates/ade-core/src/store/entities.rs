@@ -261,6 +261,12 @@ pub(super) fn apply_changes(
 ) -> Result<(), StoreError> {
     for change in changes {
         match change {
+            Change::PutWindowClose { list } => {
+                connection.execute(
+                    "UPDATE window_close SET restore_list = ?1, restore_summary = NULL WHERE singleton = 1",
+                    [list],
+                )?;
+            }
             Change::PutAccount(record) => super::accounts::put(connection, record)?,
             Change::ClearAccountPreferences(id) => {
                 super::accounts::clear_preferences(connection, id)?

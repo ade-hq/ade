@@ -2,6 +2,8 @@
 // empty state for the sections that have no data yet.
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { CurrentRestoreSummary } from "../core/RestoreSummary";
+import { useCore } from "../core/parts";
 import { strings } from "../strings";
 import { UsagePage } from "../usage/UsagePages";
 import type { RailEntry } from "./section-list";
@@ -15,6 +17,9 @@ export function SectionPage(props: {
   developer?: JSX.Element;
   developerShown?: boolean;
 }) {
+  const core = useCore();
+  const hasRestore = () =>
+    props.entry.id === "overview" && Boolean(core?.restoreSummary().length);
   const title = () => text.sections[props.entry.titleKey];
   const usage = () => {
     const { id } = props.entry;
@@ -35,6 +40,12 @@ export function SectionPage(props: {
         {/* Their title shares its line with the scope and the read time. */}
         <Match when={usage()} keyed>
           {(id) => <UsagePage section={id} title={title()} />}
+        </Match>
+        <Match when={hasRestore()}>
+          <h2 id="section-title" tabindex="-1">
+            {strings.windowClose.attention}
+          </h2>
+          <CurrentRestoreSummary />
         </Match>
         <Match when={!usage()}>
           <h2 id="section-title" tabindex="-1">

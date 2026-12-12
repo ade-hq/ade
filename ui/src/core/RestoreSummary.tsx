@@ -1,0 +1,119 @@
+import { For, Show, createUniqueId } from "solid-js";
+import type { Session_RestoreEntry } from "../ipc/wire.generated";
+import { language, strings } from "../strings";
+import { useCore } from "./parts";
+
+const text = strings.windowClose;
+const clientNames = {
+  claude_code: "Claude Code",
+  codex: "Codex",
+  qwen_code: "Qwen Code",
+  antigravity: "Antigravity CLI",
+};
+
+export function restoreResetTime(at: string | null | undefined): string | null {
+  const date = at ? new Date(at) : null;
+  return date && Number.isFinite(date.getTime())
+    ? new Intl.DateTimeFormat(language(), {
+        dateStyle: "short",
+        timeStyle: "short",
+      }).format(date)
+    : null;
+}
+
+function outcome(entry: Session_RestoreEntry): string {
+  switch (entry.state) {
+    case "continued":
+      return text.continued;
+    case "interrupted":
+      return text.interrupted;
+    case "waiting_limit":
+      return text.waiting(
+        entry.account_label,
+        restoreResetTime(entry.resets_at),
+      );
+    case "started_new":
+      return text.startedNew(clientNames[entry.client]);
+    case "removed":
+      return text.removed;
+    case "unavailable":
+      return text.unavailable;
+  }
+}
+
+function terminalHref(entry: Session_RestoreEntry): string {
+  return `?${new URLSearchParams({
+    project: entry.project_id,
+    tab: "terminals",
+    terminal: entry.terminal_id,
+  }).toString()}`;
+}
+
+export function RestoreSummary(props: {
+  entries: readonly Session_RestoreEntry[];
+  dismiss?: () => void;
+}) {
+  const title = createUniqueId();
+  const resumed = () =>
+    props.entries.filter(
+      (entry) => entry.state === "continued" || entry.state === "interrupted",
+    ).length;
+  const waiting = () =>
+    props.entries.filter((entry) => entry.state === "waiting_limit").length;
+  return (
+    <section class="restore-summary settings-group" aria-labelledby={title}>
+      <h3 id={title}>{text.summary}</h3>
+      <p class="muted">
+        {text.summaryCount(resumed(), waiting(), props.entries.length)}
+      </p>
+      <ul>
+        <For each={props.entries}>
+          {(entry) => (
+            <li>
+              <Show
+                when={entry.state !== "removed"}
+                fallback={<strong>{entry.title}</strong>}
+              >
+                <a href={terminalHref(entry)}>{entry.title}</a>
+              </Show>
+              <span class="muted">{outcome(entry)}</span>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={props.dismiss}>
+        {(dismiss) => (
+          <button class="quiet" type="button" onClick={() => dismiss()()}>
+            {text.dismissSummary}
+          </button>
+        )}
+      </Show>
+    </section>
+  );
+}
+
+export function CurrentRestoreSummary() {
+  const core = useCore();
+  return (
+    <Show when={core && core.restoreSummary().length > 0 ? core : null}>
+      {(actions) => (
+        <RestoreSummary
+          entries={actions().restoreSummary()}
+          dismiss={() =>
+            void actions()
+              .dismissRestoreSummary()
+              .catch(() => undefined)
+          }
+        />
+      )}
+    </Show>
+  );
+}
+
+export function RestoreTabNote(props: { entry: Session_RestoreEntry }) {
+  return (
+    <p class="restore-tab-note muted" role="status">
+      {outcome(props.entry)}
+    </p>
+  );
+}

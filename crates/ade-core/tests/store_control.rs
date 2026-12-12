@@ -34,7 +34,7 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
 
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(10));
+    assert_eq!(status.schema_version, Some(11));
     let db = Connection::open(&database).unwrap();
     let v8_backup: String = db
         .query_row(

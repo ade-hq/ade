@@ -52,6 +52,7 @@ enum Reason {
     Limit,
     /// A subscription ceiling or project share stopped the agent (accounts.md 4.4).
     Stopped,
+    Restored,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +223,35 @@ impl Notifications {
         }
     }
 
+    pub(crate) fn window_restored(
+        &self,
+        service: &Arc<Service>,
+        entries: &[crate::wire::session::RestoreEntry],
+    ) {
+        use crate::wire::session::RestoreOutcome;
+        let text = entries
+            .iter()
+            .map(|entry| {
+                let state = match entry.outcome {
+                    RestoreOutcome::Continued => "resumed",
+                    RestoreOutcome::Interrupted => "resumed after interruption",
+                    RestoreOutcome::WaitingLimit { .. } => "waiting for the account limit to reset",
+                    RestoreOutcome::StartedNew => "started a new session",
+                    RestoreOutcome::Removed => "role or project removed",
+                    RestoreOutcome::Unavailable => "could not restore",
+                };
+                format!("{}: {state}", entry.title)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.deliver(
+            service,
+            Reason::Restored,
+            ("ADE restored sessions".into(), text),
+            None,
+        );
+    }
+
     fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {
         let (title, text) = message.render(reason);
         self.deliver(service, reason, (title, text), message.link);
@@ -330,6 +360,7 @@ impl Message {
             }
             Reason::Limit => "The agent reached its usage or rate limit",
             Reason::Stopped => "Stopped at a usage limit you set",
+            Reason::Restored => "ADE restored sessions",
         };
         (format!("{} · {}", self.project, self.agent), text.into())
     }

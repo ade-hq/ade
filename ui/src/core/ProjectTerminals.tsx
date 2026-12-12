@@ -179,6 +179,7 @@ export function createProjectTerminals(
     moveAccount,
     moved,
     setMoved,
+    restoredRoles: core.restoredRoles,
     worktrees,
     worktreeId,
     setWorktree,

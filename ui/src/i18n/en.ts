@@ -72,6 +72,50 @@ export const en = {
   moneyShort,
   portion,
   calendarDay,
+  windowClose: {
+    title: "When closing the window",
+    choices: {
+      keep: "Keep agents running",
+      stop: "Stop all agents",
+      ask: "Ask every time",
+    },
+    phone: {
+      keep: "The phone stays connected.",
+      stop: "The phone reconnects when you open ADE on the computer.",
+      ask: "The phone stays connected if you keep the agents running.",
+    },
+    remember: "Remember my choice",
+    saveFailed: "Could not save the choice.",
+    stopping: (count: number) =>
+      count === 1
+        ? "Stopping 1 agent…"
+        : `Stopping ${numbers.format(count)} agents…`,
+    couldNotStop: "These agents could not be stopped in time.",
+    stopFailed: "Could not stop the core.",
+    restoring: "Restoring the agents that stopped…",
+    leaveWorking: "Leave running",
+    attention: "Waiting for you",
+    notifications: "Notifications",
+    summary: "Agents after reopening ADE",
+    summaryCount: (resumed: number, waiting: number, total: number) =>
+      `${numbers.format(resumed)} resumed, ${numbers.format(waiting)} waiting for a reset, ${numbers.format(total)} in this summary`,
+    continued: "Session resumed",
+    interrupted: "Stopped mid-turn. Continue when you’re ready.",
+    waiting: (account: string | null, reset: string | null) =>
+      [
+        account,
+        reset ? `Limit resets at ${reset}` : "Waiting for the limit to reset",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    startedNew: (client: string) =>
+      `Started a new session because ${client} could not resume`,
+    removed: "Role or project removed",
+    unavailable: "Could not restore the session",
+    dismissSummary: "Dismiss summary",
+    dismissDialog: "Close",
+    closeAnyway: "Close anyway",
+  },
 
   demo: {
     real: "My projects",

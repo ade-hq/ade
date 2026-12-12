@@ -73,6 +73,45 @@ export const ru = {
   moneyShort,
   portion,
   calendarDay,
+  windowClose: {
+    title: "При закрытии окна",
+    choices: {
+      keep: "Оставить агентов работать",
+      stop: "Остановить всех агентов",
+      ask: "Спрашивать каждый раз",
+    },
+    phone: {
+      keep: "Телефон останется на связи.",
+      stop: "Телефон снова подключится, когда вы откроете ADE на компьютере.",
+      ask: "Телефон останется на связи, если оставить агентов работать.",
+    },
+    remember: "Запомнить выбор",
+    saveFailed: "Не удалось сохранить выбор.",
+    stopping: (count: number) =>
+      `Останавливаем ${numbers.format(count)} ${count % 10 === 1 && count % 100 !== 11 ? "агента" : "агентов"}…`,
+    couldNotStop: "Эти агенты не остановились вовремя.",
+    stopFailed: "Не удалось остановить ядро.",
+    restoring: "Восстанавливаем остановленных агентов…",
+    leaveWorking: "Оставить работать",
+    attention: "Ждёт вас",
+    notifications: "Уведомления",
+    summary: "Агенты после открытия ADE",
+    summaryCount: (resumed: number, waiting: number, total: number) =>
+      `Из ${numbers.format(total)}: ${numbers.format(resumed)} продолжают, ${numbers.format(waiting)} ждут сброса лимита`,
+    continued: "Сеанс продолжен",
+    interrupted: "Был остановлен посреди работы. Продолжите, когда нужно.",
+    waiting: (account: string | null, reset: string | null) =>
+      [account, reset ? `Лимит сбросится ${reset}` : "Ждёт сброса лимита"]
+        .filter(Boolean)
+        .join(" · "),
+    startedNew: (client: string) =>
+      `Начат заново: ${client} не умеет продолжать сеанс`,
+    removed: "Роль или проект удалены",
+    unavailable: "Не удалось восстановить сеанс",
+    dismissSummary: "Скрыть сводку",
+    dismissDialog: "Закрыть",
+    closeAnyway: "Закрыть всё равно",
+  },
 
   demo: {
     real: "Мои проекты",

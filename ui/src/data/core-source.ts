@@ -11,6 +11,8 @@ import type {
   Common_Worktree,
   Projects_ci_status,
   Session_status_result,
+  Session_CloseBehavior,
+  Session_RestoreEntry,
 } from "../ipc/wire.generated";
 import {
   buildRemedy,
@@ -172,6 +174,19 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     state: "connecting",
   });
   const [root, setRoot] = createSignal<string | null>(null);
+  const [closeBehavior, setCloseBehavior] =
+    createSignal<Session_CloseBehavior>();
+  const [restoreSummary, setRestoreSummary] = createSignal<
+    readonly Session_RestoreEntry[]
+  >([]);
+  const [restoredRoles, setRestoredRoles] = createSignal<
+    readonly Session_RestoreEntry[]
+  >([]);
+  function updateCloseStatus(status: Session_status_result) {
+    setCloseBehavior(status.close_behavior);
+    setRestoreSummary(status.restore_summary ?? []);
+    if (status.restore_summary) setRestoredRoles(status.restore_summary);
+  }
   const projectsRoot = () => store.core()?.projects_root ?? root();
   const [desktop, setDesktop] = createSignal<DesktopBuild | null>(null);
   // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
@@ -253,6 +268,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         setCoreBuild(build);
         const status = await ready(connected);
         setRoot(status.projects_root);
+        updateCloseStatus(status);
         // The snapshot can defer the UI's signal updates while views reload.
         const subscription = await store.connect(connected);
         if (!subscription.ok)
@@ -430,6 +446,41 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       wake.resolve();
     },
     projectsRoot,
+    closeBehavior,
+    async setCloseBehavior(behavior) {
+      const result = await live().request("core.set_close_behavior", {
+        behavior,
+      });
+      setCloseBehavior(result.behavior);
+    },
+    async readCloseStatus() {
+      updateCloseStatus(await live().request("core.status", {}));
+    },
+    runningRoleCount: () =>
+      store
+        .terminals()
+        .filter(
+          (terminal) =>
+            terminal.agent &&
+            (terminal.state === "running" || terminal.state === "starting"),
+        ).length,
+    async prepareWindowClose() {
+      const operation = prepareOperation("core.prepare_window_close", {});
+      const result = await operation.attempt(live());
+      setRestoreSummary([]);
+      setRestoredRoles([]);
+      return result;
+    },
+    async cancelWindowClose() {
+      await live().request("core.cancel_window_close", {});
+      await core.readCloseStatus();
+    },
+    restoreSummary,
+    restoredRoles,
+    async dismissRestoreSummary() {
+      await live().request("core.dismiss_restore_summary", {});
+      setRestoreSummary([]);
+    },
     async setProjectsRoot(path) {
       const { projects_root } = await live().request("core.set_projects_root", {
         path,

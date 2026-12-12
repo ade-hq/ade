@@ -25,6 +25,7 @@ mod operations;
 mod restoration;
 pub mod tasks;
 mod usage;
+pub(crate) mod window_close;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
@@ -338,6 +339,9 @@ pub enum Admission {
 /// (§2.8, §4.3, §4.4, §4.5).
 #[derive(Debug, Clone, Copy)]
 pub enum Change<'a> {
+    PutWindowClose {
+        list: &'a str,
+    },
     PutAccount(&'a AccountRecord),
     ClearAccountPreferences(&'a str),
     PutProject(&'a ProjectRecord),

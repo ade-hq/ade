@@ -1,5 +1,7 @@
 //! Role operations own the tab identity. The terminal lifecycle owns its process.
 
+pub(crate) mod window_close;
+
 use std::sync::MutexGuard;
 
 use crate::{
@@ -722,6 +724,9 @@ impl Manager {
         let prepared;
         {
             let mut store = store.lock().expect("store poisoned");
+            if service.window_close_pending() {
+                return Err(crate::ipc::Fault::ShuttingDown.into_error());
+            }
             if !admitted
                 && let Some(receipt) = &receipt
                 && let Some(result) = receipt.check(&*store)?

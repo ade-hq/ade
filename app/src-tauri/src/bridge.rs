@@ -90,6 +90,7 @@ pub struct Bridge {
     /// One platform per process (platform.md 1.1), built when a window first opens the core.
     platform: OnceLock<Result<Arc<Platform>, String>>,
     next: AtomicU32,
+    pub(crate) closing_core: std::sync::atomic::AtomicBool,
     connections: Connections,
 }
 
@@ -99,6 +100,7 @@ impl Bridge {
             config,
             platform: OnceLock::new(),
             next: AtomicU32::new(1),
+            closing_core: Default::default(),
             connections: Arc::default(),
         }
     }
@@ -211,6 +213,9 @@ pub async fn core_open(
     bridge: tauri::State<'_, Bridge>,
     channel: Channel,
 ) -> Result<Opened, BridgeError> {
+    if bridge.closing_core.load(Ordering::Acquire) {
+        return Err(BridgeError::closed("the window is closing"));
+    }
     let platform = bridge.platform()?;
     let starter = platform.clone();
     tauri::async_runtime::spawn_blocking(move || prepare(&starter))

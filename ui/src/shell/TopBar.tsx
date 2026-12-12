@@ -11,6 +11,8 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { CurrentRestoreSummary } from "../core/RestoreSummary";
+import { useCore } from "../core/parts";
 import { desktopWindow } from "../desktop";
 import { strings } from "../strings";
 import { measureSticky } from "./sticky";
@@ -44,6 +46,9 @@ export function TopBar(props: {
   demo?: JSX.Element;
 }) {
   const notice = useNotice();
+  const core = useCore();
+  const noticesTitle = createUniqueId();
+  let notices: HTMLDialogElement | undefined;
   const ownFrame = desktopWindow()?.ownFrame === true;
   const inputId = createUniqueId();
   const scopeId = createUniqueId();
@@ -160,12 +165,28 @@ export function TopBar(props: {
           type="button"
           class="icon-button topbar-bell"
           aria-label={text.notificationsNew}
-          onClick={() => notice.say(text.later.notifications)}
+          onClick={() => {
+            if (core?.restoreSummary().length) notices?.showModal();
+            else notice.say(text.later.notifications);
+          }}
         >
           <BellIcon />
           <span class="topbar-dot" aria-hidden="true" />
         </button>
       </div>
+      <dialog
+        class="core-dialog restore-notices"
+        aria-labelledby={noticesTitle}
+        ref={(element) => (notices = element)}
+      >
+        <h2 id={noticesTitle}>{strings.windowClose.notifications}</h2>
+        <CurrentRestoreSummary />
+        <form method="dialog" class="core-form-actions">
+          <button type="submit" class="quiet">
+            {strings.windowClose.dismissDialog}
+          </button>
+        </form>
+      </dialog>
       <Show when={ownFrame}>
         <WindowControls />
       </Show>
