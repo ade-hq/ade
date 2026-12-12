@@ -658,6 +658,9 @@ impl ProcessTree for ProcessHandle {
     fn containment(&self) -> &Containment {
         &self.tree.containment
     }
+    fn contains(&self, pid: u32) -> Option<bool> {
+        cgroup::membership(self.tree.unit.as_ref()?.path(), pid)
+    }
     fn members(&self) -> Result<Members, PlatformError> {
         Ok(self.tree.members())
     }
@@ -777,6 +780,14 @@ fn stdio(enabled: bool) -> Stdio {
 }
 
 impl ProcessSupervisor for Host {
+    fn has_cgroup_containment(&self) -> bool {
+        self.delegated.is_some()
+    }
+
+    fn recorded_cgroup_contains(&self, path: &str, pid: u32) -> Option<bool> {
+        cgroup::membership(&Cgroup::path_for_record(path)?, pid)
+    }
+
     fn spawn_piped(
         &self,
         spec: &LaunchSpec,

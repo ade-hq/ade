@@ -151,6 +151,8 @@ pub(crate) struct Service {
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
+    pub(crate) control_roles: crate::ipc::control::callers::Roles,
+    pub(crate) control_availability: crate::wire::control::ControlAvailability,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
@@ -235,7 +237,22 @@ impl Service {
                 .data
                 .join(crate::accounts::icons::FOLDER),
         );
+        let control_availability =
+            crate::ipc::control::callers::availability(platform.processes.as_ref());
+        platform.trace.emit(
+            "ade-core",
+            None,
+            ade_platform::Stage::Core(match control_availability.cause {
+                None => "control.available",
+                Some(crate::wire::control::ControlUnavailableCause::NoContainment) => {
+                    "control.no_containment"
+                }
+                Some(crate::wire::control::ControlUnavailableCause::Platform) => "control.platform",
+            }),
+        );
         Ok(Self {
+            control_availability,
+            control_roles: Default::default(),
             platform,
             decoder,
             hub: Hub::new(instance_id, limits.clone()),
@@ -901,7 +918,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             result = io.local.accept() => {
                 match result {
                     Ok(peer) if peer.peer.user == io.user => {
-                        clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::Peer(peer.peer.pid.and_then(crate::homes::codex_process::parent_of)),
+                        clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::LocalPeer {
+                            pid: peer.peer.pid,
+                            parent: peer.peer.pid.and_then(crate::homes::codex_process::parent_of),
+                        },
                             Duration::from_millis(service.limits.hello_timeout_ms)));
                     }
                     Ok(_) | Err(PlatformError::PeerRejected { .. }) => {}

@@ -137,6 +137,8 @@ pub struct StatusResult {
     #[serde(flatten)]
     pub state: CoreData,
     pub limits: Limits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<super::control::ControlAvailability>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

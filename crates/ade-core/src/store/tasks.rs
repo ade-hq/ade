@@ -355,6 +355,44 @@ impl Store {
         )
     }
 
+    pub(crate) fn task_grant_targets(
+        &self,
+        project: &str,
+        holder: &TaskHolder,
+    ) -> Result<Vec<(String, TaskPurpose)>, StoreError> {
+        let (role, session) = holder_columns(Some(holder));
+        read_many(
+            &self.connection,
+            "SELECT a.task_id, a.purpose FROM task_assignments a
+             JOIN tasks t ON t.id = a.task_id
+             WHERE t.project_id = ?1 AND (a.role_id = ?2 OR a.session = ?3)
+               AND a.ended_at IS NULL ORDER BY a.task_id, a.purpose",
+            params![project, role, session],
+            |row| Ok((row.get(0)?, from_text(row, "purpose")?)),
+        )
+    }
+
+    pub(crate) fn task_id_for_assignment(
+        &self,
+        assignment: &str,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT task_id FROM task_assignments WHERE id = ?1",
+            [assignment],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn task_mail_project(&self, message: &str) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT project_id FROM messages WHERE id = ?1",
+            [message],
+            |row| row.get(0),
+        )
+    }
+
     pub(crate) fn task_has_planning_assignment(
         &self,
         task_id: &str,

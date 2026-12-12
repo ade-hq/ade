@@ -1,0 +1,818 @@
+use std::{
+    ffi::OsStr,
+    fs,
+    net::Ipv4Addr,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+use ade_platform::{
+    CoreLifetime, Environment, Stage, TraceEvent, TraceSink,
+    fake::{self, Event, FakeConfig, FakeContainment, ProcCtx},
+};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use uuid::Uuid;
+
+use crate::{
+    ipc::{self, Authentication, Local},
+    store::{Change, ProjectRecord},
+    supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
+    wire::{
+        agents::AdapterAgentMode,
+        projects::{ProjectOrigin, ProjectState},
+    },
+};
+
+const BOUND: Duration = Duration::from_secs(10);
+const FEATURES: &[&str] = &["agents", "accounts", "usage", "control", "tasks"];
+
+#[derive(Default)]
+struct Trace(Mutex<Vec<TraceEvent>>);
+
+impl TraceSink for Trace {
+    fn event(&self, event: &TraceEvent) {
+        self.0.lock().unwrap().push(event.clone());
+    }
+}
+
+struct Launch {
+    pid: u32,
+    env: Environment,
+    session: String,
+}
+
+struct Core {
+    service: Arc<Service>,
+    lifetime: Arc<dyn CoreLifetime>,
+    thread: Option<thread::JoinHandle<Result<(), StartError>>>,
+    launches: mpsc::Receiver<Launch>,
+    trace: Arc<Trace>,
+    root: tempfile::TempDir,
+    owner_pid: u32,
+}
+
+impl Core {
+    fn start(containment: FakeContainment) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let trace = Arc::new(Trace::default());
+        let mut config = FakeConfig::new(&path);
+        config.containment = containment;
+        config.trace_sinks.push(trace.clone());
+        let (mut platform, machine) = fake::platform(config).unwrap();
+        let bin = path.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let git = bin.join("git");
+        let team = path.join("team");
+        machine.register_program(
+            &git,
+            Arc::new(move |ctx: ProcCtx, args| {
+                let output = match args.last().map(String::as_str) {
+                    Some("--version") => "git version 2.49.0\n".into(),
+                    Some("--show-toplevel") => format!("{}\n", team.display()),
+                    Some("--git-common-dir") => format!("{}\n", team.join(".git").display()),
+                    Some("origin") => "https://github.com/example/team.git\n".into(),
+                    _ => {
+                        ctx.exit(1);
+                        return;
+                    }
+                };
+                ctx.write_out(output.as_bytes()).unwrap();
+                ctx.exit(0);
+            }),
+        );
+        let claude = bin.join("claude");
+        fs::write(&claude, "").unwrap();
+        let (send, launches) = mpsc::channel();
+        machine.register_program(
+            claude,
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                    return;
+                }
+                if args == ["auth", "status"] {
+                    let home = ctx
+                        .environment()
+                        .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                        .map(PathBuf::from);
+                    let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                    ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    return;
+                }
+                let session = args
+                    .windows(2)
+                    .find(|arg| arg[0] == "--session-id")
+                    .unwrap()[1]
+                    .clone();
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    session,
+                })
+                .unwrap();
+                while let Ok(Event::Input(_)) = ctx.next_event(true, BOUND) {}
+            }),
+        );
+        let mut env = platform.shells.base_environment(false).unwrap().env;
+        env.set("PATH", &bin);
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            git: Some((git, env)),
+            refresh_pause: None,
+        });
+        let client = machine.another_instance();
+        let owner_pid = client.processes.current().unwrap().pid;
+        let lifetime = client.lifetime;
+        let (send, receive) = mpsc::sync_channel(1);
+        let thread = thread::spawn(move || {
+            run_service(
+                platform,
+                Options::default(),
+                ipc::default_limits(),
+                Some(vec![Ipv4Addr::LOCALHOST]),
+                |service| {
+                    send.send(service.clone()).unwrap();
+                },
+            )
+        });
+        let service = receive.recv_timeout(BOUND).unwrap();
+        Self {
+            service,
+            lifetime,
+            thread: Some(thread),
+            launches,
+            trace,
+            root,
+            owner_pid,
+        }
+    }
+
+    async fn owner(&self) -> Client {
+        let (mut owner, welcome) = self.hello(self.owner_pid, None, FEATURES).await;
+        assert_eq!(welcome["principal"]["kind"], "owner");
+        tokio::time::timeout(BOUND, async {
+            loop {
+                let status = owner.req("core.status", json!({})).await;
+                if status["result"]["core"]["state"] == "ready" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        owner
+    }
+
+    async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
+        let (client, server) = tokio::io::duplex(65_536);
+        let mut client = Client {
+            stream: client,
+            id: 0,
+        };
+        let mut hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"ct2-fixture","version":"1"},"features":features});
+        if let Some(auth) = auth {
+            hello["auth"] = auth;
+        }
+        tokio::spawn(ipc::connection(
+            self.service.clone(),
+            Local::new(server),
+            Authentication::LocalPeer {
+                pid: Some(pid),
+                parent: None,
+            },
+            BOUND,
+        ));
+        client.send(&hello).await;
+        let welcome = client.read().await;
+        (client, welcome)
+    }
+
+    fn project(&self, key: &str) -> String {
+        let home = self.root.path().canonicalize().unwrap();
+        let path = home.join(key);
+        let git = path.join(".git");
+        fs::create_dir_all(&git).unwrap();
+        let paths = self.service.platform.paths.as_ref();
+        let id = Uuid::now_v7().to_string();
+        let project = ProjectRecord {
+            id: id.clone(),
+            key: key.into(),
+            name: key.into(),
+            path: path.to_string_lossy().into_owned(),
+            canonical_path: paths.canonicalize(&path).unwrap(),
+            file_id: paths.file_id(&path).unwrap(),
+            common_dir: paths.canonicalize(&git).unwrap(),
+            common_dir_file_id: paths.file_id(&git).unwrap(),
+            default_branch: Some("main".into()),
+            state: ProjectState::Ok,
+            origin: ProjectOrigin::Local,
+            added_at: now(),
+            updated_at: now(),
+            removed_at: None,
+        };
+        self.service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[
+                Change::PutProject(&project),
+                Change::SetAgentMode {
+                    project: &id,
+                    mode: AdapterAgentMode::Team,
+                },
+            ])
+            .unwrap();
+        id
+    }
+
+    async fn account(&self, owner: &mut Client) -> String {
+        let path = self.root.path().join("account");
+        fs::create_dir_all(&path).unwrap();
+        let response = owner
+            .mutation(
+                "account.register",
+                json!({
+                    "client": "claude_code", "kind": "subscription", "path": path
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        ok(&response)["account"]["id"].as_str().unwrap().into()
+    }
+
+    fn db(&self) -> Connection {
+        let db =
+            Connection::open(self.service.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+        db.busy_timeout(BOUND).unwrap();
+        db
+    }
+
+    async fn launch(
+        &self,
+        caller: &mut Client,
+        project: &str,
+        account: &str,
+        key: &str,
+        set: &str,
+    ) -> (Value, Launch) {
+        let response = caller
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id": project, "role": {"key":key,"title":key}, "client": "claude_code",
+                    "account_id": account, "cwd": {"kind":"project"}, "control": {"set":set}
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let result = ok(&response).clone();
+        (result, self.launches.recv_timeout(BOUND).unwrap())
+    }
+
+    async fn capability(&self, launch: &Launch) -> (Client, Value) {
+        let proof = read_proof(launch);
+        self.hello(
+            launch.pid,
+            Some(json!({"scheme":"role-capability","proof":proof})),
+            FEATURES,
+        )
+        .await
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.lifetime.stop(BOUND).unwrap();
+        self.thread.take().unwrap().join().unwrap().unwrap();
+    }
+}
+
+struct Client {
+    stream: DuplexStream,
+    id: u32,
+}
+
+impl Client {
+    async fn send(&mut self, frame: &Value) {
+        let bytes = serde_json::to_vec(frame).unwrap();
+        self.stream
+            .write_u32(u32::try_from(bytes.len() + 1).unwrap())
+            .await
+            .unwrap();
+        self.stream.write_u8(0).await.unwrap();
+        self.stream.write_all(&bytes).await.unwrap();
+    }
+
+    async fn read(&mut self) -> Value {
+        tokio::time::timeout(BOUND, async {
+            let len = self.stream.read_u32().await.unwrap();
+            assert_eq!(self.stream.read_u8().await.unwrap(), 0);
+            let mut body = vec![0; usize::try_from(len - 1).unwrap()];
+            self.stream.read_exact(&mut body).await.unwrap();
+            serde_json::from_slice(&body).unwrap()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn req(&mut self, op: &str, args: Value) -> Value {
+        self.call(op, args, None).await
+    }
+
+    async fn mutation(&mut self, op: &str, args: Value, id: Uuid) -> Value {
+        self.call(op, args, Some(id)).await
+    }
+
+    async fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        self.id += 1;
+        let mut request = json!({"t":"req","id":self.id,"op":op,"args":args});
+        if let Some(op_id) = op_id {
+            request["op_id"] = json!(op_id);
+        }
+        self.send(&request).await;
+        let response = self.read().await;
+        assert_eq!(response["id"], self.id);
+        response
+    }
+}
+
+fn ok(response: &Value) -> &Value {
+    assert_eq!(response["ok"], true, "{response}");
+    &response["result"]
+}
+
+fn reason(response: &Value, expected: &str) {
+    assert_eq!(response["error"]["code"], "permission_denied", "{response}");
+    assert_eq!(
+        response["error"]["details"]["reason"], expected,
+        "{response}"
+    );
+}
+
+fn control_file(launch: &Launch) -> PathBuf {
+    launch
+        .env
+        .get(OsStr::new("ADE_CONTROL_FILE"))
+        .map(PathBuf::from)
+        .unwrap()
+}
+
+fn read_proof(launch: &Launch) -> String {
+    fs::read_to_string(control_file(launch)).unwrap()
+}
+
+fn stop(launch: &Value) -> Value {
+    json!({"role_id": launch["role"]["id"], "expect_generation": launch["terminal"]["generation"], "grace_ms": 0})
+}
+
+fn report(launch: &Value, session: &str, transcript: &std::path::Path) -> Value {
+    let payload = json!({"session_id":session,"transcript_path":transcript,"hook_event_name":"SessionStart","source":"startup"});
+    json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":launch["terminal"]["id"], "generation":launch["terminal"]["generation"],
+        "source":"claude_hook", "event":"SessionStart", "payload":payload, "truncated":false, "payload_bytes":payload.to_string().len()
+    }})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn role_peer_reports_and_capabilities_end_with_the_generation() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let other = core.project("other");
+    let account = core.account(&mut owner).await;
+    let (lead, launch) = core
+        .launch(&mut owner, &project, &account, "lead", "lead")
+        .await;
+    let (foreign, foreign_launch) = core
+        .launch(&mut owner, &other, &account, "lead", "lead")
+        .await;
+    let proof = read_proof(&launch);
+    assert_eq!(proof.len(), 44);
+    if ade_platform::host_os() != ade_platform::HostOs::Windows {
+        use ade_platform::fixture_fs::file_mode;
+        let file = control_file(&launch);
+        assert_eq!(file_mode(&file).unwrap(), 0o600);
+        assert_eq!(file_mode(file.parent().unwrap()).unwrap(), 0o700);
+    }
+    assert!(launch.env.names().all(|name| {
+        !launch
+            .env
+            .get(name)
+            .unwrap()
+            .to_string_lossy()
+            .contains(&proof)
+    }));
+    let cli = core.service.platform.paths.dirs().data.join("bin/ade");
+    assert_eq!(launch.env.get(OsStr::new("ADE_CLI")), Some(cli.as_os_str()));
+    assert_eq!(
+        std::env::split_paths(launch.env.get(OsStr::new("PATH")).unwrap())
+            .next()
+            .as_deref(),
+        cli.parent()
+    );
+
+    for auth in [None, Some(json!({"scheme":"peer"}))] {
+        let (mut peer, welcome) = core.hello(launch.pid, auth, FEATURES).await;
+        assert_eq!(welcome["principal"]["via"], "peer");
+        assert_eq!(welcome["principal"]["kind"], "role");
+        assert_eq!(welcome["grants"][0]["ops"], json!(["adapter.report"]));
+        reason(
+            &peer
+                .mutation("agent.stop", stop(&foreign), Uuid::now_v7())
+                .await,
+            "capability_required",
+        );
+        let transcript = core.root.path().join("conversation.jsonl");
+        peer.send(&report(&lead, &launch.session, &transcript))
+            .await;
+        peer.send(&report(&foreign, &launch.session, &transcript))
+            .await;
+        reason(
+            &peer.req("core.status", json!({})).await,
+            "capability_required",
+        );
+    }
+    {
+        let trace = core.trace.0.lock().unwrap();
+        assert!(
+            trace
+                .iter()
+                .any(|event| event.stage == Stage::Core("adapter.report.accepted"))
+        );
+        assert!(
+            trace.iter().any(
+                |event| event.stage == Stage::Core("adapter.report.refused.foreign_generation")
+            )
+        );
+        assert!(!format!("{trace:?}").contains(&proof));
+    }
+    let (_, bye) = core
+        .hello(launch.pid, Some(json!({"scheme":"cli-approval"})), FEATURES)
+        .await;
+    assert_eq!(bye["details"]["reason"], "capability_required");
+    let (_, wrong) = core
+        .hello(
+            launch.pid,
+            Some(json!({"scheme":"role-capability","proof":read_proof(&foreign_launch)})),
+            FEATURES,
+        )
+        .await;
+    assert_eq!(wrong["details"]["reason"], "capability_unknown");
+    let (mut role, welcome) = core.capability(&launch).await;
+    assert_eq!(welcome["principal"]["generation"], 1);
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("tasks"))
+    );
+    let response = role.req("control.context", json!({})).await;
+    assert_eq!(ok(&response)["role"]["id"], lead["role"]["id"]);
+
+    ok(&owner
+        .mutation("agent.stop", stop(&lead), Uuid::now_v7())
+        .await);
+    assert_eq!(role.read().await["code"], "capability_revoked");
+    assert!(!control_file(&launch).exists());
+    let (next, spawned) = core
+        .launch(&mut owner, &project, &account, "lead", "lead")
+        .await;
+    assert_eq!(next["terminal"]["generation"], 2);
+    let (_, bye) = core
+        .hello(
+            core.owner_pid,
+            Some(json!({"scheme":"role-capability","proof":proof})),
+            FEATURES,
+        )
+        .await;
+    assert_eq!(bye["details"]["reason"], "capability_unknown");
+    let (_, next_welcome) = core.capability(&spawned).await;
+    assert_eq!(next_welcome["principal"]["generation"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn teams_and_receipts_follow_the_role_across_generations() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (lead_a, launch_a) = core
+        .launch(&mut owner, &project, &account, "a", "lead")
+        .await;
+    let (lead_b, launch_b) = core
+        .launch(&mut owner, &project, &account, "b", "lead")
+        .await;
+    let (mut a, _) = core.capability(&launch_a).await;
+    let (mut b, _) = core.capability(&launch_b).await;
+    // CT-4 adds approvals. Supply the owner's existing project consent for this fixture.
+    ok(&owner
+        .req(
+            "control.overage.set",
+            json!({"project_id":project,"account_id":account,"allowed":true}),
+        )
+        .await);
+    let (worker_a, _) = core
+        .launch(&mut a, &project, &account, "worker-a", "worker")
+        .await;
+    let (worker_b, _) = core
+        .launch(&mut b, &project, &account, "worker-b", "worker")
+        .await;
+    reason(
+        &a.mutation("agent.stop", stop(&worker_b), Uuid::now_v7())
+            .await,
+        "outside_scope",
+    );
+    reason(
+        &b.mutation("agent.stop", stop(&worker_a), Uuid::now_v7())
+            .await,
+        "outside_scope",
+    );
+    reason(
+        &a.mutation("agent.stop", stop(&lead_a), Uuid::now_v7())
+            .await,
+        "self",
+    );
+    reason(&a.req("usage.limits", json!({})).await, "outside_scope");
+    reason(&a.req("role.list", json!({})).await, "outside_scope");
+
+    let remove = json!({"role_id":worker_a["role"]["id"]});
+    let id = Uuid::now_v7();
+    let removed = ok(&a.mutation("role.remove", remove.clone(), id).await).clone();
+    ok(&owner
+        .mutation("agent.stop", stop(&lead_a), Uuid::now_v7())
+        .await);
+    let (_, launch_a) = core
+        .launch(&mut owner, &project, &account, "a", "lead")
+        .await;
+    let (mut a, _) = core.capability(&launch_a).await;
+    assert_eq!(
+        ok(&a.mutation("role.remove", remove.clone(), id).await),
+        &removed
+    );
+    reason(
+        &b.mutation("role.remove", remove.clone(), id).await,
+        "outside_scope",
+    );
+    reason(
+        &b.req("operation.get", json!({"op_id":id})).await,
+        "outside_scope",
+    );
+    assert_eq!(
+        ok(&a.req("operation.get", json!({"op_id":id})).await)["operation"]["result"],
+        removed
+    );
+
+    // With their respective starters removed, the two live leads can stop either worker.
+    let (former, former_launch) = core
+        .launch(&mut owner, &project, &account, "former", "lead")
+        .await;
+    let (mut former_client, _) = core.capability(&former_launch).await;
+    let (orphan_a, _) = core
+        .launch(&mut former_client, &project, &account, "orphan-a", "worker")
+        .await;
+    let (orphan_b, _) = core
+        .launch(
+            &mut former_client,
+            &project,
+            &account,
+            "orphan-b",
+            "reviewer",
+        )
+        .await;
+    ok(&owner
+        .mutation(
+            "role.remove",
+            json!({"role_id":former["role"]["id"]}),
+            Uuid::now_v7(),
+        )
+        .await);
+    ok(&a
+        .mutation("agent.stop", stop(&orphan_a), Uuid::now_v7())
+        .await);
+    ok(&b
+        .mutation("agent.stop", stop(&orphan_b), Uuid::now_v7())
+        .await);
+    ok(&owner
+        .req(
+            "role.set_control",
+            json!({"role_id":lead_b["role"]["id"],"set":"worker"}),
+        )
+        .await);
+    reason(
+        &b.mutation("agent.stop", stop(&worker_b), Uuid::now_v7())
+            .await,
+        "not_in_set",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_containment_withdraws_control_and_keeps_owner_launches() {
+    let core = Core::start(FakeContainment::Session);
+    let mut owner = core.owner().await;
+    let (_, welcome) = core.hello(core.owner_pid, None, FEATURES).await;
+    assert!(
+        !welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("control"))
+    );
+    let response = owner.req("core.status", json!({})).await;
+    let status = &ok(&response)["control"];
+    let cause = if ade_platform::host_os() == ade_platform::HostOs::Linux {
+        "no_containment"
+    } else {
+        "platform"
+    };
+    assert_eq!(status, &json!({"available":false,"cause":cause}));
+    for auth in [
+        json!({"scheme":"role-capability","proof":"AAAA"}),
+        json!({"scheme":"cli-approval"}),
+    ] {
+        let (_, bye) = core.hello(core.owner_pid, Some(auth), FEATURES).await;
+        assert_eq!(
+            bye["details"],
+            json!({"reason":"control_unavailable","cause":cause})
+        );
+    }
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let started = owner.mutation("agent.start", json!({
+        "project_id":project,"role":{"key":"worker","title":"Worker"},"client":"claude_code","account_id":account
+    }), Uuid::now_v7()).await;
+    let launch = core.launches.recv_timeout(BOUND).unwrap();
+    assert!(launch.env.get(OsStr::new("ADE_CONTROL_FILE")).is_none());
+    let tab = &ok(&started)["terminal"];
+    let dir = core
+        .service
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("agents")
+        .join(tab["id"].as_str().unwrap())
+        .join("1");
+    assert!(dir.is_dir());
+    assert!(!dir.join("control").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_session_and_role_get_task_grants_in_their_project() {
+    use sha2::{Digest, Sha256};
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let foreign = core.project("other");
+    let account = core.account(&mut owner).await;
+    let (_, launch) = core
+        .launch(&mut owner, &project, &account, "lead", "lead")
+        .await;
+    let (mut role, role_welcome) = core.capability(&launch).await;
+    let digest = Sha256::digest(b"c2Vzc2lvbg==");
+    let db = core.db();
+    db.execute(
+        "INSERT INTO control_sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            "lead-desk",
+            project,
+            "lead",
+            digest.as_slice(),
+            now(),
+            now() + 60_000
+        ],
+    )
+    .unwrap();
+    let auth = json!({"scheme":"cli-approval","proof":"c2Vzc2lvbg=="});
+    let (mut session, welcome) = core
+        .hello(core.owner_pid, Some(auth.clone()), FEATURES)
+        .await;
+    assert_eq!(welcome["principal"]["session"], "lead-desk");
+    assert_eq!(welcome["principal"]["set"], "lead");
+    assert_eq!(role_welcome["features"], welcome["features"]);
+    let response = session.req("control.context", json!({})).await;
+    assert_eq!(ok(&response)["project"]["id"], project);
+    for client in [&mut role, &mut session] {
+        ok(&client.req("task.list", json!({"project_id":project})).await);
+        reason(
+            &client.req("task.list", json!({"project_id":foreign})).await,
+            "outside_scope",
+        );
+    }
+    let created = session
+        .mutation(
+            "task.create",
+            json!({"project_id":project,"title":"Review grants","kind":"implementation"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = &ok(&created)["task"]["id"];
+    let updated = session
+        .mutation(
+            "task.update",
+            json!({"task_id":task,"title":"Review caller grants"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&updated);
+    reason(
+        &role
+            .mutation(
+                "task.update",
+                json!({"task_id":task,"title":"Out of chain"}),
+                Uuid::now_v7(),
+            )
+            .await,
+        "outside_scope",
+    );
+
+    db.execute(
+        "UPDATE control_sessions SET expires_at = ?1 WHERE name = 'lead-desk'",
+        [now() - 1],
+    )
+    .unwrap();
+    assert_eq!(session.read().await["code"], "session_expired");
+    let (_, bye) = core.hello(core.owner_pid, Some(auth), FEATURES).await;
+    assert_eq!(bye["details"]["name"], "lead-desk");
+    let (mut outside, _) = core
+        .hello(
+            core.owner_pid,
+            Some(json!({"scheme":"cli-approval"})),
+            FEATURES,
+        )
+        .await;
+    ok(&outside
+        .req("task.list", json!({"project_id":foreign}))
+        .await);
+    reason(
+        &outside
+            .mutation(
+                "task.create",
+                json!({"project_id":project,"title":"Outside","kind":"implementation"}),
+                Uuid::now_v7(),
+            )
+            .await,
+        "owner_only",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clients_without_control_receive_filtered_events_and_receipts() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let (mut legacy, _) = core
+        .hello(core.owner_pid, None, &["agents", "accounts"])
+        .await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    ok(&legacy
+        .req("events.subscribe", json!({"topics":["roles","operations"]}))
+        .await);
+    let op_id = Uuid::now_v7();
+    let response = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project,"account_id":account,"client":"claude_code",
+                "role":{"key":"lead","title":"Lead"},
+            }),
+            op_id,
+        )
+        .await;
+    assert_eq!(ok(&response)["role"]["control"]["set"], "lead");
+
+    tokio::time::timeout(BOUND, async {
+        let mut saw_role = false;
+        let mut saw_receipt = false;
+        while !(saw_role && saw_receipt) {
+            let event = legacy.read().await;
+            match event["name"].as_str() {
+                Some("role.added" | "role.updated") => {
+                    assert!(event["data"]["role"].get("control").is_none());
+                    saw_role = true;
+                }
+                Some("operation.updated") if event["data"]["operation"]["state"] == "succeeded" => {
+                    assert!(event["data"]["operation"]["result"]["role"].is_object());
+                    assert!(
+                        event["data"]["operation"]["result"]["role"]
+                            .get("control")
+                            .is_none()
+                    );
+                    saw_receipt = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let response = legacy.req("operation.get", json!({"op_id":op_id})).await;
+    let role = &ok(&response)["operation"]["result"]["role"];
+    assert!(role.is_object());
+    assert!(role.get("control").is_none());
+}

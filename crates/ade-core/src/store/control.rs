@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{
     Millis, Store, StoreError,
@@ -12,7 +12,49 @@ use crate::{
     },
 };
 
+pub(crate) struct SessionIdentity {
+    pub(crate) name: String,
+    pub(crate) project_id: String,
+    pub(crate) seat: ControlSet,
+    pub(crate) expires_at: Millis,
+}
+
 impl Store {
+    pub(crate) fn control_session_by_proof(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<SessionIdentity>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT name, project_id, seat, expires_at
+             FROM control_sessions WHERE proof_sha256 = ?1",
+                [digest.as_slice()],
+                |row| {
+                    Ok(SessionIdentity {
+                        name: row.get("name")?,
+                        project_id: row.get("project_id")?,
+                        seat: from_text(row, "seat")?,
+                        expires_at: row.get("expires_at")?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn has_control_mailbox(
+        &self,
+        project: &str,
+        name: &str,
+        now: Millis,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM control_sessions WHERE name = ?1 AND project_id = ?2 AND expires_at > ?3)",
+            params![name, project, now],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn set_role_control(
         &self,
         role: &str,

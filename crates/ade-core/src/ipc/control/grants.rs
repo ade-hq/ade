@@ -1,0 +1,1120 @@
+//! Operation sets and the target checks of control.md §§4.2–4.4 and tasks.md §7.3.
+
+use serde_json::{Value, json};
+
+use super::callers::Binding;
+use crate::{
+    ipc::{Caller, Features, error, internal},
+    store::Store,
+    wire::{
+        JsonObject,
+        agents::{AdapterRole, StartArgs},
+        common::{AuthScheme, Error, ErrorCode, Grant, Principal, Scope},
+        control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
+        requests::Request,
+        tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
+    },
+};
+
+struct Row {
+    ops: &'static [&'static str],
+    cells: &'static [u8; 7],
+}
+
+const TABLE: &[Row] = &[
+    Row {
+        ops: &["control.context"],
+        cells: b"SSSSSSa",
+    },
+    Row {
+        ops: &["control.approval.wait", "operation.get"],
+        cells: b"RRRRRRR",
+    },
+    Row {
+        ops: &["project.list"],
+        cells: b"------a",
+    },
+    Row {
+        ops: &[
+            "project.ci",
+            "role.list",
+            "terminal.list",
+            "worktree.list",
+            "usage.limits",
+            "usage.spend",
+            "usage.models",
+        ],
+        cells: b"PPPPPPa",
+    },
+    Row {
+        ops: &["terminal.read", "dialogue.read"],
+        cells: b"PPPSSSa",
+    },
+    Row {
+        ops: &["terminal.wait"],
+        cells: b"PPPLL-a",
+    },
+    Row {
+        ops: &["terminal.send"],
+        cells: b"PPPLL-?",
+    },
+    Row {
+        ops: &["agent.start", "agent.stop", "role.remove"],
+        cells: b"PT----?",
+    },
+    Row {
+        ops: &["agent.relaunch", "role.keep", "role.reap"],
+        cells: b"PTP---?",
+    },
+    Row {
+        ops: &["worktree.create", "worktree.remove"],
+        cells: b"PP----?",
+    },
+    Row {
+        ops: &["control.session.open"],
+        cells: b"------?",
+    },
+    Row {
+        ops: &[
+            "task.list",
+            "task.get",
+            "task.events",
+            "task.report",
+            "task.policy.get",
+            "mail.list",
+            "merge.check",
+        ],
+        cells: b"PPPPPPa",
+    },
+    Row {
+        ops: &["task.create"],
+        cells: b"PP-----",
+    },
+    Row {
+        ops: &[
+            "task.update",
+            "task.dispatch",
+            "agent.start with task",
+            "task.recall",
+            "task.close",
+            "task.reopen",
+            "review.resolve",
+            "review.verify_fix",
+            "review.allow_same_maker",
+            "merge.approve",
+            "merge.record",
+        ],
+        cells: b"HH-----",
+    },
+    Row {
+        ops: &["task.reassign"],
+        cells: b"PS-----",
+    },
+    Row {
+        ops: &["task.return"],
+        cells: b"BB-OO--",
+    },
+    Row {
+        ops: &["mail.send"],
+        cells: b"MMMMM--",
+    },
+    Row {
+        ops: &["mail.inbox", "mail.ack"],
+        cells: b"SSSSS--",
+    },
+    Row {
+        ops: &["event.wait"],
+        cells: b"PPPPP--",
+    },
+    Row {
+        ops: &["review.submit"],
+        cells: b"OO-OO--",
+    },
+    Row {
+        ops: &["task.policy.set"],
+        cells: b"-------",
+    },
+];
+
+fn cell(set: Option<ControlSet>, op: &str) -> Option<u8> {
+    let column = match set {
+        Some(ControlSet::Pm) => 0,
+        Some(ControlSet::Lead) => 1,
+        Some(ControlSet::Duty) => 2,
+        Some(ControlSet::Worker) => 3,
+        Some(ControlSet::Reviewer) => 4,
+        Some(ControlSet::Agent) => 5,
+        None => 6,
+    };
+    TABLE
+        .iter()
+        .find(|row| row.ops.contains(&op))
+        .map(|row| row.cells[column])
+}
+
+fn scoped_op<'a>(op: &'a str, request: &Request) -> &'a str {
+    if matches!(request, Request::AgentStart(start) if start.args.task.is_some()) {
+        "agent.start with task"
+    } else {
+        op
+    }
+}
+
+pub(in crate::ipc) fn coarse(
+    caller: &Caller,
+    principal: &Principal,
+    op: &str,
+    request: &Request,
+    control: bool,
+) -> Result<(), Error<ErrorCode>> {
+    if matches!(caller, Caller::Owner) {
+        if super::super::granted(principal, op)
+            || (control
+                && principal.kind == crate::wire::common::PrincipalKind::Phone
+                && crate::wire::control::PHONE_OPS.contains(&op))
+        {
+            return Ok(());
+        }
+        return Err(denied(caller.seat(), op, "owner_only"));
+    }
+    match cell(caller.seat(), scoped_op(op, request)) {
+        None => Err(denied(caller.seat(), op, "owner_only")),
+        Some(b'-') if caller.seat().is_none() || op == "task.policy.set" => {
+            Err(denied(caller.seat(), op, "owner_only"))
+        }
+        Some(b'-') => Err(denied(caller.seat(), op, "not_in_set")),
+        Some(_) => Ok(()),
+    }
+}
+
+pub(crate) fn denied(set: Option<ControlSet>, op: &str, reason: &str) -> Error<ErrorCode> {
+    let mut details = json!({"op": op, "reason": reason});
+    if let Some(set) = set {
+        details["set"] = json!(set);
+    }
+    error(
+        ErrorCode::PermissionDenied,
+        "The caller cannot use this operation",
+        false,
+        details,
+    )
+}
+
+pub(crate) fn started_by(principal: &Principal) -> ControlStartedBy {
+    use crate::wire::common::PrincipalKind;
+    match principal.kind {
+        PrincipalKind::Role => ControlStartedBy::Role {
+            role_id: principal.role_id.clone().expect("authenticated role id"),
+        },
+        PrincipalKind::Cli => ControlStartedBy::Cli,
+        _ => ControlStartedBy::Owner,
+    }
+}
+
+fn active_role(store: &Store, id: &str) -> Result<Option<AdapterRole>, Error<ErrorCode>> {
+    Ok(store
+        .role(id)
+        .map_err(|_| internal())?
+        .filter(|role| role.removed_at.is_none()))
+}
+
+fn role_in_scope(
+    store: &Store,
+    principal: &Principal,
+    role: &AdapterRole,
+    scope: u8,
+) -> Result<bool, Error<ErrorCode>> {
+    if principal.project_id.as_ref() != Some(&role.project_id) {
+        return Ok(false);
+    }
+    let own = principal.role_id.as_deref();
+    match scope {
+        b'P' => Ok(true),
+        b'S' => Ok(own == Some(&role.id)),
+        b'T' => {
+            let Some(control) = &role.control else {
+                return Ok(false);
+            };
+            if !matches!(control.set, ControlSet::Worker | ControlSet::Reviewer) {
+                return Ok(false);
+            }
+            match &control.started_by {
+                ControlStartedBy::Owner => Ok(false),
+                ControlStartedBy::Cli => Ok(true),
+                ControlStartedBy::Role { role_id } => {
+                    Ok(own == Some(role_id) || active_role(store, role_id)?.is_none())
+                }
+            }
+        }
+        b'L' => {
+            let Some(caller) = active_role(store, own.unwrap_or_default())? else {
+                return Ok(false);
+            };
+            if let Some(ControlStartedBy::Role { role_id }) =
+                caller.control.as_ref().map(|control| &control.started_by)
+                && active_role(store, role_id)?.is_some()
+            {
+                return Ok(role.id == *role_id);
+            }
+            Ok(role
+                .control
+                .as_ref()
+                .is_some_and(|control| matches!(control.set, ControlSet::Lead | ControlSet::Pm)))
+        }
+        _ => Ok(false),
+    }
+}
+
+pub(crate) fn start_scope(
+    store: &Store,
+    principal: &Principal,
+    args: &StartArgs,
+    existing: Option<&AdapterRole>,
+) -> Result<(), Error<ErrorCode>> {
+    let op = "agent.start";
+    let out = || denied(principal.set, op, "outside_scope");
+    if principal.project_id.as_ref() != Some(&args.project_id) {
+        return Err(out());
+    }
+    let scope = cell(principal.set, op).ok_or_else(out)?;
+    let set = existing
+        .and_then(|role| role.control.as_ref().map(|saved| saved.set))
+        .or_else(|| args.control.as_ref().map(|control| control.set))
+        .unwrap_or(ControlSet::Worker);
+    if !matches!(scope, b'P' | b'T') {
+        return Err(denied(principal.set, op, "not_in_set"));
+    }
+    if scope == b'T'
+        && (!matches!(set, ControlSet::Worker | ControlSet::Reviewer)
+            || existing
+                .map(|role| role_in_scope(store, principal, role, scope))
+                .transpose()?
+                == Some(false))
+    {
+        return Err(out());
+    }
+    if existing.is_none() && matches!(set, ControlSet::Pm | ControlSet::Lead | ControlSet::Duty) {
+        return Err(super::super::dispatch::unsupported(op));
+    }
+    if args.cwd.is_none() && matches!(set, ControlSet::Worker | ControlSet::Reviewer) {
+        return Err(error(
+            ErrorCode::InvalidArgument,
+            "A worker or reviewer needs a working directory",
+            false,
+            json!({"pointer": "/args/cwd"}),
+        ));
+    }
+    if let Some(crate::wire::agents::AdapterCwd::Worktree { worktree_id }) = &args.cwd
+        && !store
+            .worktree(worktree_id)
+            .map_err(|_| internal())?
+            .is_some_and(|worktree| {
+                worktree.project_id == args.project_id
+                    && worktree.state == crate::wire::worktrees::State::Ready
+            })
+    {
+        return Err(out());
+    }
+    Ok(())
+}
+
+fn role_target(
+    store: &Store,
+    principal: &Principal,
+    op: &str,
+    scope: u8,
+    id: &str,
+) -> Result<bool, Error<ErrorCode>> {
+    if matches!(
+        op,
+        "agent.stop" | "agent.relaunch" | "role.remove" | "role.reap" | "terminal.send"
+    ) && principal.role_id.as_deref() == Some(id)
+    {
+        return Err(denied(principal.set, op, "self"));
+    }
+    match active_role(store, id)? {
+        Some(role) => role_in_scope(store, principal, &role, scope),
+        None => Ok(false),
+    }
+}
+
+pub(crate) fn check_role_mutation(
+    store: &Store,
+    principal: &Principal,
+    op: &str,
+    role: &str,
+) -> Result<(), Error<ErrorCode>> {
+    if !matches!(
+        principal.kind,
+        crate::wire::common::PrincipalKind::Role | crate::wire::common::PrincipalKind::Cli
+    ) {
+        return Ok(());
+    }
+    let principal = current_set(store, principal)?;
+    if let Some(scope @ (b'P' | b'T')) = cell(principal.set, op) {
+        if role_target(store, &principal, op, scope, role)? {
+            return Ok(());
+        }
+        return Err(denied(principal.set, op, "outside_scope"));
+    }
+    Err(denied(principal.set, op, "not_in_set"))
+}
+
+pub(crate) fn current_set(
+    store: &Store,
+    principal: &Principal,
+) -> Result<Principal, Error<ErrorCode>> {
+    let mut principal = principal.clone();
+    if let Some(id) = &principal.role_id {
+        principal.set = active_role(store, id)?
+            .and_then(|role| role.control)
+            .map(|control| control.set);
+        if principal.set.is_none() {
+            return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
+        }
+    }
+    Ok(principal)
+}
+
+pub(crate) fn account_approval(
+    store: &Store,
+    principal: &Principal,
+    op: &str,
+    project: &str,
+    account: &crate::store::AccountRecord,
+) -> Result<(), Error<ErrorCode>> {
+    use crate::wire::accounts::{AccountKind, AccountOverage};
+    if matches!(
+        principal.kind,
+        crate::wire::common::PrincipalKind::Owner | crate::wire::common::PrincipalKind::Phone
+    ) {
+        return Ok(());
+    }
+    if account.account.kind != AccountKind::Subscription
+        || (account.account.overage != AccountOverage::None
+            && !store
+                .control_consents(project)
+                .map_err(|_| internal())?
+                .iter()
+                .any(|consent| consent.account_id == account.account.id && consent.in_force))
+    {
+        return Err(super::super::dispatch::unsupported(op));
+    }
+    Ok(())
+}
+
+fn terminal_target(
+    store: &Store,
+    principal: &Principal,
+    op: &str,
+    scope: u8,
+    id: &str,
+) -> Result<bool, Error<ErrorCode>> {
+    let Some(tab) = store.terminal(id).map_err(|_| internal())? else {
+        return Ok(false);
+    };
+    if let Some(role_id) = store.role_id(id).map_err(|_| internal())? {
+        return role_target(store, principal, op, scope, &role_id);
+    }
+    Ok(scope == b'P'
+        && tab.closed_at.is_none()
+        && op != "terminal.send"
+        && principal.project_id == tab.project_id)
+}
+
+pub(in crate::ipc) fn scope(
+    store: &Store,
+    caller: &Caller,
+    principal: &Principal,
+    op: &str,
+    request: &Request,
+    args: &JsonObject,
+) -> Result<(), Error<ErrorCode>> {
+    if matches!(caller, Caller::Owner) {
+        return Ok(());
+    }
+    let out = || denied(caller.seat(), op, "outside_scope");
+    let scope = cell(caller.seat(), scoped_op(op, request)).ok_or_else(out)?;
+    if scope == b'?' || request.has_approval() {
+        return Err(super::super::dispatch::unsupported(op));
+    }
+    if matches!(scope, b'R' | b'a') || op == "control.context" {
+        return Ok(());
+    }
+    let project = principal.project_id.as_deref().ok_or_else(out)?;
+    let is_project = |value: Option<&str>| value == Some(project);
+    let field = |key| args.get(key).and_then(Value::as_str);
+    let project_is_live = store
+        .project(project)
+        .map_err(|_| internal())?
+        .is_some_and(|project| project.removed_at.is_none());
+    if !project_is_live {
+        return Err(out());
+    }
+    let allowed = match request {
+        Request::AgentStart(start) => {
+            let existing = store
+                .roles(Some(project), false)
+                .map_err(|_| internal())?
+                .into_iter()
+                .find(|role| role.key == start.args.role.key);
+            start_scope(store, principal, &start.args, existing.as_ref())?;
+            if let Some(task) = &start.args.task {
+                task_assignment_scope(store, caller, &task.task_id, project, b'H', false)?
+            } else {
+                true
+            }
+        }
+        Request::AgentRelaunch(relaunch) => {
+            if relaunch.args.handover.is_some() {
+                return Err(denied(caller.seat(), op, "owner_only"));
+            }
+            role_target(store, principal, op, scope, &relaunch.args.role_id)?
+        }
+        Request::AgentStop(_) | Request::RoleRemove(_) | Request::RoleKeep(_) => role_target(
+            store,
+            principal,
+            op,
+            scope,
+            field("role_id").ok_or_else(out)?,
+        )?,
+        Request::RoleReap(reap) => {
+            if let Some(ids) = &reap.args.role_ids {
+                for id in ids {
+                    if !role_target(store, principal, op, scope, id)? {
+                        return Err(out());
+                    }
+                }
+            }
+            is_project(Some(&reap.args.project_id))
+        }
+        Request::DialogueRead(_) | Request::TerminalRead(_) | Request::TerminalSend(_) => {
+            terminal_target(
+                store,
+                principal,
+                op,
+                scope,
+                field("terminal_id").ok_or_else(out)?,
+            )?
+        }
+        Request::TerminalWait(wait) => {
+            for watch in &wait.args.watch {
+                if !terminal_target(store, principal, op, scope, &watch.terminal_id)? {
+                    return Err(out());
+                }
+            }
+            true
+        }
+        Request::WorktreeRemove(remove) => {
+            if remove.args.confirm_external == Some(true) || remove.args.ignored_digest.is_some() {
+                return Err(super::super::dispatch::unsupported(op));
+            }
+            store
+                .worktree(&remove.args.worktree_id)
+                .map_err(|_| internal())?
+                .is_some_and(|tree| tree.project_id == project)
+        }
+        Request::UsageSpend(_) | Request::UsageModels(_) => is_project(
+            args.get("filter")
+                .and_then(|filter| filter.get("project_id"))
+                .and_then(Value::as_str),
+        ),
+        Request::TaskGet(call) => task_in_project(store, &call.args.task, project)?,
+        Request::TaskReport(call) => store
+            .task_report(&call.args.report_id)
+            .map_err(|_| internal())?
+            .is_some_and(|(id, _)| id == project),
+        Request::TaskEvents(call) => task_in_project(
+            store,
+            &TaskRef::Id {
+                task_id: call.args.task_id.clone(),
+            },
+            project,
+        )?,
+        Request::TaskReassign(reassign) => {
+            let own = scope != b'S'
+                || crate::tasks::caller_holder(caller).as_ref() == Some(&reassign.args.from);
+            let mut targets = true;
+            for id in reassign.args.task_ids.iter().flatten() {
+                targets &= task_in_project(
+                    store,
+                    &TaskRef::Id {
+                        task_id: id.clone(),
+                    },
+                    project,
+                )?;
+            }
+            is_project(Some(&reassign.args.project_id)) && own && targets
+        }
+        Request::MergeCheck(merge) => {
+            for id in &merge.args.task_ids {
+                if !task_in_project(
+                    store,
+                    &TaskRef::Id {
+                        task_id: id.clone(),
+                    },
+                    project,
+                )? {
+                    return Err(out());
+                }
+            }
+            is_project(Some(&merge.args.project_id))
+        }
+        Request::MergeApprove(merge) => {
+            for member in &merge.args.members {
+                if !task_assignment_scope(store, caller, &member.task_id, project, scope, false)? {
+                    return Err(out());
+                }
+            }
+            is_project(Some(&merge.args.project_id))
+        }
+        Request::MergeRecord(merge) => {
+            for member in merge.args.members.iter().flatten() {
+                if !task_assignment_scope(store, caller, &member.task_id, project, scope, false)? {
+                    return Err(out());
+                }
+            }
+            is_project(Some(&merge.args.project_id))
+        }
+        Request::TaskRecall(recall) => {
+            let id = store
+                .task_id_for_assignment(&recall.args.assignment_id)
+                .map_err(|_| internal())?
+                .ok_or_else(out)?;
+            task_assignment_scope(store, caller, &id, project, scope, false)?
+        }
+        Request::EventWait(wait) => {
+            use crate::wire::tasks::TaskWaitFor;
+            for target in &wait.args.r#for {
+                let allowed = match target {
+                    TaskWaitFor::Ci { project_id, .. } => is_project(Some(project_id)),
+                    TaskWaitFor::Task { task_id } => task_in_project(
+                        store,
+                        &TaskRef::Id {
+                            task_id: task_id.clone(),
+                        },
+                        project,
+                    )?,
+                    TaskWaitFor::Delivered { message_id } => {
+                        store
+                            .task_mail_project(message_id)
+                            .map_err(|_| internal())?
+                            .as_deref()
+                            == Some(project)
+                    }
+                    TaskWaitFor::Mail => true,
+                };
+                if !allowed {
+                    return Err(out());
+                }
+            }
+            true
+        }
+        Request::MailSend(send) => {
+            if !is_project(Some(&send.args.project_id)) {
+                return Err(out());
+            }
+            if let Some(task_id) = &send.args.task_id
+                && !task_in_project(
+                    store,
+                    &TaskRef::Id {
+                        task_id: task_id.clone(),
+                    },
+                    project,
+                )?
+            {
+                return Err(out());
+            }
+            mail_scope(store, caller, principal, &send.args)?
+        }
+        Request::MailInbox(inbox) => match &inbox.args.task_id {
+            Some(task_id) => task_in_project(
+                store,
+                &TaskRef::Id {
+                    task_id: task_id.clone(),
+                },
+                project,
+            )?,
+            None => true,
+        },
+        Request::MailAck(_) => true,
+        _ if matches!(scope, b'H' | b'O' | b'B') => task_assignment_scope(
+            store,
+            caller,
+            field("task_id").ok_or_else(out)?,
+            project,
+            scope,
+            op == "task.reopen",
+        )?,
+        Request::ProjectCi(_)
+        | Request::RoleList(_)
+        | Request::TerminalList(_)
+        | Request::WorktreeList(_)
+        | Request::WorktreeCreate(_)
+        | Request::UsageLimits(_)
+        | Request::TaskList(_)
+        | Request::TaskCreate(_)
+        | Request::TaskPolicyGet(_)
+        | Request::MailList(_) => is_project(field("project_id")),
+        _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
+        _ => false,
+    };
+    if allowed { Ok(()) } else { Err(out()) }
+}
+
+fn task_in_project(
+    store: &Store,
+    reference: &TaskRef,
+    project: &str,
+) -> Result<bool, Error<ErrorCode>> {
+    Ok(store
+        .task(reference)
+        .map_err(|_| internal())?
+        .is_some_and(|task| task.summary.project_id == project))
+}
+
+fn task_assignment_scope(
+    store: &Store,
+    caller: &Caller,
+    id: &str,
+    project: &str,
+    scope: u8,
+    reopening: bool,
+) -> Result<bool, Error<ErrorCode>> {
+    let Some(holder) = crate::tasks::caller_holder(caller) else {
+        return Ok(false);
+    };
+    let Some(task) = store
+        .task(&TaskRef::Id { task_id: id.into() })
+        .map_err(|_| internal())?
+        .filter(|task| task.summary.project_id == project)
+    else {
+        return Ok(false);
+    };
+    let assignments = store.task_assignments(id).map_err(|_| internal())?;
+    let current = |a: &crate::wire::tasks::TaskAssignment| a.state == TaskAssignmentState::Open;
+    if reopening && task.summary.state == TaskState::Closed {
+        let mut leaf = assignments.last();
+        while let Some(assignment) = leaf {
+            if assignment.holder == holder
+                && matches!(assignment.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
+            {
+                return Ok(true);
+            }
+            leaf = assignment
+                .parent_id
+                .as_ref()
+                .and_then(|parent| assignments.iter().find(|entry| entry.id == *parent));
+        }
+        return Ok(false);
+    }
+    Ok(assignments
+        .iter()
+        .filter(|entry| current(entry) && entry.holder == holder)
+        .any(|entry| match entry.purpose {
+            TaskPurpose::Plan | TaskPurpose::Lead => matches!(scope, b'H' | b'B'),
+            TaskPurpose::Work | TaskPurpose::Review => {
+                matches!(scope, b'O' | b'B') && matches!(caller, Caller::Role { .. })
+            }
+        }))
+}
+
+fn mail_scope(
+    store: &Store,
+    caller: &Caller,
+    principal: &Principal,
+    args: &crate::wire::tasks::MailSendArgs,
+) -> Result<bool, Error<ErrorCode>> {
+    use crate::wire::tasks::{TaskHolder, TaskMailTo};
+    let standing = matches!(
+        caller.seat(),
+        Some(ControlSet::Pm | ControlSet::Lead | ControlSet::Duty)
+    );
+    let role = match &args.to {
+        TaskMailTo::Role { role_id } => active_role(store, role_id)?,
+        TaskMailTo::RoleKey { key } => store
+            .roles(Some(&args.project_id), false)
+            .map_err(|_| internal())?
+            .into_iter()
+            .find(|role| role.key == *key),
+        TaskMailTo::Cli { session } => {
+            if principal.session.as_ref() == Some(session) {
+                return Err(denied(caller.seat(), "mail.send", "self"));
+            }
+            return Ok(standing
+                && store
+                    .has_control_mailbox(&args.project_id, session, crate::supervisor::now())
+                    .map_err(|_| internal())?);
+        }
+        TaskMailTo::Owner => return Ok(caller.seat() == Some(ControlSet::Pm)),
+        TaskMailTo::Dispatcher => return Ok(true), // The mailbox handler resolves the caller's assignment.
+    };
+    let Some(role) = role.filter(|role| role.project_id == args.project_id) else {
+        return Ok(false);
+    };
+    if principal.role_id.as_ref() == Some(&role.id) {
+        return Err(denied(caller.seat(), "mail.send", "self"));
+    }
+    if standing || role_in_scope(store, principal, &role, b'L')? {
+        return Ok(true);
+    }
+    let Some(task_id) = &args.task_id else {
+        return Ok(false);
+    };
+    if !task_assignment_scope(store, caller, task_id, &args.project_id, b'O', false)? {
+        return Ok(false);
+    }
+    Ok(store
+        .task_assignments(task_id)
+        .map_err(|_| internal())?
+        .iter()
+        .any(|assignment| {
+            assignment.state == TaskAssignmentState::Open
+                && matches!(&assignment.holder, TaskHolder::Role { role_id } if *role_id == role.id)
+        }))
+}
+
+fn feature_enabled(features: Features, op: &str) -> bool {
+    (!crate::wire::agents::OPS.contains(&op) || features.agents)
+        && (!(op.starts_with("control.")
+            || matches!(
+                op,
+                "role.keep" | "role.reap" | "terminal.read" | "terminal.send" | "terminal.wait"
+            ))
+            || features.control)
+        && (!crate::wire::usage::OPS.contains(&op) || features.usage)
+        && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
+        && (op != "agent.start with task" || features.tasks)
+}
+
+pub(in crate::ipc) fn welcome(
+    service: &crate::supervisor::Service,
+    principal: &Principal,
+    binding: &Binding,
+    features: Features,
+) -> Vec<Grant> {
+    if principal.via == AuthScheme::Peer {
+        return binding
+            .generation
+            .as_ref()
+            .filter(|_| features.agents)
+            .map(|(terminal_id, generation)| Grant {
+                ops: vec!["adapter.report".into()],
+                scope: Scope::Generation {
+                    terminal_id: terminal_id.clone(),
+                    generation: *generation,
+                },
+            })
+            .into_iter()
+            .collect();
+    }
+    let mut grants: Vec<Grant> = Vec::new();
+    for op in TABLE.iter().flat_map(|row| row.ops.iter().copied()) {
+        if op == "agent.start with task" || !feature_enabled(features, op) {
+            continue;
+        }
+        let Some(scope) = cell(principal.set, op).and_then(|cell| match cell {
+            b'a' | b'?' => Some(Scope::All),
+            b'R' => Some(Scope::Requester),
+            b'S' => Some(
+                principal
+                    .role_id
+                    .as_ref()
+                    .map_or(Scope::Requester, |id| Scope::Role {
+                        role_id: id.clone(),
+                    }),
+            ),
+            b'P' | b'M' => principal.project_id.as_ref().map(|id| Scope::Project {
+                project_id: id.clone(),
+            }),
+            b'T' => principal.project_id.as_ref().map(|id| Scope::Team {
+                project_id: id.clone(),
+                role_id: principal.role_id.clone(),
+            }),
+            b'L' => principal.role_id.as_ref().map(|id| Scope::Leads {
+                role_id: id.clone(),
+            }),
+            _ => None, // Task-specific grants depend on a live assignment.
+        }) else {
+            continue;
+        };
+        add_grant(&mut grants, op, &scope);
+    }
+    if features.tasks
+        && let Some(project) = &principal.project_id
+        && let Some(holder) = principal
+            .role_id
+            .as_ref()
+            .map(|role_id| crate::wire::tasks::TaskHolder::Role {
+                role_id: role_id.clone(),
+            })
+            .or_else(|| {
+                principal
+                    .session
+                    .as_ref()
+                    .map(|session| crate::wire::tasks::TaskHolder::Cli {
+                        session: session.clone(),
+                    })
+            })
+        && let Some(store) = service.store_handle()
+        && let Ok(assignments) = store
+            .lock()
+            .expect("store poisoned")
+            .task_grant_targets(project, &holder)
+    {
+        for (task, purpose) in assignments {
+            let planning = matches!(purpose, TaskPurpose::Lead | TaskPurpose::Plan);
+            let scope = Scope::Task {
+                project_id: project.clone(),
+                task,
+            };
+            for op in TABLE
+                .iter()
+                .flat_map(|row| row.ops.iter().copied())
+                .filter(|op| match cell(principal.set, op) {
+                    Some(b'H') => planning,
+                    Some(b'O') => !planning && principal.role_id.is_some(),
+                    Some(b'B') => planning || principal.role_id.is_some(),
+                    _ => false,
+                })
+            {
+                let op = if op == "agent.start with task" {
+                    "agent.start"
+                } else {
+                    op
+                };
+                add_grant(&mut grants, op, &scope);
+            }
+        }
+    }
+    grants
+}
+
+fn add_grant(grants: &mut Vec<Grant>, op: &str, scope: &Scope) {
+    if let Some(grant) = grants.iter_mut().find(|grant| grant.scope == *scope) {
+        if !grant.ops.iter().any(|item| item == op) {
+            grant.ops.push(op.into());
+        }
+    } else {
+        grants.push(Grant {
+            ops: vec![op.into()],
+            scope: scope.clone(),
+        });
+    }
+}
+
+pub(in crate::ipc) fn context(
+    store: &Store,
+    principal: &Principal,
+    features: Features,
+) -> Result<ContextResult, Error<ErrorCode>> {
+    let project = if let Some(id) = &principal.project_id {
+        let row = store
+            .project(id)
+            .map_err(|_| internal())?
+            .filter(|row| row.removed_at.is_none())
+            .ok_or_else(|| denied(principal.set, "control.context", "outside_scope"))?;
+        Some(ControlProject {
+            agent_mode: store
+                .agent_mode(id)
+                .map_err(|_| internal())?
+                .ok_or_else(internal)?,
+            id: row.id,
+            key: row.key,
+            name: row.name,
+            path: row.path,
+            default_branch: row.default_branch,
+        })
+    } else {
+        None
+    };
+    let role = principal
+        .role_id
+        .as_ref()
+        .map(|id| active_role(store, id))
+        .transpose()?
+        .flatten();
+    let operations = TABLE
+        .iter()
+        .flat_map(|row| row.ops.iter().copied())
+        .filter(|op| feature_enabled(features, op))
+        .filter(|op| {
+            matches!(
+                *op,
+                "control.context"
+                    | "operation.get"
+                    | "project.list"
+                    | "project.ci"
+                    | "role.list"
+                    | "terminal.list"
+                    | "worktree.list"
+                    | "usage.limits"
+                    | "usage.spend"
+                    | "usage.models"
+                    | "dialogue.read"
+                    | "agent.start"
+                    | "agent.stop"
+                    | "agent.relaunch"
+                    | "role.remove"
+                    | "role.keep"
+                    | "worktree.create"
+                    | "worktree.remove"
+                    | "task.list"
+                    | "task.get"
+                    | "task.events"
+                    | "task.report"
+                    | "task.policy.get"
+                    | "task.create"
+                    | "task.update"
+            )
+        })
+        .filter_map(|op| {
+            let access = if principal.kind == crate::wire::common::PrincipalKind::Owner {
+                b'a'
+            } else {
+                cell(principal.set, op)?
+            };
+            (access != b'-').then(|| ControlOperation {
+                op: op.into(),
+                ask: (access == b'?').then_some(true),
+            })
+        })
+        .collect();
+    Ok(ContextResult {
+        principal: principal.clone(),
+        project,
+        role,
+        operations,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+
+    #[test]
+    fn operation_matrix_matches_both_contracts_and_the_phone_list() {
+        let control = include_str!("../../../../../docs/contracts/control.md");
+        let tasks = include_str!("../../../../../docs/contracts/tasks.md");
+        let rows = |source: &'static str, begin, end| {
+            source
+                .split_once(begin)
+                .unwrap()
+                .1
+                .split_once(end)
+                .unwrap()
+                .0
+                .lines()
+                .filter(|line| line.starts_with("| `"))
+        };
+        let expected = rows(control, "### 4.3 The sets", "### 4.4 Owner only")
+            .chain(rows(tasks, "### 7.3 Who may call what", "### 7.4 Events"))
+            .flat_map(|row| {
+                let parts: Vec<_> = row.trim_matches('|').split('|').map(str::trim).collect();
+                let expected = parts[1..]
+                    .iter()
+                    .map(|value| match *value {
+                        "P" => b'P',
+                        "T" => b'T',
+                        "S" => b'S',
+                        "L" => b'L',
+                        "own" => b'R',
+                        "H" => b'H',
+                        "O" => b'O',
+                        "H, O" => b'B',
+                        "3.1" => b'M',
+                        "all" | "yes" => b'a',
+                        "ask" => b'?',
+                        "no" => b'-',
+                        value => panic!("Unknown scope {value}"),
+                    })
+                    .collect::<Vec<_>>();
+                parts[0]
+                    .replace("`agent.start` with `task`", "`agent.start with task`")
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .map(|op| (op.to_owned(), expected.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<BTreeMap<_, _>>();
+        let actual: BTreeSet<_> = TABLE
+            .iter()
+            .flat_map(|row| row.ops.iter().copied())
+            .collect();
+        assert_eq!(actual, expected.keys().map(String::as_str).collect());
+        let sets = [
+            Some(ControlSet::Pm),
+            Some(ControlSet::Lead),
+            Some(ControlSet::Duty),
+            Some(ControlSet::Worker),
+            Some(ControlSet::Reviewer),
+            Some(ControlSet::Agent),
+            None,
+        ];
+        for (op, matrix) in expected {
+            for (column, seat) in sets.into_iter().enumerate() {
+                assert_eq!(cell(seat, &op), Some(matrix[column]), "{op} {seat:?}");
+            }
+        }
+
+        let owner = crate::ipc::owner_principal(AuthScheme::Peer);
+        let phone = Principal {
+            kind: crate::wire::common::PrincipalKind::Phone,
+            via: AuthScheme::PhoneSession,
+            ..owner.clone()
+        };
+        let phone_extension: BTreeSet<_> = [
+            "control.approval.list",
+            "control.approval.decide",
+            "control.session.list",
+            "control.session.end",
+            "control.overage.list",
+            "control.overage.set",
+            "role.set_control",
+            "project.set_agent_mode",
+            "role.keep",
+            "role.reap",
+            "terminal.read",
+            "terminal.send",
+            "terminal.wait",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            crate::wire::control::PHONE_OPS
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            phone_extension
+        );
+        for line in include_str!("../../wire/requests.rs").lines() {
+            let Some((_, operation)) = line.split_once(" => \"") else {
+                continue;
+            };
+            let (op, _) = operation.split_once('"').unwrap();
+            assert!(crate::ipc::granted(&owner, op), "{op}");
+            let phone_allowed = !matches!(
+                op,
+                "lan.status"
+                    | "lan.configure"
+                    | "lan.pairing_code"
+                    | "core.reload_environment"
+                    | "mail.inbox"
+            ) && (crate::ipc::PHONE_OPS.contains(&op)
+                || crate::wire::agents::OPS.contains(&op)
+                || crate::wire::accounts::OPS.contains(&op)
+                || crate::wire::projects::CREATE_OPS.contains(&op)
+                || crate::wire::usage::OPS.contains(&op)
+                || crate::wire::tasks::OPS.contains(&op));
+            assert_eq!(crate::ipc::granted(&phone, op), phone_allowed, "{op}");
+            if !actual.contains(op) {
+                for seat in sets {
+                    assert_eq!(cell(seat, op), None, "{op} {seat:?}");
+                }
+            }
+        }
+    }
+}

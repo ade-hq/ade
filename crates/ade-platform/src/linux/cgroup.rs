@@ -205,13 +205,15 @@ pub(super) fn populated(path: &Path) -> Result<bool, PlatformError> {
 }
 
 pub(super) fn contains(path: &Path, pid: u32) -> bool {
-    let Ok(contents) = fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
-        return false;
-    };
-    contents.lines().any(|line| {
-        line.strip_prefix("0::/")
-            .is_some_and(|relative| Path::new(MOUNT).join(relative).starts_with(path))
-    })
+    membership(path, pid).unwrap_or(false)
+}
+
+pub(super) fn membership(path: &Path, pid: u32) -> Option<bool> {
+    let contents = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let relative = contents
+        .lines()
+        .find_map(|line| line.strip_prefix("0::/"))?;
+    Some(Path::new(MOUNT).join(relative).starts_with(path))
 }
 
 /// Every child cgroup has its own cgroup.procs. A failed read marks the snapshot incomplete.

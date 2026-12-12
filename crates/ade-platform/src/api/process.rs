@@ -22,6 +22,10 @@ pub const WINDOWS_HANGUP_GRACE: Duration = Duration::from_secs(3);
 pub trait ProcessTree: Send + Sync {
     fn identity(&self) -> &ProcessIdentity;
     fn containment(&self) -> &Containment;
+    /// Membership in this cgroup. An unavailable observation returns `None`.
+    fn contains(&self, _pid: u32) -> Option<bool> {
+        None
+    }
     /// Blocking, bounded by 1 s. Live members, the root included while it lives. Past the bound:
     /// what was found so far, with `complete: false`.
     fn members(&self) -> Result<Members, PlatformError>;
@@ -89,6 +93,16 @@ pub const fn can_kill_recovery_survivors() -> bool {
 }
 
 pub trait ProcessSupervisor: Send + Sync {
+    /// Whether role launches on this platform can be distinguished from other local callers.
+    fn has_cgroup_containment(&self) -> bool {
+        false
+    }
+
+    /// Compare a peer with a cgroup that may have survived an earlier core instance.
+    fn recorded_cgroup_contains(&self, _path: &str, _pid: u32) -> Option<bool> {
+        None
+    }
+
     /// Blocking, bounded by 5 s. A child with pipes instead of a PTY (Git, a client's JSON-RPC server,
     /// the shell probe of 5.3), in its own containment unit, with no console window on Windows.
     fn spawn_piped(

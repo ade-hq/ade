@@ -12,7 +12,8 @@ use crate::{
     supervisor::{now, timestamp},
     wire::{
         JsonObject,
-        common::{Error, ErrorCode, Operation, OperationOutcome},
+        common::{Error, ErrorCode, Operation, OperationOutcome, Principal, PrincipalKind},
+        control::ControlReceiptRequester as Requester,
     },
 };
 
@@ -124,11 +125,10 @@ impl Receipt {
     }
 
     fn replay(&self, row: &OperationRecord) -> Result<JsonObject, Error<ErrorCode>> {
+        authorize(&self.request.principal, &self.request.op, row)?;
         if self.request.op != row.request.op || self.request.args_hash != row.request.args_hash {
             return Err(self.conflict());
         }
-        // The S1 handshake gives the owner the all-scope grant. S12 adds the
-        // check of row.request.scope here, before inspecting the outcome.
         match &row.finished {
             None => Err(error(
                 ErrorCode::OpInProgress,
@@ -181,13 +181,17 @@ pub(super) fn request(
             principal: principal.clone(),
             core_instance: instance,
             target: None,
-            scope: Default::default(),
+            scope: crate::store::OperationScope {
+                requester: requester(principal),
+                ..Default::default()
+            },
         },
     })
 }
 
 pub(super) fn get_visible(
     store: &dyn ReceiptStore,
+    principal: &Principal,
     id: Uuid,
     agents: bool,
     accounts: bool,
@@ -197,6 +201,7 @@ pub(super) fn get_visible(
         OperationLookup::Missing => Err(super::not_found("operation", id)),
         OperationLookup::Expired | OperationLookup::Future => Err(expired()),
         OperationLookup::Found(row) => {
+            authorize(principal, "operation.get", &row)?;
             let op = row.request.op.as_str();
             if (!accounts && crate::wire::accounts::OPS.contains(&op))
                 || (!agents && crate::wire::agents::OPS.contains(&op))
@@ -210,6 +215,42 @@ pub(super) fn get_visible(
             }
             Ok(operation)
         }
+    }
+}
+
+fn requester(principal: &Principal) -> Option<Requester> {
+    match principal.kind {
+        PrincipalKind::Role => principal
+            .role_id
+            .clone()
+            .map(|role_id| Requester::Role { role_id }),
+        PrincipalKind::Cli => Some(match (&principal.session, &principal.project_id) {
+            (Some(name), Some(project_id)) => Requester::Session {
+                name: name.clone(),
+                project_id: project_id.clone(),
+            },
+            _ => Requester::Outside,
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn authorize(
+    principal: &Principal,
+    op: &str,
+    row: &OperationRecord,
+) -> Result<(), Error<ErrorCode>> {
+    if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+        || requester(principal)
+            .is_some_and(|requester| Some(requester) == row.request.scope.requester)
+    {
+        Ok(())
+    } else {
+        Err(super::control::grants::denied(
+            principal.set,
+            op,
+            "outside_scope",
+        ))
     }
 }
 

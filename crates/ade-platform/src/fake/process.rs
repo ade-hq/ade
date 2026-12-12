@@ -90,6 +90,19 @@ impl ProcessTree for FakeTree {
         &self.containment
     }
 
+    fn contains(&self, pid: u32) -> Option<bool> {
+        if !matches!(self.containment, Containment::Cgroup { .. }) {
+            return None;
+        }
+        let state = self.inst.world.lock();
+        match state.procs.get(&pid) {
+            Some(process) if process.alive => Some(process.unit == self.unit),
+            Some(_) => None,
+            // A native socket fixture can have peers outside the fake machine.
+            None => Some(false),
+        }
+    }
+
     fn members(&self) -> Result<Members, PlatformError> {
         let hangs = self.inst.faults().members_check_hangs;
         if hangs {
@@ -392,6 +405,21 @@ impl FakeSupervisor {
 }
 
 impl ProcessSupervisor for FakeSupervisor {
+    fn has_cgroup_containment(&self) -> bool {
+        self.inst.world.lock().containment == FakeContainment::Cgroup
+    }
+
+    fn recorded_cgroup_contains(&self, path: &str, pid: u32) -> Option<bool> {
+        let state = self.inst.world.lock();
+        let Some(process) = state.procs.get(&pid) else {
+            return Some(false);
+        };
+        process.alive.then(|| {
+            state.units.get(&process.unit).is_some_and(|unit|
+            matches!(&unit.containment, Containment::Cgroup { path: live } if live == path))
+        })
+    }
+
     fn spawn_piped(
         &self,
         spec: &LaunchSpec,

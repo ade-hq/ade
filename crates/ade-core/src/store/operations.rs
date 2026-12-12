@@ -90,8 +90,9 @@ impl Store {
         match lookup(&transaction, request.op_id, now)? {
             OperationLookup::Found(receipt) => {
                 return Ok(
-                    if receipt.request.op == request.op
-                        && receipt.request.args_hash == request.args_hash
+                    if receipt.request.scope.requester != request.scope.requester
+                        || (receipt.request.op == request.op
+                            && receipt.request.args_hash == request.args_hash)
                     {
                         Admission::Replay(receipt)
                     } else {

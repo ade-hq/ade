@@ -5,7 +5,7 @@
   "description": "hello, welcome, bye and the operations core.status, core.reload_environment, events.subscribe, events.unsubscribe, operation.get (sections 2.4, 2.7, 3, 4.2, 7).",
   "$defs": {
     "AuthScheme": {
-      "description": "The local endpoint accepts peer, and loopback-token in test builds only (section 2.1). The LAN listener accepts phone-session with a device token and phone-pairing (section 4.7). The remote endpoint accepts remote-session and remote-pairing, both without proof: the connection's endpoint key is the credential (section 4.8). role-capability, owner-credential and cli-approval (S12) are reserved.",
+      "description": "The local endpoint accepts peer, and loopback-token in test builds only (section 2.1). The LAN listener accepts phone-session with a device token and phone-pairing (section 4.7). The remote endpoint accepts remote-session and remote-pairing, both without proof: the connection's endpoint key is the credential (section 4.8). When control is available, the local endpoint accepts role-capability with a proof and cli-approval with an optional session proof. owner-credential is reserved.",
       "enum": ["peer", "loopback-token", "role-capability", "owner-credential", "cli-approval", "phone-session", "phone-pairing", "remote-session", "remote-pairing"]
     },
     "Feature": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
@@ -42,7 +42,7 @@
           "properties": {
             "scheme": { "$ref": "#/$defs/AuthScheme" },
             "proof": {
-              "description": "The test token with loopback-token in test builds, the device token with phone-session (section 4.7); reserved for S12.",
+              "description": "The test token with loopback-token in test builds, the device token with phone-session (section 4.7), a role capability or a CLI session proof (control.md section 3).",
               "allOf": [{ "$ref": "common.schema.json#/$defs/Base64" }, { "maxLength": 4096 }]
             }
           }
@@ -122,7 +122,8 @@
         "git": { "$ref": "common.schema.json#/$defs/GitInfo" },
         "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" },
         "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" },
-        "limits": { "$ref": "#/$defs/Limits" }
+        "limits": { "$ref": "#/$defs/Limits" },
+        "control": { "$ref": "common.schema.json#/$defs/ControlAvailability" }
       }
     },
     "status_response": {

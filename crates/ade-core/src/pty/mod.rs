@@ -1125,6 +1125,9 @@ impl Manager {
                 survivor_evidence(&evidence, trees, Some(row.unit_kind)) == Survivors::None
             };
             if ended {
+                service
+                    .control_roles
+                    .end(service, &row.terminal_id, row.n, true);
                 row.survivors = Survivors::None;
                 let mut store = store.lock().expect("store poisoned");
                 store

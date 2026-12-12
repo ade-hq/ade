@@ -377,6 +377,13 @@ fn replay<T: DeserializeOwned>(
     record: &OperationRecord,
     request: &OperationRequest,
 ) -> Result<T, Error> {
+    crate::ipc::authorize_receipt(&request.principal, &request.op, record).map_err(|failure| {
+        error(
+            "permission_denied",
+            &failure.message,
+            json!(failure.details),
+        )
+    })?;
     if record.request.op != request.op || record.request.args_hash != request.args_hash {
         return Err(id_conflict(request));
     }

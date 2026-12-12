@@ -3065,6 +3065,10 @@
           "if": { "properties": { "kind": { "const": "role" } } },
           "then": { "required": ["role_id", "project_id", "generation"], "properties": { "via": { "enum": ["role-capability", "peer"] } } }
         },
+        {
+          "if": { "properties": { "kind": { "const": "duty" } } },
+          "then": { "required": ["role_id", "project_id", "generation"], "properties": { "via": { "const": "role-capability" } } }
+        },
         { "if": { "properties": { "kind": { "const": "cli" } } }, "then": { "properties": { "via": { "const": "cli-approval" } } } }
       ]
     },

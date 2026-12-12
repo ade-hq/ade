@@ -117,12 +117,24 @@ impl Manager {
         principal: &Principal,
         args: &KeepArgs,
     ) -> Result<RoleResult> {
-        self.update_role_control(service, store, principal, &args.role_id, |_, _, control| {
-            control.keep = args.keep.then(|| ControlKeep {
-                until: args.until.clone(),
-            });
-            Ok(())
-        })
+        self.update_role_control(
+            service,
+            store,
+            principal,
+            &args.role_id,
+            |store, role, control| {
+                crate::ipc::control::grants::check_role_mutation(
+                    store,
+                    principal,
+                    "role.keep",
+                    &role.id,
+                )?;
+                control.keep = args.keep.then(|| ControlKeep {
+                    until: args.until.clone(),
+                });
+                Ok(())
+            },
+        )
     }
 
     fn update_role_control(
@@ -187,8 +199,19 @@ impl Manager {
             let roles = store
                 .roles(Some(&args.project_id), false)
                 .map_err(store_failure)?;
+            let principal = &receipt.request.principal;
             let has_role = !roles.is_empty();
             let existing = roles.into_iter().find(|role| role.key == args.role.key);
+            let started_by = crate::ipc::control::grants::started_by(principal);
+            if started_by != crate::wire::control::ControlStartedBy::Owner {
+                let principal = crate::ipc::control::grants::current_set(&store, principal)?;
+                crate::ipc::control::grants::start_scope(
+                    &store,
+                    &principal,
+                    args,
+                    existing.as_ref(),
+                )?;
+            }
             if mode == AdapterAgentMode::Single
                 && existing.is_none()
                 && (has_role || args.role.key != "agent")
@@ -212,7 +235,12 @@ impl Manager {
                 super::handovers::refuse(&store, &role.id)?;
             }
             let set = args.control.as_ref().map_or_else(
-                || ControlSet::for_owner_key(&args.role.key),
+                || match started_by {
+                    crate::wire::control::ControlStartedBy::Owner => {
+                        ControlSet::for_owner_key(&args.role.key)
+                    }
+                    _ => ControlSet::Worker,
+                },
                 |control| control.set,
             );
             if existing.is_none() && mode == AdapterAgentMode::Single && set != ControlSet::Agent {
@@ -285,7 +313,10 @@ impl Manager {
                 standing: None,
                 first_prompt_set: None,
                 handover: None,
-                control: Some(ControlRole::owner(set)),
+                control: Some(ControlRole {
+                    started_by,
+                    ..ControlRole::owner(set)
+                }),
             });
             let row = match previous {
                 Some(row) => row,
@@ -350,6 +381,12 @@ impl Manager {
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
+            crate::ipc::control::grants::check_role_mutation(
+                &store,
+                &receipt.request.principal,
+                "agent.relaunch",
+                &args.role_id,
+            )?;
             let role = live_role(&store, &args.role_id)?;
             super::handovers::refuse(&store, &role.id)?;
             let row = role_terminal(&store, &role)?;
@@ -395,6 +432,19 @@ impl Manager {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
             check_waiting_resume(&store, resume.as_ref().map(|expected| (&launch, expected)))?;
+            if let Some(account) = &launch.account {
+                let record = store
+                    .account(&account.account_id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| not_found("account", &account.account_id))?;
+                crate::ipc::control::grants::account_approval(
+                    &store,
+                    &receipt.request.principal,
+                    "agent.relaunch",
+                    &project,
+                    &record,
+                )?;
+            }
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
@@ -467,6 +517,18 @@ impl Manager {
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
         let _turn = repository_turn(service, store, &project)?;
+        {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            crate::ipc::control::grants::check_role_mutation(
+                &store,
+                &receipt.request.principal,
+                &receipt.request.op,
+                id,
+            )?;
+        }
         if stop.is_none()
             && let Some(result) = remove_waiting_role(service, store, receipt, id)?
         {
@@ -690,6 +752,15 @@ impl Manager {
                 .map_err(store_failure)?
                 {
                     return Err(refusal);
+                }
+                if let Some(receipt) = &receipt {
+                    crate::ipc::control::grants::account_approval(
+                        &store,
+                        &receipt.request.principal,
+                        &receipt.request.op,
+                        &role.project_id,
+                        &record,
+                    )?;
                 }
             }
             if row.generation > 1 {

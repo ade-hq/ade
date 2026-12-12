@@ -3,7 +3,7 @@
 #[cfg(all(feature = "test-loopback", not(debug_assertions)))]
 compile_error!("test-loopback cannot be enabled in a release build");
 
-mod control;
+pub(crate) mod control;
 mod dispatch;
 mod local;
 mod receipts;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
+use self::control::callers::{self, Binding};
 use crate::{
     events::{Output, RequestSlot},
     lan::Via,
@@ -23,6 +24,7 @@ use crate::{
     wire::{
         JsonObject, RequestDecoder,
         common::{AuthScheme, Error, ErrorCode, Grant, Principal, PrincipalKind, Scope},
+        control::{ControlAuthenticationReason, ControlUnavailableCause},
         session::{Bye, ByeTag, Hello, Limits, Welcome, WelcomeTag},
     },
 };
@@ -31,7 +33,9 @@ pub use dispatch::Caller;
 pub(crate) use dispatch::module_error;
 pub(crate) use local::Local;
 pub use receipts::Receipt;
-pub(crate) use receipts::{WORKTREE_UNLOCK_OP, operation as operation_view};
+pub(crate) use receipts::{
+    WORKTREE_UNLOCK_OP, authorize as authorize_receipt, operation as operation_view,
+};
 
 pub(crate) const HELLO_BYTES: u64 = 65_536;
 const HANDSHAKE_WRITE_BOUND: Duration = Duration::from_secs(1);
@@ -51,12 +55,14 @@ pub fn default_limits() -> Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum Fault {
     BadFrame(&'static str),
     FrameTooLarge(u64),
     UnsupportedVersion,
     Unauthenticated,
+    ControlAuthentication(ControlAuthenticationReason, Option<ControlUnavailableCause>),
+    SessionExpired(String),
     TooManyRequests(u64),
     CursorExpired,
     ResponseTooLarge(u64),
@@ -67,7 +73,7 @@ pub(crate) enum Fault {
 }
 
 impl Fault {
-    pub(crate) fn into_error(self) -> Error<ErrorCode> {
+    pub(crate) fn into_error(&self) -> Error<ErrorCode> {
         use ErrorCode as Code;
         let (code, message, retryable, details) = match self {
             Self::BadFrame(reason) => (
@@ -93,6 +99,21 @@ impl Fault {
                 "Authentication failed",
                 false,
                 json!({}),
+            ),
+            Self::ControlAuthentication(reason, cause) => (
+                Code::Unauthenticated,
+                "Authentication failed",
+                false,
+                cause.map_or_else(
+                    || json!({"reason": reason}),
+                    |cause| json!({"reason": reason, "cause": cause}),
+                ),
+            ),
+            Self::SessionExpired(name) => (
+                Code::SessionExpired,
+                "The CLI session expired",
+                false,
+                json!({"name": name}),
             ),
             Self::TooManyRequests(limit) => (
                 Code::TooManyRequests,
@@ -121,7 +142,7 @@ impl Fault {
             ),
             Self::CapabilityRevoked => (
                 Code::CapabilityRevoked,
-                "This device was disconnected",
+                "The connection was revoked",
                 false,
                 json!({}),
             ),
@@ -131,9 +152,12 @@ impl Fault {
 
     /// The WebSocket close code (§2.3), also the QUIC application close code of the remote
     /// endpoint (§4.8).
-    pub(crate) fn close_code(self) -> u16 {
+    pub(crate) fn close_code(&self) -> u16 {
         match self {
-            Self::Unauthenticated | Self::CapabilityRevoked => 1008,
+            Self::Unauthenticated
+            | Self::ControlAuthentication(..)
+            | Self::SessionExpired(_)
+            | Self::CapabilityRevoked => 1008,
             Self::FrameTooLarge(_) => 1009,
             Self::ShuttingDown => 4001,
             Self::UnsupportedVersion => 4002,
@@ -142,7 +166,7 @@ impl Fault {
         }
     }
 
-    pub(crate) fn bye(self) -> String {
+    pub(crate) fn bye(&self) -> String {
         let cause = self.into_error();
         let code = serde_json::to_value(cause.code).expect("error code serializes");
         serde_json::to_string(&Bye {
@@ -251,6 +275,11 @@ impl Decoder {
 pub(crate) enum Authentication {
     /// The local endpoint, with the parent of the kernel's peer process, read at accept time while
     /// the peer runs (a hook forwarder's parent is the process that ran the hook, homes.md 3.3).
+    LocalPeer {
+        pid: Option<u32>,
+        parent: Option<crate::homes::codex_process::ProcessStamp>,
+    },
+    #[cfg(test)]
     Peer(Option<crate::homes::codex_process::ProcessStamp>),
     /// The LAN listener (core IPC §4.7): a paired device's token, or a browser that is pairing.
     Lan,
@@ -335,7 +364,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         create_project,
         usage,
         tasks,
-        ..
+        control,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -378,6 +407,12 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             .chain(agent_ops)
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| task_phone_op(op)))
+            .chain(
+                (control && principal.kind == PrincipalKind::Phone)
+                    .then_some(crate::wire::control::PHONE_OPS)
+                    .into_iter()
+                    .flatten(),
+            )
             .map(|op| (*op).to_owned())
             .collect(),
         scope: Scope::All,
@@ -405,14 +440,20 @@ pub(crate) fn welcome(
 fn welcome_with(service: &Service, principal: &Principal, requested: Features) -> Welcome {
     // The owner's paired phone and browsers run agents as the window does (adapters.md 9).
     let owner = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
-    let agents = requested.agents && owner;
-    let accounts = requested.accounts && owner;
+    let extension_caller =
+        owner || matches!(principal.kind, PrincipalKind::Role | PrincipalKind::Cli);
+    let agents = requested.agents && extension_caller;
+    let accounts = requested.accounts && extension_caller;
     // The core offers `create_project` only with `agents` and `accounts` (projects.md 2).
     let create_project =
         requested.create_project && agents && accounts && service.offers_create_project();
     // The core offers `usage` only with `agents` and `accounts`, as its results carry their types (usage.md 5.1).
     let usage = requested.usage && agents && accounts;
     let tasks = requested.tasks && agents;
+    let control = requested.control
+        && agents
+        && accounts
+        && (service.control_availability.available || principal.via == AuthScheme::LoopbackToken);
     Welcome {
         t: WelcomeTag::Welcome,
         protocol: 1,
@@ -424,6 +465,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
+            .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
@@ -435,7 +477,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 create_project,
                 usage,
                 tasks,
-                ..Features::default()
+                control,
             },
         ),
         session: None,
@@ -464,41 +506,67 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
 }
 
 impl Authentication {
-    fn principal(&self, service: &Service, hello: &Hello) -> Result<Principal, Fault> {
+    fn local(&self) -> bool {
         match self {
-            Self::Lan => return lan_principal(service, hello),
-            Self::Remote(endpoint_id) => return remote_principal(service, endpoint_id, hello),
-            _ => {}
+            Self::LocalPeer { .. } => true,
+            #[cfg(test)]
+            Self::Peer(_) => true,
+            _ => false,
         }
-        let via = match (self, &hello.auth) {
-            (Self::Peer(_), None) => AuthScheme::Peer,
-            (Self::Peer(_), Some(auth))
-                if auth.scheme == AuthScheme::Peer && auth.proof.is_none() =>
+    }
+
+    fn parent(&self) -> Option<crate::homes::codex_process::ProcessStamp> {
+        match self {
+            Self::LocalPeer { parent, .. } => *parent,
+            #[cfg(test)]
+            Self::Peer(parent) => *parent,
+            _ => None,
+        }
+    }
+
+    fn principal(&self, service: &Service, hello: &Hello) -> Result<(Principal, Binding), Fault> {
+        let principal = match self {
+            Self::LocalPeer { pid, .. } => return callers::local(service, hello, *pid),
+            Self::Lan => lan_principal(service, hello)?,
+            Self::Remote(endpoint_id) => remote_principal(service, endpoint_id, hello)?,
+            #[cfg(test)]
+            Self::Peer(_)
+                if hello
+                    .auth
+                    .as_ref()
+                    .is_none_or(|auth| auth.scheme == AuthScheme::Peer && auth.proof.is_none()) =>
             {
-                AuthScheme::Peer
+                owner_principal(AuthScheme::Peer)
             }
             #[cfg(feature = "test-loopback")]
-            (Self::Loopback(secret), Some(auth))
-                if auth.scheme == AuthScheme::LoopbackToken
-                    && auth
-                        .proof
-                        .as_ref()
-                        .is_some_and(|proof| websocket::token_matches(secret, proof)) =>
+            Self::Loopback(secret)
+                if hello.auth.as_ref().is_some_and(|auth| {
+                    auth.scheme == AuthScheme::LoopbackToken
+                        && auth
+                            .proof
+                            .as_ref()
+                            .is_some_and(|proof| websocket::token_matches(secret, proof))
+                }) =>
             {
-                AuthScheme::LoopbackToken
+                owner_principal(AuthScheme::LoopbackToken)
             }
+            #[allow(unreachable_patterns)]
             _ => return Err(Fault::Unauthenticated),
         };
-        Ok(Principal {
-            kind: PrincipalKind::Owner,
-            via,
-            role_id: None,
-            project_id: None,
-            generation: None,
-            device_id: None,
-            set: None,
-            session: None,
-        })
+        Ok((principal, Binding::default()))
+    }
+}
+
+fn owner_principal(via: AuthScheme) -> Principal {
+    Principal {
+        kind: PrincipalKind::Owner,
+        via,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: None,
+        set: None,
+        session: None,
     }
 }
 
@@ -593,24 +661,37 @@ pub(crate) async fn connection(
         Err(_) => Err(Fault::BadFrame("before_welcome")),
     };
     // The forwarder (adapters.md 3) and the sandbox use the local endpoint only.
-    let local = matches!(auth, Authentication::Peer(_));
-    let peer_parent = match &auth {
-        Authentication::Peer(parent) => *parent,
-        _ => None,
-    };
-    let (principal, requested, sandbox, size_owner) = match hello.and_then(|hello| {
-        let requested = Features::requested(&hello.features);
-        let sandbox = local
-            && requested.agents
-            && hello.features.iter().any(|feature| feature == "sandbox")
-            && crate::projects::sandbox::available(service.platform.paths.as_ref());
-        let size_owner = hello
-            .features
-            .iter()
-            .any(|feature| feature == crate::wire::terminals::SIZE_OWNER_FEATURE);
-        auth.principal(&service, &hello)
-            .map(|principal| (principal, requested, sandbox, size_owner))
-    }) {
+    let local = auth.local();
+    let peer_parent = auth.parent();
+    let authenticating = service.clone();
+    let negotiated = tokio::task::spawn_blocking(move || {
+        hello.and_then(|hello| {
+            let requested = Features::requested(&hello.features);
+            let sandbox = local
+                && requested.agents
+                && hello.features.iter().any(|feature| feature == "sandbox")
+                && crate::projects::sandbox::available(authenticating.platform.paths.as_ref());
+            let size_owner = hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::terminals::SIZE_OWNER_FEATURE);
+            let (principal, binding) = auth.principal(&authenticating, &hello)?;
+            let sandbox = sandbox && principal.kind == PrincipalKind::Owner;
+            let mut welcome = welcome_with(&authenticating, &principal, requested);
+            if matches!(principal.kind, PrincipalKind::Role | PrincipalKind::Cli) {
+                welcome.grants = control::grants::welcome(
+                    &authenticating,
+                    &principal,
+                    &binding,
+                    Features::requested(&welcome.features),
+                );
+            }
+            Ok((auth, principal, binding, welcome, sandbox, size_owner))
+        })
+    })
+    .await
+    .unwrap_or(Err(Fault::ShuttingDown));
+    let (auth, principal, binding, mut welcome, sandbox, size_owner) = match negotiated {
         Ok(negotiated) => negotiated,
         Err(fault) => {
             let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
@@ -618,7 +699,6 @@ pub(crate) async fn connection(
         }
     };
 
-    let mut welcome = welcome_with(&service, &principal, requested);
     if sandbox {
         welcome.features.push("sandbox".into());
     }
@@ -630,17 +710,16 @@ pub(crate) async fn connection(
             .features
             .push(crate::wire::terminals::SIZE_OWNER_FEATURE.into());
     }
-    let mut features = Features::requested(&welcome.features);
-    // CT-2 enables native negotiation when peer processes can be classified by containment.
-    features.control = requested.control
-        && features.agents
-        && features.accounts
-        && principal.via == AuthScheme::LoopbackToken;
+    let features = Features::requested(&welcome.features);
     let (id, wake) = service
         .hub
         .attach_with_features(features.agents, features.accounts);
+    if let Err(fault) = service.control_roles.connect(&binding, id) {
+        service.hub.detach(id);
+        let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+        return;
+    }
     if features.control {
-        welcome.features.push(crate::wire::control::FEATURE.into());
         service.hub.enable_control(id);
     }
     if features.tasks {
@@ -683,6 +762,7 @@ pub(crate) async fn connection(
         timeout(HANDSHAKE_WRITE_BOUND, carrier.send(&greeting)).await,
         Ok(Ok(()))
     ) {
+        service.control_roles.disconnect(&binding, id);
         service.hub.detach(id);
         if lan {
             let leaving = service.clone();
@@ -695,13 +775,17 @@ pub(crate) async fn connection(
     let (requests, mut pending) = mpsc::channel(service.limits.max_inflight as usize);
     let worker_service = service.clone();
     let worker_principal = principal.clone();
+    let worker_binding = binding.clone();
     let dispatcher = tokio::spawn(async move {
         while let Some(message) = pending.recv().await {
             let service = worker_service.clone();
             let principal = worker_principal.clone();
-            if tokio::task::spawn_blocking(move || service.dispatch(id, &principal, message))
-                .await
-                .is_err()
+            let binding = worker_binding.clone();
+            if tokio::task::spawn_blocking(move || {
+                service.dispatch(id, &principal, &binding, message)
+            })
+            .await
+            .is_err()
             {
                 service_failure(&worker_service, id);
                 return;
@@ -709,6 +793,11 @@ pub(crate) async fn connection(
         }
     });
     let mut blocking_requests = JoinSet::new();
+    let mut session_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(1),
+        Duration::from_secs(1),
+    );
+    session_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         if let Some(output) = service.hub.next(id) {
             match output {
@@ -741,6 +830,17 @@ pub(crate) async fn connection(
 
         let received = tokio::select! {
             _ = wake.notified() => continue,
+            _ = session_tick.tick(), if principal.session.is_some() => {
+                let service_for_check = service.clone();
+                let principal = principal.clone();
+                let binding = binding.clone();
+                let checked = tokio::task::spawn_blocking(move || binding.check_session(&service_for_check, &principal))
+                    .await.unwrap_or(Err(Fault::ShuttingDown));
+                if let Err(fault) = checked {
+                    service.hub.close(id, fault);
+                }
+                continue;
+            }
             result = blocking_requests.join_next(), if !blocking_requests.is_empty() => {
                 if result.is_some_and(|result| result.is_err()) {
                     service_failure(&service, id);
@@ -768,8 +868,20 @@ pub(crate) async fn connection(
                 // Acknowledgement can wait for the terminal's renderer and pump
                 // a new window. Keep that work off the shared runtime thread.
                 let worker = service.clone();
+                let report_binding = binding.generation.clone();
+                let role_or_cli =
+                    matches!(principal.kind, PrincipalKind::Role | PrincipalKind::Cli);
+                let report_allowed =
+                    features.agents && local && matches!(principal.via, AuthScheme::Peer);
                 if tokio::task::spawn_blocking(move || {
-                    worker.notification(id, message, features.agents && local, peer_parent)
+                    worker.notification(
+                        id,
+                        message,
+                        report_allowed,
+                        peer_parent,
+                        report_binding.as_ref(),
+                        role_or_cli,
+                    )
                 })
                 .await
                 .is_err()
@@ -790,8 +902,10 @@ pub(crate) async fn connection(
                         // Independent repository turns share the connection's in-flight limit.
                         let service = service.clone();
                         let principal = principal.clone();
-                        blocking_requests
-                            .spawn_blocking(move || service.dispatch(id, &principal, call));
+                        let binding = binding.clone();
+                        blocking_requests.spawn_blocking(move || {
+                            service.dispatch(id, &principal, &binding, call)
+                        });
                     }
                     RequestSlot::Tracked => {
                         if requests.try_send(call).is_err() {
@@ -808,6 +922,7 @@ pub(crate) async fn connection(
             _ => service.hub.close(id, Fault::BadFrame("type")),
         }
     }
+    service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
     dispatcher.abort();
     // Detaching terminal streams also shares the renderer and store locks.

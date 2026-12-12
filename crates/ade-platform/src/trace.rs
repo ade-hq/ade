@@ -80,6 +80,11 @@ pub enum Stage {
     },
     /// The core's own markers in the same file, such as "query_seen" or "reply_written".
     Core(&'static str),
+    ControlRefused {
+        role: Option<String>,
+        op: String,
+        reason: String,
+    },
 }
 
 impl Stage {
@@ -158,6 +163,12 @@ impl Stage {
             Stage::Dropped { events } => {
                 put("events", json!(events));
                 "dropped"
+            }
+            Stage::ControlRefused { role, op, reason } => {
+                put("role", json!(role));
+                put("op", json!(op));
+                put("reason", json!(reason));
+                "control.refused"
             }
             Stage::Core(marker) => {
                 put("marker", json!(marker));

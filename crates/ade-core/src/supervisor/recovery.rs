@@ -40,6 +40,24 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
             );
         }
         for generation in store.generations(None)? {
+            let state = &service.platform.paths.dirs().state;
+            if generation.ended_at.is_some() && store.role_id(&generation.terminal_id)?.is_some() {
+                let _ = std::fs::remove_file(
+                    state
+                        .join("agents")
+                        .join(&generation.terminal_id)
+                        .join(generation.n.to_string())
+                        .join("control"),
+                );
+                if generation.survivors == Survivors::Possible
+                    && let Some(tree) = &generation.tree
+                    && let ade_platform::Containment::Cgroup { path } = &tree.containment
+                {
+                    service
+                        .control_roles
+                        .recover(&generation.terminal_id, generation.n, path);
+                }
+            }
             if generation.ended_at.is_some() && generation.survivors == Survivors::None {
                 store.clean_claude_directory(
                     &service.platform.paths.dirs().state,

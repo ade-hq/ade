@@ -515,6 +515,10 @@ impl Manager {
             )
         });
 
+        use crate::ipc::control::callers::{Child, cli_environment};
+        if !signing_in {
+            cli_environment(&service.platform.paths.dirs().data, &mut spec.env);
+        }
         let child = role
             .as_ref()
             .map_or(Ok(()), |plan| {
@@ -541,11 +545,28 @@ impl Manager {
                 Ok(())
             })
             .and_then(|()| {
-                service
-                    .platform
-                    .pty
-                    .spawn(&spec, size, Arc::new(Sink(session.ring.clone())))
-                    .map_err(spawn_failure)
+                let spawn = |spec: &LaunchSpec| {
+                    service
+                        .platform
+                        .pty
+                        .spawn(spec, size, Arc::new(Sink(session.ring.clone())))
+                        .map_err(spawn_failure)
+                };
+                match &role {
+                    Some(plan) => service.control_roles.spawn(
+                        service,
+                        &generation_directory(service, &row),
+                        (
+                            &plan.generation.binding.role_id,
+                            row.project_id.as_deref().ok_or_else(internal)?,
+                            &row.id,
+                            row.generation,
+                        ),
+                        &mut spec,
+                        spawn,
+                    ),
+                    None => spawn(&spec).map(Child::from),
+                }
             });
         let child = match child {
             Ok(child) => child,
@@ -637,7 +658,7 @@ impl Manager {
             codex_native: std::sync::OnceLock::new(),
             generation: row.generation,
             tag: spec.tag.clone(),
-            tree: Arc::from(child.tree),
+            tree: child.tree,
             control: child.control,
             writer: Writer::start(
                 child.input,
@@ -704,7 +725,13 @@ impl Manager {
                 Err(cause) => {
                     drop(store);
                     process.writer.stop();
-                    let _ = process.control.close(Duration::ZERO);
+                    let empty = process
+                        .control
+                        .close(Duration::ZERO)
+                        .is_ok_and(|stop| stop.unit.proves_empty());
+                    service
+                        .control_roles
+                        .end(service, &row.id, row.generation, empty);
                     process.control.detach_output();
                     return Err(cause);
                 }
@@ -831,7 +858,14 @@ impl Manager {
             let grace = args
                 .grace_ms
                 .map_or(self.grace, |ms| Duration::from_millis(u64::from(ms)));
-            stop_generation(process, grace)
+            let end = stop_generation(process, grace);
+            service.control_roles.end(
+                service,
+                &row.id,
+                process.generation,
+                end.stop.unit.proves_empty(),
+            );
+            end
         });
         let (generation, outcome) = match ended {
             Some(end) => {
@@ -962,6 +996,12 @@ impl Manager {
         } else {
             stop_generation(&process, grace)
         };
+        service.control_roles.end(
+            service,
+            &session.id,
+            process.generation,
+            end.stop.unit.proves_empty(),
+        );
         let final_seq = {
             let mut streams = session.lock_streams();
             self.pump(service, session, &mut streams);
@@ -1817,6 +1857,8 @@ fn terminal_environment(service: &Service) -> Result<Environment> {
         "ADE_PROJECT_ID",
         "ADE_WORKTREE_ID",
         "ADE_ROLE_ID",
+        "ADE_CLI",
+        "ADE_CONTROL_FILE",
         // Only `account.sign_in` marks a tab; an inherited name must not (accounts.md 1.8).
         SIGN_IN_MARK,
     ] {

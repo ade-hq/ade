@@ -805,6 +805,7 @@ export type Session_status_result = {
   environment: Common_EnvInfo;
   projects_root: Common_AbsPath;
   limits: Session_Limits;
+  control?: Common_ControlAvailability;
 };
 
 export type Common_PathArg = string;
@@ -2273,6 +2274,11 @@ export type Session_Limits = {
   hello_timeout_ms: number;
 };
 
+export type Common_ControlAvailability = {
+  available: boolean;
+  cause?: Common_ControlUnavailableCause;
+};
+
 export type Common_Timestamp = string;
 
 export type Events_core_data = {
@@ -3021,6 +3027,7 @@ export type Common_Principal = {
   generation?: number;
   device_id?: Common_Uuid7;
 } & unknown &
+  unknown &
   unknown &
   unknown &
   unknown &
@@ -3807,6 +3814,8 @@ export type Envelope_sub_notice_base = {
 };
 
 export type Common_CoreState = "starting" | "ready" | "degraded" | "stopping";
+
+export type Common_ControlUnavailableCause = "no_containment" | "platform";
 
 export type Events_load_attribution = {
   projects: Events_project_load[];
@@ -5168,13 +5177,6 @@ export type Common_ControlApprovalInvalidReason =
 
 export type Common_ControlNotIdleReason =
   "working" | "draft_possible" | "needs_owner" | "no_source";
-
-export type Common_ControlUnavailableCause = "no_containment" | "platform";
-
-export type Common_ControlAvailability = {
-  available: boolean;
-  cause?: Common_ControlUnavailableCause;
-};
 
 export type Common_TaskErrorCode =
   | "future_time"

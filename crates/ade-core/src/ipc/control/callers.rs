@@ -1,0 +1,458 @@
+//! Local caller identity and the lifetime of a role capability.
+
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use ade_platform::{
+    Environment, LaunchSpec, ProcessSupervisor, ProcessTree, PtyChild, PtyControl, PtyInput,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::{
+    events::ConnectionId,
+    ipc::{Caller, Fault},
+    store::Store,
+    supervisor::{Service, now},
+    wire::{
+        common::{AuthScheme, Error, ErrorCode, Principal, PrincipalKind},
+        control::{
+            ControlAuthenticationReason as Reason, ControlAvailability,
+            ControlUnavailableCause as Cause,
+        },
+        session::Hello,
+    },
+};
+
+type GenerationKey = (String, u64);
+
+pub(crate) struct Child {
+    pub tree: Arc<dyn ProcessTree>,
+    pub control: Box<dyn PtyControl>,
+    pub input: Box<dyn PtyInput>,
+}
+
+impl From<PtyChild> for Child {
+    fn from(child: PtyChild) -> Self {
+        Self {
+            tree: Arc::from(child.tree),
+            control: child.control,
+            input: child.input,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Roles {
+    live: Mutex<HashMap<GenerationKey, Generation>>,
+    recovered: Mutex<HashMap<GenerationKey, String>>,
+}
+
+struct Generation {
+    role_id: String,
+    project_id: String,
+    tree: Arc<dyn ProcessTree>,
+    capability: Option<Capability>,
+    connections: HashSet<ConnectionId>,
+}
+
+struct Capability {
+    digest: [u8; 32],
+    path: PathBuf,
+}
+
+impl Drop for Capability {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Clone, Default)]
+pub(in crate::ipc) struct Binding {
+    pub generation: Option<(String, u64)>,
+    session: Option<[u8; 32]>,
+    starting_peer: Option<u32>,
+}
+
+pub(crate) fn availability(processes: &dyn ProcessSupervisor) -> ControlAvailability {
+    let available = processes.has_cgroup_containment();
+    let cause = if available {
+        None
+    } else if ade_platform::host_os() == ade_platform::HostOs::Linux {
+        Some(Cause::NoContainment)
+    } else {
+        Some(Cause::Platform)
+    };
+    ControlAvailability { available, cause }
+}
+
+pub(crate) fn cli_environment(data: &Path, env: &mut Environment) {
+    let bin = data.join("bin");
+    let paths = env.get(OsStr::new("PATH")).map(std::env::split_paths);
+    let path =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(paths.into_iter().flatten()));
+    if let Ok(path) = path {
+        env.set("PATH", path);
+    }
+    env.set("ADE_CLI", bin.join("ade"));
+}
+
+impl Roles {
+    /// A child can connect as soon as it execs. Keep classification behind registration until
+    /// its cgroup and capability are visible together.
+    pub(crate) fn spawn(
+        &self,
+        service: &Service,
+        directory: &Path,
+        identity: (&str, &str, &str, u64),
+        spec: &mut LaunchSpec,
+        spawn: impl FnOnce(&LaunchSpec) -> Result<PtyChild, Error<ErrorCode>>,
+    ) -> Result<Child, Error<ErrorCode>> {
+        let setup_error = || {
+            crate::ipc::error(
+                crate::wire::common::ErrorCode::SpawnFailed,
+                "Could not prepare the private agent directory",
+                false,
+                serde_json::json!({"platform_code": "agent_settings"}),
+            )
+        };
+        let paths = service.platform.paths.as_ref();
+        paths
+            .ensure_private_dir(directory)
+            .map_err(|_| setup_error())?;
+        if !service.control_availability.available {
+            return spawn(spec).map(Child::from);
+        }
+        let (role_id, project_id, terminal_id, generation) = identity;
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).map_err(|_| setup_error())?;
+        let proof = STANDARD.encode(bytes);
+        let capability = Capability {
+            digest: hash(&proof),
+            path: directory.join("control"),
+        };
+        if crate::lan::records::write_private(paths, &capability.path, proof.as_bytes()).is_err() {
+            let _ = std::fs::remove_file(capability.path.with_extension("tmp"));
+            return Err(setup_error());
+        }
+        spec.env.set("ADE_CONTROL_FILE", &capability.path);
+        let mut roles = self.live.lock().expect("role capabilities poisoned");
+        let child = Child::from(spawn(spec)?);
+        roles.insert(
+            (terminal_id.to_owned(), generation),
+            Generation {
+                role_id: role_id.to_owned(),
+                project_id: project_id.to_owned(),
+                tree: child.tree.clone(),
+                capability: Some(capability),
+                connections: HashSet::new(),
+            },
+        );
+        Ok(child)
+    }
+
+    pub(crate) fn end(&self, service: &Service, terminal: &str, generation: u64, empty: bool) {
+        let mut roles = self.live.lock().expect("role capabilities poisoned");
+        let key = (terminal.to_owned(), generation);
+        if let Some(entry) = roles.get_mut(&key) {
+            entry.capability = None;
+            for conn in entry.connections.drain() {
+                service.hub.close(conn, Fault::CapabilityRevoked);
+            }
+        }
+        if empty {
+            roles.remove(&key);
+            self.recovered
+                .lock()
+                .expect("recovered roles poisoned")
+                .remove(&key);
+        }
+    }
+
+    pub(crate) fn recover(&self, terminal: &str, generation: u64, path: &str) {
+        self.recovered
+            .lock()
+            .expect("recovered roles poisoned")
+            .insert((terminal.into(), generation), path.into());
+    }
+
+    fn check_recovered(
+        &self,
+        service: &Service,
+        pid: u32,
+        scheme: AuthScheme,
+    ) -> Result<(), Fault> {
+        for path in self
+            .recovered
+            .lock()
+            .expect("recovered roles poisoned")
+            .values()
+        {
+            match service
+                .platform
+                .processes
+                .recorded_cgroup_contains(path, pid)
+            {
+                Some(false) => {}
+                Some(true) => {
+                    return Err(unauthenticated(if scheme == AuthScheme::RoleCapability {
+                        Reason::CapabilityUnknown
+                    } else {
+                        Reason::CapabilityRequired
+                    }));
+                }
+                None => return Err(unauthenticated(Reason::PeerGone)),
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::ipc) fn connect(
+        &self,
+        binding: &Binding,
+        conn: ConnectionId,
+    ) -> Result<(), Fault> {
+        if let Some(key) = &binding.generation {
+            let mut roles = self.live.lock().expect("role capabilities poisoned");
+            let entry = roles
+                .get_mut(key)
+                .filter(|entry| entry.capability.is_some())
+                .ok_or(Fault::CapabilityRevoked)?;
+            entry.connections.insert(conn);
+        }
+        Ok(())
+    }
+
+    pub(in crate::ipc) fn disconnect(&self, binding: &Binding, conn: ConnectionId) {
+        if let Some(key) = &binding.generation
+            && let Some(entry) = self
+                .live
+                .lock()
+                .expect("role capabilities poisoned")
+                .get_mut(key)
+        {
+            entry.connections.remove(&conn);
+        }
+    }
+
+    fn authenticated_role(
+        &self,
+        pid: u32,
+        scheme: AuthScheme,
+        proof: Option<&str>,
+    ) -> Result<Option<(GenerationKey, String, String)>, Fault> {
+        let roles = self.live.lock().expect("role capabilities poisoned");
+        let mut inside = None;
+        for (key, role) in roles.iter() {
+            match role.tree.contains(pid) {
+                Some(true) => {
+                    inside = Some(key);
+                    break;
+                }
+                Some(false) => {}
+                None => return Err(unauthenticated(Reason::PeerGone)),
+            }
+        }
+        let matched = match scheme {
+            AuthScheme::Peer if proof.is_none() => inside.and_then(|key| roles.get_key_value(key)),
+            AuthScheme::CliApproval if inside.is_some() => {
+                return Err(unauthenticated(Reason::CapabilityRequired));
+            }
+            AuthScheme::CliApproval => None,
+            AuthScheme::RoleCapability => {
+                let digest = proof
+                    .map(hash)
+                    .ok_or_else(|| unauthenticated(Reason::CapabilityUnknown))?;
+                let found = roles.iter().find(|(key, role)| {
+                    inside.is_none_or(|inside| *key == inside)
+                        && role
+                            .capability
+                            .as_ref()
+                            .is_some_and(|cap| matches(&cap.digest, &digest))
+                });
+                Some(found.ok_or_else(|| unauthenticated(Reason::CapabilityUnknown))?)
+            }
+            _ => return Err(Fault::Unauthenticated),
+        };
+        Ok(matched.map(|(key, role)| (key.clone(), role.role_id.clone(), role.project_id.clone())))
+    }
+}
+
+pub(in crate::ipc) fn local(
+    service: &Service,
+    hello: &Hello,
+    pid: Option<u32>,
+) -> Result<(Principal, Binding), Fault> {
+    let scheme = hello
+        .auth
+        .as_ref()
+        .map_or(AuthScheme::Peer, |auth| auth.scheme);
+    let proof = hello.auth.as_ref().and_then(|auth| auth.proof.as_deref());
+    let mut principal = super::super::owner_principal(scheme);
+    let mut binding = Binding::default();
+    let schemes_need_control =
+        matches!(scheme, AuthScheme::RoleCapability | AuthScheme::CliApproval);
+    if let Some(cause) = service.control_availability.cause {
+        if schemes_need_control {
+            return Err(Fault::ControlAuthentication(
+                Reason::ControlUnavailable,
+                Some(cause),
+            ));
+        }
+        return if scheme == AuthScheme::Peer && proof.is_none() {
+            Ok((principal, binding))
+        } else {
+            Err(Fault::Unauthenticated)
+        };
+    }
+    let pid = pid.ok_or_else(|| unauthenticated(Reason::PeerGone))?;
+    service
+        .control_roles
+        .check_recovered(service, pid, scheme)?;
+    if service.status_data().core.state == crate::wire::common::CoreState::Starting {
+        binding.starting_peer = Some(pid);
+    }
+    if let Some((key, role_id, project_id)) = service
+        .control_roles
+        .authenticated_role(pid, scheme, proof)?
+    {
+        let store = service
+            .store_handle()
+            .ok_or_else(|| unauthenticated(Reason::CapabilityUnknown))?;
+        let store = store.lock().expect("store poisoned");
+        principal.kind = PrincipalKind::Role;
+        principal.set = store
+            .role(&role_id)
+            .ok()
+            .flatten()
+            .and_then(|role| role.control)
+            .map(|saved| saved.set);
+        principal.role_id = Some(role_id);
+        principal.project_id = Some(project_id);
+        principal.generation = Some(key.1);
+        binding.generation = Some(key);
+    } else if scheme == AuthScheme::CliApproval {
+        principal.kind = PrincipalKind::Cli;
+        if let Some(proof) = proof {
+            let digest = hash(proof);
+            let store = service
+                .store_handle()
+                .ok_or_else(|| unauthenticated(Reason::SessionUnknown))?;
+            let store = store.lock().expect("store poisoned");
+            let session = store
+                .control_session_by_proof(&digest)
+                .ok()
+                .flatten()
+                .ok_or_else(|| unauthenticated(Reason::SessionUnknown))?;
+            if session.expires_at <= now() {
+                return Err(Fault::SessionExpired(session.name));
+            }
+            principal.project_id = Some(session.project_id);
+            principal.set = Some(session.seat);
+            principal.session = Some(session.name);
+            binding.session = Some(digest);
+        }
+    }
+    Ok((principal, binding))
+}
+
+impl Binding {
+    pub(in crate::ipc) fn caller(
+        &self,
+        service: &Service,
+        principal: &Principal,
+    ) -> Result<Caller, Fault> {
+        if let Some(pid) = self.starting_peer {
+            service
+                .control_roles
+                .check_recovered(service, pid, principal.via)?;
+        }
+        match principal.kind {
+            PrincipalKind::Role => {
+                let (terminal, generation) =
+                    self.generation.as_ref().ok_or(Fault::CapabilityRevoked)?;
+                let role_id = principal.role_id.as_ref().ok_or(Fault::CapabilityRevoked)?;
+                let store = service.store_handle().ok_or(Fault::CapabilityRevoked)?;
+                let role = store
+                    .lock()
+                    .expect("store poisoned")
+                    .role(role_id)
+                    .ok()
+                    .flatten()
+                    .filter(|role| {
+                        role.removed_at.is_none() && role.terminal_id.as_ref() == Some(terminal)
+                    })
+                    .and_then(|role| role.control)
+                    .ok_or(Fault::CapabilityRevoked)?;
+                if !service
+                    .control_roles
+                    .live
+                    .lock()
+                    .expect("role capabilities poisoned")
+                    .get(&(terminal.clone(), *generation))
+                    .is_some_and(|entry| entry.capability.is_some())
+                {
+                    return Err(Fault::CapabilityRevoked);
+                }
+                Ok(Caller::Role {
+                    role_id: role_id.clone(),
+                    terminal_id: terminal.clone(),
+                    generation: *generation,
+                    seat: role.set,
+                })
+            }
+            PrincipalKind::Cli => {
+                self.check_session(service, principal)?;
+                Ok(Caller::Cli {
+                    project_id: principal.project_id.clone(),
+                    seat: principal.set,
+                    session: principal.session.clone(),
+                })
+            }
+            _ => Ok(Caller::Owner),
+        }
+    }
+
+    pub(in crate::ipc) fn check_session(
+        &self,
+        service: &Service,
+        principal: &Principal,
+    ) -> Result<(), Fault> {
+        if let Some(digest) = &self.session {
+            let store = service.store_handle().ok_or(Fault::CapabilityRevoked)?;
+            let session = store
+                .lock()
+                .expect("store poisoned")
+                .control_session_by_proof(digest)
+                .ok()
+                .flatten()
+                .filter(|session| {
+                    Some(&session.name) == principal.session.as_ref()
+                        && Some(&session.project_id) == principal.project_id.as_ref()
+                        && Some(session.seat) == principal.set
+                })
+                .ok_or(Fault::CapabilityRevoked)?;
+            if now() >= session.expires_at {
+                return Err(Fault::SessionExpired(session.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn hash(proof: &str) -> [u8; 32] {
+    Sha256::digest(proof.as_bytes()).into()
+}
+
+fn matches(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    bool::from(left.ct_eq(right))
+}
+
+fn unauthenticated(reason: Reason) -> Fault {
+    Fault::ControlAuthentication(reason, None)
+}

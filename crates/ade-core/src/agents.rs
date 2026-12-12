@@ -311,6 +311,7 @@ impl Service {
         message: Value,
         agents: bool,
         peer: Option<crate::homes::codex_process::ProcessStamp>,
+        generation: Option<&(String, u64)>,
     ) {
         if !agents {
             self.record_adapter_report(None, ReportOutcome::FeatureAbsent);
@@ -321,6 +322,12 @@ impl Service {
             return;
         };
         let args = report.args;
+        if generation.is_some_and(|(terminal, generation)| {
+            *terminal != args.terminal_id || *generation != args.generation
+        }) {
+            self.record_adapter_report(None, ReportOutcome::ForeignGeneration);
+            return;
+        }
         let outcome = match validate_size(&args) {
             Some(outcome) => outcome,
             None => self.pty.adapter_report(self, &args, peer),

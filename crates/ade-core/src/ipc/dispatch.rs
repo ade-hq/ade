@@ -11,7 +11,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Fault, Features, error, granted, internal, not_found, object, receipts};
+use super::{
+    Fault, Features,
+    control::{callers::Binding, grants},
+    error, internal, not_found, object, receipts,
+};
 use crate::{
     events::{ConnectionId, response_failure},
     git,
@@ -35,7 +39,7 @@ use crate::{
     },
 };
 
-/// Task callers after authentication. CT-2 will populate role and CLI identities.
+/// The identity available to the dispatcher after authentication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
     Owner,
@@ -72,6 +76,7 @@ pub(super) struct Call {
     control: bool,
     tasks: bool,
     decoded: Result<Request, DecodeError>,
+    features: Features,
 }
 
 struct CallTrace {
@@ -184,9 +189,8 @@ impl Service {
             .get("op_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let args = op_id
-            .as_ref()
-            .and_then(|_| fields.get("args"))
+        let args = fields
+            .get("args")
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
@@ -243,6 +247,7 @@ impl Service {
             control,
             tasks,
             decoded,
+            features,
         })
     }
 
@@ -250,9 +255,18 @@ impl Service {
         self: &Arc<Self>,
         connection: ConnectionId,
         principal: &Principal,
+        binding: &Binding,
         call: Call,
     ) {
         let id = call.id;
+        if principal.kind == PrincipalKind::Role
+            && principal.via == crate::wire::common::AuthScheme::Peer
+        {
+            let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
+            let result = self.trace_control_refusal(principal, &call.trace.op, Err(refusal));
+            self.finish_call(connection, id, call.trace, result);
+            return;
+        }
         let request = match &call.decoded {
             Ok(request) => request,
             Err(cause) => {
@@ -277,7 +291,16 @@ impl Service {
             );
             return;
         };
-        let result = match self.execute(connection, principal, &call, request) {
+        let caller = match binding.caller(self, principal) {
+            Ok(caller) => caller,
+            Err(fault) => {
+                self.hub.close(connection, fault);
+                return;
+            }
+        };
+        let mut principal = principal.clone();
+        principal.set = caller.seat();
+        let result = match self.execute(connection, &principal, &caller, &call, request) {
             Ok(Execution::Input(completion)) => {
                 // Enqueue in request order on the sequential lane. The PTY
                 // writer settles the request without holding up that lane.
@@ -344,6 +367,7 @@ impl Service {
         self: &Arc<Self>,
         connection: ConnectionId,
         principal: &Principal,
+        caller: &Caller,
         call: &Call,
         request: &Request,
     ) -> Result<Execution, Error<ErrorCode>> {
@@ -397,17 +421,17 @@ impl Service {
             }
             _ => {}
         }
-        if !(granted(principal, op)
-            || (call.control
-                && principal.kind == PrincipalKind::Phone
-                && crate::wire::control::PHONE_OPS.contains(&op)))
+        self.trace_control_refusal(
+            principal,
+            op,
+            grants::coarse(caller, principal, op, request, call.control),
+        )?;
+        if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            && (matches!(request, Request::MailInbox(_))
+                || matches!(request, Request::EventWait(wait) if wait.args.r#for.iter().any(|target|
+                matches!(target, crate::wire::tasks::TaskWaitFor::Mail | crate::wire::tasks::TaskWaitFor::Task { .. }))))
         {
-            return Err(error(
-                ErrorCode::PermissionDenied,
-                "The connection's grants do not name this operation",
-                false,
-                json!({"op": op}),
-            ));
+            return Err(grants::denied(None, op, "owner_only"));
         }
         // A request its device sent before a revoke gets no further (core IPC §4.7); the effects
         // below pass the fence again as they take place.
@@ -415,12 +439,33 @@ impl Service {
             return Err(Fault::CapabilityRevoked.into_error());
         }
 
+        let receipt = op_id
+            .map(|id| receipts::request(principal, state.core.instance_id.clone(), op, id, args))
+            .transpose()?;
+        if receipt.is_some() || !matches!(caller, Caller::Owner) {
+            let store = self.store_handle().ok_or_else(internal)?;
+            if let Some(receipt) = &receipt {
+                let replay = receipt.check(&*store.lock().expect("store poisoned"));
+                if let Some(replay) = self.trace_control_refusal(principal, op, replay)? {
+                    return Ok(Execution::Reply(replay));
+                }
+            }
+            let scoped = grants::scope(
+                &store.lock().expect("store poisoned"),
+                caller,
+                principal,
+                op,
+                request,
+                args,
+            );
+            self.trace_control_refusal(principal, op, scoped)?;
+        }
         if request.has_approval() {
             return Err(unsupported(op));
         }
         if crate::wire::tasks::OPS.contains(&op) {
             return self
-                .dispatch_task(&Caller::Owner, principal, call, request)
+                .dispatch_task(caller, principal, call, request)
                 .map(Execution::Reply);
         }
         if matches!(request, Request::AgentStart(start) if start.args.task.is_some()) {
@@ -431,6 +476,7 @@ impl Service {
             Request::CoreStatus(_) => object(StatusResult {
                 state,
                 limits: self.limits.clone(),
+                control: Some(self.control_availability.clone()),
             }),
             Request::CoreSetProjectsRoot(call) => object(self.set_projects_root(&call.args.path)?),
             Request::CoreReloadEnvironment(_) => {
@@ -503,7 +549,7 @@ impl Service {
                     }
                     snapshot
                 })
-                .map_err(Fault::into_error)?;
+                .map_err(|fault| fault.into_error())?;
                 return Ok(Execution::Replied);
             }
             Request::EventsUnsubscribe(call) => {
@@ -533,8 +579,17 @@ impl Service {
                     .ok_or_else(internal)?
                     .lock()
                     .expect("store poisoned");
-                let mut operation =
-                    receipts::get_visible(&*store, op_id, agents, accounts, create_project)?;
+                let operation = receipts::get_visible(
+                    &*store,
+                    principal,
+                    op_id,
+                    agents,
+                    accounts,
+                    create_project,
+                );
+                drop(store);
+                drop(slot);
+                let mut operation = self.trace_control_refusal(principal, op, operation)?;
                 if !call_control {
                     crate::wire::control::strip_operation(&mut operation);
                 }
@@ -652,8 +707,12 @@ impl Service {
                 }
                 object(list)
             }
-            Request::ControlContext(_)
-            | Request::ControlApprovalWait(_)
+            Request::ControlContext(_) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                object(grants::context(&store, principal, call.features)?)
+            }
+            Request::ControlApprovalWait(_)
             | Request::ControlApprovalList(_)
             | Request::ControlApprovalDecide(_)
             | Request::ControlSessionOpen(_)
@@ -665,17 +724,6 @@ impl Service {
             | Request::TerminalWait(_) => return Err(unsupported(op)),
             request => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                let receipt = if let Some(op_id) = op_id {
-                    let receipt =
-                        receipts::request(principal, state.core.instance_id, op, op_id, args)?;
-                    let replayed = receipt.check(&*store.lock().expect("store poisoned"))?;
-                    if let Some(replayed) = replayed {
-                        return Ok(Execution::Reply(replayed));
-                    }
-                    Some(receipt)
-                } else {
-                    None
-                };
                 dispatch_module(
                     self,
                     &store,
@@ -688,6 +736,37 @@ impl Service {
             }
         };
         Ok(Execution::Reply(result))
+    }
+
+    fn trace_control_refusal<T>(
+        &self,
+        principal: &Principal,
+        op: &str,
+        result: Result<T, Error<ErrorCode>>,
+    ) -> Result<T, Error<ErrorCode>> {
+        if let Err(refusal) = &result
+            && refusal.code == ErrorCode::PermissionDenied
+            && let Some(reason) = refusal.details.get("reason").and_then(Value::as_str)
+        {
+            let role = principal.role_id.as_ref().and_then(|id| {
+                self.store_handle()?
+                    .try_lock()
+                    .ok()?
+                    .role(id)
+                    .ok()
+                    .flatten()
+            });
+            self.platform.trace.emit(
+                "ade-core",
+                None,
+                ade_platform::Stage::ControlRefused {
+                    role: role.map(|role| role.key),
+                    op: op.into(),
+                    reason: reason.into(),
+                },
+            );
+        }
+        result
     }
 
     /// `dialogue.read` (adapters.md 13.2). The store lock is held for the lookup only;
@@ -743,9 +822,15 @@ impl Service {
         message: Value,
         agents: bool,
         peer: Option<crate::homes::codex_process::ProcessStamp>,
+        generation: Option<&(String, u64)>,
+        restricted: bool,
     ) {
         if message.get("op").and_then(Value::as_str) == Some(REPORT_OP) {
-            self.adapter_report(message, agents, peer);
+            self.adapter_report(message, agents, peer, generation);
+            return;
+        }
+        if restricted {
+            self.trace("notification.dropped");
             return;
         }
         match self.decoder.requests.decode_notification(message) {
@@ -890,7 +975,7 @@ fn dispatch_module(
             &call.args.account_id,
         ),
         Request::WorktreeList(call) => service.with_git_context(store, |context| {
-            git_response(if matches!(principal.kind, PrincipalKind::Phone) {
+            git_response(if principal.kind == PrincipalKind::Phone {
                 git::read_worktrees(context, call.args.clone())
             } else {
                 git::list_worktrees(context, call.args.clone())
@@ -1050,7 +1135,7 @@ fn dispatch_module(
     }
 }
 
-fn unsupported(op: &str) -> Error<ErrorCode> {
+pub(super) fn unsupported(op: &str) -> Error<ErrorCode> {
     error(
         ErrorCode::Unsupported,
         "This operation is not implemented yet",
