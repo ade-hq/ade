@@ -150,12 +150,16 @@ async function openDetails(item: Locator) {
     await toggle.click();
 }
 
-async function create(section: Locator, label: string) {
+async function openCreate(section: Locator) {
   await addMenu(section).click();
   await section
     .getByRole("button", { name: "Новый аккаунт", exact: true })
     .click();
-  const form = section.locator("form");
+  return section.locator("form");
+}
+
+async function create(section: Locator, label: string) {
+  const form = await openCreate(section);
   await form.getByLabel("Название", { exact: true }).fill(label);
   await form.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(form).toHaveCount(0);
@@ -479,26 +483,53 @@ test("moves the default to another account and shows it beside the start", async
 }, info) => {
   const screen = await openAccounts(page, request);
   const codex = client(screen, "Codex");
-  await openFound(codex);
-  await codex
-    .getByRole("button", { name: `Добавить папку ${codexHome}`, exact: true })
-    .click({ timeout: 30_000 });
-  const form = codex.locator("form");
-  await form.getByLabel("Название", { exact: true }).fill("Codex личный");
-  await form.getByRole("button", { name: "Добавить", exact: true }).click();
   const personal = account(codex, "Codex личный");
-  await expect(defaultBadge(personal)).toBeVisible();
+  const form = codex.locator("form");
+  const label = form.getByLabel("Название", { exact: true });
+  const holdRestore = async (hold: boolean) => {
+    const reply = await request.post("/_phone-e2e/accounts/change", {
+      data: {
+        home: codexHome,
+        change: hold ? "hold-codex-restore" : "release-codex-restore",
+      },
+    });
+    expect(reply.ok()).toBe(true);
+  };
+  await holdRestore(true);
+  try {
+    await openFound(codex);
+    await codex
+      .getByRole("button", { name: `Добавить папку ${codexHome}`, exact: true })
+      .click({ timeout: 30_000 });
+    await label.fill("Codex личный");
+    await form.getByRole("button", { name: "Добавить", exact: true }).click();
+    await expect(defaultBadge(personal)).toBeVisible();
+    await expect(
+      form.getByRole("button", { name: "Отмена", exact: true }),
+    ).toBeDisabled();
 
-  // The client has a default, so a new account does not take it by itself.
-  await addMenu(codex).click();
-  await codex
-    .getByRole("button", { name: "Новый аккаунт", exact: true })
-    .click();
+    // The account event arrived, but the restore reply is still pending.
+    // The new form must use the default already shown in the account list.
+    await openCreate(codex);
+    await expect(
+      form.getByRole("checkbox", { name: "Сделать аккаунтом по умолчанию" }),
+    ).not.toBeChecked();
+    await form.getByRole("button", { name: "Отмена", exact: true }).click();
+    await openCreate(codex);
+    await label.fill("Codex рабочий");
+  } finally {
+    await holdRestore(false);
+  }
+
   await expect(
-    codex.getByRole("checkbox", { name: "Сделать аккаунтом по умолчанию" }),
-  ).not.toBeChecked();
-  await codex.getByRole("button", { name: "Отмена", exact: true }).click();
-  const work = await create(codex, "Codex рабочий");
+    codex
+      .getByRole("status")
+      .filter({ hasText: "«Codex личный» снова в списке" }),
+  ).toBeVisible();
+  await expect(label).toHaveValue("Codex рабочий");
+  await form.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  const work = account(codex, "Codex рабочий");
   await expect(work).toBeVisible();
   await expect(defaultBadge(work)).toHaveCount(0);
   await accountMenu(work).click();
