@@ -198,9 +198,11 @@ pub(crate) fn remove_worktree_with_approval(
     row.failure = None;
     row.updated_at = now();
     let mut operation = Pending::new(request, row, "checked", effect)?;
-    if let Some(replay) =
-        operation.admit(context, Some(Change::PutWorktree(&operation.row)), approval)?
-    {
+    if let Some(replay) = operation.admit_with_approval(
+        context,
+        Some(Change::PutWorktree(&operation.row)),
+        approval,
+    )? {
         return Ok(replay);
     }
 

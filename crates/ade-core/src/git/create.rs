@@ -217,9 +217,11 @@ pub(crate) fn create_worktree_with_approval(
         };
         (approval, terms)
     });
-    if let Some(replay) =
-        operation.admit(context, Some(Change::PutWorktree(&operation.row)), approval)?
-    {
+    if let Some(replay) = operation.admit_with_approval(
+        context,
+        Some(Change::PutWorktree(&operation.row)),
+        approval,
+    )? {
         return Ok(replay);
     }
 

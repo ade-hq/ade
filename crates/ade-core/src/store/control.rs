@@ -86,12 +86,13 @@ impl Store {
     }
 
     pub(crate) fn open_session_tasks(&self, project: &str, name: &str) -> Result<u64, StoreError> {
-        Ok(self.connection.query_row(
+        let count: i64 = self.connection.query_row(
             "SELECT count(DISTINCT t.id) FROM tasks t JOIN task_assignments a ON t.id = a.task_id
              WHERE t.project_id = ?1 AND t.state = 'open' AND a.session = ?2 AND a.ended_at IS NULL",
             params![project, name],
             |row| row.get(0),
-        )?)
+        )?;
+        u64::try_from(count).map_err(|_| StoreError::InvalidData("negative open task count"))
     }
 
     pub(crate) fn has_control_mailbox(

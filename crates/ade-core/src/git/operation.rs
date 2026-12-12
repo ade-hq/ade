@@ -163,6 +163,14 @@ impl Pending {
         &self,
         context: &GitContext<'_>,
         entity: Option<Change<'_>>,
+    ) -> Result<Option<T>, Error> {
+        self.admit_with_approval(context, entity, None)
+    }
+
+    pub fn admit_with_approval<T: DeserializeOwned>(
+        &self,
+        context: &GitContext<'_>,
+        entity: Option<Change<'_>>,
         approval: Option<AdmissionApproval<'_>>,
     ) -> Result<Option<T>, Error> {
         let before = entity
