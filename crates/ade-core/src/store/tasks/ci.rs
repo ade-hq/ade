@@ -292,7 +292,7 @@ fn final_notice(
         return Ok(None);
     };
     let (role, session) = holder_columns(Some(&holder));
-    let n = tx.query_row(
+    let n: i64 = tx.query_row(
         "SELECT n FROM task_events WHERE task_id = ?1 AND kind = 'ci_updated'
            AND json_extract(data, '$.receipt_id') = ?2 LIMIT 1",
         params![task_id, receipt.id],
@@ -307,7 +307,7 @@ fn final_notice(
     let notice = TaskNotice {
         subject: Some(TaskSubjectRef::Commit { head: head.into() }),
         event: TaskNoticeEvent::CiFinal,
-        n: Some(n),
+        n: Some(super::unsigned(n)?),
         assignment_id: Some(assignment_id),
         receipt_id: Some(receipt.id.clone()),
         result: Some(result.into()),

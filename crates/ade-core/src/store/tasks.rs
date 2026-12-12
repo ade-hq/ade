@@ -173,7 +173,7 @@ impl Store {
             TaskRef::Id { task_id } => (Some(task_id), None, None),
             TaskRef::Key { project_id, key } => (None, Some(project_id), Some(key)),
         };
-        read_one(
+        let mut task = read_one(
             &self.connection,
             &format!(
                 "SELECT t.*, {HOLDER_COLUMNS} FROM tasks t {HOLDER_JOIN}
@@ -184,7 +184,7 @@ impl Store {
                 let close: Option<TaskClose> = optional_json(row, "close")?;
                 let outcome = close.as_ref().map(|close| close.outcome);
                 Ok(TaskRecord {
-                    summary: self.with_task_ci(summary(row, outcome)?)?,
+                    summary: summary(row, outcome)?,
                     body: row.get("body")?,
                     words: from_json(row, "words")?,
                     max_review_rounds: row
@@ -196,7 +196,11 @@ impl Store {
                     earlier_closes: from_json(row, "earlier_closes")?,
                 })
             },
-        )
+        )?;
+        if let Some(task) = &mut task {
+            self.with_task_ci(&mut task.summary)?;
+        }
+        Ok(task)
     }
 
     pub(crate) fn task_list(&self, args: &TaskListArgs) -> Result<TaskListResult, StoreError> {
@@ -229,12 +233,7 @@ impl Store {
                 session,
                 integer(limit.saturating_add(1))?
             ],
-            |row| {
-                self.with_task_ci(summary(
-                    row,
-                    super::entities::optional_text(row, "outcome")?,
-                )?)
-            },
+            |row| summary(row, super::entities::optional_text(row, "outcome")?),
         )?;
         let next = if tasks.len() as u64 > limit {
             tasks.pop();
@@ -242,14 +241,17 @@ impl Store {
         } else {
             None
         };
+        for task in &mut tasks {
+            self.with_task_ci(task)?;
+        }
         Ok(TaskListResult { tasks, next })
     }
 
-    fn with_task_ci(&self, mut summary: TaskSummary) -> Result<TaskSummary, StoreError> {
+    fn with_task_ci(&self, summary: &mut TaskSummary) -> Result<(), StoreError> {
         if let Some(head) = &summary.head {
             summary.ci = self.ci_task_state(&summary.project_id, head)?;
         }
-        Ok(summary)
+        Ok(())
     }
 
     pub(crate) fn task_events(
