@@ -98,12 +98,14 @@
     "DetailsByCode": {
       "description": "The details each v1 code carries (section 2.9); used by ErrorV1 and bye.",
       "allOf": [
-        {"if":{"properties":{"code":{"const":"not_idle"}}},"then":{"properties":{"details":{"type":"object","required":[],"properties":{"reason":{"$ref":"#/$defs/ControlNotIdleReason"}},"additionalProperties":true}}}},
-        {"if":{"properties":{"code":{"const":"session_expired"}}},"then":{"properties":{"details":{"type":"object","required":["name"],"properties":{"name":{"$ref":"#/$defs/Slug"}},"additionalProperties":false}},"required":["details"]}},
-        {"if":{"properties":{"code":{"const":"approval_invalid"}}},"then":{"properties":{"details":{"type":"object","required":["approval_id","reason"],"properties":{"approval_id":{"$ref":"#/$defs/Uuid7"},"reason":{"$ref":"#/$defs/ControlApprovalInvalidReason"},"changed":{"type":"array","items":{"type":"string"},"minItems":1,"uniqueItems":true}},"additionalProperties":false,"if":{"properties":{"reason":{"const":"terms_changed"}}},"then":{"required":["changed"]},"else":{"properties":{"changed":false}}}},"required":["details"]}},
-        {"if":{"properties":{"code":{"const":"approval_required"}}},"then":{"properties":{"details":{"type":"object","required":["approval_id","reasons","expires_at"],"properties":{"approval_id":{"$ref":"#/$defs/Uuid7"},"reasons":{"type":"array","items":{"$ref":"#/$defs/ControlApprovalReason"},"minItems":1,"uniqueItems":true},"expires_at":{"$ref":"#/$defs/Timestamp"}},"additionalProperties":false}},"required":["details"]}},
-        {"if":{"properties":{"code":{"const":"unauthenticated"}}},"then":{"properties":{"details":{"type":"object","required":[],"properties":{"reason":{"$ref":"#/$defs/ControlAuthenticationReason"},"cause":{"$ref":"#/$defs/ControlUnavailableCause"}},"additionalProperties":true,"if":{"required":["reason"],"properties":{"reason":{"const":"control_unavailable"}}},"then":{"required":["cause"]}}}}},
-        {"if":{"properties":{"code":{"const":"permission_denied"}}},"then":{"properties":{"details":{"type":"object","required":["op"],"properties":{"op":{"type":"string"},"reason":{"$ref":"#/$defs/ControlPermissionReason"},"set":{"$ref":"#/$defs/ControlSet"}},"additionalProperties":true}}}},
+        {
+          "if": { "properties": { "code": { "const": "not_idle" } } },
+          "then": {
+            "properties": {
+              "details": { "properties": { "reason": { "$ref": "#/$defs/ControlNotIdleReason" } } }
+            }
+          }
+        },
         {
           "if": {
             "properties": { "code": { "const": "bad_frame" } }
@@ -267,7 +269,17 @@
           },
           "then": {
             "properties": {
-              "details": { "properties": {} }
+              "details": {
+                "properties": {
+                  "reason": { "$ref": "#/$defs/ControlAuthenticationReason" },
+                  "cause": { "$ref": "#/$defs/ControlUnavailableCause" }
+                },
+                "if": {
+                  "required": ["reason"],
+                  "properties": { "reason": { "const": "control_unavailable" } }
+                },
+                "then": { "required": ["cause"] }
+              }
             }
           }
         },
@@ -279,7 +291,11 @@
             "properties": {
               "details": {
                 "required": ["op"],
-                "properties": { "op": { "type": "string", "maxLength": 1000 } }
+                "properties": {
+                  "op": { "type": "string", "maxLength": 1000 },
+                  "reason": { "$ref": "#/$defs/ControlPermissionReason" },
+                  "set": { "$ref": "#/$defs/ControlSet" }
+                }
               }
             }
           }
@@ -299,8 +315,21 @@
             "properties": { "code": { "const": "approval_required" } }
           },
           "then": {
+            "required": ["details"],
             "properties": {
-              "details": { "properties": {} }
+              "details": {
+                "required": ["approval_id", "reasons", "expires_at"],
+                "properties": {
+                  "approval_id": { "$ref": "#/$defs/Uuid7" },
+                  "reasons": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/ControlApprovalReason" },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "expires_at": { "$ref": "#/$defs/Timestamp" }
+                }
+              }
             }
           }
         },
@@ -309,8 +338,24 @@
             "properties": { "code": { "const": "approval_invalid" } }
           },
           "then": {
+            "required": ["details"],
             "properties": {
-              "details": { "properties": {} }
+              "details": {
+                "required": ["approval_id", "reason"],
+                "properties": {
+                  "approval_id": { "$ref": "#/$defs/Uuid7" },
+                  "reason": { "$ref": "#/$defs/ControlApprovalInvalidReason" },
+                  "changed": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  }
+                },
+                "if": { "properties": { "reason": { "const": "terms_changed" } } },
+                "then": { "required": ["changed"] },
+                "else": { "properties": { "changed": false } }
+              }
             }
           }
         },
@@ -319,8 +364,12 @@
             "properties": { "code": { "const": "session_expired" } }
           },
           "then": {
+            "required": ["details"],
             "properties": {
-              "details": { "properties": {} }
+              "details": {
+                "required": ["name"],
+                "properties": { "name": { "$ref": "#/$defs/Slug" } }
+              }
             }
           }
         },

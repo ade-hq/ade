@@ -2814,11 +2814,6 @@ export type Common_DetailsByCode = unknown &
   unknown &
   unknown &
   unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown &
   unknown;
 
 export type Common_AdapterReportSource =
