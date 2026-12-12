@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ade_platform::{InstanceGuard, Paths, PlatformError, Verdict, publish_backup};
+use ade_platform::{
+    InstanceGuard, Paths, PlatformError, Verdict, publish_backup, sqlite_nofollow_path,
+};
 use chrono::{NaiveDateTime, Utc};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
@@ -231,15 +233,7 @@ fn inspect(path: &Path) -> Result<Option<(i64, u64, bool)>, StoreError> {
 }
 
 fn connect(path: &Path, mode: OpenFlags) -> Result<Connection, StoreError> {
-    #[cfg(target_os = "macos")]
-    let path = &{
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-            return Err(StoreError::InvalidData("invalid SQLite file path"));
-        };
-        // SQLite's no-follow flag also rejects macOS directory aliases such as /var.
-        // Resolve the directory and leave the filename for SQLite to check.
-        parent.canonicalize()?.join(name)
-    };
+    let path = sqlite_nofollow_path(path)?;
     let connection = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     // A second writer is an error in ADE. Do not occupy the core's store
     // mutex while SQLite retries a write lock for its default five seconds.
@@ -616,20 +610,24 @@ fn filename(path: &Path) -> Result<&str, StoreError> {
 #[cfg(test)]
 mod tests {
     use ade_platform::{
+        HostOs,
         fake::{self, FakeConfig},
-        fixture_fs::{command_with_umask_022, file_mode, link_file, set_file_mode},
+        fixture_fs::{command_with_umask_022, file_mode, link_directory, link_file, set_file_mode},
+        host_os,
     };
 
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn opens_store_through_a_linked_ancestor() {
+        if host_os() != HostOs::Macos {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("target");
         let alias = root.path().join("alias");
         fs::create_dir(&target).unwrap();
-        ade_platform::fixture_fs::link_directory(&target, &alias).unwrap();
+        link_directory(&target, &alias).unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(alias.join("instance"))).unwrap();
         let paths = platform.paths.as_ref();
         let guard = platform.lifetime.acquire_instance().unwrap();
@@ -640,9 +638,11 @@ mod tests {
         assert_eq!(Store::open(paths, &guard).unwrap().installation_id(), id);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn sqlite_refuses_a_linked_database_file() {
+        if host_os() != HostOs::Macos {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("target.sqlite3");
         let link = root.path().join(DATABASE);
