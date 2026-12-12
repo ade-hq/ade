@@ -909,14 +909,13 @@ impl Manager {
         service: &Service,
         store: &mut Store,
         role: &AdapterRole,
-        tab: Option<(&Session, TerminalRecord)>,
+        mut tab: Option<(&Session, TerminalRecord)>,
         by: Option<&TaskHolder>,
         receipt: Option<(&Receipt, &OperationProgress, &JsonObject)>,
     ) -> Result<()> {
         let id = role.id.as_str();
         let at = now();
         let since = store.task_max_event().map_err(store_failure)?;
-        let mut tab = tab;
         let changes = if let Some((_, row)) = &mut tab {
             row.state = State::Closed;
             row.closed_at = Some(at);
@@ -940,6 +939,19 @@ impl Manager {
         } else {
             store.apply(&changes).map_err(store_failure)?;
         }
+        let publish_role = || {
+            service.hub.publish(
+                SubscriptionData::RoleRemoved {
+                    role_id: id.into(),
+                    project_id: role.project_id.clone(),
+                },
+                Some(role.project_id.clone()),
+            );
+        };
+        let publish_operation = |store: &Store| match receipt {
+            Some((receipt, _, _)) => publish_receipt(service, store, receipt),
+            None => Ok(()),
+        };
         if let Some((session, row)) = tab {
             service.hub.publish(
                 SubscriptionData::TerminalRemoved {
@@ -947,26 +959,22 @@ impl Manager {
                 },
                 row.project_id.clone(),
             );
+            publish_role();
             publish_project(service, store, row.project_id.as_deref());
+            publish_operation(store)?;
             session
                 .lock_streams()
                 .end(&service.hub, StreamEndReason::Closed, session.ring.head());
+            crate::tasks::publish(service, store, since);
             crate::handover::remove_role_packs(store, id);
             self.sessions
                 .lock()
                 .expect("PTY manager poisoned")
                 .remove(&row.id);
-        }
-        service.hub.publish(
-            SubscriptionData::RoleRemoved {
-                role_id: id.into(),
-                project_id: role.project_id.clone(),
-            },
-            Some(role.project_id.clone()),
-        );
-        crate::tasks::publish(service, store, since);
-        if let Some((receipt, _, _)) = receipt {
-            publish_receipt(service, store, receipt)?;
+        } else {
+            crate::tasks::publish(service, store, since);
+            publish_role();
+            publish_operation(store)?;
         }
         Ok(())
     }

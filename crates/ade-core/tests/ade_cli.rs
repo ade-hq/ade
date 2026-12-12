@@ -682,6 +682,5 @@ mod waiting;
 #[path = "fixtures/cli_approvals.rs"]
 mod approvals;
 
-#[cfg(target_os = "linux")]
 #[path = "fixtures/cli_writes.rs"]
 mod writes;
