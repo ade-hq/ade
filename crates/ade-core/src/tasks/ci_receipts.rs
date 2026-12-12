@@ -810,7 +810,11 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
 }
 
 /// Publish a CI event, keeping the status-only per-task comparison current.
-fn publish_ci_event(service: &Service, store: &Store, event: crate::wire::events::SubscriptionData) {
+fn publish_ci_event(
+    service: &Service,
+    store: &Store,
+    event: crate::wire::events::SubscriptionData,
+) {
     if let crate::wire::events::SubscriptionData::TaskUpdated(updated) = &event {
         crate::tasks::status::record_published(
             service,
