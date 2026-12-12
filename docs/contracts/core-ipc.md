@@ -1747,7 +1747,7 @@ Task ADE-139, 2026-12-12. `docs/contracts/tasks.md` gives the meaning of everyth
 
 ### 19.1 Feature and operations
 
-The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
+The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; principals `owner`, `role` and `cli` may negotiate it, the last two as `docs/contracts/control.md` 3.1 says. Without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
 
 | Operations | Class | Target | Idempotency | Meaning |
 | --- | --- | --- | --- | --- |
@@ -1755,15 +1755,16 @@ The feature name is `tasks` (2.7). A core enables it only on a connection that a
 | `task.get`, `task.events`, `task.report` | read | task | none needed | tasks.md 1 |
 | `task.create` | write | project | `op_id` | tasks.md 2.2 |
 | `task.update`, `task.dispatch`, `task.return`, `task.recall`, `task.close`, `task.reopen` | write | task | `op_id` | tasks.md 2 |
+| `task.reassign` | write | project | `op_id` | tasks.md 2.2 |
 | `task.policy.set` | write | project | by value | tasks.md 5.6, the owner only |
 | `mail.send` | write | project, task | `op_id` | tasks.md 3 |
 | `mail.inbox`, `mail.ack` | write | the caller's messages | by value | tasks.md 3.4 |
 | `mail.list` | read | project | none needed | tasks.md 3.4 |
 | `event.wait` | write | what it waits for | by value | tasks.md 4 |
-| `review.submit`, `review.verify_fix` | write | task | `op_id` | tasks.md 5.2 |
+| `review.submit`, `review.verify_fix`, `review.allow_same_maker` | write | task | `op_id` | tasks.md 5.2 |
 | `review.resolve` | write | task | by value | tasks.md 5.2 |
-| `merge.check` | read | task | none needed | tasks.md 5.4 |
-| `merge.approve`, `merge.record` | write | task | `op_id` | tasks.md 5.5 |
+| `merge.check` | read | tasks | none needed | tasks.md 5.4 |
+| `merge.approve`, `merge.record` | write | tasks | `op_id` | tasks.md 5.5 |
 
 With the feature, `agent.start` takes `task` and its result carries `assignment_id` (tasks.md 2.2, 7.2).
 
@@ -1771,9 +1772,9 @@ With the feature, `agent.start` takes `task` and its result carries `assignment_
 
 - 1.5: at an ordered stop an open `event.wait` is answered with `shutting_down` at once. It holds no request guard, so it does not delay the stop.
 - 1.7 step 6: start-up also settles messages, nudges and assignments whose generation has ended (tasks.md 6.2).
-- 2.8: the scope stored with an `op_id` names the task for the operations whose target is a task.
+- 2.8: the scope stored with an `op_id` names the task, or the tasks of a merge, for the operations whose target they are. A retry gets its stored receipt also when the assignment that allowed the request has ended.
 - 2.9: ten new codes, none of them admitted or retryable, sent only with the feature (tasks.md 7.5): `future_time`, `not_holder`, `task_closed`, `task_busy`, `stale_head`, `worktree_dirty`, `role_busy`, `not_independent`, `round_limit`, `merge_refused`. `unavailable` gains `details.dependency` `github`.
-- 3.2: the `task` of a `task` scope is the id of a task of this contract, not a worktree's slug.
+- 3.2: the `task` of a `task` scope is the id of a task of this contract, not a worktree's slug. The holder of a task is a role or a command line session (tasks.md 2.1), and the grants of both are computed from the store for each request.
 - 4.2: `events.subscribe` takes `tasks` only on a connection that negotiated the feature, else `invalid_argument` with the topic's pointer; `project_id` filters it.
 - 4.9: a question to the owner sends a notice with the reason `question`, without its text (tasks.md 9.2).
 - 7.1: the topic `tasks` joins the table, with `task.updated` and `mail.updated` (tasks.md 7.4). It has no snapshot.
