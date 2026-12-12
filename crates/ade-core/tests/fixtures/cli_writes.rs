@@ -649,9 +649,7 @@ fn dead_core_replays_stored_start_or_reports_unknown_after_thirty_seconds() {
         let (_, project_id, _, brief) = prepare(&root, &mut owner);
         complete_open(&root, &mut owner, &project_id);
         let id = Uuid::now_v7().to_string();
-        let command = start_command(&root, "replayed", &brief, &id)
-            .spawn()
-            .unwrap();
+        let command = start_command(&root, "silent", &brief, &id).spawn().unwrap();
         reached(&root, "start_before_answer");
         let stored = receipt(&root, &id, 0);
         assert_eq!(stored["operation"]["state"], "succeeded");
@@ -662,6 +660,8 @@ fn dead_core_replays_stored_start_or_reports_unknown_after_thirty_seconds() {
         drop(core);
 
         if restart {
+            // A killed test core leaves its loopback port file behind.
+            fs::remove_file(root.temp.path().join("port.json")).unwrap();
             let core = start_core(&root, None);
             let mut owner = core.owner();
             let output = command.wait_with_output().unwrap();
