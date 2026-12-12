@@ -62,7 +62,7 @@ impl<'a> Client<'a> {
         .flatten()
         .ok_or_else(handshake_lost)?;
         if frame["t"] == "bye" {
-            return Err(bye_error(frame).unwrap_or_else(handshake_lost));
+            return Err(bye_error(frame, true).unwrap_or_else(handshake_lost));
         }
         if frame["t"] != "welcome" {
             return Err(handshake_lost());
@@ -150,7 +150,9 @@ impl<'a> Client<'a> {
             loop {
                 let frame = receive(&mut self.wire, self.welcome.limits.max_frame_bytes).await?;
                 match frame["t"].as_str() {
-                    Some("bye") => return bye_error(frame).filter(|err| err.exit == 3).map(Err),
+                    Some("bye") => {
+                        return bye_error(frame, false).filter(|err| err.exit == 3).map(Err);
+                    }
                     Some("res") if frame["id"] == id => {
                         return if frame["ok"] == true {
                             let reply: Success<JsonObject> = serde_json::from_value(frame).ok()?;
@@ -230,10 +232,14 @@ fn handshake_lost() -> Failure {
     )
 }
 
-fn bye_error(frame: Value) -> Option<Failure> {
+fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
     let bye: Bye = serde_json::from_value(frame).ok()?;
     let details = bye.details.unwrap_or_default();
-    if bye.code == "unsupported_version" {
+    // Before control callers landed, the core reserved both auth schemes in the
+    // schema but rejected them with a bare unauthenticated bye.
+    if bye.code == "unsupported_version"
+        || (during_hello && bye.code == "unauthenticated" && details.is_empty())
+    {
         return Some(old_core());
     }
     if details
@@ -281,21 +287,41 @@ mod tests {
             what: "test",
             after: CONNECT_BOUND,
         });
-        let blocked = connect_error(PlatformError::io(
-            "connect",
-            io::ErrorKind::PermissionDenied.into(),
-        ));
-        let unsupported = bye_error(json!({
-            "t":"bye","code":"unsupported_version","message":"test","reconnect_after_ms":null
-        }))
-        .unwrap();
-        let control = |cause| {
-            bye_error(json!({
-                "t":"bye","code":"unauthenticated","message":"test","reconnect_after_ms":null,
-                "details":{"reason":"control_unavailable","cause":cause}
-            }))
+        let blocked = connect_error(PlatformError::Io {
+            op: "connect",
+            source: io::ErrorKind::PermissionDenied.into(),
+        });
+        let rejection = |code: &str| {
+            bye_error(
+                json!({
+                    "t":"bye","code":code,"message":"test","reconnect_after_ms":null
+                }),
+                true,
+            )
             .unwrap()
         };
+        let unsupported = rejection("unsupported_version");
+        assert_eq!(rejection("unauthenticated").error.code, "core_too_old");
+        assert_eq!(
+            bye_error(
+                json!({
+                    "t":"bye","code":"unauthenticated","message":"test","reconnect_after_ms":null,
+                    "details":{"reason":"session_unknown"}
+                }),
+                true
+            )
+            .unwrap()
+            .exit,
+            3
+        );
+        let control =
+            |cause| {
+                bye_error(json!({
+                "t":"bye","code":"unauthenticated","message":"test","reconnect_after_ms":null,
+                "details":{"reason":"control_unavailable","cause":cause}
+            }), true)
+            .unwrap()
+            };
         let cases = [
             missing,
             blocked,
