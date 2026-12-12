@@ -19,6 +19,7 @@
   "run": {
     "id": 5,
     "run_attempt": 1,
+    "status": "completed",
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "head_branch": "full/DXVSI/task",
     "event": "push",

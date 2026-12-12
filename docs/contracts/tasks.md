@@ -596,6 +596,7 @@ A condition the requirement does not name is not checked, except the first and `
 `TaskSummary.ci`: `none` when the policy requires no CI; `missing` when a required check has no run on the head; `running`; `passed` when all are accepted; `failed` when one is final and not accepted; `unavailable`.
 
 Policy modes: `required` names the checks. `all` asks for every check run on the commit: each name's newest one is complete with `success`, `neutral` or `skipped`, and at least one is a `success`. `none` asks for nothing. A project whose `origin` is not on GitHub can use only `none` in this version (O-4).
+In `all`, the workflow runs of those checks must also be completed before CI passes.
 
 ADE starts no CI run. A project that needs a push or a script to start its full gate, as this repository does with `scripts/ci/full-gate.mjs`, lets the lead run it, and the receipt reader finds the result by the commit.
 

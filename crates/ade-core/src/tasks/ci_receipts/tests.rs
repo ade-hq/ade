@@ -1,19 +1,34 @@
-use std::{ffi::OsStr, path::PathBuf};
+use std::{
+    ffi::OsStr,
+    net::Ipv4Addr,
+    sync::mpsc::sync_channel,
+    thread::{self, JoinHandle},
+};
 
 use ade_platform::{
-    Platform, TraceEvent, TraceSink,
+    CoreLifetime, Paths, Platform, TraceEvent, TraceSink,
     fake::{self, FakeConfig, ProcCtx},
 };
 use serde_json::Value;
 
 use super::*;
-use crate::supervisor::dispatch_tests::FixtureShells;
+use crate::{
+    store::{Change, ProjectRecord},
+    supervisor::{Options, StartError, dispatch_tests::FixtureShells, run_service},
+    wire::{
+        events::SubscriptionData,
+        projects::{ProjectOrigin, ProjectState},
+        tasks::{TaskRef, TaskSubjectRef},
+    },
+};
+use rusqlite::params;
 
 pub(crate) const REPOSITORY: &str = "ade-hq/ade";
 const PROJECT: &str = "0194abde-d200-7000-8000-000000000001";
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const FAKE_AUTH: &str = "ade-ci-fixture-auth-value";
+const BOUND: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Traces(Mutex<Vec<TraceEvent>>);
@@ -27,6 +42,8 @@ impl TraceSink for Traces {
 pub(crate) struct FakeGh {
     pub(crate) platform: Platform,
     trace: Arc<Traces>,
+    answers: Arc<Mutex<HashMap<String, String>>>,
+    controller: Arc<dyn CoreLifetime>,
     _root: tempfile::TempDir,
 }
 
@@ -39,6 +56,26 @@ impl FakeGh {
         let (mut platform, machine) = fake::platform(config).unwrap();
         std::fs::create_dir_all(platform.paths.home()).unwrap();
         let bin = root.path().canonicalize().unwrap();
+        let git = bin.join("git-fixture");
+        let checkout = platform.paths.home().to_path_buf();
+        machine.register_program(
+            &git,
+            Arc::new(move |ctx: ProcCtx, args| {
+                let output = match args.last().map(String::as_str) {
+                    Some("--version") => "git version 2.49.0\n".into(),
+                    Some("--show-toplevel" | "--git-common-dir") => {
+                        format!("{}\n", checkout.display())
+                    }
+                    Some("origin") => format!("https://github.com/{REPOSITORY}.git\n"),
+                    _ => {
+                        ctx.exit(2);
+                        return;
+                    }
+                };
+                ctx.write_out(output.as_bytes()).unwrap();
+                ctx.exit(0);
+            }),
+        );
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin.as_os_str());
         env.set("GH_DEBUG", "api");
@@ -46,10 +83,11 @@ impl FakeGh {
         env.set("GH_FORCE_TTY", "yes");
         platform.shells = Arc::new(FixtureShells {
             delegate: platform.shells,
-            git: Some((PathBuf::from("unused-git"), env)),
+            git: Some((git, env)),
             refresh_pause: None,
         });
-        let answers: HashMap<_, _> = answers.into_iter().collect();
+        let answers = Arc::new(Mutex::new(answers.into_iter().collect::<HashMap<_, _>>()));
+        let replies = answers.clone();
         machine.register_program(
             bin.join("gh"),
             Arc::new(move |ctx: ProcCtx, args| {
@@ -80,7 +118,7 @@ impl FakeGh {
                     assert!(args.iter().any(|arg| arg == "branch=main"));
                     assert!(args.iter().any(|arg| arg == "per_page=5"));
                 }
-                if let Some(answer) = answers.get(endpoint) {
+                if let Some(answer) = replies.lock().unwrap().get(endpoint) {
                     ctx.write_out(answer.as_bytes()).unwrap();
                     ctx.exit(0);
                 } else {
@@ -91,6 +129,8 @@ impl FakeGh {
         Self {
             platform,
             trace,
+            answers,
+            controller: machine.another_instance().lifetime,
             _root: root,
         }
     }
@@ -145,7 +185,7 @@ fn api_fixture(rows: &[Value]) -> Vec<(String, String)> {
     answers
 }
 
-fn fetch(fixture: &FakeGh, policy: &TaskCiChecks) -> Result<Vec<TaskCiReceipt>, ()> {
+fn fetch(fixture: &FakeGh, policy: &TaskCiChecks) -> Result<Vec<CiEvidence>, ()> {
     let gh = Gh::connect(&fixture.platform).unwrap();
     read(&gh, REPOSITORY, PROJECT, HEAD, policy, now(), &[])
 }
@@ -407,25 +447,15 @@ fn authentication_value_is_absent_from_trace_and_receipts() {
     assert!(fetch(&FakeGh::new(api_fixture(&[reflected])), &policy).is_err());
 }
 
-#[test]
-fn persists_attempts_journals_final_results_and_waits_for_the_requested_attempt() {
-    use crate::{
-        store::{Change, ProjectRecord},
-        wire::{
-            events::SubscriptionData,
-            projects::{ProjectOrigin, ProjectState},
-            tasks::{TaskRef, TaskSubjectRef},
-        },
-    };
-    use rusqlite::params;
+fn task_policy(checks: TaskCiChecks) -> TaskPolicy {
+    serde_json::from_value(json!({
+        "prefix":"CASE", "target": {"branch":"main","remote":"origin"},
+        "independence":"role", "max_review_rounds":2, "handin":{"pushed":false,"ci":{"mode":"none"}},
+        "ci":checks, "refuse_attribution":false, "require_files_named":false
+    })).unwrap()
+}
 
-    let mut first = gate();
-    first["check"]["conclusion"] = json!("failure");
-    let second = rerun(2, 5, 2, "push");
-    let fixture = FakeGh::new(api_fixture(&[first, second]));
-    let paths = fixture.platform.paths.as_ref();
-    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
-    let mut store = Store::open(paths, &guard).unwrap();
+fn seed_project(store: &mut Store, paths: &dyn Paths, policy: &TaskPolicy) {
     let now = now();
     let path = paths.home();
     let canonical = paths.canonicalize(path).unwrap();
@@ -447,17 +477,16 @@ fn persists_attempts_journals_final_results_and_waits_for_the_requested_attempt(
         removed_at: None,
     };
     store.apply(&[Change::PutProject(&project)]).unwrap();
-    let policy: TaskPolicy = serde_json::from_value(json!({
-        "prefix":"CASE", "target": {"branch":"main","remote":"origin"},
-        "independence":"role", "max_review_rounds":2, "handin":{"pushed":false,"ci":{"mode":"none"}},
-        "ci":required(), "refuse_attribution":false, "require_files_named":false
-    })).unwrap();
-    store.put_task_policy(PROJECT, &policy).unwrap();
+    store.put_task_policy(PROJECT, policy).unwrap();
+}
 
+fn seed_task(store: &mut Store, paths: &dyn Paths, policy: &TaskPolicy) -> String {
+    seed_project(store, paths, policy);
+    let now = now();
     let created = crate::tasks::record::create(
-        &store,
+        store,
         &Caller::Owner,
-        &policy,
+        policy,
         &serde_json::from_value(
             json!({"project_id":PROJECT,"title":"Receipt test","kind":"routine"}),
         )
@@ -489,6 +518,21 @@ fn persists_attempts_journals_final_results_and_waits_for_the_requested_attempt(
         store.ci_open_heads().unwrap(),
         [(PROJECT.into(), HEAD.into())]
     );
+    task_id
+}
+
+#[test]
+fn persists_attempts_journals_final_results_and_waits_for_the_requested_attempt() {
+    let mut first = gate();
+    first["check"]["conclusion"] = json!("failure");
+    let second = rerun(2, 5, 2, "push");
+    let fixture = FakeGh::new(api_fixture(&[first, second]));
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    let policy = task_policy(required());
+    let task_id = seed_task(&mut store, paths, &policy);
+    let now = now();
 
     let mut attempts = fetch(&fixture, &policy.ci).unwrap();
     let (failed, events) = store
@@ -581,4 +625,325 @@ fn persists_attempts_journals_final_results_and_waits_for_the_requested_attempt(
         )
         .unwrap();
     assert!(repeat.is_empty());
+}
+
+fn workflow_job(id: u64, run: u64, attempt: u64, name: &str, conclusion: &str) -> Value {
+    let mut row = rerun(id, run, attempt, "push");
+    row["check"]["name"] = json!(name);
+    row["check"]["conclusion"] = json!(conclusion);
+    row
+}
+
+#[test]
+fn newer_than_waits_through_a_two_check_rerun() {
+    let both = TaskCiChecks::Required {
+        required: ["unit", "gate"]
+            .into_iter()
+            .map(|check| serde_json::from_value(json!({"check": check})).unwrap())
+            .collect(),
+    };
+    for checks in [TaskCiChecks::All, both] {
+        let fixture = FakeGh::new([]);
+        let paths = fixture.platform.paths.as_ref();
+        let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(paths, &guard).unwrap();
+        seed_project(&mut store, paths, &task_policy(checks.clone()));
+        let failed_unit = workflow_job(1, 5, 1, "unit", "failure");
+        let failed_gate = workflow_job(2, 5, 1, "gate", "failure");
+        let first = [failed_unit, failed_gate];
+        let save = |store: &mut Store, rows: &[Value]| {
+            let reading = FakeGh::new(api_fixture(rows));
+            let mut receipts = fetch(&reading, &checks).unwrap();
+            store
+                .save_ci(PROJECT, HEAD, &checks, &mut receipts, now(), None)
+                .unwrap()
+                .0
+        };
+        let initial = save(&mut store, &first);
+        let old = initial.receipts.iter().find(|r| r.check == "unit").unwrap();
+        let reader = Reader::default();
+        let condition = Condition {
+            index: 0,
+            target: Target::new(PROJECT, HEAD, TaskWaitForChecks::Merge),
+            newer: Some(old.clone()),
+            attempt: None,
+        };
+        assert!(condition.result(&store, &reader).unwrap().is_none());
+
+        let mut unit = workflow_job(3, 5, 2, "unit", "success");
+        unit["run"]["status"] = json!("in_progress");
+        let mut running = unit.clone();
+        running["check"]["status"] = json!("in_progress");
+        running["check"]["conclusion"] = Value::Null;
+        let mut rows = first.to_vec();
+        rows.push(running);
+        save(&mut store, &rows);
+        assert!(condition.result(&store, &reader).unwrap().is_none());
+
+        rows[2] = unit;
+        save(&mut store, &rows);
+        assert!(condition.result(&store, &reader).unwrap().is_none());
+
+        rows.push(workflow_job(4, 5, 2, "gate", "success"));
+        save(&mut store, &rows);
+        assert_eq!(
+            condition
+                .result(&store, &reader)
+                .unwrap()
+                .unwrap()
+                .ci
+                .unwrap()
+                .state,
+            EventWaitResultMetItemCiState::Passed
+        );
+    }
+}
+
+#[test]
+fn failure_notice_uses_the_failing_check_once_per_attempt() {
+    let checks = TaskCiChecks::All;
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    seed_task(&mut store, paths, &task_policy(checks.clone()));
+    let save = |store: &mut Store, rows: &[Value]| {
+        let fixture = FakeGh::new(api_fixture(rows));
+        let mut evidence = fetch(&fixture, &checks).unwrap();
+        let (_, events) = store
+            .save_ci(
+                PROJECT,
+                HEAD,
+                &checks,
+                &mut evidence,
+                now(),
+                Some(State::Failed),
+            )
+            .unwrap();
+        let notices = events
+            .into_iter()
+            .filter_map(|event| match event {
+                SubscriptionData::MailUpdated(mail) => mail.message.notice,
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (notices, evidence)
+    };
+    let mut rows = vec![
+        workflow_job(1, 5, 1, "unit", "failure"),
+        workflow_job(2, 5, 1, "deploy", "skipped"),
+    ];
+    let (notices, receipts) = save(&mut store, &rows);
+    let [notice] = notices.as_slice() else {
+        panic!("expected one failure notice");
+    };
+    assert_eq!(notice.result.as_deref(), Some("failed"));
+    assert_eq!(notice.receipt_id.as_ref(), Some(&receipts[1].id));
+    rows.push(workflow_job(3, 5, 1, "gate", "failure"));
+    assert!(save(&mut store, &rows).0.is_empty());
+    rows.push(workflow_job(4, 5, 2, "gate", "failure"));
+    let (notices, receipts) = save(&mut store, &rows);
+    let [notice] = notices.as_slice() else {
+        panic!("expected a notice for the second attempt");
+    };
+    assert_eq!(notice.receipt_id.as_ref(), Some(&receipts[0].id));
+}
+
+#[test]
+fn all_skips_unfinished_jobs_and_waits_for_workflow_completion() {
+    let mut unfinished = change("/check/status", json!("in_progress"));
+    unfinished["check"]["conclusion"] = Value::Null;
+    unfinished["job"] = Value::Null;
+    assert_eq!(
+        decide(&[unfinished], &TaskCiChecks::All).state,
+        State::Running
+    );
+
+    let active = change("/run/status", json!("in_progress"));
+    let fixture = FakeGh::new(api_fixture(&[active]));
+    let evidence = fetch(&fixture, &TaskCiChecks::All).unwrap();
+    assert_eq!(
+        assess(HEAD, &TaskCiChecks::All, &evidence).state,
+        State::Running
+    );
+
+    let completed = FakeGh::new(
+        api_fixture(&[gate()])
+            .into_iter()
+            .filter(|(endpoint, _)| !endpoint.contains("/jobs/")),
+    );
+    let gh = Gh::connect(&completed.platform).unwrap();
+    let evidence = read(
+        &gh,
+        REPOSITORY,
+        PROJECT,
+        HEAD,
+        &TaskCiChecks::All,
+        now(),
+        &evidence,
+    )
+    .unwrap();
+    assert_eq!(
+        assess(HEAD, &TaskCiChecks::All, &evidence).state,
+        State::Passed
+    );
+}
+
+#[test]
+fn attempt_wait_checks_the_named_workflow_only() {
+    let checks: TaskCiChecks = serde_json::from_value(json!({
+        "mode": "required",
+        "required": [
+            {"check": "gate", "workflow": ".github/workflows/gate.yml"},
+            {"check": "deploy", "workflow": ".github/workflows/gate.yml"},
+            {"check": "lint", "workflow": ".github/workflows/lint.yml"}
+        ]
+    }))
+    .unwrap();
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    seed_project(&mut store, paths, &task_policy(checks.clone()));
+    let mut lint = workflow_job(3, 6, 1, "lint", "failure");
+    lint["run"]["path"] = json!(".github/workflows/lint.yml");
+    let mut rows = vec![gate(), lint];
+    let reader = Reader::default();
+    let mut condition = Condition {
+        index: 0,
+        target: Target::new(PROJECT, HEAD, TaskWaitForChecks::Merge),
+        newer: None,
+        attempt: Some(TaskWaitForAttempt {
+            run_id: 5,
+            attempt: 1,
+        }),
+    };
+    let save = |store: &mut Store, rows: &[Value]| {
+        let fixture = FakeGh::new(api_fixture(rows));
+        let mut receipts = fetch(&fixture, &checks).unwrap();
+        store
+            .save_ci(PROJECT, HEAD, &checks, &mut receipts, now(), None)
+            .unwrap();
+    };
+    save(&mut store, &rows);
+    assert!(condition.result(&store, &reader).unwrap().is_none());
+    rows.push(workflow_job(2, 5, 1, "deploy", "success"));
+    save(&mut store, &rows);
+    let ci = condition
+        .result(&store, &reader)
+        .unwrap()
+        .unwrap()
+        .ci
+        .unwrap();
+    assert_eq!(ci.state, EventWaitResultMetItemCiState::Passed);
+    assert_eq!(
+        ci.receipts
+            .iter()
+            .map(|r| r.check.as_str())
+            .collect::<Vec<_>>(),
+        ["deploy", "gate"]
+    );
+    condition.attempt.as_mut().unwrap().attempt = 2;
+    assert!(condition.result(&store, &reader).unwrap().is_none());
+}
+
+#[test]
+fn due_respects_the_failure_window_and_retries_read_errors() {
+    let failure = 1000;
+    let expires = failure + FAILED_WINDOW.as_millis() as i64;
+    for (state, errors, waiting, polled, at, seconds, due) in [
+        (State::Passed, 0, false, true, failure, 600, false),
+        (State::Passed, 0, true, true, failure, 60, true),
+        (State::Passed, 1, false, true, failure, 59, false),
+        (State::Passed, 1, false, true, failure, 60, true),
+        (State::Passed, 3, false, true, failure, 60, true),
+        (State::Passed, 0, false, false, failure, 0, true),
+        (State::Failed, 0, false, true, expires - 1, 299, false),
+        (State::Failed, 0, false, true, expires - 1, 300, true),
+        (State::Failed, 0, false, true, expires, 300, false),
+        (State::Failed, 0, true, true, expires, 60, true),
+        (State::Failed, 3, false, true, expires, 60, true),
+        (State::Running, 0, false, true, failure, 59, false),
+        (State::Missing, 0, false, true, failure, 60, true),
+    ] {
+        let observation = Observation {
+            checks: TaskCiChecks::All,
+            state,
+            read: Instant::now(),
+            errors,
+            failed_since: Some(failure),
+            visible: None,
+            polled,
+        };
+        assert_eq!(
+            observation.due(waiting, at, Duration::from_secs(seconds)),
+            due,
+            "{state:?}, errors={errors}, waiting={waiting}, polled={polled}, at={at}, elapsed={seconds}s"
+        );
+    }
+}
+
+struct RunningCore {
+    controller: Arc<dyn CoreLifetime>,
+    thread: Option<JoinHandle<Result<(), StartError>>>,
+}
+
+impl Drop for RunningCore {
+    fn drop(&mut self) {
+        self.controller.stop(BOUND).unwrap();
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap().unwrap();
+        }
+    }
+}
+
+#[test]
+fn read_fresh_uses_the_handin_policy_and_fails_closed_on_an_unreadable_answer() {
+    let fixture = FakeGh::new(api_fixture(&[gate()]));
+    let (send, receive) = sync_channel(1);
+    let _core = RunningCore {
+        controller: fixture.controller,
+        thread: Some(thread::spawn(move || {
+            run_service(
+                fixture.platform,
+                Options::default(),
+                crate::ipc::default_limits(),
+                Some(vec![Ipv4Addr::LOCALHOST]),
+                |service| send.send(service.clone()).unwrap(),
+            )
+        })),
+    };
+    let service = receive.recv_timeout(BOUND).unwrap();
+    let deadline = Instant::now() + BOUND;
+    let store = loop {
+        if let Some(store) = service.store_handle() {
+            break store;
+        }
+        assert!(Instant::now() < deadline, "service store never opened");
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut policy = task_policy(TaskCiChecks::None);
+    policy.handin.ci = required();
+    seed_project(
+        &mut store.lock().unwrap(),
+        service.platform.paths.as_ref(),
+        &policy,
+    );
+
+    assert_eq!(
+        read_fresh(&service, PROJECT, HEAD, TaskWaitForChecks::Merge).state,
+        State::None
+    );
+    let passed = read_fresh(&service, PROJECT, HEAD, TaskWaitForChecks::Handin);
+    assert_eq!(passed.state, State::Passed);
+    assert_eq!(passed.receipts[0].head, HEAD);
+
+    fixture.answers.lock().unwrap().remove(&checks_endpoint());
+    let unreadable = read_fresh(&service, PROJECT, HEAD, TaskWaitForChecks::Handin);
+    assert_eq!(unreadable.state, State::Unavailable);
+    assert!(unreadable.receipts.is_empty());
+    assert_eq!(
+        store.lock().unwrap().ci_history(PROJECT, HEAD).unwrap(),
+        passed.receipts
+    );
 }

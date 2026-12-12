@@ -3,11 +3,12 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
+    ops::Deref,
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -71,6 +72,7 @@ struct Job {
 struct Run {
     id: Option<u64>,
     run_attempt: Option<u64>,
+    status: Option<String>,
     head_sha: Option<String>,
     head_repository: Option<Repository>,
     path: Option<String>,
@@ -81,6 +83,28 @@ struct Run {
 #[derive(Deserialize)]
 struct Repository {
     full_name: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct CiEvidence {
+    #[serde(flatten)]
+    pub receipt: TaskCiReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workflow: Option<WorkflowReading>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct WorkflowReading {
+    latest_attempt: u64,
+    completed: bool,
+}
+
+impl Deref for CiEvidence {
+    type Target = TaskCiReceipt;
+
+    fn deref(&self) -> &Self::Target {
+        &self.receipt
+    }
 }
 
 fn commit(sha: &str) -> bool {
@@ -98,8 +122,8 @@ fn read(
     head: &str,
     checks: &TaskCiChecks,
     at: i64,
-    cached: &[TaskCiReceipt],
-) -> Result<Vec<TaskCiReceipt>, ()> {
+    cached: &[CiEvidence],
+) -> Result<Vec<CiEvidence>, ()> {
     let root = format!("repos/{repository}");
     let pages: Vec<Page> = gh.api(
         &format!("{root}/commits/{head}/check-runs?filter=all&per_page=100"),
@@ -108,7 +132,7 @@ fn read(
     if pages.is_empty() {
         return Err(());
     }
-    let mut workflow_runs = HashMap::new();
+    let mut workflow_runs = HashMap::<u64, Run>::new();
     let cached: HashMap<_, _> = cached.iter().map(|r| (r.check_id, r)).collect();
     let mut receipts = BTreeMap::new();
     let read_at = timestamp(at);
@@ -133,9 +157,17 @@ fn read(
                     run.url == format!("https://github.com/{repository}/actions/runs/{}", run.id)
                 })
         });
-        let (run, runner) = if let Some(prior) = cached_job {
-            (prior.run.clone(), prior.runner.clone())
-        } else if app.as_deref() == Some("github-actions") {
+        let (run, runner, workflow) = if let Some(prior) = cached_job {
+            if matches!(checks, TaskCiChecks::All)
+                && prior.workflow.is_none_or(|workflow| !workflow.completed)
+                && let Some(run) = &prior.run
+            {
+                read_run(gh, &root, &mut workflow_runs, run.id)?;
+            }
+            (prior.run.clone(), prior.runner.clone(), prior.workflow)
+        } else if app.as_deref() == Some("github-actions")
+            && (!matches!(checks, TaskCiChecks::All) || check.status == "completed")
+        {
             let job: Job = gh.api(&format!("{root}/actions/jobs/{}", check.id), &[])?;
             let (run_id, attempt) = match (job.id, job.run_id, job.run_attempt) {
                 (Some(id), Some(run), Some(attempt))
@@ -154,12 +186,7 @@ fn read(
             let run = if run_id == 0 {
                 None
             } else {
-                let run = match workflow_runs.entry(run_id) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(gh.api::<Run>(&format!("{root}/actions/runs/{run_id}"), &[])?)
-                    }
-                };
+                let run = read_run(gh, &root, &mut workflow_runs, run_id)?;
                 run.evidence(repository, run_id, attempt)
             };
             let runner = job.labels.map(|labels| TaskCiReceiptRunner {
@@ -167,11 +194,11 @@ fn read(
                 group: job.runner_group_name,
                 name: job.runner_name,
             });
-            (run, runner)
+            (run, runner, None)
         } else {
-            (None, None)
+            (None, None, None)
         };
-        slot.insert(TaskCiReceipt {
+        let receipt = TaskCiReceipt {
             id: Uuid::now_v7().to_string(),
             project_id: project_id.to_owned(),
             head: check.head_sha,
@@ -191,9 +218,32 @@ fn read(
             refused: None,
             superseded_by: None,
             read_at: read_at.clone(),
-        });
+        };
+        slot.insert(CiEvidence { receipt, workflow });
+    }
+    // A fresh answer for a run also updates any cached jobs from that run.
+    for evidence in receipts.values_mut() {
+        if let Some(run) = &evidence.receipt.run
+            && let Some(current) = workflow_runs.get(&run.id)
+        {
+            evidence.workflow = current.reading(run);
+        }
     }
     Ok(receipts.into_values().rev().collect())
+}
+
+fn read_run<'a>(
+    gh: &Gh<'_>,
+    root: &str,
+    runs: &'a mut HashMap<u64, Run>,
+    id: u64,
+) -> Result<&'a Run, ()> {
+    Ok(match runs.entry(id) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(gh.api(&format!("{root}/actions/runs/{id}"), &[])?)
+        }
+    })
 }
 
 fn sqlite_id(id: u64) -> bool {
@@ -201,6 +251,17 @@ fn sqlite_id(id: u64) -> bool {
 }
 
 impl Run {
+    fn reading(&self, run: &TaskCiReceiptRun) -> Option<WorkflowReading> {
+        let latest_attempt = self.run_attempt.unwrap_or(run.attempt);
+        (self.id == Some(run.id)
+            && self.head_sha.as_ref() == Some(&run.head)
+            && latest_attempt >= run.attempt)
+            .then_some(WorkflowReading {
+                latest_attempt,
+                completed: self.status.as_deref() == Some("completed"),
+            })
+    }
+
     fn evidence(&self, repository: &str, id: u64, attempt: u64) -> Option<TaskCiReceiptRun> {
         let head = self.head_sha.as_ref().filter(|sha| commit(sha))?;
         if self.id != Some(id) || self.run_attempt.is_some_and(|latest| latest < attempt) {
@@ -349,6 +410,7 @@ fn refusal(
 pub(crate) struct CiResult {
     pub state: State,
     pub receipts: Vec<TaskCiReceipt>,
+    failing_check: Option<u64>,
 }
 
 impl CiResult {
@@ -356,6 +418,22 @@ impl CiResult {
         Self {
             state,
             receipts: Vec::new(),
+            failing_check: None,
+        }
+    }
+
+    pub(crate) fn final_receipt(&self) -> Option<&TaskCiReceipt> {
+        match self.state {
+            State::Passed => self
+                .receipts
+                .iter()
+                .filter(|r| r.accepted)
+                .max_by_key(|r| r.check_id),
+            State::Failed => self.failing_check.map_or_else(
+                || self.receipts.iter().max_by_key(|r| r.check_id),
+                |id| self.receipts.iter().find(|r| r.check_id == id),
+            ),
+            _ => None,
         }
     }
 
@@ -363,16 +441,23 @@ impl CiResult {
         if self.state != State::Failed {
             return None;
         }
-        self.receipts
-            .iter()
-            .filter(|r| r.refused.is_some())
-            .filter_map(|r| chrono::DateTime::parse_from_rfc3339(&r.read_at).ok())
+        let receipt = self.final_receipt()?;
+        chrono::DateTime::parse_from_rfc3339(&receipt.read_at)
+            .ok()
             .map(|at| at.timestamp_millis())
-            .max()
     }
 }
 
-pub(crate) fn assess(head: &str, checks: &TaskCiChecks, rows: &[TaskCiReceipt]) -> CiResult {
+pub(crate) fn assess(head: &str, checks: &TaskCiChecks, rows: &[CiEvidence]) -> CiResult {
+    assess_checks(head, checks, rows, None)
+}
+
+fn assess_checks(
+    head: &str,
+    checks: &TaskCiChecks,
+    rows: &[CiEvidence],
+    attempt: Option<&TaskWaitForAttempt>,
+) -> CiResult {
     if matches!(checks, TaskCiChecks::None) {
         return CiResult::without_receipts(State::None);
     }
@@ -381,16 +466,24 @@ pub(crate) fn assess(head: &str, checks: &TaskCiChecks, rows: &[TaskCiReceipt]) 
         deciding.entry(&receipt.check).or_insert(receipt);
     }
     let all = matches!(checks, TaskCiChecks::All);
-    let mut failing = false;
+    let mut failing_check = None::<u64>;
     let mut running = false;
     let mut success = false;
     let receipts = deciding
         .values()
         .map(|receipt| {
             let rule = requirement(checks, &receipt.check);
-            failing |= refusal(receipt, head, rule, all).is_some();
-            running |= receipt.status != Status::Completed;
-            let mut receipt = (*receipt).clone();
+            if refusal(receipt, head, rule, all).is_some() {
+                failing_check = Some(failing_check.unwrap_or(0).max(receipt.check_id));
+            }
+            running |= receipt.status != Status::Completed
+                || (all
+                    && receipt.run.is_some()
+                    && !receipt.workflow.is_some_and(|run| {
+                        run.completed
+                            || attempt.is_some_and(|pinned| run.latest_attempt > pinned.attempt)
+                    }));
+            let mut receipt = receipt.receipt.clone();
             receipt.refused = refusal(&receipt, head, rule, false);
             receipt.accepted = receipt.status == Status::Completed && receipt.refused.is_none();
             receipt.superseded_by = None;
@@ -404,7 +497,7 @@ pub(crate) fn assess(head: &str, checks: &TaskCiChecks, rows: &[TaskCiReceipt]) 
             .any(|rule| !deciding.contains_key(&rule.check)),
         _ => receipts.is_empty(),
     };
-    let state = if failing {
+    let state = if failing_check.is_some() {
         State::Failed
     } else if missing {
         State::Missing
@@ -415,13 +508,18 @@ pub(crate) fn assess(head: &str, checks: &TaskCiChecks, rows: &[TaskCiReceipt]) 
     } else {
         State::Passed
     };
-    CiResult { state, receipts }
+    CiResult {
+        state,
+        receipts,
+        failing_check,
+    }
 }
 
-pub(crate) fn link_receipts(head: &str, checks: &TaskCiChecks, receipts: &mut [TaskCiReceipt]) {
+pub(crate) fn link_receipts(head: &str, checks: &TaskCiChecks, receipts: &mut [CiEvidence]) {
     receipts.sort_unstable_by_key(|r| Reverse(r.check_id));
     let mut newer = HashMap::new();
-    for receipt in receipts {
+    for evidence in receipts {
+        let receipt = &mut evidence.receipt;
         receipt.superseded_by = eligible(checks, receipt)
             .then(|| newer.insert(receipt.check.clone(), receipt.id.clone()))
             .flatten();
@@ -482,20 +580,20 @@ impl Observation {
         }
     }
 
-    fn due(&self, waiting: bool) -> bool {
+    fn due(&self, waiting: bool, at: i64, elapsed: Duration) -> bool {
         if !self.polled {
             return true;
         }
-        if waiting {
-            return self.read.elapsed() >= OPEN_PERIOD;
+        if waiting || self.errors > 0 {
+            return elapsed >= OPEN_PERIOD;
         }
         match self.state {
             State::Passed | State::None => false,
             State::Failed => self.failed_since.is_some_and(|failed| {
-                now().saturating_sub(failed) < FAILED_WINDOW.as_millis() as i64
-                    && self.read.elapsed() >= FAILED_PERIOD
+                at.saturating_sub(failed) < FAILED_WINDOW.as_millis() as i64
+                    && elapsed >= FAILED_PERIOD
             }),
-            _ => self.read.elapsed() >= OPEN_PERIOD,
+            _ => elapsed >= OPEN_PERIOD,
         }
     }
 }
@@ -607,7 +705,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
             return Ok(CiResult::without_receipts(State::None));
         }
         let old = store
-            .ci_history(&target.project, &target.head)
+            .ci_evidence(&target.project, &target.head)
             .map_err(|_| ())?;
         (project, checks, old)
     };
@@ -750,13 +848,15 @@ fn poll(service: &Service) {
         targets.contains_key(target) || observation.read.elapsed() < FAILED_WINDOW
     });
     // Read the oldest eligible target first so a busy project cannot starve another.
+    let at = now();
     let due = targets
         .into_iter()
         .filter_map(|(target, waiting)| {
             let policy = target.policy(store.task_policy(&target.project).ok()??);
             let read = observed.get(&target).filter(|o| o.checks == policy);
-            (policy != TaskCiChecks::None && read.is_none_or(|o| o.due(waiting)))
-                .then_some((read.map(|o| o.read), target))
+            (policy != TaskCiChecks::None
+                && read.is_none_or(|o| o.due(waiting, at, o.read.elapsed())))
+            .then_some((read.map(|o| o.read), target))
         })
         .min_by_key(|(at, _)| *at);
     drop(observed);
@@ -800,6 +900,51 @@ fn later_than(earlier: &TaskCiReceipt, candidate: &TaskCiReceipt) -> bool {
     }
 }
 
+fn attempt_checks(
+    checks: TaskCiChecks,
+    receipts: &[CiEvidence],
+    attempt: &TaskWaitForAttempt,
+) -> TaskCiChecks {
+    let TaskCiChecks::Required { mut required } = checks else {
+        return checks;
+    };
+    required.retain(|rule| {
+        receipts.iter().any(|r| {
+            r.run.as_ref().is_some_and(|run| {
+                run.id == attempt.run_id
+                    && (r.check == rule.check || rule.workflow.as_ref() == Some(&run.workflow))
+            })
+        })
+    });
+    TaskCiChecks::Required { required }
+}
+
+fn exclude_stale_attempts(checks: &TaskCiChecks, receipts: &mut Vec<CiEvidence>) {
+    let mut latest = HashMap::new();
+    for evidence in receipts.iter().filter(|r| eligible(checks, r)) {
+        if let Some(run) = &evidence.run {
+            let attempt = evidence
+                .workflow
+                .map_or(run.attempt, |run| run.latest_attempt);
+            latest
+                .entry(run.id)
+                .and_modify(|prior: &mut u64| *prior = (*prior).max(attempt))
+                .or_insert(attempt);
+        }
+    }
+    // Never fall back to another older receipt for a check whose deciding job
+    // belongs to a superseded attempt.
+    let mut names = HashSet::new();
+    receipts.retain(|evidence| {
+        eligible(checks, evidence)
+            && names.insert(evidence.check.clone())
+            && evidence
+                .run
+                .as_ref()
+                .is_none_or(|run| latest[&run.id] == run.attempt)
+    });
+}
+
 impl Condition {
     fn result(
         &self,
@@ -810,14 +955,15 @@ impl Condition {
             .task_policy(&self.target.project)
             .map_err(|_| internal())?
             .ok_or_else(internal)?;
-        let checks = self.target.policy(policy);
+        let mut checks = self.target.policy(policy);
         if checks == TaskCiChecks::None {
             return Err(ci_not_required());
         }
         let mut receipts = store
-            .ci_history(&self.target.project, &self.target.head)
+            .ci_evidence(&self.target.project, &self.target.head)
             .map_err(|_| internal())?;
         if let Some(attempt) = &self.attempt {
+            checks = attempt_checks(checks, &receipts, attempt);
             receipts.retain(|r| {
                 r.run
                     .as_ref()
@@ -837,12 +983,14 @@ impl Condition {
                 receipts.retain(|r| visible.contains(&r.check_id));
             }
         }
-        let result = assess(&self.target.head, &checks, &receipts);
+        if self.newer.is_some() && self.attempt.is_none() {
+            exclude_stale_attempts(&checks, &mut receipts);
+        }
+        let result = assess_checks(&self.target.head, &checks, &receipts, self.attempt.as_ref());
         if let Some(newer) = &self.newer
-            && !result
-                .receipts
-                .iter()
-                .any(|r| r.check == newer.check && later_than(newer, r))
+            && !result.receipts.iter().any(|r| {
+                r.check == newer.check && r.status == Status::Completed && later_than(newer, r)
+            })
         {
             return Ok(None);
         }

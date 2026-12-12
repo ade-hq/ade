@@ -8,7 +8,7 @@ use crate::{
         tasks::{HOLDER_COLUMNS, HOLDER_JOIN, TaskJournalEntry},
     },
     supervisor::timestamp,
-    tasks::ci_receipts::{CiResult, link_receipts},
+    tasks::ci_receipts::{CiEvidence, CiResult, link_receipts},
     wire::{
         events::SubscriptionData,
         tasks::{
@@ -41,6 +41,18 @@ impl Store {
         project: &str,
         head: &str,
     ) -> Result<Vec<TaskCiReceipt>, StoreError> {
+        Ok(self
+            .ci_evidence(project, head)?
+            .into_iter()
+            .map(|r| r.receipt)
+            .collect())
+    }
+
+    pub(crate) fn ci_evidence(
+        &self,
+        project: &str,
+        head: &str,
+    ) -> Result<Vec<CiEvidence>, StoreError> {
         history(&self.connection, project, head)
     }
 
@@ -49,7 +61,7 @@ impl Store {
         project: &str,
         head: &str,
         policy: &TaskCiChecks,
-        receipts: &mut [TaskCiReceipt],
+        receipts: &mut [CiEvidence],
         at: i64,
         publish: Option<TaskCiState>,
     ) -> Result<(CiResult, Vec<SubscriptionData>), StoreError> {
@@ -58,7 +70,7 @@ impl Store {
         let mut existing: HashMap<_, _> = existing.into_iter().map(|r| (r.check_id, r)).collect();
         for receipt in receipts.iter_mut() {
             if let Some(previous) = existing.remove(&receipt.check_id) {
-                receipt.id = previous.id;
+                receipt.receipt.id = previous.receipt.id;
             }
         }
         link_receipts(head, policy, receipts);
@@ -72,7 +84,11 @@ impl Store {
                  ON CONFLICT(id) DO UPDATE SET
                     run_id = CASE WHEN final THEN run_id ELSE excluded.run_id END,
                     attempt = CASE WHEN final THEN attempt ELSE excluded.attempt END,
-                    data = CASE WHEN final THEN data ELSE excluded.data END,
+                    data = CASE
+                        WHEN NOT final THEN excluded.data
+                        WHEN json_type(excluded.data, '$.workflow') = 'object'
+                            THEN json_set(data, '$.workflow', json_extract(excluded.data, '$.workflow'))
+                        ELSE data END,
                     accepted = CASE WHEN final THEN accepted ELSE excluded.accepted END,
                     final = final OR excluded.final, superseded_by = excluded.superseded_by,
                     read_at = CASE WHEN final THEN read_at ELSE excluded.read_at END",
@@ -129,7 +145,7 @@ impl Store {
         if policy.ci == TaskCiChecks::None {
             return Ok(TaskCiState::None);
         }
-        let receipts = self.ci_history(project, head)?;
+        let receipts = self.ci_evidence(project, head)?;
         Ok(crate::tasks::ci_receipts::assess(head, &policy.ci, &receipts).state)
     }
 }
@@ -159,19 +175,7 @@ fn publishable_ci(
     changed: bool,
 ) -> Result<Vec<SubscriptionData>, StoreError> {
     let tasks = open_tasks(tx, project, head)?;
-    let final_receipt = match result.state {
-        TaskCiState::Passed => result
-            .receipts
-            .iter()
-            .filter(|r| r.accepted)
-            .max_by_key(|r| r.check_id),
-        TaskCiState::Failed => result
-            .receipts
-            .iter()
-            .filter(|r| r.refused.is_some())
-            .max_by_key(|r| r.check_id),
-        _ => None,
-    };
+    let final_receipt = result.final_receipt();
     let history = history(tx, project, head)?;
     let mut updates = Vec::new();
     for mut task in tasks {
@@ -239,15 +243,15 @@ fn history(
     connection: &Connection,
     project: &str,
     head: &str,
-) -> Result<Vec<TaskCiReceipt>, StoreError> {
+) -> Result<Vec<CiEvidence>, StoreError> {
     read_many(
         connection,
         "SELECT data, superseded_by FROM ci_receipts WHERE project_id = ?1 AND head = ?2
          ORDER BY check_id DESC",
         params![project, head],
         |row| {
-            let mut receipt: TaskCiReceipt = from_json(row, "data")?;
-            receipt.superseded_by = row.get("superseded_by")?;
+            let mut receipt: CiEvidence = from_json(row, "data")?;
+            receipt.receipt.superseded_by = row.get("superseded_by")?;
             Ok(receipt)
         },
     )
@@ -262,10 +266,25 @@ fn final_notice(
     at: i64,
 ) -> Result<Option<TaskMail>, StoreError> {
     let seen: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM messages WHERE task_id = ?1 AND kind = 'notice'
-          AND json_extract(notice, '$.event') = 'ci_final'
-          AND json_extract(notice, '$.receipt_id') = ?2)",
-        params![task_id, receipt.id],
+        "SELECT EXISTS(SELECT 1 FROM messages m
+          JOIN ci_receipts old ON old.id = json_extract(m.notice, '$.receipt_id')
+          WHERE m.task_id = ?1 AND m.kind = 'notice'
+            AND json_extract(m.notice, '$.event') = 'ci_final'
+            AND (old.id = ?2 OR (old.run_id = ?3 AND old.attempt = ?4)))",
+        params![
+            task_id,
+            receipt.id,
+            receipt
+                .run
+                .as_ref()
+                .map(|run| integer(run.id))
+                .transpose()?,
+            receipt
+                .run
+                .as_ref()
+                .map(|run| integer(run.attempt))
+                .transpose()?,
+        ],
         |row| row.get(0),
     )?;
     if seen {
