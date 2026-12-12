@@ -1173,6 +1173,182 @@ fn close_keeps_missing_evidence_and_limits_reopenings() {
 }
 
 #[test]
+fn merge_close_counts_the_evidence_from_the_journal_and_receipts() {
+    use super::close::{MergeEvidence, close};
+    use crate::{supervisor::timestamp, wire::tasks::*};
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let reply = owner.create(&project, None).await;
+        let id = result(&reply)["task"]["id"].as_str().unwrap();
+        let db = Connection::open(core.database()).unwrap();
+        let Caller::Role { role_id, .. } = running_role(&db, &project, "author", "worker") else {
+            unreachable!()
+        };
+        let Caller::Role {
+            role_id: reviewer, ..
+        } = running_role(&db, &project, "reader", "reviewer")
+        else {
+            unreachable!()
+        };
+        let at = now() + 100;
+        let base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let actor = json!({"kind":"owner"}).to_string();
+        let work = Uuid::now_v7().to_string();
+        let review = Uuid::now_v7().to_string();
+        for (assignment, holder, purpose, reason, ended) in [
+            (&work, &role_id, "work", "returned", at + 1),
+            (&review, &reviewer, "review", "reviewed", at + 3),
+        ] {
+            let end = json!({"reason":reason,"at":timestamp(ended)}).to_string();
+            db.execute(
+                "INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor,
+                     started_at, ended_at, end) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8)",
+                params![
+                    assignment,
+                    id,
+                    holder,
+                    purpose,
+                    actor,
+                    ended - 1,
+                    ended,
+                    end
+                ],
+            )
+            .unwrap();
+        }
+        let report = Uuid::now_v7().to_string();
+        db.execute(
+            "INSERT INTO task_reports (id,task_id,sha256,bytes,text) VALUES (?1,?2,?3,2,'OK')",
+            params![report, id, crate::homes::hashing::sha256_hex(b"OK")],
+        )
+        .unwrap();
+        let review_id = Uuid::now_v7().to_string();
+        let subject = json!({"kind":"commit","base":base,"head":head}).to_string();
+        db.execute(
+            "INSERT INTO review_receipts (id, task_id, assignment_id, round, subject, by_actor,
+                 vendors, author_vendors, verdict, report_id, at)
+             VALUES (?1,?2,?3,1,?4,?5,'[\"anthropic\"]','[\"openai\"]','approve',?6,?7)",
+            params![review_id, id, review, subject, actor, report, at + 3],
+        )
+        .unwrap();
+        for (finding, action) in [("F1.1", "fixed"), ("F1.2", "dropped"), ("F1.3", "backlog")] {
+            let resolution = json!({"action":action,"ref":"Reference","by":{"kind":"owner"},"at":timestamp(at + 4)}).to_string();
+            db.execute(
+                "INSERT INTO review_findings (task_id,id,action) VALUES (?1,?2,?3)",
+                params![id, finding, resolution],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO finding_reports (task_id,finding_id,receipt_id,severity,observed,text)
+                VALUES (?1,?2,?3,'blocking',1,'Fixture finding')",
+                params![id, finding, review_id],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "UPDATE tasks SET head = ?2 WHERE id = ?1",
+            params![id, head],
+        )
+        .unwrap();
+        let mut last_receipt = String::new();
+        for (check_id, conclusion, accepted) in [(1, "failure", false), (2, "success", true)] {
+            let receipt = Uuid::now_v7().to_string();
+            let read_at = at + check_id + 4;
+            let data = json!({
+                "id":receipt,"project_id":project,"head":head,"check":"gate","check_id":check_id,
+                "app":null,"status":"completed","conclusion":conclusion,"run":null,"runner":null,
+                "accepted":accepted,"refused":if accepted { None } else { Some("conclusion") },
+                "superseded_by":null,"read_at":timestamp(read_at)
+            })
+            .to_string();
+            db.execute("INSERT INTO ci_receipts (id,project_id,head,check_name,check_id,data,accepted,final,read_at)
+                        VALUES (?1,?2,?3,'gate',?4,?5,?6,1,?7)",
+                params![receipt, project, head, check_id, data, accepted, read_at]).unwrap();
+            last_receipt = receipt;
+        }
+        db.execute(
+            "INSERT INTO task_events (task_id,project_id,kind,by_actor,at,data)
+                    VALUES (?1,?2,'regression',?3,?4,'{}')",
+            params![id, project, actor, at],
+        )
+        .unwrap();
+        let gate = TaskCloseGate {
+            result: TaskCloseGateResult::Pass,
+            head: Some(head.into()),
+            receipt_ids: vec![last_receipt],
+        };
+        let size = TaskCloseSize {
+            files: 2,
+            added: 6,
+            deleted: 3,
+        };
+        let shared = core.service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let mut task = super::chain::find(&store, &Caller::Owner, "task.close", id).unwrap();
+        let args = TaskCloseArgs {
+            task_id: id.into(),
+            outcome: TaskOutcome::Merged,
+            superseded_by: None,
+            note: None,
+            withdraw: None,
+            typed: None,
+        };
+        let mutation = close(
+            &store,
+            &Caller::Owner,
+            &mut task,
+            &args,
+            Some(MergeEvidence {
+                gate: Some(gate.clone()),
+                commits: vec![head.into()],
+                size: Some(size.clone()),
+            }),
+            at + 10,
+        )
+        .unwrap();
+        store
+            .apply(&[Change::MutateTask(&task, &mutation)])
+            .unwrap();
+        let saved = super::chain::find(&store, &Caller::Owner, "task.get", id)
+            .unwrap()
+            .close
+            .unwrap();
+        assert_eq!(saved.gate, Some(gate));
+        assert_eq!(saved.first_gate, Some(TaskCloseFirstGate::Fail));
+        assert_eq!(saved.reviews, Some(1));
+        assert_eq!(saved.verdict, Some(TaskVerdict::Approve));
+        assert_eq!(
+            saved.accepted,
+            Some(TaskCloseAccepted {
+                by: TaskCloseAcceptedBy::Review,
+                receipt_id: review_id
+            })
+        );
+        assert_eq!(saved.serious, Some(3));
+        assert_eq!(
+            saved.findings,
+            Some(TaskCloseFindings {
+                fixed: Some(1),
+                backlog: Some(1),
+                dropped: Some(1),
+                open: Some(0)
+            })
+        );
+        assert_eq!(saved.rollback, Some(1));
+        assert_eq!(saved.commits, Some(vec![head.to_string()]));
+        assert_eq!(saved.size, Some(size));
+        assert_eq!(saved.worker_ended_at, Some(timestamp(at + 1)));
+        assert!(saved.typed.is_empty());
+        assert!(saved.missing.is_empty());
+    });
+}
+
+#[test]
 fn task_handover_prefers_the_active_work_and_counts_other_open_tasks() {
     use crate::handover::RoleTask;
 
