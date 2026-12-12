@@ -43,7 +43,6 @@ pub async fn list_repositories(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ade_platform::project_folders::scan;
     use std::fs;
 
