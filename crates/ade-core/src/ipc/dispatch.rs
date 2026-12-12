@@ -263,7 +263,12 @@ impl Service {
             && principal.via == crate::wire::common::AuthScheme::Peer
         {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
-            let result = self.trace_control_refusal(principal, &call.trace.op, Err(refusal));
+            // The hook forwarder uses the core.status reply to confirm its report was processed.
+            let result = if matches!(&call.decoded, Ok(Request::CoreStatus(_))) {
+                Err(refusal)
+            } else {
+                self.trace_control_refusal(principal, &call.trace.op, Err(refusal))
+            };
             self.finish_call(connection, id, call.trace, result);
             return;
         }

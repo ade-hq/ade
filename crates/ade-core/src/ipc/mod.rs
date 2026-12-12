@@ -446,9 +446,9 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && (principal.set.is_some() || principal.via == AuthScheme::Peer));
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
-    // The core offers `create_project` only with `agents` and `accounts` (projects.md 2).
+    // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
-        requested.create_project && agents && accounts && service.offers_create_project();
+        owner && requested.create_project && agents && accounts && service.offers_create_project();
     // The core offers `usage` only with `agents` and `accounts`, as its results carry their types (usage.md 5.1).
     let usage = requested.usage && agents && accounts;
     let tasks = requested.tasks && agents;

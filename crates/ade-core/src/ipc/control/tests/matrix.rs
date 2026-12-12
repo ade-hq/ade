@@ -296,7 +296,14 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                     },
                 ),
             };
-            for (target, inside) in [(&own, true), (&other, false)] {
+            let check_colleague = matches!(
+                (expected, op),
+                (b'S', "dialogue.read") | (b'L', "terminal.send")
+            );
+            for (target, inside) in [(&own, true), (&other, false)]
+                .into_iter()
+                .chain(check_colleague.then_some((&own, false)))
+            {
                 let message = target.request(&sample, expected, &actor, &lead, inside);
                 let request = serde_json::from_value::<Request>(message.clone())
                     .unwrap_or_else(|cause| panic!("{row} request: {cause}"));
@@ -310,11 +317,16 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                     _ if inside || op == "control.context" => None,
                     _ => Some(ErrorCode::PermissionDenied),
                 };
+                let refusal = result.err();
                 assert_eq!(
-                    result.err().map(|error| error.code),
+                    refusal.as_ref().map(|error| error.code),
                     code,
-                    "{row}: {seat:?}, inside={inside}"
+                    "{row}: {seat:?}, project={}, inside={inside}",
+                    target.project
                 );
+                if !inside && target.project == project {
+                    assert_eq!(refusal.unwrap().details["reason"], "outside_scope");
+                }
                 for principal in [&owner, &phone] {
                     let allowed = op != "mail.inbox"
                         && (ipc::granted(principal, op)

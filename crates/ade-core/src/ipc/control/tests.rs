@@ -30,7 +30,14 @@ use crate::{
 mod matrix;
 
 const BOUND: Duration = Duration::from_secs(10);
-const FEATURES: &[&str] = &["agents", "accounts", "usage", "control", "tasks"];
+const FEATURES: &[&str] = &[
+    "agents",
+    "accounts",
+    "usage",
+    "control",
+    "tasks",
+    "create_project",
+];
 
 #[derive(Default)]
 struct Trace(Mutex<Vec<TraceEvent>>);
@@ -157,6 +164,12 @@ impl Core {
     async fn owner(&self) -> Client {
         let (mut owner, welcome) = self.hello(self.owner_pid, None, FEATURES).await;
         assert_eq!(welcome["principal"]["kind"], "owner");
+        assert!(
+            welcome["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("create_project"))
+        );
         tokio::time::timeout(BOUND, async {
             loop {
                 let status = owner.req("core.status", json!({})).await;
@@ -453,6 +466,15 @@ async fn role_peer_reports_and_capabilities_end_with_the_generation() {
                 |event| event.stage == Stage::Core("adapter.report.refused.foreign_generation")
             )
         );
+        assert!(trace.iter().any(|event| matches!(
+            &event.stage,
+            Stage::ControlRefused { op, reason, .. }
+                if op == "agent.stop" && reason == "capability_required"
+        )));
+        assert!(!trace.iter().any(|event| matches!(
+            &event.stage,
+            Stage::ControlRefused { op, .. } if op == "core.status"
+        )));
         assert!(!format!("{trace:?}").contains(&proof));
     }
     let (_, bye) = core
@@ -709,6 +731,12 @@ async fn cli_session_and_role_get_task_grants_in_their_project() {
     assert_eq!(welcome["principal"]["session"], "lead-desk");
     assert_eq!(welcome["principal"]["set"], "lead");
     assert_eq!(role_welcome["features"], welcome["features"]);
+    assert!(
+        !welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("create_project"))
+    );
     let response = session.req("control.context", json!({})).await;
     assert_eq!(ok(&response)["project"]["id"], project);
     for client in [&mut role, &mut session] {
