@@ -7,16 +7,24 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::fixture::{CURSOR_QUERY, FixtureArgs, Fnv1a64, READY_LINE, append_marker, flood_byte};
-use super::world::{Event, FakeProgram, ProcCtx, State, World};
+use super::paths::canonical_path;
+use super::world::{Event, FakeProgram, ProcCtx, World};
 use crate::Environment;
 use crate::portable::names::FIXTURE_EXE;
 use crate::types::{ExitStatus, Signal};
 
+/// Registered programs need no on-disk executable, but directory aliases still refer to the same
+/// program when a caller resolves a path before launch.
+pub(super) fn key(path: &Path) -> PathBuf {
+    canonical_path(path).map_or_else(|_| path.to_owned(), |path| path.as_path().to_owned())
+}
+
 /// The program for `path`: a registered one, or the fixture's emulation for any file whose stem is
 /// `ade-platform-fixture`.
-pub(crate) fn lookup(state: &State, path: &Path) -> Option<FakeProgram> {
-    if let Some(program) = state.programs.get(path) {
-        return Some(program.clone());
+pub(crate) fn lookup(world: &World, path: &Path) -> Option<FakeProgram> {
+    let key = key(path);
+    if let Some(program) = world.lock().programs.get(&key).cloned() {
+        return Some(program);
     }
     let stem = path.file_stem()?.to_str()?;
     (stem == FIXTURE_EXE).then(fixture_program)

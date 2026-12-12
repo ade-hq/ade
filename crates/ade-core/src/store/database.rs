@@ -306,6 +306,8 @@ fn migrate(
             paths
                 .create_private_file(temp)
                 .map_err(|error| error.to_string())?;
+            // VACUUM INTO inherits the connection's no-follow flag.
+            let temp = sqlite_nofollow_path(temp).map_err(|error| error.to_string())?;
             let temp = temp.to_str().ok_or("the backup path is not UTF-8")?;
             connection
                 .execute("VACUUM INTO ?1", [temp])

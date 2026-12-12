@@ -127,6 +127,54 @@ fn flush_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
+pub(super) fn canonical_path(path: &Path) -> Result<CanonicalPath, PlatformError> {
+    let text = utf8(path)?;
+    let text = portable::check_input(text, STYLE)
+        .map_err(|reason| PlatformError::UnsupportedPath { reason })?;
+    let path = Path::new(text);
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_owned());
+        if !existing.pop() {
+            break;
+        }
+    }
+    let tail_names: Vec<String> = tail
+        .iter()
+        .rev()
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    portable::check_new_tail(tail_names.iter().map(String::as_str))
+        .map_err(|reason| PlatformError::UnsupportedPath { reason })?;
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        && !tail.is_empty()
+    {
+        return Err(PlatformError::UnsupportedPath {
+            reason: crate::error::PathRefusal::DotComponent,
+        });
+    }
+    let mut out = std::fs::canonicalize(&existing)
+        .map_err(|e| PlatformError::io("canonicalize a path", e))?;
+    for name in tail_names {
+        out.push(name);
+    }
+    let out = utf8(&out)?;
+    // Only Windows returns `\\?\` forms that need stripping (4.3).
+    let out = if cfg!(windows) {
+        portable::strip_final_path(out)
+            .map_err(|reason| PlatformError::UnsupportedPath { reason })?
+    } else {
+        out
+    };
+    Ok(CanonicalPath::new(out.to_owned()))
+}
+
 impl Paths for FakePaths {
     fn home(&self) -> &Path {
         &self.home
@@ -222,51 +270,7 @@ impl Paths for FakePaths {
     }
 
     fn canonicalize(&self, path: &Path) -> Result<CanonicalPath, PlatformError> {
-        let text = utf8(path)?;
-        let text = portable::check_input(text, STYLE)
-            .map_err(|reason| PlatformError::UnsupportedPath { reason })?;
-        let path = Path::new(text);
-        let mut existing = path.to_path_buf();
-        let mut tail = Vec::new();
-        while !existing.exists() {
-            let Some(name) = existing.file_name() else {
-                break;
-            };
-            tail.push(name.to_owned());
-            if !existing.pop() {
-                break;
-            }
-        }
-        let tail_names: Vec<String> = tail
-            .iter()
-            .rev()
-            .map(|n| n.to_string_lossy().into_owned())
-            .collect();
-        portable::check_new_tail(tail_names.iter().map(String::as_str))
-            .map_err(|reason| PlatformError::UnsupportedPath { reason })?;
-        if path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-            && !tail.is_empty()
-        {
-            return Err(PlatformError::UnsupportedPath {
-                reason: crate::error::PathRefusal::DotComponent,
-            });
-        }
-        let mut out = std::fs::canonicalize(&existing)
-            .map_err(|e| PlatformError::io("canonicalize a path", e))?;
-        for name in tail_names {
-            out.push(name);
-        }
-        let out = utf8(&out)?;
-        // Only Windows returns `\\?\` forms that need stripping (4.3).
-        let out = if cfg!(windows) {
-            portable::strip_final_path(out)
-                .map_err(|reason| PlatformError::UnsupportedPath { reason })?
-        } else {
-            out
-        };
-        Ok(CanonicalPath::new(out.to_owned()))
+        canonical_path(path)
     }
 
     fn is_within(&self, root: &CanonicalPath, path: &CanonicalPath) -> bool {

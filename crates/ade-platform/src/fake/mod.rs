@@ -424,10 +424,8 @@ impl FakeHandle {
 
     /// Makes `program` runnable at `path` by the fake spawns.
     pub fn register_program(&self, path: impl AsRef<Path>, program: FakeProgram) {
-        self.world
-            .lock()
-            .programs
-            .insert(path.as_ref().to_path_buf(), program);
+        let key = program::key(path.as_ref());
+        self.world.lock().programs.insert(key, program);
     }
 
     /// A process of another OS user serves `address` on this machine until the returned value is

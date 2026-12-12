@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::Instance;
+use super::{Instance, program};
 use crate::api::shell::{BaseEnvironment, EnvSource, ShellInfo, ShellKind, Shells};
 use crate::error::PlatformError;
 use crate::types::Environment;
@@ -85,7 +85,7 @@ impl Shells for FakeShells {
             .unwrap_or_default();
         for dir in dirs.iter().filter(|d| d.is_absolute()) {
             let candidate = dir.join(name);
-            if candidate.is_file() || registered.contains(&candidate) {
+            if candidate.is_file() || registered.contains(&program::key(&candidate)) {
                 return Ok(candidate);
             }
         }

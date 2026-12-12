@@ -396,7 +396,20 @@ jobs:
         # failing the job; types, the web build and Clippy stay blocking. toJSON tells an explicit
         # false from a missing field, which `==` would count as false too.
         continue-on-error: ${{ toJSON(matrix.required) == 'false' }}
-        run: bun run test
+        env:
+          NATIVE_OS: ${{ matrix.name }}
+        run: |
+          if [[ $NATIVE_OS != macOS ]]; then
+            bun run test
+            exit
+          fi
+          bun run test:ui
+          bun run build
+          result=0
+          bun run test:rust --no-fail-fast || result=1
+          bun run test:rust:loopback --no-fail-fast || result=1
+          bun run test:rust:desktop-e2e --no-fail-fast || result=1
+          exit "$result"
       # The job stays green on a report-only row, so its red tests are printed here.
       - name: Report the unit tests
         env:
