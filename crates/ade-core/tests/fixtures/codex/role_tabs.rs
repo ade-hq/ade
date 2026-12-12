@@ -466,3 +466,51 @@ fn a_codex_move_is_refused_without_a_verified_binding() {
         .unwrap();
     assert_eq!(moves, 0);
 }
+
+#[test]
+fn codex_notify_confirms_the_launch_and_turn_without_proving_rest() {
+    let (mut fixture, _, _, started, recv) = start_fixture(Arc::default());
+    let _launch = recv.recv_timeout(BOUND).unwrap();
+    super::wait::enable_control(&mut fixture);
+    let roles = ok(fixture.read("role.list", json!({})));
+    assert_eq!(
+        roles["roles"][0]["control"]["launch"]["state"],
+        "unverified"
+    );
+    assert_eq!(
+        roles["roles"][0]["control"]["launch"]["reason"],
+        "no_source"
+    );
+    let watch = json!([{"terminal_id":started["terminal"]["id"]}]);
+    let result = fixture.read(
+        "terminal.wait",
+        json!({"watch":watch, "until":["at_rest"], "wait_ms":0}),
+    );
+    assert_eq!(result["error"]["code"], "unsupported");
+    assert_eq!(result["error"]["details"]["what"], "at_rest");
+
+    let recording: Value = serde_json::from_str(NOTIFY).unwrap();
+    let payload = &recording["body"];
+    fixture.core.write(
+        &mut *fixture.connection,
+        &json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":started["terminal"]["id"],"generation":1,"source":"codex_notify",
+            "event":null,"payload":payload,"truncated":false,"payload_bytes":payload.to_string().len()
+        }}),
+    );
+    let confirmed = ok(fixture.read(
+        "terminal.wait",
+        json!({"watch":watch, "until":["brief_running"], "wait_ms":1000}),
+    ));
+    assert_eq!(confirmed["met"][0]["condition"], "brief_running");
+    assert_eq!(
+        confirmed["tabs"][0]["launch"]["evidence"],
+        "agent-turn-complete"
+    );
+    assert!(confirmed["tabs"][0]["at_rest"].is_null());
+    let ended = ok(fixture.read(
+        "terminal.wait",
+        json!({"watch":watch, "until":["turn_ended"], "wait_ms":0}),
+    ));
+    assert_eq!(ended["met"][0]["condition"], "turn_ended");
+}

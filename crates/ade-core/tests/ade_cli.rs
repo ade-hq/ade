@@ -541,3 +541,6 @@ fn shell(owner: &mut Owner, project_id: &str, script: &str, cols: u16, rows: u16
     );
     value["terminal"]["id"].as_str().unwrap().to_owned()
 }
+
+#[path = "fixtures/cli_wait.rs"]
+mod waiting;

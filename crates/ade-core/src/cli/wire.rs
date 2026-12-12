@@ -85,7 +85,17 @@ impl<'a> Client<'a> {
     }
 
     pub async fn call(&mut self, op: &str, args: Value) -> Result<Value, Failure> {
-        self.request(op, args, None).await
+        self.request(op, args, None, ANSWER_BOUND).await
+    }
+
+    pub async fn wait_call(&mut self, args: Value, wait_ms: u32) -> Result<Value, Failure> {
+        let bound = Duration::from_millis(u64::from(wait_ms)) + CONNECT_BOUND;
+        self.request("terminal.wait", args, None, bound).await
+    }
+
+    pub async fn reconnect(&mut self) -> Result<(), Failure> {
+        *self = Self::connect(self.platform, self.auth.clone()).await?;
+        Ok(())
     }
 
     // Reuse the same operation id and arguments if the first connection lost its answer.
@@ -94,6 +104,7 @@ impl<'a> Client<'a> {
         op: &str,
         args: Value,
         op_id: Option<Uuid>,
+        answer_bound: Duration,
     ) -> Result<Value, Failure> {
         self.id = self.id.wrapping_add(1);
         let request = RequestEnvelope {
@@ -110,7 +121,7 @@ impl<'a> Client<'a> {
         }
         let frame = serde_json::to_string(&request).expect("request serializes");
         let first = self
-            .exchange(&frame, request.id, Instant::now() + ANSWER_BOUND)
+            .exchange(&frame, request.id, Instant::now() + answer_bound)
             .await;
         let Some(op_id) = op_id else {
             return first.unwrap_or_else(|| Err(Failure::unknown(None)));

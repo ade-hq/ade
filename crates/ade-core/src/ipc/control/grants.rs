@@ -979,6 +979,7 @@ pub(in crate::ipc) fn context(
                     | "role.list"
                     | "terminal.list"
                     | "terminal.read"
+                    | "terminal.wait"
                     | "worktree.list"
                     | "usage.limits"
                     | "usage.spend"

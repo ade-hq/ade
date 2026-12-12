@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::{
     accounts::CODEX_OVERRIDES,
-    claude::{Generation, LaunchPlan, LaunchRequest},
+    claude::{Generation, LaunchPlan, LaunchRequest, LaunchedGeneration},
     supervisor::timestamp,
     wire::{
         accounts::AccountKind,
@@ -140,12 +140,14 @@ pub(crate) fn launch(
         },
         gate_stop: None,
     };
-    let mut generation = Generation::new_unbound(
+    let generation = Generation::launched(LaunchedGeneration {
         binding,
-        request.generation,
-        codex_home(&spec, request.owner_home),
-    );
-    generation.previous = request.resume.cloned();
+        generation: request.generation,
+        home: codex_home(&spec, request.owner_home),
+        previous: request.resume.cloned(),
+        prompt_passed: request.prompt.is_some(),
+        reports_enabled: false,
+    });
     let env_names: Vec<_> = spec
         .env
         .names()

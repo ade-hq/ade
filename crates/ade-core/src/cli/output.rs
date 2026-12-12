@@ -47,6 +47,7 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
                 println!("{line}");
             }
         }
+        Command::TerminalWait(_) => unreachable!("terminal wait prints its own result"),
         Command::Dialogue(..) => {
             warning(tab);
             if result["state"] == "unavailable" {

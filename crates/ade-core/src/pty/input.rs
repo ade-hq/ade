@@ -31,6 +31,7 @@ pub(super) struct Writer {
     ready: Condvar,
     limit: usize,
     last_write: AtomicI64,
+    wait_changed: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Default)]
@@ -96,12 +97,14 @@ impl Writer {
         limit: usize,
         tag: String,
         trace: Arc<Trace>,
+        wait_changed: Arc<tokio::sync::Notify>,
     ) -> Arc<Self> {
         let writer = Arc::new(Self {
             state: Mutex::default(),
             ready: Condvar::new(),
             limit,
             last_write: AtomicI64::new(i64::MIN),
+            wait_changed,
         });
         let worker = writer.clone();
         std::thread::spawn(move || worker.run(input.as_mut(), &tag, trace.as_ref()));
@@ -153,12 +156,25 @@ impl Writer {
         true
     }
 
+    pub fn resting_since(&self, last_write: Option<i64>) -> bool {
+        let queue = self.state.lock().expect("PTY input poisoned");
+        queue.end.is_none()
+            && !queue.handover_hold
+            && !queue.unsettled
+            && queue.bytes == 0
+            && self.last_write() == last_write
+    }
+
     pub fn hold_for_handover(&self) {
         self.state.lock().expect("PTY input poisoned").handover_hold = true;
     }
 
     fn release(&self, len: usize) {
-        self.state.lock().expect("PTY input poisoned").bytes -= len;
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        queue.bytes -= len;
+        if queue.bytes == 0 {
+            self.wait_changed.notify_waiters();
+        }
     }
 
     pub fn priority(&self, data: Vec<u8>) -> std::result::Result<(), Failure> {
@@ -267,7 +283,7 @@ impl Writer {
                     self.stop();
                 }
             }
-            self.state.lock().expect("PTY input poisoned").bytes -= item.data.len();
+            self.release(item.data.len());
             if let Some(response) = item.response {
                 let _ = response.send(result);
             } else if result.is_ok() {

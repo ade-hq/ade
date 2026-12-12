@@ -2,7 +2,7 @@ use std::ffi::OsString;
 
 use uuid::{Uuid, Version};
 
-use super::Failure;
+use super::{Failure, terminals::Wait};
 
 pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
@@ -10,6 +10,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   project list | ci
   role list | show ROLE
   terminal list | read TAB [--lines N]
+  terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
   dialogue ROLE [--limit N]
   worktree list
   limits | spend | models
@@ -33,6 +34,7 @@ pub(super) enum Command {
     RoleShow(String),
     TerminalList,
     TerminalRead(String, Option<u16>),
+    TerminalWait(Wait),
     Dialogue(String, Option<u16>),
     WorktreeList,
     Limits,
@@ -50,6 +52,7 @@ impl Command {
                 | Self::RoleShow(_)
                 | Self::TerminalList
                 | Self::TerminalRead(..)
+                | Self::TerminalWait(_)
                 | Self::Dialogue(..)
                 | Self::WorktreeList
         )
@@ -67,6 +70,7 @@ impl Args {
             .collect::<Result<Vec<_>, _>>()?
             .into_iter();
         let (mut session, mut project, mut lines, mut limit) = (None, None, None, None);
+        let (mut until, mut after, mut timeout) = (None, None, None);
         let mut words = Vec::new();
         let mut saw_json = false;
         while let Some(word) = args.next() {
@@ -79,6 +83,9 @@ impl Args {
                 "--project" => &mut project,
                 "--lines" => &mut lines,
                 "--limit" => &mut limit,
+                "--until" => &mut until,
+                "--after" => &mut after,
+                "--timeout" => &mut timeout,
                 _ => {
                     words.push(word);
                     continue;
@@ -107,6 +114,14 @@ impl Args {
             ["terminal", "read", tab] if key(tab) => {
                 Command::TerminalRead((*tab).into(), count(lines.take(), "--lines", 2000)?)
             }
+            ["terminal", "wait", tabs @ ..] if tabs.iter().copied().all(key) => {
+                Command::TerminalWait(Wait::parse(
+                    tabs,
+                    until.take(),
+                    after.take(),
+                    timeout.take(),
+                )?)
+            }
             ["dialogue", role] if key(role) => {
                 Command::Dialogue((*role).into(), count(limit.take(), "--limit", 200)?)
             }
@@ -125,6 +140,11 @@ impl Args {
         if lines.is_some() || limit.is_some() {
             return Err(Failure::usage(
                 "--lines is for terminal read and --limit is for dialogue",
+            ));
+        }
+        if until.is_some() || after.is_some() || timeout.is_some() {
+            return Err(Failure::usage(
+                "--until, --after and --timeout are for terminal wait",
             ));
         }
         if let Some(name) = &session {
