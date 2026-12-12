@@ -17,7 +17,7 @@ use crate::{
         tasks::{Reviews, TaskMutation, TaskRecord, TaskWrite, millis},
     },
     supervisor::{Service, timestamp},
-    wire::{agents::AdapterRole, common::ErrorCode, tasks::*},
+    wire::{agents::AdapterRole, tasks::*},
 };
 
 pub(crate) fn policy(store: &Store, task: &TaskRecord) -> Result<TaskPolicy, TaskFault> {

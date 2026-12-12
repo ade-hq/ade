@@ -2290,15 +2290,41 @@ fn review_dispatch_compares_model_makers_across_clients_and_generations() {
             blocked().details["author_vendors"],
             json!(["anthropic", "openai"])
         );
-        set_policy("role");
-        dispatch(&reviewer, "review").unwrap();
-        call(
-            &reviewer,
-            "review.submit",
-            json!({"task_id":id,"of":{"kind":"report","report_id":hand_in["task"]["report_id"]},
-            "verdict":"approve","findings":[],"report":"Approved"}),
+        let exception = call(
+            &pm,
+            "task.dispatch",
+            json!({"task_id":id,"to":super::caller_holder(&reviewer),"purpose":"review",
+                   "same_maker":{"why":"No account of another maker"}}),
         )
         .unwrap();
+        let submit = || {
+            call(
+                &reviewer,
+                "review.submit",
+                json!({"task_id":id,"of":{"kind":"report","report_id":hand_in["task"]["report_id"]},
+                   "verdict":"approve","findings":[],"report":"Approved"}),
+            )
+            .unwrap()
+        };
+        let first = submit();
+        let exception_id: String = db
+            .query_row(
+                "SELECT same_maker_id FROM task_assignments WHERE id = ?1",
+                [exception["assignment_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let stored: String = db
+            .query_row(
+                "SELECT same_maker_id FROM review_receipts WHERE id = ?1",
+                [first["receipt_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, exception_id);
+        set_policy("role");
+        dispatch(&reviewer, "review").unwrap();
+        submit();
     });
 }
 

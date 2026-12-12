@@ -183,23 +183,14 @@ impl Service {
                             .ok_or_else(internal)?;
                         task.summary = summary.clone();
                         let journal = store.task_reviews(&summary.id).map_err(|_| internal())?;
-                        if let Some((policy, checkout, report)) =
-                            review_inputs(&store, &task, &journal)?
-                        {
-                            observations.push((summary, task, journal, policy, checkout, report));
+                        if let Some(inputs) = review_inputs(&store, &task, &journal)? {
+                            observations.push((summary, task, journal, inputs));
                         }
                     }
                 }
                 drop(store);
-                for (summary, mut task, journal, policy, checkout, report) in observations {
-                    reviews::summarize(
-                        self,
-                        &mut task,
-                        &journal,
-                        checkout.as_ref(),
-                        report,
-                        &policy,
-                    );
+                for (summary, mut task, journal, inputs) in observations {
+                    inputs.summarize(self, &mut task, &journal);
                     *summary = task.summary;
                 }
                 Ok(object(result))
@@ -215,15 +206,8 @@ impl Service {
                 let inputs = review_inputs(&store, &task, &journal)?;
                 let mut detail = record::detail(&store, task.clone())?;
                 drop(store);
-                if let Some((policy, checkout, report)) = inputs {
-                    reviews::summarize(
-                        self,
-                        &mut task,
-                        &journal,
-                        checkout.as_ref(),
-                        report,
-                        &policy,
-                    );
+                if let Some(inputs) = inputs {
+                    inputs.summarize(self, &mut task, &journal);
                     detail.summary = task.summary;
                 }
                 detail.reviews = journal.receipts;
@@ -666,11 +650,35 @@ impl Service {
     }
 }
 
+struct ReviewSummaryInputs {
+    policy: TaskPolicy,
+    checkout: Option<returns::Checkout>,
+    report: Option<TaskSubject>,
+}
+
+impl ReviewSummaryInputs {
+    fn summarize(
+        self,
+        service: &Service,
+        task: &mut crate::store::tasks::TaskRecord,
+        journal: &crate::store::tasks::Reviews,
+    ) {
+        reviews::summarize(
+            service,
+            task,
+            journal,
+            self.checkout.as_ref(),
+            self.report,
+            &self.policy,
+        );
+    }
+}
+
 fn review_inputs(
     store: &Store,
     task: &crate::store::tasks::TaskRecord,
     journal: &crate::store::tasks::Reviews,
-) -> Result<Option<(TaskPolicy, Option<returns::Checkout>, Option<TaskSubject>)>, TaskFault> {
+) -> Result<Option<ReviewSummaryInputs>, TaskFault> {
     if journal.latest(task).is_none() {
         return Ok(None);
     }
@@ -679,11 +687,11 @@ fn review_inputs(
     } else {
         None
     };
-    Ok(Some((
-        reviews::policy(store, task)?,
-        returns::Checkout::load(store, task, None)?,
+    Ok(Some(ReviewSummaryInputs {
+        policy: reviews::policy(store, task)?,
+        checkout: returns::Checkout::load(store, task, None)?,
         report,
-    )))
+    }))
 }
 
 impl Service {
@@ -693,7 +701,7 @@ impl Service {
         caller: &Caller,
         op: &str,
         request: &Request,
-        mut receipt: receipts::Receipt,
+        receipt: receipts::Receipt,
     ) -> Result<JsonObject, TaskFault> {
         let id = match request {
             Request::ReviewSubmit(call) => &call.args.task_id,
