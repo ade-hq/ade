@@ -350,6 +350,18 @@
   font-size: var(--text-sm);
 }
 
+/* ADE-167: the reason a consent is not in force; wider screens show it as
+   the badge's title. */
+.control-item-why {
+  display: none;
+}
+
+@media (max-width: 37.49rem) {
+  .control-item-why {
+    display: block;
+  }
+}
+
 /* The lead of «Доступ из командной строки» keeps clear of the list. */
 .control-sessions > .control-unavailable {
   padding-block-end: var(--space-3);

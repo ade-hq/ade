@@ -116,8 +116,8 @@ function ConsentItem(props: {
               )}
             </Show>
           </span>
-          {/* ADE-167: a badge, not a third line; its reason is the title a
-              pointer shows and the text a screen reader reads instead. */}
+          {/* ADE-167: a badge; its reason is the title a pointer shows, the
+              line below on a phone, and the text a screen reader reads. */}
           <Show when={!props.consent.in_force}>
             <span
               class="ov-badge"
@@ -135,6 +135,12 @@ function ConsentItem(props: {
           {" · "}
           {text.consents.since(props.consent.consented_at)}
         </span>
+        {/* A phone has no hover to show the badge's title. */}
+        <Show when={!props.consent.in_force}>
+          <span class="muted control-item-why" aria-hidden="true">
+            {text.consents.notInForceWhy}
+          </span>
+        </Show>
       </span>
       <button
         type="button"
