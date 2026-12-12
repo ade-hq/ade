@@ -146,7 +146,12 @@ impl MoveFixture {
     }
 
     // Seed the durable SessionStart binding only for the source, which has already run a turn.
-    fn verified(&self) {
+    fn verified(&mut self) {
+        // The first monitor update saves the pending binding with the spawned state.
+        // Let that commit land before seeding the binding through another connection.
+        poll("Codex startup state to be recorded", || {
+            (self.fixture.listed()[0]["agent"]["state"] == "unknown").then_some(())
+        });
         let at = (Utc::now() - chrono::TimeDelta::seconds(5))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
         let session = json!({
@@ -176,6 +181,10 @@ impl MoveFixture {
         )
         .unwrap();
         tx.commit().unwrap();
+        poll("verified Codex session binding", || {
+            let session = &self.fixture.listed()[0]["agent"]["session"];
+            (session["id"] == SESSION_ID && session["verification"] == "verified").then_some(())
+        });
     }
 
     fn request(&mut self) -> Value {
@@ -317,7 +326,6 @@ fn line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Option<Value> {
     }
 }
 
-#[cfg(feature = "test-loopback")]
 fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + BOUND;
     loop {
@@ -457,7 +465,15 @@ fn a_codex_target_without_live_chatgpt_sign_in_is_refused_as_metered() {
         setup.at_limit();
         setup.write_hook_approval(None);
         *setup.target_method.lock().unwrap() = method;
-        failed(setup.request(), "metered_target", false);
+        let reply = setup.request();
+        assert_eq!(
+            reply["error"]["code"], "metered_target",
+            "target sign-in method {method:?}: {reply}"
+        );
+        assert_eq!(
+            reply["error"]["admitted"], false,
+            "target sign-in method {method:?}: {reply}"
+        );
         setup.still_running();
     }
 }
