@@ -97,7 +97,9 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
                 println!("{outcome}");
             }
         }
-        Command::Help | Command::Version => unreachable!("handled before connecting"),
+        Command::Help | Command::Version | Command::RoleWrite(_) | Command::WorktreeWrite(_) => {
+            unreachable!("handled before the read commands")
+        }
     }
 }
 
@@ -108,11 +110,11 @@ fn warning(tab: Option<&str>) {
     );
 }
 
-fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+pub(super) fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or("-")
 }
 
-fn items<'a>(value: &'a Value, field: &str) -> impl Iterator<Item = &'a Value> {
+pub(super) fn items<'a>(value: &'a Value, field: &str) -> impl Iterator<Item = &'a Value> {
     value[field].as_array().into_iter().flatten()
 }
 

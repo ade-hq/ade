@@ -1,21 +1,30 @@
-use std::{ffi::OsString, time::Duration};
+use std::{collections::BTreeMap, ffi::OsString, time::Duration};
 
 use tokio::time::Instant;
 use uuid::{Uuid, Version};
 
 use crate::wire::control::ControlSessionSet;
 
-use super::{Failure, terminals::Wait};
+use super::{Failure, roles, terminals::Wait, worktrees};
 
 pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   context
   project list | ci
   role list | show ROLE
+  role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
+    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] --brief FILE
+  role relaunch ROLE (--resume | --new) [--account LABEL_OR_ID] [--model MODEL]
+    [--effort EFFORT] [--brief FILE] [--wait-rest SECONDS]
+  role stop ROLE [--generation N] | remove ROLE | keep ROLE [--until TIME | --off]
+  role reap [ROLE...] [--dry-run] [--remove-worktree]
   terminal list | read TAB [--lines N]
   terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
   dialogue ROLE [--limit N]
   worktree list
+  worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
+  worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
+  Receipt-backed writes take [--op-id OP_ID]. Approval waits take [--timeout SECONDS].
   limits | spend | models
   operation OP_ID
   session open NAME --project KEY --set pm|lead|duty [--timeout SECONDS]
@@ -26,6 +35,7 @@ pub(super) struct Args {
     pub session: Option<String>,
     pub project: Option<String>,
     pub command: Command,
+    pub op_id: Option<Uuid>,
     pub approval_timeout: Duration,
 }
 
@@ -37,11 +47,13 @@ pub(super) enum Command {
     ProjectCi,
     RoleList,
     RoleShow(String),
+    RoleWrite(roles::Write),
     TerminalList,
     TerminalRead(String, Option<u16>),
     TerminalWait(Wait),
     Dialogue(String, Option<u16>),
     WorktreeList,
+    WorktreeWrite(worktrees::Write),
     Limits,
     Spend,
     Models,
@@ -56,11 +68,13 @@ impl Command {
             Self::ProjectCi
                 | Self::RoleList
                 | Self::RoleShow(_)
+                | Self::RoleWrite(_)
                 | Self::TerminalList
                 | Self::TerminalRead(..)
                 | Self::TerminalWait(_)
                 | Self::Dialogue(..)
                 | Self::WorktreeList
+                | Self::WorktreeWrite(_)
                 | Self::SessionOpen(..)
         )
     }
@@ -78,6 +92,7 @@ impl Args {
             .into_iter();
         let (mut session, mut project, mut lines, mut limit) = (None, None, None, None);
         let (mut until, mut after, mut timeout, mut set) = (None, None, None, None);
+        let mut op_id = None;
         let mut words = Vec::new();
         let mut saw_json = false;
         while let Some(word) = args.next() {
@@ -94,6 +109,7 @@ impl Args {
                 "--after" => &mut after,
                 "--timeout" => &mut timeout,
                 "--set" => &mut set,
+                "--op-id" => &mut op_id,
                 _ => {
                     words.push(word);
                     continue;
@@ -104,7 +120,7 @@ impl Args {
             }
             *slot = Some(
                 args.next()
-                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                    .filter(|value| key(value))
                     .ok_or_else(|| Failure::usage(format!("{word} needs a value")))?,
             );
         }
@@ -118,6 +134,11 @@ impl Args {
             ["project", "ci"] => Command::ProjectCi,
             ["role", "list"] => Command::RoleList,
             ["role", "show", role] if key(role) => Command::RoleShow((*role).into()),
+            [
+                "role",
+                action @ ("start" | "relaunch" | "stop" | "remove" | "keep" | "reap"),
+                rest @ ..,
+            ] => Command::RoleWrite(roles::Write::parse(action, rest, &mut until)?),
             ["terminal", "list"] => Command::TerminalList,
             ["terminal", "read", tab] if key(tab) => {
                 Command::TerminalRead((*tab).into(), count(lines.take(), "--lines", 2000)?)
@@ -134,6 +155,9 @@ impl Args {
                 Command::Dialogue((*role).into(), count(limit.take(), "--limit", 200)?)
             }
             ["worktree", "list"] => Command::WorktreeList,
+            ["worktree", action @ ("create" | "remove"), rest @ ..] => {
+                Command::WorktreeWrite(worktrees::Write::parse(action, rest)?)
+            }
             ["limits"] => Command::Limits,
             ["spend"] => Command::Spend,
             ["models"] => Command::Models,
@@ -157,12 +181,7 @@ impl Args {
                 };
                 Command::SessionOpen((*name).into(), set)
             }
-            ["operation", id] => Command::Operation(
-                Uuid::parse_str(id)
-                    .ok()
-                    .filter(|id| id.get_version() == Some(Version::SortRand))
-                    .ok_or_else(|| Failure::usage("OP_ID must be a UUIDv7"))?,
-            ),
+            ["operation", id] => Command::Operation(operation_id(id)?),
             _ => return Err(Failure::usage("Unknown command or flag")),
         };
         if lines.is_some() || limit.is_some() {
@@ -175,6 +194,23 @@ impl Args {
                 "--until and --after are for terminal wait, and --set is for session open",
             ));
         }
+        if op_id.is_some()
+            && !matches!(
+                &command,
+                Command::WorktreeWrite(_)
+                    | Command::RoleWrite(
+                        roles::Write::Start { .. }
+                            | roles::Write::Relaunch { .. }
+                            | roles::Write::Stop { .. }
+                            | roles::Write::Remove(_)
+                    )
+            )
+        {
+            return Err(Failure::usage(
+                "--op-id needs a receipt-backed writing command",
+            ));
+        }
+        let op_id = op_id.as_deref().map(operation_id).transpose()?;
         let approval_timeout = timeout_duration(timeout.as_deref())?;
         if let Some(name) = &session {
             ade_platform::portable::names::check_slug(name)
@@ -185,6 +221,7 @@ impl Args {
             session,
             project,
             command,
+            op_id,
             approval_timeout,
         })
     }
@@ -216,4 +253,60 @@ pub(super) fn timeout_duration(value: Option<&str>) -> Result<Duration, Failure>
         .checked_add(timeout)
         .ok_or_else(|| Failure::usage("--timeout is too large"))?;
     Ok(timeout)
+}
+
+fn operation_id(value: &str) -> Result<Uuid, Failure> {
+    Uuid::parse_str(value)
+        .ok()
+        .filter(|id| id.get_version() == Some(Version::SortRand))
+        .ok_or_else(|| Failure::usage("OP_ID must be a UUIDv7"))
+}
+
+pub(super) struct Options<'a> {
+    pub names: Vec<&'a str>,
+    values: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a> Options<'a> {
+    pub fn parse(words: &[&'a str], values: &[&str], switches: &[&str]) -> Result<Self, Failure> {
+        let mut parsed = Self {
+            names: Vec::new(),
+            values: BTreeMap::new(),
+        };
+        let mut words = words.iter().copied();
+        while let Some(word) = words.next() {
+            let value = if values.contains(&word) {
+                words
+                    .next()
+                    .filter(|value| key(value) || (word == "--brief" && *value == "-"))
+                    .ok_or_else(|| Failure::usage(format!("{word} needs a value")))?
+            } else if switches.contains(&word) {
+                ""
+            } else if key(word) {
+                parsed.names.push(word);
+                continue;
+            } else {
+                return Err(Failure::usage(format!("Unknown flag {word}")));
+            };
+            if parsed.values.insert(word, value).is_some() {
+                return Err(Failure::usage(format!("{word} can only be given once")));
+            }
+        }
+        Ok(parsed)
+    }
+
+    pub fn one_name(&self) -> Result<String, Failure> {
+        match self.names.as_slice() {
+            [name] => Ok((*name).to_owned()),
+            _ => Err(Failure::usage("This command needs exactly one name")),
+        }
+    }
+
+    pub fn value(&self, flag: &str) -> Option<&'a str> {
+        self.values.get(flag).copied()
+    }
+
+    pub fn has(&self, flag: &str) -> bool {
+        self.values.contains_key(flag)
+    }
 }

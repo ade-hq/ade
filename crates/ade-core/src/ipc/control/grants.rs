@@ -336,7 +336,10 @@ fn role_target(
     {
         return Err(denied(principal.set, op, "self"));
     }
-    match active_role(store, id)? {
+    let role = store
+        .role_record(id, op == "role.reap")
+        .map_err(|_| internal())?;
+    match role {
         Some(role) => role_in_scope(store, principal, &role, scope),
         None => Ok(false),
     }
@@ -415,7 +418,7 @@ pub(in crate::ipc) fn scope(
     }
     let out = || denied(caller.seat(), op, "outside_scope");
     let scope = cell(caller.seat(), scoped_op(op, request)).ok_or_else(out)?;
-    if scope == b'?' && matches!(request, Request::TerminalSend(_) | Request::RoleReap(_)) {
+    if scope == b'?' && matches!(request, Request::TerminalSend(_)) {
         return Err(super::super::dispatch::unsupported(op));
     }
     if matches!(scope, b'R' | b'a' | b'?') || op == "control.context" {
@@ -968,6 +971,7 @@ pub(in crate::ipc) fn context(
                     | "agent.relaunch"
                     | "role.remove"
                     | "role.keep"
+                    | "role.reap"
                     | "worktree.create"
                     | "worktree.remove"
                     | "task.list"

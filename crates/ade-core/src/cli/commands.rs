@@ -2,10 +2,31 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 
-use super::{Args, Client, Command, Failure, output, terminals};
+use super::{Args, Client, Command, Failure, output, roles, terminals, worktrees};
 
 pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitCode, Failure> {
     let project = project(client, args.project.as_deref()).await?;
+    match args.command {
+        Command::RoleWrite(ref command) => {
+            return roles::execute(
+                client,
+                project.as_deref().expect("role project"),
+                command,
+                &args,
+            )
+            .await;
+        }
+        Command::WorktreeWrite(ref command) => {
+            return worktrees::execute(
+                client,
+                project.as_deref().expect("worktree project"),
+                command,
+                &args,
+            )
+            .await;
+        }
+        _ => {}
+    }
     let scope = project
         .as_ref()
         .map_or_else(|| json!({}), |id| json!({"project_id":id}));
@@ -100,8 +121,18 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
             client.save_session(&opened)?;
             json!({"session": opened.session})
         }
-        Command::Operation(id) => client.call("operation.get", json!({"op_id":id})).await?,
-        Command::Help | Command::Version => unreachable!("handled before connecting"),
+        Command::Operation(id) => client
+            .call("operation.get", json!({"op_id":id}))
+            .await
+            .map_err(|mut failure| {
+                if failure.error.code == "not_found" {
+                    failure.hint = "Run the same command with --op-id OP_ID.";
+                }
+                failure
+            })?,
+        Command::Help | Command::Version | Command::RoleWrite(_) | Command::WorktreeWrite(_) => {
+            unreachable!("handled before the read commands")
+        }
     };
     if args.json {
         println!("{result}");
@@ -129,7 +160,11 @@ async fn project(client: &mut Client<'_>, key: Option<&str>) -> Result<Option<St
         .ok_or_else(|| Failure::not_found("Project key was not found"))
 }
 
-async fn role(client: &mut Client<'_>, scope: &Value, name: &str) -> Result<Value, Failure> {
+pub(super) async fn role(
+    client: &mut Client<'_>,
+    scope: &Value,
+    name: &str,
+) -> Result<Value, Failure> {
     let roles = client.call("role.list", scope.clone()).await?;
     lookup_role(&roles, name).cloned()
 }

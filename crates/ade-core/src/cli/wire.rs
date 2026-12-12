@@ -87,7 +87,24 @@ impl<'a> Client<'a> {
     }
 
     pub async fn call(&mut self, op: &str, args: Value) -> Result<Value, Failure> {
-        super::approval::call(self, op, args, None).await
+        super::approval::call(self, op, args, None, None).await
+    }
+
+    pub async fn write(
+        &mut self,
+        op: &str,
+        args: Value,
+        op_id: Option<Uuid>,
+        bound: Option<Duration>,
+    ) -> Result<Value, Failure> {
+        super::approval::call(
+            self,
+            op,
+            args,
+            Some(op_id.unwrap_or_else(Uuid::now_v7)),
+            bound,
+        )
+        .await
     }
 
     pub async fn wait_call(&mut self, args: Value, wait_ms: u32) -> Result<Value, Failure> {
@@ -144,8 +161,10 @@ impl<'a> Client<'a> {
             extensions: JsonObject::new(),
         };
         let frame = serde_json::to_string(&request).expect("request serializes");
+        let write =
+            op_id.is_some() || matches!(op, "role.keep" | "role.reap" | "control.session.open");
         let first = self
-            .exchange(&frame, request.id, Instant::now() + answer_bound)
+            .exchange(&frame, request.id, Instant::now() + answer_bound, write)
             .await;
         let Some(op_id) = op_id else {
             return first.unwrap_or_else(|| Err(Failure::unknown(None)));
@@ -159,7 +178,8 @@ impl<'a> Client<'a> {
             timeout_at(deadline, Self::connect(self.platform, self.auth.clone())).await
         {
             if let Ok(mut client) = reconnect {
-                let answer = client.exchange(&frame, request.id, deadline).await;
+                client.approval_timeout = self.approval_timeout;
+                let answer = client.exchange(&frame, request.id, deadline, true).await;
                 if let Some(result) = settled(answer) {
                     *self = client;
                     self.id = request.id;
@@ -179,12 +199,14 @@ impl<'a> Client<'a> {
         frame: &str,
         id: u32,
         deadline: Instant,
+        write: bool,
     ) -> Option<Result<Value, Failure>> {
         timeout_at(deadline, async {
             self.wire.send(frame).await.ok()?;
             loop {
                 let frame = receive(&mut self.wire, self.welcome.limits.max_frame_bytes).await?;
                 match frame["t"].as_str() {
+                    Some("bye") if write => return None,
                     Some("bye") => {
                         return bye_error(frame, false).filter(|err| err.exit == 3).map(Err);
                     }

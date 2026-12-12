@@ -138,6 +138,7 @@ impl Call {
                 | Request::ProjectSetAgentMode(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleKeep(_)
+                | Request::RoleReap(_)
                 | Request::ProjectPlan(_)
                 | Request::ProjectCreate(_)
                 | Request::ProjectCreateChooseAccount(_)
@@ -579,6 +580,7 @@ impl Service {
                     | Request::AgentRelaunch(_)
                     | Request::AgentStop(_)
                     | Request::RoleKeep(_)
+                    | Request::RoleReap(_)
                     | Request::RoleRemove(_)
                     | Request::WorktreeCreate(_)
                     | Request::WorktreeRemove(_)
@@ -903,7 +905,19 @@ impl Service {
             }
             Request::ControlSessionList(_) => object(sessions::list(self)?),
             Request::ControlSessionEnd(call) => object(sessions::end(self, principal, &call.args)?),
-            Request::RoleReap(_) | Request::TerminalSend(_) => return Err(unsupported(op)),
+            Request::RoleReap(call) => {
+                let approval =
+                    approvals::Request::by_value(principal, op, args, request.approval_id())?;
+                object(self.pty.reap_roles(
+                    self,
+                    &self.store_handle().ok_or_else(internal)?,
+                    caller,
+                    principal,
+                    &call.args,
+                    &approval,
+                )?)
+            }
+            Request::TerminalSend(_) => return Err(unsupported(op)),
             request => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 dispatch_module(

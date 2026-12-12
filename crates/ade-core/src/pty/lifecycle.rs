@@ -4,6 +4,7 @@
 mod gates;
 mod handovers;
 mod moves;
+mod reap;
 mod roles;
 
 pub(crate) use gates::{GateClock, GateScope};

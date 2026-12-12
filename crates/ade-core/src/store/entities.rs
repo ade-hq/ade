@@ -33,11 +33,19 @@ impl Store {
     }
 
     pub(crate) fn role(&self, id: &str) -> Result<Option<AdapterRole>, StoreError> {
+        self.role_record(id, false)
+    }
+
+    pub(crate) fn role_record(
+        &self,
+        id: &str,
+        include_removed: bool,
+    ) -> Result<Option<AdapterRole>, StoreError> {
         read_one(
             &self.connection,
             "SELECT r.*, t.id AS terminal_id FROM roles r
-             LEFT JOIN terminals t ON t.role_id = r.id WHERE r.id = ?1 AND r.removed_at IS NULL",
-            [id],
+             LEFT JOIN terminals t ON t.role_id = r.id WHERE r.id = ?1 AND (?2 OR r.removed_at IS NULL)",
+            params![id, include_removed],
             role,
         )?
         .map(|role| self.project_role(role))

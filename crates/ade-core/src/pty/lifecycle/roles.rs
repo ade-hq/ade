@@ -800,7 +800,8 @@ impl Manager {
             )?;
         }
         if stop.is_none()
-            && let Some(result) = remove_waiting_role(service, store, receipt, id, by, approval)?
+            && let Some(result) =
+                remove_waiting_role(self, service, store, receipt, id, by, approval)?
         {
             return Ok(result);
         }
@@ -864,7 +865,7 @@ impl Manager {
             }
             let mut store = store.lock().expect("store poisoned");
             let role = live_role(&store, id)?;
-            let mut row = role_terminal(&store, &role)?;
+            let row = role_terminal(&store, &role)?;
             if stop.is_some() {
                 let terminal = self.load_view(service, &store, row)?;
                 let mut role = role;
@@ -887,50 +888,85 @@ impl Manager {
                 publish_receipt(service, &store, &receipt)?;
                 return Ok(result);
             }
-            let at = now();
+            let result = object(json!({"role_id": id}));
+            self.finish_role_removal(
+                service,
+                &mut store,
+                &role,
+                Some((&session, row)),
+                by,
+                Some((&receipt, &progress, &result)),
+            )?;
+            Ok(result)
+        })();
+        finish_role_failure(service, store, &receipt, &progress, result)
+    }
+
+    pub(super) fn finish_role_removal(
+        &self,
+        service: &Service,
+        store: &mut Store,
+        role: &AdapterRole,
+        tab: Option<(&Session, TerminalRecord)>,
+        by: Option<&TaskHolder>,
+        receipt: Option<(&Receipt, &OperationProgress, &JsonObject)>,
+    ) -> Result<()> {
+        let id = role.id.as_str();
+        let at = now();
+        let since = store.task_max_event().map_err(store_failure)?;
+        let mut tab = tab;
+        let changes = if let Some((_, row)) = &mut tab {
             row.state = State::Closed;
             row.closed_at = Some(at);
             row.updated_at = at;
-            let result = object(json!({"role_id": id}));
-            let since = store.task_max_event().map_err(store_failure)?;
-            crate::tasks::status::terminal_removed(service, &store, &row.id);
+            crate::tasks::status::terminal_removed(service, store, &row.id);
+            vec![
+                Change::PutTerminal(row),
+                Change::RemoveRole { role: id, by, at },
+            ]
+        } else {
+            vec![Change::RemoveWaitingRole { role: id, by, at }]
+        };
+        if let Some((receipt, progress, result)) = receipt {
             settle(
-                &mut store,
-                &receipt,
-                &progress,
+                store,
+                receipt,
+                progress,
                 &Completion::Succeeded(result.clone()),
-                &[
-                    Change::PutTerminal(&row),
-                    Change::RemoveRole { role: id, by, at },
-                ],
+                &changes,
             )?;
+        } else {
+            store.apply(&changes).map_err(store_failure)?;
+        }
+        if let Some((session, row)) = tab {
             service.hub.publish(
                 SubscriptionData::TerminalRemoved {
                     terminal_id: row.id.clone(),
                 },
                 row.project_id.clone(),
             );
-            service.hub.publish(
-                SubscriptionData::RoleRemoved {
-                    role_id: id.into(),
-                    project_id: role.project_id,
-                },
-                row.project_id.clone(),
-            );
-            publish_project(service, &store, row.project_id.as_deref());
-            publish_receipt(service, &store, &receipt)?;
+            publish_project(service, store, row.project_id.as_deref());
             session
                 .lock_streams()
                 .end(&service.hub, StreamEndReason::Closed, session.ring.head());
-            crate::tasks::publish(service, &store, since);
-            crate::handover::remove_role_packs(&mut store, id);
+            crate::handover::remove_role_packs(store, id);
             self.sessions
                 .lock()
                 .expect("PTY manager poisoned")
                 .remove(&row.id);
-            Ok(result)
-        })();
-        finish_role_failure(service, store, &receipt, &progress, result)
+        }
+        service.hub.publish(
+            SubscriptionData::RoleRemoved {
+                role_id: id.into(),
+                project_id: role.project_id.clone(),
+            },
+            Some(role.project_id.clone()),
+        );
+        crate::tasks::publish(service, store, since);
+        if let Some((receipt, _, _)) = receipt {
+            publish_receipt(service, store, receipt)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn project_role_operations(&self, project: &str) -> Arc<Mutex<()>> {
@@ -1872,6 +1908,7 @@ pub(super) fn not_resumable(reason: &str) -> Failure {
 /// removes it with its account rows and its first prompt (projects.md 7.5). `None` when the role
 /// has a tab, which the caller removes as before.
 fn remove_waiting_role(
+    manager: &Manager,
     service: &Service,
     store: &SharedStore,
     receipt: &Receipt,
@@ -1912,25 +1949,15 @@ fn remove_waiting_role(
     if let Some(checked) = &checked {
         service.approvals.consume(service, checked);
     }
-    let at = now();
     let result = object(json!({"role_id": id}));
-    let since = store.task_max_event().map_err(store_failure)?;
-    settle(
+    manager.finish_role_removal(
+        service,
         &mut store,
-        &receipt,
-        &progress,
-        &Completion::Succeeded(result.clone()),
-        &[Change::RemoveWaitingRole { role: id, by, at }],
+        &role,
+        None,
+        by,
+        Some((&receipt, &progress, &result)),
     )?;
-    crate::tasks::publish(service, &store, since);
-    service.hub.publish(
-        SubscriptionData::RoleRemoved {
-            role_id: id.into(),
-            project_id: role.project_id.clone(),
-        },
-        Some(role.project_id),
-    );
-    publish_receipt(service, &store, &receipt)?;
     Ok(Some(result))
 }
 

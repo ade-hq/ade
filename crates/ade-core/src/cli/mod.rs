@@ -4,8 +4,10 @@ mod approval;
 mod args;
 mod commands;
 mod output;
+mod roles;
 mod terminals;
 mod wire;
+mod worktrees;
 
 use std::{
     env,
@@ -265,7 +267,7 @@ impl Failure {
             if op_id.is_some() {
                 "Look up the outcome with ade operation OP_ID before repeating the command."
             } else {
-                "Check that ADE is reachable and try the read again."
+                "Check the current state in ADE before repeating."
             },
         );
         failure.error.details = if let Some(id) = op_id {
@@ -283,12 +285,21 @@ impl Failure {
         if json {
             let mut error = serde_json::to_value(&self.error).expect("error serializes");
             if self.exit == 5 {
-                error["outcome"] = "unknown".into();
+                error["outcome"] = self.error.code.clone().into();
             }
             eprintln!("{error}");
         } else {
             let message = self.error.message.replace(['\r', '\n'], " ");
-            eprintln!("ade: {}: {message}\n{}", self.error.code, self.hint);
+            eprintln!("ade: {}: {message}", self.error.code);
+            if let Some(id) = self
+                .error
+                .details
+                .get("op_id")
+                .and_then(serde_json::Value::as_str)
+            {
+                eprintln!("op_id: {id}");
+            }
+            eprintln!("{}", self.hint);
         }
     }
 }

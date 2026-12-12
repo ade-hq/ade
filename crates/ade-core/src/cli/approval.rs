@@ -13,6 +13,7 @@ pub(super) async fn call(
     op: &str,
     args: Value,
     op_id: Option<Uuid>,
+    bound: Option<Duration>,
 ) -> Result<Value, Failure> {
     if let Some(id) = op_id {
         eprintln!("op_id: {id}");
@@ -23,7 +24,7 @@ pub(super) async fn call(
     let mut terms_retry = false;
     loop {
         let failure = match client
-            .request(op, args.clone(), op_id, approval_id.as_deref(), None)
+            .request(op, args.clone(), op_id, approval_id.as_deref(), bound)
             .await
         {
             Ok(result) => return Ok(result),
