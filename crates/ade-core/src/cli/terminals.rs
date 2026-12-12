@@ -10,7 +10,7 @@ use crate::{
 
 use super::{
     Client, Failure,
-    commands::{find, is_uuid, lookup_role, role_terminal},
+    commands::{closed_tab_scope, find, is_uuid, lookup_role, role_terminal},
 };
 
 const MAX_SLICE_MS: u32 = 60_000;
@@ -77,9 +77,9 @@ pub(super) async fn wait(
     } else {
         Value::Null
     };
-    let mut terminal_scope = scope;
-    terminal_scope["include_closed"] = true.into();
-    let terminals = client.call("terminal.list", terminal_scope).await?;
+    let terminals = client
+        .call("terminal.list", closed_tab_scope(&scope))
+        .await?;
     let watch = wait
         .tabs
         .iter()

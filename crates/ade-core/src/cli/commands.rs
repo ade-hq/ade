@@ -31,9 +31,9 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         Command::TerminalRead(key, lines) => {
             let roles = client.call("role.list", scope.clone()).await?;
             let (id, label) = if is_uuid(key) {
-                let mut terminal_scope = scope;
-                terminal_scope["include_closed"] = true.into();
-                let terminals = client.call("terminal.list", terminal_scope).await?;
+                let terminals = client
+                    .call("terminal.list", closed_tab_scope(&scope))
+                    .await?;
                 if find(&terminals["terminals"], "id", key).is_none() {
                     return Err(Failure::not_found(
                         "Terminal id was not found in this project",
@@ -135,10 +135,10 @@ pub(super) fn role_terminal(role: &Value) -> Result<&str, Failure> {
         .ok_or_else(|| Failure::not_found("Role has no terminal"))
 }
 
-/// `terminal.list` scope for `role show`: a role's tab can be closed, and the
-/// listing drops closed tabs unless `include_closed` is set, which would leave
-/// the role showing `terminal: null` (control.md 2.6, ADE-162).
-fn closed_tab_scope(scope: &Value) -> Value {
+/// `terminal.list` scope that keeps closed tabs, as `terminal read` and
+/// `terminal wait` do. `role show` needs it so a role whose tab is closed
+/// prints that tab instead of `terminal: null` (ADE-162).
+pub(super) fn closed_tab_scope(scope: &Value) -> Value {
     let mut terminal_scope = scope.clone();
     terminal_scope["include_closed"] = true.into();
     terminal_scope
