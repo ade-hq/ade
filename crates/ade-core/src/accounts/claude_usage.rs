@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, LaunchSpec, Platform};
+use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::{Number, Value};
@@ -31,9 +31,12 @@ pub(super) enum Outcome {
 }
 
 pub(super) fn eligible(row: &AccountRecord) -> bool {
+    host_os() == HostOs::Linux && account_eligible(row)
+}
+
+pub(super) fn account_eligible(row: &AccountRecord) -> bool {
     let home = row.canonical.as_path();
-    std::env::consts::OS == "linux"
-        && row.account.kind == AccountKind::Subscription
+    row.account.kind == AccountKind::Subscription
         && row.account.sign_in.state == SignInState::SignedIn
         && row.account.sign_in.method.as_deref() == Some("claude.ai")
         && home_state(home) == HomeState::Ok
