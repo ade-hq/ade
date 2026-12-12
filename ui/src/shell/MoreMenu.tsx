@@ -17,6 +17,7 @@ export function placeUnder(
   open: () => boolean,
   toggle: () => HTMLElement | undefined,
   panel: () => HTMLElement | undefined,
+  { fixedWhileOpen = false } = {},
 ) {
   createEffect(open, (shown) => {
     if (!shown) return;
@@ -52,6 +53,13 @@ export function placeUnder(
       box.style.top = `${top}px`;
       box.style.maxBlockSize = `${Math.min(cap, whole)}px`;
     };
+    place();
+    window.addEventListener("resize", place);
+    // A role's header can reflow while a pointer is on a row. Keep that panel
+    // fixed in the viewport until close, and refit it on a viewport resize.
+    if (fixedWhileOpen)
+      return () => window.removeEventListener("resize", place);
+
     // A column's scroll moves the button; the panel's own scroll does not.
     const scrolled = (event: Event) => {
       const box = panel();
@@ -59,10 +67,8 @@ export function placeUnder(
         return;
       place();
     };
-    place();
     const frame = requestAnimationFrame(place);
     window.addEventListener("scroll", scrolled, true);
-    window.addEventListener("resize", place);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("scroll", scrolled, true);

@@ -349,53 +349,6 @@ test("«Новый сеанс» asks first while the agent works", async ({
   );
 });
 
-test("«Новый сеанс» stays under the pointer when the Resume explanation clears", async ({
-  page,
-  request,
-}, info) => {
-  const agent = await workingAgent(page, request);
-  const header = roleHeader(agent);
-  const fresh = header.getByRole("button", { name: "Новый сеанс" });
-  const resume = header.getByRole("button", { name: "Продолжить" });
-  const { generation } = await agentState(request);
-  await openMore(agent);
-  await expect(resume).toBeEnabled({ timeout: 20_000 });
-
-  // Replay the layout change from the trace against a real working agent.
-  // Drawing the reason ourselves lets it clear mid-click on every run.
-  const explanation =
-    "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.";
-  await resume.evaluate((button, text) => {
-    const reason = document.createElement("small");
-    reason.textContent = text;
-    button.after(reason);
-  }, explanation);
-  await page.screenshot({ path: info.outputPath("new-session-menu-1440.png") });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(fresh).toBeInViewport();
-  await page.screenshot({ path: info.outputPath("new-session-menu-390.png") });
-
-  const point = await fresh.evaluate((button) => {
-    const rect = button.getBoundingClientRect();
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-  });
-  await page.mouse.move(point.x, point.y);
-  await page.mouse.down();
-  try {
-    await header.getByText(explanation, { exact: true }).evaluate((reason) => {
-      reason.remove();
-      // Flush layout before the mouseup so it uses the new row positions.
-      reason.ownerDocument.documentElement.getBoundingClientRect();
-    });
-  } finally {
-    await page.mouse.up();
-  }
-  await expect(
-    question(agent).getByRole("button", { name: "Да, новый сеанс" }),
-  ).toBeFocused();
-  expect(await agentState(request)).toEqual({ generation, state: "running" });
-});
-
 test("«Продолжить» asks first while the agent works", async ({
   page,
   request,

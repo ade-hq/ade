@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
@@ -187,9 +187,20 @@ function coreBridge({
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
+  const updateTerminal = (next: Common_Terminal) => {
+    terminal = next;
+    send({
+      t: "evt",
+      sub: 1,
+      ev: ++ev,
+      name: "terminal.updated",
+      data: { terminal },
+    });
+  };
   Object.assign(window, {
     isTauri: true,
     ADE_ROLE_REQUESTS: requests,
+    ADE_UPDATE_ROLE_TERMINAL: updateTerminal,
     ADE_MOVE_READS: () => moveReads,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
@@ -290,13 +301,7 @@ function coreBridge({
                 terminal.generation++;
                 terminal.state = "running";
                 if (terminal.agent) terminal.agent.state = "running";
-                send({
-                  t: "evt",
-                  sub: 1,
-                  ev: ++ev,
-                  name: "terminal.updated",
-                  data: { terminal },
-                });
+                updateTerminal(terminal);
                 reply(frame.id, { terminal });
                 break;
               case "account.move":
@@ -552,6 +557,184 @@ for (const width of [390, 1440]) {
     ).toHaveAttribute("data-terminal", terminalId);
   });
 }
+
+/** Viewport positions of the panel and every button, in menu order. */
+async function actionMenuLayout(menu: Locator) {
+  return menu.evaluate((panel) => {
+    const bounds = (element: Element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    return {
+      panel: bounds(panel),
+      rows: Array.from(panel.querySelectorAll("button"), (button) => ({
+        label: button.textContent,
+        ...bounds(button),
+      })),
+    };
+  });
+}
+
+test.describe("role menu during a state change", () => {
+  const working: Common_Terminal = {
+    ...terminal,
+    state: "running",
+    exit: null,
+    survivors: "none",
+    agent: { ...terminal.agent!, state: "running", notes: [], usage: null },
+  };
+  const resumable: Common_Terminal = {
+    ...working,
+    agent: {
+      ...working.agent!,
+      session: { ...working.agent!.session, resumable: true },
+      usage: terminal.agent!.usage,
+    },
+  };
+  const scenarios = [
+    {
+      name: "asks before a new session while Resume becomes available",
+      action: "Новый сеанс",
+      before: working,
+      after: resumable,
+      outcome: "confirm",
+    },
+    {
+      name: "opens restart settings while Resume becomes available",
+      action: "Параметры перезапуска",
+      before: working,
+      after: resumable,
+      outcome: "settings",
+    },
+    {
+      name: "starts a new session without asking when the agent exits",
+      action: "Новый сеанс",
+      before: resumable,
+      after: terminal,
+      outcome: "relaunch",
+    },
+    {
+      name: "refuses Resume when it becomes unavailable under the pointer",
+      action: "Продолжить",
+      before: resumable,
+      after: terminal,
+      outcome: "disabled",
+    },
+  ] as const;
+
+  for (const width of [390, 1440]) {
+    for (const scenario of scenarios) {
+      test(`${scenario.name} at ${width}px`, async ({ page }, info) => {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: scenario.before,
+          epoch,
+          at,
+        });
+        await page.goto(`/?project=${projectId}`);
+        const header = page
+          .getByRole("region", { name: "Агент проекта" })
+          .getByRole("region", { name: "Агент", exact: true });
+        const more = header.getByRole("button", { name: "Ещё действия" });
+        const menu = header.getByRole("group", { name: "Ещё действия" });
+        const resume = menu.getByRole("button", { name: "Продолжить" });
+        const button = menu.getByRole("button", { name: scenario.action });
+        const confirm = header.getByRole("group", {
+          name: "Прервать работу агента?",
+        });
+        const settings = header.getByRole("button", {
+          name: "Перезапустить",
+          exact: true,
+        });
+        const requests = () =>
+          page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          );
+
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          "running",
+        );
+        await page.evaluate(() => document.fonts.ready);
+        await more.click();
+        if (scenario.before === working) {
+          await expect(resume).toHaveAccessibleDescription(
+            "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
+          );
+        } else {
+          await expect(resume).toBeEnabled();
+        }
+        await expect(button).toBeEnabled();
+        await button.scrollIntoViewIfNeeded();
+        const box = await button.boundingBox();
+        if (!box) throw new Error(`No visible ${scenario.action} button`);
+        const layout = await actionMenuLayout(menu);
+
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        try {
+          await page.evaluate((next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+          }, scenario.after);
+          if (scenario.after === resumable) {
+            await expect(resume).toBeEnabled();
+            await expect(resume).toHaveAccessibleDescription("");
+          } else {
+            await expect(header.locator(".role-tab-state")).toHaveAttribute(
+              "data-state",
+              "ended",
+            );
+            await expect(resume).toBeDisabled();
+            await expect(resume).toHaveAccessibleDescription(
+              "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",
+            );
+          }
+          // An outside scroll notification used to place a shorter panel again.
+          await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+          expect(await actionMenuLayout(menu)).toEqual(layout);
+          if (scenario.outcome === "confirm") {
+            await shot(page, {
+              path: info.outputPath(`role-menu-${width}.png`),
+            });
+          }
+        } finally {
+          await page.mouse.up();
+        }
+
+        if (scenario.outcome === "confirm") {
+          await expect(
+            confirm.getByRole("button", { name: "Да, новый сеанс" }),
+          ).toBeFocused();
+        } else {
+          await expect(confirm).toHaveCount(0);
+        }
+        if (scenario.outcome === "settings")
+          await expect(settings).toBeVisible();
+        else await expect(settings).toHaveCount(0);
+        if (scenario.outcome === "relaunch") {
+          await expect
+            .poll(requests)
+            .toEqual([
+              { role_id: roleId, expect_generation: 1, session: "new" },
+            ]);
+        } else {
+          expect(await requests()).toEqual([]);
+        }
+        await expect(more).toHaveAttribute(
+          "aria-expanded",
+          scenario.outcome === "disabled" ? "true" : "false",
+        );
+      });
+    }
+  }
+});
 
 // ADE-75: a subscription ceiling and a project share that hold a role
 // (accounts.md 4.4). The reset reads the local clock, so both are fixed.

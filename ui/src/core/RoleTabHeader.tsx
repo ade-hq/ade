@@ -326,7 +326,28 @@ export function RoleTabHeader(props: {
     if (!props.sandbox && !resumeReason()) return "resume";
     return "new";
   };
-  const [menu, setMenu] = createSignal(false);
+  const [menu, setMenu] = createSignal<{
+    lead: ReturnType<typeof lead>;
+    busyReason?: string;
+    resumeReason?: string;
+    moveReason?: string;
+    stopReason?: string;
+  }>();
+  const menuOpen = () => menu() !== undefined;
+  // Keep the action strip and the menu's rows in the same places until close.
+  const shownLead = () => menu()?.lead ?? lead();
+  const toggleMenu = () =>
+    setMenu(
+      menuOpen()
+        ? undefined
+        : {
+            lead: lead(),
+            busyReason: busyReason(),
+            resumeReason: resumeReason(),
+            moveReason: moveReason(),
+            stopReason: stopReason(),
+          },
+    );
   const menuId = createUniqueId();
   let actionsBox: HTMLDivElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
@@ -334,41 +355,37 @@ export function RoleTabHeader(props: {
   // Review 2, B2: placed as the other «⋯» panels, inside the window and
   // scrolling inside when it is taller than the room it gets.
   placeUnder(
-    menu,
+    menuOpen,
     () => menuButton,
     () => menuPanel,
+    { fixedWhileOpen: true },
   );
   // A press outside the actions closes «⋯».
-  createEffect(menu, (open) => {
+  createEffect(menuOpen, (open) => {
     if (!open) return;
     const away = (event: PointerEvent) => {
       if (
         !(event.target instanceof Node) ||
         !actionsBox?.contains(event.target)
       )
-        setMenu(false);
+        setMenu(undefined);
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   });
   type Place = "lead" | "menu";
   /** Any action closes «⋯» first, so its question or form shows. */
-  const from = (_place: Place, run?: () => void) =>
-    run
-      ? () => {
-          setMenu(false);
-          run();
-        }
-      : undefined;
+  const closeThen = (run: () => void) => () => {
+    setMenu(undefined);
+    run();
+  };
   const resumeAction = (place: Place) => (
     <RoleAction
       label={text.resume}
       reason={resumeReason()}
-      run={from(
-        place,
-        guarded(text.resume, (at) => relaunch(at, "resume")),
-      )}
-      primary={props.terminal.state !== "running"}
+      openingReason={place === "menu" ? menu()?.resumeReason : undefined}
+      run={closeThen(guarded(text.resume, (at) => relaunch(at, "resume")))}
+      primary={place === "lead" && props.terminal.state !== "running"}
       compact={place === "lead"}
     />
   );
@@ -376,10 +393,8 @@ export function RoleTabHeader(props: {
     <RoleAction
       label={text.newSession}
       reason={busyReason()}
-      run={from(
-        place,
-        guarded(text.newSession, (at) => relaunch(at, "new")),
-      )}
+      openingReason={place === "menu" ? menu()?.busyReason : undefined}
+      run={closeThen(guarded(text.newSession, (at) => relaunch(at, "new")))}
       compact={place === "lead"}
     />
   );
@@ -387,8 +402,8 @@ export function RoleTabHeader(props: {
     <RoleAction
       label={text.stop}
       reason={stopReason()}
-      run={from(
-        place,
+      openingReason={place === "menu" ? menu()?.stopReason : undefined}
+      run={closeThen(
         guarded(text.stop, (at) => props.controls.mutateRole("agent.stop", at)),
       )}
       compact={place === "lead"}
@@ -462,14 +477,14 @@ export function RoleTabHeader(props: {
           class="role-tab-actions"
           ref={(element) => (actionsBox = element)}
           onKeyDown={(event) => {
-            if (event.key !== "Escape" || !menu()) return;
-            setMenu(false);
+            if (event.key !== "Escape" || !menuOpen()) return;
+            setMenu(undefined);
             menuButton?.focus();
           }}
           onFocusOut={(event) => {
             const next = event.relatedTarget;
             if (next instanceof Node && !actionsBox?.contains(next))
-              setMenu(false);
+              setMenu(undefined);
           }}
         >
           <Show when={props.onDialog}>
@@ -486,9 +501,11 @@ export function RoleTabHeader(props: {
           </Show>
           <div class="role-tab-lead">
             <Switch>
-              <Match when={lead() === "stop"}>{stopAction("lead")}</Match>
-              <Match when={lead() === "resume"}>{resumeAction("lead")}</Match>
-              <Match when={lead() === "new"}>{newAction("lead")}</Match>
+              <Match when={shownLead() === "stop"}>{stopAction("lead")}</Match>
+              <Match when={shownLead() === "resume"}>
+                {resumeAction("lead")}
+              </Match>
+              <Match when={shownLead() === "new"}>{newAction("lead")}</Match>
             </Switch>
           </div>
           <button
@@ -496,9 +513,9 @@ export function RoleTabHeader(props: {
             class="icon-button role-tab-more"
             ref={(element) => (menuButton = element)}
             aria-label={text.more}
-            aria-expanded={menu() ? "true" : "false"}
+            aria-expanded={menuOpen() ? "true" : "false"}
             aria-controls={menuId}
-            onClick={() => setMenu(!menu())}
+            onClick={toggleMenu}
           >
             <MoreIcon />
           </button>
@@ -508,19 +525,19 @@ export function RoleTabHeader(props: {
             class="role-tab-menu"
             role="group"
             aria-label={text.more}
-            hidden={!menu()}
+            hidden={!menuOpen()}
           >
-            {/* Keep this row in place when Resume's reason appears or clears. */}
-            <Show when={lead() !== "new"}>{newAction("menu")}</Show>
             {/* ADE-23b N8: Resume is not promised for the sandbox. */}
-            <Show when={!props.sandbox && lead() !== "resume"}>
+            <Show when={!props.sandbox && shownLead() !== "resume"}>
               {resumeAction("menu")}
             </Show>
+            <Show when={shownLead() !== "new"}>{newAction("menu")}</Show>
             <Show when={!props.sandbox}>
               <RoleAction
                 label={text.restart}
                 reason={busyReason()}
-                run={from("menu", () => {
+                openingReason={menu()?.busyReason}
+                run={closeThen(() => {
                   setRestartTo("");
                   const opening = !settings();
                   setSettings(opening);
@@ -537,29 +554,33 @@ export function RoleTabHeader(props: {
               <RoleAction
                 label={text.replace}
                 reason={text.replaceUnavailable}
+                openingReason={text.replaceUnavailable}
               />
               <RoleAction
                 label={text.moveAction}
                 reason={moveReason()}
-                run={from("menu", () => {
+                openingReason={menu()?.moveReason}
+                run={closeThen(() => {
                   setMoveTo("");
                   setMoving(!moving());
                 })}
                 expanded={moving()}
               />
             </Show>
-            <Show when={lead() !== "stop"}>{stopAction("menu")}</Show>
+            <Show when={shownLead() !== "stop"}>{stopAction("menu")}</Show>
             <Show when={props.single}>
               <RoleAction
                 label={text.secondRole}
                 reason={strings.terminal.single.secondRole}
+                openingReason={strings.terminal.single.secondRole}
               />
             </Show>
             <Show when={!props.sandbox}>
               <RoleAction
                 label={text.remove}
                 reason={busyReason()}
-                run={from("menu", () => setRemoving(!removing()))}
+                openingReason={menu()?.busyReason}
+                run={closeThen(() => setRemoving(!removing()))}
                 expanded={removing()}
               />
             </Show>
@@ -771,6 +792,8 @@ export function RoleTabHeader(props: {
 export function RoleAction(props: {
   label: string;
   reason?: string;
+  /** The reason that sets the menu row's height and width until close. */
+  openingReason?: string;
   run?: () => void;
   primary?: boolean;
   expanded?: boolean;
@@ -793,16 +816,18 @@ export function RoleAction(props: {
               ? "true"
               : "false"
         }
-        onClick={props.run}
+        onClick={() => {
+          if (!props.reason) props.run?.();
+        }}
       >
         {props.label}
       </button>
-      <Show when={props.reason}>
+      <Show when={props.reason || props.openingReason}>
         <small
-          id={reason}
-          class={props.compact ? "visually-hidden" : undefined}
+          class={props.openingReason ? undefined : "visually-hidden"}
+          data-opening-reason={props.openingReason}
         >
-          {props.reason}
+          <span id={reason}>{props.reason}</span>
         </small>
       </Show>
     </div>

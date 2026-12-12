@@ -622,6 +622,24 @@
   overflow-wrap: anywhere;
 }
 
+/* The opening reason sizes the row. The live reason can clear or grow
+   without moving a button under the pointer. */
+.role-tab-menu .role-tab-action > small[data-opening-reason] {
+  position: relative;
+}
+
+.role-tab-menu small[data-opening-reason]::before {
+  content: attr(data-opening-reason);
+  display: block;
+  visibility: hidden;
+}
+
+.role-tab-menu small[data-opening-reason] > span {
+  position: absolute;
+  inset: 0 var(--space-4) var(--space-1);
+  overflow: clip;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .role-tab-menu .role-tab-action > button:not(:disabled):hover {
     background: color-mix(in srgb, var(--text) 7%, transparent);
