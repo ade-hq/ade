@@ -698,14 +698,23 @@ process.stdin.resume();
         return;
       }
       if (change === "hold-codex-restore") {
-        await withOwner(owner, origin, async (request) => {
-          const { account } = await request(
-            "account.register",
-            { client: "codex", path: target, kind: "subscription" },
-            uuidv7(),
-          );
-          await request("account.remove", { account_id: account.id }, uuidv7());
-        });
+        await withOwner(
+          owner,
+          origin,
+          async (request) => {
+            const { account } = await request(
+              "account.register",
+              { client: "codex", path: target, kind: "subscription" },
+              uuidv7(),
+            );
+            await request(
+              "account.remove",
+              { account_id: account.id },
+              uuidv7(),
+            );
+          },
+          ["accounts"],
+        );
         await writeFile(resolve(target, "hold-sign-in-check"), "");
         return;
       }
