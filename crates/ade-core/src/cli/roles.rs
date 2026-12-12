@@ -18,7 +18,7 @@ use super::{
     args::Options,
     commands::{closed_tab_scope, find, is_uuid, role, role_terminal},
     output::{field, items},
-    worktrees,
+    tasks, worktrees,
 };
 
 const BRIEF_LIMIT: u64 = 64 * 1024;
@@ -31,6 +31,7 @@ pub(super) enum Write {
         worktree: Option<String>,
         client: AccountClient,
         launch: Launch,
+        task: Option<(String, tasks::Assignment)>,
     },
     Relaunch {
         name: String,
@@ -81,6 +82,11 @@ impl Write {
                         "--model",
                         "--effort",
                         "--brief",
+                        "--task",
+                        "--for",
+                        "--continues",
+                        "--cause",
+                        "--same-maker",
                     ],
                     &["--main"],
                 )?;
@@ -105,7 +111,23 @@ impl Write {
                         })
                     })
                     .transpose()?;
-                if !options.has("--brief") {
+                let task = options
+                    .value("--task")
+                    .map(|key| {
+                        Ok::<_, Failure>((
+                            key.to_owned(),
+                            tasks::Assignment::parse(&options, false)?,
+                        ))
+                    })
+                    .transpose()?;
+                if task.is_none()
+                    && ["--for", "--continues", "--cause", "--same-maker"]
+                        .iter()
+                        .any(|flag| options.has(flag))
+                {
+                    return Err(Failure::usage("Assignment flags require --task"));
+                }
+                if task.is_none() && !options.has("--brief") {
                     return Err(Failure::usage(
                         "Role start requires --brief FILE or --brief -",
                     ));
@@ -117,6 +139,7 @@ impl Write {
                     worktree,
                     client,
                     launch: Launch::parse(&options)?,
+                    task,
                 })
             }
             "relaunch" => {
@@ -290,6 +313,7 @@ pub(super) async fn execute(
             worktree,
             client: vendor,
             launch,
+            task,
         } => {
             let cwd = match worktree {
                 Some(name) => {
@@ -298,8 +322,19 @@ pub(super) async fn execute(
                 None => json!({"kind":"project"}),
             };
             let mut input = json!({"project_id":project,"role":{"key":key,"title":title},"client":vendor,"cwd":cwd});
-            if let Some(set) = set {
+            let default_set = task.as_ref().and_then(|(_, assignment)| {
+                (assignment.purpose == "review").then_some(ControlSet::Reviewer)
+            });
+            if let Some(set) = set.or(default_set) {
                 input["control"] = json!({"set":set});
+            }
+            if let Some((key, assignment)) = task {
+                let task = tasks::get(client, project, Some(key)).await?;
+                let mut assignment_input = json!({"task_id":task["id"]});
+                assignment
+                    .apply(client, project, &task, &mut assignment_input)
+                    .await?;
+                input["task"] = assignment_input;
             }
             launch
                 .apply(client, &scope, &json!(vendor), &mut input)

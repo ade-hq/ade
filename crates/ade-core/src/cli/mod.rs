@@ -3,8 +3,13 @@
 mod approval;
 mod args;
 mod commands;
+mod events;
+mod mail;
+mod merge;
 mod output;
+mod reviews;
 mod roles;
+mod tasks;
 mod terminals;
 mod wire;
 mod worktrees;
@@ -291,6 +296,18 @@ impl Failure {
         } else {
             let message = self.error.message.replace(['\r', '\n'], " ");
             eprintln!("ade: {}: {message}", self.error.code);
+            if let Some(items) = self
+                .error
+                .details
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+            {
+                for item in items {
+                    if let Some(name) = item["name"].as_str() {
+                        eprintln!("  {name}");
+                    }
+                }
+            }
             if let Some(id) = self
                 .error
                 .details

@@ -25,6 +25,35 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
             )
             .await;
         }
+        Command::Tasks(ref command) => {
+            return command
+                .execute(client, project.as_deref().expect("task project"), &args)
+                .await;
+        }
+        Command::Mail(ref command) => {
+            return command
+                .execute(client, project.as_deref().expect("mail project"), &args)
+                .await;
+        }
+        Command::Events(ref command) => {
+            return command
+                .execute(
+                    client,
+                    project.as_deref().expect("event project"),
+                    args.json,
+                )
+                .await;
+        }
+        Command::Reviews(ref command) => {
+            return command
+                .execute(client, project.as_deref().expect("review project"), &args)
+                .await;
+        }
+        Command::Merge(ref command) => {
+            return command
+                .execute(client, project.as_deref().expect("merge project"), &args)
+                .await;
+        }
         _ => {}
     }
     let scope = project
@@ -130,7 +159,15 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
                 }
                 failure
             })?,
-        Command::Help | Command::Version | Command::RoleWrite(_) | Command::WorktreeWrite(_) => {
+        Command::Help
+        | Command::Version
+        | Command::RoleWrite(_)
+        | Command::WorktreeWrite(_)
+        | Command::Tasks(_)
+        | Command::Mail(_)
+        | Command::Events(_)
+        | Command::Reviews(_)
+        | Command::Merge(_) => {
             unreachable!("handled before the read commands")
         }
     };

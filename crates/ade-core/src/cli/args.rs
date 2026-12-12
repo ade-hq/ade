@@ -5,7 +5,7 @@ use uuid::{Uuid, Version};
 
 use crate::wire::control::ControlSessionSet;
 
-use super::{Failure, roles, terminals::Wait, worktrees};
+use super::{Failure, events, mail, merge, reviews, roles, tasks, terminals::Wait, worktrees};
 
 pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
@@ -13,7 +13,8 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   project list | ci
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
-    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] --brief FILE
+    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT]
+    [--brief FILE] [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
   role relaunch ROLE (--resume | --new) [--account LABEL_OR_ID] [--model MODEL]
     [--effort EFFORT] [--brief FILE] [--wait-rest SECONDS]
   role stop ROLE [--generation N] | remove ROLE | keep ROLE [--until TIME | --off]
@@ -24,6 +25,32 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   worktree list
   worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
+  task list [--mine] [--closed] | show [KEY] | events [KEY] | report ID
+  task create --title TITLE --kind KIND [--body FILE] [--words TEXT --said-at TIME --source SOURCE]
+    [--parent KEY] [--stacked-on KEY] [--key KEY]
+  task update [KEY] [--title TITLE] [--kind KIND] [--body FILE] [--head COMMIT]
+    [--words TEXT --said-at TIME --source SOURCE] [--worktree WORKTREE]
+    [--stacked-on KEY|none] [--max-rounds N]
+  task dispatch [KEY] --to ROLE|session:NAME --for lead|work|review [--note TEXT]
+    [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY]
+  task return [KEY] --ready|--blocked|--declined --summary TEXT [--head COMMIT] [--report FILE]
+  task reassign --from ROLE|session:NAME --to ROLE|session:NAME [KEY...]
+  task recall [KEY] --why WHY | reopen [KEY] --why WHY [--regression]
+  task close [KEY] --as OUTCOME [--by KEY] [--note TEXT] [--withdraw]
+    [--gate RESULT] [--first-gate RESULT] [--reviews N] [--verdict VERDICT]
+    [--serious N] [--dropped N] [--rollback N] [--commit ID]...
+  mail send [--to ROLE|session:NAME|owner] [--task KEY] [--question] [--reply ID]
+    [--wait SECONDS] --text-file FILE
+  mail inbox | ack ID...
+  event wait [--task KEY]... [--ci COMMIT [--handin] [--newer-than RECEIPT]
+    [--attempt RUN/N]] [--no-mail] [--timeout SECONDS]
+  review submit [KEY] --approve|--changes (--head COMMIT | --of-report ID)
+    --findings FILE --report FILE
+  review resolve [KEY] FINDING --fixed COMMIT|--fixed-in-report ID|--backlog KEY|--dropped WHY
+  review verify-fix [KEY] --review ID (--head COMMIT | --of-report ID)
+    --cause findings|ci|conflict [--ci-receipt ID] [--why-bounded WHY] --report FILE
+  review allow-same-maker [KEY] --review ID --why WHY
+  merge check KEY... | approve KEY... --head COMMIT | record KEY... --commit COMMIT
   Receipt-backed writes take [--op-id OP_ID]. Approval waits take [--timeout SECONDS].
   limits | spend | models
   operation OP_ID
@@ -54,6 +81,11 @@ pub(super) enum Command {
     Dialogue(String, Option<u16>),
     WorktreeList,
     WorktreeWrite(worktrees::Write),
+    Tasks(tasks::Command),
+    Mail(mail::Command),
+    Events(events::Wait),
+    Reviews(reviews::Command),
+    Merge(merge::Command),
     Limits,
     Spend,
     Models,
@@ -76,6 +108,11 @@ impl Command {
                 | Self::WorktreeList
                 | Self::WorktreeWrite(_)
                 | Self::SessionOpen(..)
+                | Self::Tasks(_)
+                | Self::Mail(_)
+                | Self::Events(_)
+                | Self::Reviews(_)
+                | Self::Merge(_)
         )
     }
 }
@@ -158,6 +195,15 @@ impl Args {
             ["worktree", action @ ("create" | "remove"), rest @ ..] => {
                 Command::WorktreeWrite(worktrees::Write::parse(action, rest)?)
             }
+            ["task", action, rest @ ..] => Command::Tasks(tasks::Command::parse(action, rest)?),
+            ["mail", action, rest @ ..] => Command::Mail(mail::Command::parse(action, rest)?),
+            ["event", "wait", rest @ ..] => {
+                Command::Events(events::Wait::parse(rest, timeout.take())?)
+            }
+            ["review", action, rest @ ..] => {
+                Command::Reviews(reviews::Command::parse(action, rest)?)
+            }
+            ["merge", action, rest @ ..] => Command::Merge(merge::Command::parse(action, rest)?),
             ["limits"] => Command::Limits,
             ["spend"] => Command::Spend,
             ["models"] => Command::Models,
@@ -195,16 +241,22 @@ impl Args {
             ));
         }
         if op_id.is_some()
-            && !matches!(
-                &command,
-                Command::WorktreeWrite(_)
-                    | Command::RoleWrite(
-                        roles::Write::Start { .. }
-                            | roles::Write::Relaunch { .. }
-                            | roles::Write::Stop { .. }
-                            | roles::Write::Remove(_)
-                    )
-            )
+            && !match &command {
+                Command::Tasks(command) => command.receipt(),
+                Command::Mail(command) => command.receipt(),
+                Command::Reviews(command) => command.receipt(),
+                Command::Merge(command) => command.receipt(),
+                _ => matches!(
+                    &command,
+                    Command::WorktreeWrite(_)
+                        | Command::RoleWrite(
+                            roles::Write::Start { .. }
+                                | roles::Write::Relaunch { .. }
+                                | roles::Write::Stop { .. }
+                                | roles::Write::Remove(_)
+                        )
+                ),
+            }
         {
             return Err(Failure::usage(
                 "--op-id needs a receipt-backed writing command",
@@ -264,21 +316,44 @@ fn operation_id(value: &str) -> Result<Uuid, Failure> {
 
 pub(super) struct Options<'a> {
     pub names: Vec<&'a str>,
+    pub repeated: Vec<&'a str>,
     values: BTreeMap<&'a str, &'a str>,
 }
 
 impl<'a> Options<'a> {
     pub fn parse(words: &[&'a str], values: &[&str], switches: &[&str]) -> Result<Self, Failure> {
+        Self::parse_repeating(words, values, switches, None)
+    }
+
+    pub fn parse_repeating(
+        words: &[&'a str],
+        values: &[&str],
+        switches: &[&str],
+        repeated: Option<&str>,
+    ) -> Result<Self, Failure> {
         let mut parsed = Self {
             names: Vec::new(),
+            repeated: Vec::new(),
             values: BTreeMap::new(),
         };
         let mut words = words.iter().copied();
         while let Some(word) = words.next() {
-            let value = if values.contains(&word) {
+            let value = if Some(word) == repeated {
+                parsed.repeated.push(
+                    words
+                        .next()
+                        .filter(|value| key(value))
+                        .ok_or_else(|| Failure::usage(format!("{word} needs a value")))?,
+                );
+                continue;
+            } else if values.contains(&word) {
                 words
                     .next()
-                    .filter(|value| key(value) || (word == "--brief" && *value == "-"))
+                    .filter(|value| {
+                        key(value)
+                            || (matches!(word, "--brief" | "--body" | "--text-file" | "--report")
+                                && *value == "-")
+                    })
                     .ok_or_else(|| Failure::usage(format!("{word} needs a value")))?
             } else if switches.contains(&word) {
                 ""
@@ -308,5 +383,29 @@ impl<'a> Options<'a> {
 
     pub fn has(&self, flag: &str) -> bool {
         self.values.contains_key(flag)
+    }
+
+    pub fn require(&self, flag: &str) -> Result<&'a str, Failure> {
+        self.value(flag)
+            .ok_or_else(|| Failure::usage(format!("{flag} is required")))
+    }
+
+    pub fn one_of<'flag>(&self, flags: &[&'flag str]) -> Result<&'flag str, Failure> {
+        let mut found = flags.iter().copied().filter(|flag| self.has(flag));
+        match (found.next(), found.next()) {
+            (Some(flag), None) => Ok(flag),
+            _ => Err(Failure::usage(format!(
+                "Use exactly one of {}",
+                flags.join(", ")
+            ))),
+        }
+    }
+
+    pub fn at_most_one(&self) -> Result<Option<String>, Failure> {
+        match self.names.as_slice() {
+            [] => Ok(None),
+            [name] => Ok(Some((*name).into())),
+            _ => Err(Failure::usage("This command takes at most one task key")),
+        }
     }
 }

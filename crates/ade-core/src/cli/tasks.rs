@@ -1,0 +1,562 @@
+use std::{
+    fs::File,
+    io::{self, Read},
+    process::ExitCode,
+};
+
+use serde_json::{Value, json};
+
+use crate::wire::control::ControlSet;
+
+use super::{
+    Args, Client, Failure,
+    args::Options,
+    commands::{is_uuid, role},
+    output::{field, items, row},
+    worktrees,
+};
+
+pub(super) const REPORT_LIMIT: u64 = 256 * 1024;
+
+pub(super) struct Command {
+    op: &'static str,
+    input: Value,
+    target: Option<Option<String>>,
+    links: Vec<(&'static str, String)>,
+    assignment: Option<Assignment>,
+    from: Option<String>,
+    to: Option<String>,
+    keys: Vec<String>,
+    worktree: Option<String>,
+}
+
+impl Command {
+    pub(super) fn parse(action: &str, words: &[&str]) -> Result<Self, Failure> {
+        let mut command = Self {
+            op: match action {
+                "list" => "task.list",
+                "show" => "task.get",
+                "events" => "task.events",
+                "report" => "task.report",
+                "create" => "task.create",
+                "update" => "task.update",
+                "dispatch" => "task.dispatch",
+                "return" => "task.return",
+                "recall" => "task.recall",
+                "reassign" => "task.reassign",
+                "close" => "task.close",
+                "reopen" => "task.reopen",
+                _ => return Err(Failure::usage("Unknown task command")),
+            },
+            input: json!({}),
+            target: None,
+            links: Vec::new(),
+            assignment: None,
+            from: None,
+            to: None,
+            keys: Vec::new(),
+            worktree: None,
+        };
+        let options = match action {
+            "list" => Options::parse(words, &[], &["--mine", "--closed"])?,
+            "create" => Options::parse(
+                words,
+                &[
+                    "--title",
+                    "--kind",
+                    "--body",
+                    "--words",
+                    "--said-at",
+                    "--source",
+                    "--parent",
+                    "--stacked-on",
+                    "--key",
+                ],
+                &[],
+            )?,
+            "update" => Options::parse(
+                words,
+                &[
+                    "--title",
+                    "--kind",
+                    "--body",
+                    "--words",
+                    "--said-at",
+                    "--source",
+                    "--head",
+                    "--stacked-on",
+                    "--max-rounds",
+                    "--worktree",
+                ],
+                &[],
+            )?,
+            "dispatch" => Options::parse(
+                words,
+                &[
+                    "--to",
+                    "--for",
+                    "--note",
+                    "--continues",
+                    "--cause",
+                    "--same-maker",
+                ],
+                &[],
+            )?,
+            "return" => Options::parse(
+                words,
+                &["--summary", "--head", "--report"],
+                &["--ready", "--blocked", "--declined"],
+            )?,
+            "recall" => Options::parse(words, &["--why"], &[])?,
+            "reassign" => Options::parse(words, &["--from", "--to"], &[])?,
+            "close" => Options::parse_repeating(
+                words,
+                &[
+                    "--as",
+                    "--by",
+                    "--note",
+                    "--gate",
+                    "--first-gate",
+                    "--reviews",
+                    "--verdict",
+                    "--serious",
+                    "--dropped",
+                    "--rollback",
+                ],
+                &["--withdraw"],
+                Some("--commit"),
+            )?,
+            "reopen" => Options::parse(words, &["--why"], &["--regression"])?,
+            _ => Options::parse(words, &[], &[])?,
+        };
+        match action {
+            "list" | "create" if !options.names.is_empty() => {
+                return Err(Failure::usage("This command takes no positional arguments"));
+            }
+            "list" | "create" | "report" | "reassign" => {}
+            _ => command.target = Some(options.at_most_one()?),
+        }
+        match action {
+            "list" => {
+                command.input["state"] = json!(if options.has("--closed") {
+                    "all"
+                } else {
+                    "open"
+                });
+                if options.has("--mine") {
+                    command.input["holder"] = Value::Null;
+                }
+            }
+            "report" => {
+                command.input["report_id"] = json!(id(&options.one_name()?, "Report id")?);
+            }
+            "create" | "update" => {
+                let create = action == "create";
+                if create {
+                    options.require("--title")?;
+                    options.require("--kind")?;
+                }
+                strings(
+                    &mut command.input,
+                    &options,
+                    &[
+                        ("--title", "title"),
+                        ("--kind", "kind"),
+                        ("--key", "key"),
+                        ("--head", "head"),
+                    ],
+                );
+                if let Some(body) = options.value("--body") {
+                    command.input["body"] = json!(read_file(body, "body", 64 * 1024)?);
+                }
+                if options.has("--words") || options.has("--said-at") || options.has("--source") {
+                    let time = chrono::DateTime::parse_from_rfc3339(options.require("--said-at")?)
+                        .map_err(|_| Failure::usage("--said-at needs an RFC 3339 timestamp"))?;
+                    command.input[if create { "words" } else { "add_words" }] = json!([{
+                        "text":options.require("--words")?,
+                        "said_at":crate::supervisor::timestamp(time.timestamp_millis()),
+                        "source":options.require("--source")?
+                    }]);
+                }
+                command.link(&options, "--parent", "parent_id");
+                if !create && options.value("--stacked-on") == Some("none") {
+                    command.input["stacked_on"] = Value::Null;
+                } else {
+                    command.link(&options, "--stacked-on", "stacked_on");
+                }
+                number(
+                    &mut command.input,
+                    &options,
+                    "--max-rounds",
+                    "max_review_rounds",
+                )?;
+                command.worktree = options.value("--worktree").map(str::to_owned);
+            }
+            "dispatch" => {
+                command.to = Some(options.require("--to")?.into());
+                command.assignment = Some(Assignment::parse(&options, true)?);
+                strings(&mut command.input, &options, &[("--note", "note")]);
+            }
+            "return" => {
+                let result = options.one_of(&["--ready", "--blocked", "--declined"])?;
+                command.input =
+                    json!({"result":&result[2..],"summary":options.require("--summary")?});
+                strings(&mut command.input, &options, &[("--head", "head")]);
+                if let Some(path) = options.value("--report") {
+                    command.input["report"] = json!(read_file(path, "report", REPORT_LIMIT)?);
+                }
+            }
+            "recall" | "reopen" => {
+                command.input["why"] = json!(options.require("--why")?);
+                if options.has("--regression") {
+                    command.input["regression"] = true.into();
+                }
+            }
+            "reassign" => {
+                command.from = Some(options.require("--from")?.into());
+                command.to = Some(options.require("--to")?.into());
+                command.keys = options.names.into_iter().map(str::to_owned).collect();
+            }
+            "close" => {
+                command.input["outcome"] = json!(options.require("--as")?);
+                command.link(&options, "--by", "superseded_by");
+                strings(&mut command.input, &options, &[("--note", "note")]);
+                if options.has("--withdraw") {
+                    command.input["withdraw"] = true.into();
+                }
+                let mut typed = json!({});
+                strings(
+                    &mut typed,
+                    &options,
+                    &[
+                        ("--gate", "gate"),
+                        ("--first-gate", "first_gate"),
+                        ("--verdict", "verdict"),
+                    ],
+                );
+                for name in ["reviews", "serious", "dropped", "rollback"] {
+                    number(&mut typed, &options, &format!("--{name}"), name)?;
+                }
+                if !options.repeated.is_empty() {
+                    typed["commits"] = json!(options.repeated);
+                }
+                if typed != json!({}) {
+                    command.input["typed"] = typed;
+                }
+            }
+            _ => {}
+        }
+        Ok(command)
+    }
+
+    fn link(&mut self, options: &Options<'_>, flag: &str, field: &'static str) {
+        if let Some(key) = options.value(flag) {
+            self.links.push((field, key.into()));
+        }
+    }
+
+    pub(super) fn receipt(&self) -> bool {
+        !matches!(
+            self.op,
+            "task.list" | "task.get" | "task.events" | "task.report"
+        )
+    }
+
+    pub(super) async fn execute(
+        &self,
+        client: &mut Client<'_>,
+        project: &str,
+        args: &Args,
+    ) -> Result<ExitCode, Failure> {
+        let mut input = self.input.clone();
+        if matches!(self.op, "task.list" | "task.create" | "task.reassign") {
+            input["project_id"] = project.into();
+        }
+        if self.op == "task.list" && input.get("holder").is_some() {
+            input["holder"] = caller_holder(client)
+                .ok_or_else(|| Failure::usage("--mine requires a role or session"))?;
+        }
+        for (field, key) in &self.links {
+            input[*field] = get(client, project, Some(key)).await?["id"].clone();
+        }
+        if let Some(key) = &self.target {
+            if self.op == "task.get" {
+                let input = reference(client, project, key.as_deref()).await?;
+                let result = client.call(self.op, input).await?;
+                return Ok(print(self.op, &result, args.json));
+            }
+            let task = get(client, project, key.as_deref()).await?;
+            if self.op == "task.recall" {
+                let holder = caller_holder(client);
+                let own = items(&task, "assignments").find(|item| {
+                    item["state"] == "open" && Some(&item["holder"]) == holder.as_ref()
+                });
+                let child = own.and_then(|own| {
+                    items(&task, "assignments")
+                        .find(|item| item["state"] == "open" && item["parent_id"] == own["id"])
+                });
+                input["assignment_id"] = child
+                    .map_or(&task["holder"]["assignment_id"], |item| &item["id"])
+                    .clone();
+                if input["assignment_id"].is_null() {
+                    return Err(Failure::not_found("The task has no open assignment"));
+                }
+            } else {
+                input["task_id"] = task["id"].clone();
+            }
+            if let Some(assignment) = &self.assignment {
+                assignment.apply(client, project, &task, &mut input).await?;
+            }
+        }
+        if let Some(name) = &self.from {
+            input["from"] = holder(client, project, name).await?;
+        }
+        if let Some(name) = &self.to {
+            input["to"] = holder(client, project, name).await?;
+        }
+        if let Some(name) = &self.worktree {
+            input["worktree_id"] = worktrees::lookup(client, project, name).await?["id"].clone();
+        }
+        if !self.keys.is_empty() {
+            let mut ids = Vec::new();
+            for key in &self.keys {
+                ids.push(get(client, project, Some(key)).await?["id"].clone());
+            }
+            input["task_ids"] = json!(ids);
+        }
+        let mut result = if self.receipt() {
+            client.write(self.op, input, args.op_id, None).await?
+        } else {
+            client.call(self.op, input).await?
+        };
+        if self.op == "task.close" {
+            let detail = client
+                .call("task.get", json!({"task":{"task_id":result["task"]["id"]}}))
+                .await?;
+            result["close"] = detail["task"]["close"].clone();
+        }
+        Ok(print(self.op, &result, args.json))
+    }
+}
+
+fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
+    if json_output {
+        println!("{result}");
+    } else {
+        match op {
+            "task.list" | "task.reassign" => {
+                for task in items(result, "tasks") {
+                    row(task, &["key", "state", "step", "status", "title"]);
+                }
+                if let Some(next) = result["next"].as_str() {
+                    println!("More tasks after {next}");
+                }
+            }
+            "task.events" => {
+                for event in items(result, "events") {
+                    row(event, &["n", "kind", "at"]);
+                }
+            }
+            "task.report" => {
+                println!("Report {}", field(&result["report"], "report_id"));
+                if let Some(text) = result["text"].as_str() {
+                    println!("{text}");
+                }
+            }
+            "task.close" => {
+                row(&result["task"], &["key", "outcome"]);
+                println!("{}", result["close"]);
+            }
+            _ => {
+                row(
+                    &result["task"],
+                    &["key", "state", "step", "status", "title"],
+                );
+                if let Some(body) = result["task"]["body"]
+                    .as_str()
+                    .filter(|body| !body.is_empty())
+                {
+                    println!("{body}");
+                }
+                if let Some(receipt) = result["receipt_id"].as_str() {
+                    println!("Receipt {receipt}");
+                }
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+pub(super) struct Assignment {
+    pub purpose: String,
+    continues: Option<(String, String)>,
+    same_maker: Option<String>,
+}
+
+impl Assignment {
+    pub(super) fn parse(options: &Options<'_>, allow_lead: bool) -> Result<Self, Failure> {
+        let purpose = options.require("--for")?;
+        if !(matches!(purpose, "work" | "review") || allow_lead && purpose == "lead") {
+            return Err(Failure::usage("Invalid assignment purpose for --for"));
+        }
+        let continues = match (options.value("--continues"), options.value("--cause")) {
+            (None, None) => None,
+            (Some(role), Some(cause @ ("limit" | "exited" | "replaced"))) if purpose == "work" => {
+                Some((role.into(), cause.into()))
+            }
+            _ => {
+                return Err(Failure::usage(
+                    "--continues needs a work assignment and --cause limit, exited or replaced",
+                ));
+            }
+        };
+        let same_maker = options.value("--same-maker").map(str::to_owned);
+        if same_maker.is_some() && purpose != "review" {
+            return Err(Failure::usage("--same-maker requires --for review"));
+        }
+        Ok(Self {
+            purpose: purpose.into(),
+            continues,
+            same_maker,
+        })
+    }
+
+    pub(super) async fn apply(
+        &self,
+        client: &mut Client<'_>,
+        project: &str,
+        task: &Value,
+        input: &mut Value,
+    ) -> Result<(), Failure> {
+        input["purpose"] = json!(self.purpose);
+        if let Some((name, cause)) = &self.continues {
+            let role = role(client, &json!({"project_id":project}), name).await?;
+            let from = items(task, "assignments")
+                .find(|item| {
+                    item["state"] == "open"
+                        && item["purpose"] == "work"
+                        && item["holder"]["role_id"] == role["id"]
+                })
+                .ok_or_else(|| {
+                    Failure::not_found("The role has no open work assignment for this task")
+                })?;
+            input["continues"] = json!({"assignment_id":from["id"],"cause":cause});
+        }
+        if let Some(why) = &self.same_maker {
+            input["same_maker"] = json!({"why":why});
+        }
+        Ok(())
+    }
+}
+
+async fn reference(
+    client: &mut Client<'_>,
+    project: &str,
+    key: Option<&str>,
+) -> Result<Value, Failure> {
+    if let Some(key) = key {
+        return Ok(json!({"task":{"project_id":project,"key":key}}));
+    }
+    let usage =
+        || Failure::usage("Give a task key unless this role holds exactly one work or review task");
+    if !matches!(
+        client.welcome.principal.set,
+        Some(ControlSet::Worker | ControlSet::Reviewer)
+    ) {
+        return Err(usage());
+    }
+    let holder = caller_holder(client).ok_or_else(usage)?;
+    let result = client
+        .call(
+            "task.list",
+            json!({"project_id":project,"holder":holder,"limit":2}),
+        )
+        .await?;
+    let mut held = items(&result, "tasks");
+    let task = held.next().ok_or_else(usage)?;
+    if held.next().is_some()
+        || !matches!(task["holder"]["purpose"].as_str(), Some("work" | "review"))
+    {
+        return Err(usage());
+    }
+    Ok(json!({"task":{"task_id":task["id"]}}))
+}
+
+pub(super) async fn get(
+    client: &mut Client<'_>,
+    project: &str,
+    key: Option<&str>,
+) -> Result<Value, Failure> {
+    let input = reference(client, project, key).await?;
+    let mut result = client.call("task.get", input).await?;
+    Ok(result["task"].take())
+}
+
+pub(super) fn caller_holder(client: &Client<'_>) -> Option<Value> {
+    let principal = &client.welcome.principal;
+    if let Some(role) = &principal.role_id {
+        Some(json!({"kind":"role","role_id":role}))
+    } else {
+        principal
+            .session
+            .as_ref()
+            .map(|session| json!({"kind":"cli","session":session}))
+    }
+}
+
+async fn holder(client: &mut Client<'_>, project: &str, name: &str) -> Result<Value, Failure> {
+    if let Some(session) = name.strip_prefix("session:") {
+        validate_session(session)?;
+        Ok(json!({"kind":"cli","session":session}))
+    } else {
+        let role = role(client, &json!({"project_id":project}), name).await?;
+        Ok(json!({"kind":"role","role_id":role["id"]}))
+    }
+}
+
+pub(super) fn validate_session(name: &str) -> Result<(), Failure> {
+    ade_platform::portable::names::check_slug(name)
+        .map_err(|_| Failure::usage("Session name must be a valid slug"))
+}
+
+pub(super) fn id<'a>(value: &'a str, label: &str) -> Result<&'a str, Failure> {
+    is_uuid(value)
+        .then_some(value)
+        .ok_or_else(|| Failure::usage(format!("{label} must be a UUIDv7")))
+}
+
+pub(super) fn strings(input: &mut Value, options: &Options<'_>, fields: &[(&str, &str)]) {
+    for (flag, key) in fields {
+        if let Some(value) = options.value(flag) {
+            input[*key] = json!(value);
+        }
+    }
+}
+
+fn number(input: &mut Value, options: &Options<'_>, flag: &str, key: &str) -> Result<(), Failure> {
+    if let Some(value) = options.value(flag) {
+        input[key] = json!(
+            value
+                .parse::<u64>()
+                .map_err(|_| Failure::usage(format!("{flag} needs a whole number")))?
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn read_file(path: &str, label: &str, limit: u64) -> Result<String, Failure> {
+    let mut bytes = Vec::new();
+    if path == "-" {
+        io::stdin().lock().take(limit + 1).read_to_end(&mut bytes)
+    } else {
+        File::open(path).and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+    }
+    .map_err(|_| Failure::usage(format!("Could not read {label}")))?;
+    if bytes.len() as u64 > limit {
+        return Err(Failure::usage(format!(
+            "The {label} exceeds {} KiB",
+            limit / 1024
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| Failure::usage(format!("The {label} must be UTF-8")))
+}

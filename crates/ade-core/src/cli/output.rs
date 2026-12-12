@@ -97,7 +97,15 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
                 println!("{outcome}");
             }
         }
-        Command::Help | Command::Version | Command::RoleWrite(_) | Command::WorktreeWrite(_) => {
+        Command::Help
+        | Command::Version
+        | Command::RoleWrite(_)
+        | Command::WorktreeWrite(_)
+        | Command::Tasks(_)
+        | Command::Mail(_)
+        | Command::Events(_)
+        | Command::Reviews(_)
+        | Command::Merge(_) => {
             unreachable!("handled before the read commands")
         }
     }
@@ -124,7 +132,7 @@ fn rows(value: &Value, list: &str, fields: &[&str]) {
     }
 }
 
-fn row(value: &Value, fields: &[&str]) {
+pub(super) fn row(value: &Value, fields: &[&str]) {
     let cells: Vec<_> = fields
         .iter()
         .map(|field| match &value[field] {

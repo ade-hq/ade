@@ -98,13 +98,28 @@ pub(super) async fn wait(
         wait_ms: 0,
     };
     // Keep a snapshot for the deadline even when the final connection goes away.
-    let mut result = wait_slice(client, &args, deadline).await?;
+    let mut result = wait_slice(
+        client,
+        "terminal.wait",
+        serde_json::to_value(&args).expect("wait arguments serialize"),
+        0,
+        deadline,
+    )
+    .await?;
     while !has_event(&result) && Instant::now() < deadline {
         let remaining = deadline
             .saturating_duration_since(Instant::now())
             .as_millis();
         args.wait_ms = remaining.clamp(1, u128::from(MAX_SLICE_MS)) as u32;
-        match wait_slice(client, &args, deadline).await {
+        match wait_slice(
+            client,
+            "terminal.wait",
+            serde_json::to_value(&args).expect("wait arguments serialize"),
+            args.wait_ms,
+            deadline,
+        )
+        .await
+        {
             Ok(reply) => result = reply,
             Err(error) if Instant::now() >= deadline && reconnectable(&error) => break,
             Err(error) => return Err(error),
@@ -144,15 +159,16 @@ fn has_event(result: &Value) -> bool {
         .is_some_and(|events| !events.is_empty())
 }
 
-async fn wait_slice(
+pub(super) async fn wait_slice(
     client: &mut Client<'_>,
-    args: &WaitArgs,
+    op: &str,
+    mut args: Value,
+    mut wait_ms: u32,
     deadline: Instant,
 ) -> Result<Value, Failure> {
-    let mut args = args.clone();
     loop {
-        let value = serde_json::to_value(&args).expect("wait arguments serialize");
-        let failure = match client.wait_call(value, args.wait_ms).await {
+        args["wait_ms"] = wait_ms.into();
+        let failure = match client.wait_call(op, args.clone(), wait_ms).await {
             Err(error) if reconnectable(&error) => error,
             result => return result,
         };
@@ -174,11 +190,11 @@ async fn wait_slice(
         let remaining = deadline
             .saturating_duration_since(Instant::now())
             .as_millis();
-        args.wait_ms = u128::from(args.wait_ms).min(remaining) as u32;
+        wait_ms = u128::from(wait_ms).min(remaining) as u32;
     }
 }
 
-fn reconnectable(error: &Failure) -> bool {
+pub(super) fn reconnectable(error: &Failure) -> bool {
     matches!(
         error.error.code.as_str(),
         "unknown" | "shutting_down" | "not_ready"

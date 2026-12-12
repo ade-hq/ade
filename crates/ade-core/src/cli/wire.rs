@@ -107,10 +107,14 @@ impl<'a> Client<'a> {
         .await
     }
 
-    pub async fn wait_call(&mut self, args: Value, wait_ms: u32) -> Result<Value, Failure> {
+    pub async fn wait_call(
+        &mut self,
+        op: &str,
+        args: Value,
+        wait_ms: u32,
+    ) -> Result<Value, Failure> {
         let bound = Duration::from_millis(u64::from(wait_ms)) + CONNECT_BOUND;
-        self.request("terminal.wait", args, None, None, Some(bound))
-            .await
+        self.request(op, args, None, None, Some(bound)).await
     }
 
     pub async fn reconnect(&mut self) -> Result<(), Failure> {
