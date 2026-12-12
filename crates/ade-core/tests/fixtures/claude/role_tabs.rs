@@ -539,6 +539,9 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
 
     let launch_order = ok(fixture.read("account.model_options", json!({"client":"claude_code"})));
     assert_eq!(launch_order["default_model"], "default-fixture");
+    let models = launch_order["models"].as_array().unwrap();
+    let position = |id: &str| models.iter().position(|model| model["id"] == id).unwrap();
+    assert!(position("claude-sonnet-5-5") < position("claude-opus-5-5"));
     assert!(
         launch_order["models"]
             .as_array()
@@ -565,8 +568,9 @@ fn codex_model_options_exclude_hidden_and_pricing_only_models() {
     fs::create_dir(&home).unwrap();
     let catalogue = json!({"models": [
         {"slug":"gpt-6.2-sol","visibility":"list","supported_in_api":true,
-         "supported_reasoning_levels":[{"effort":"xhigh"}]},
+         "supported_reasoning_levels":[{"effort":"xhigh"},{"effort":"persistent"}]},
         {"slug":"hidden-fixture","visibility":"hide","supported_in_api":true},
+        {"slug":"a-second-visible-fixture","visibility":"list","supported_in_api":true},
         {"slug":"subscription-only-fixture","visibility":"list","supported_in_api":false},
     ]});
     fs::write(home.join("models_cache.json"), catalogue.to_string()).unwrap();
@@ -576,9 +580,10 @@ fn codex_model_options_exclude_hidden_and_pricing_only_models() {
     ));
     let options = ok(fixture.read("account.model_options", json!({"client":"codex"})));
     let models = options["models"].as_array().unwrap();
-    assert_eq!(models.len(), 1);
+    assert_eq!(models.len(), 2);
     assert_eq!(models[0]["id"], "gpt-6.2-sol");
-    assert_eq!(models[0]["efforts"], json!(["xhigh"]));
+    assert_eq!(models[0]["efforts"], json!(["xhigh", "persistent"]));
+    assert_eq!(models[1]["id"], "a-second-visible-fixture");
 
     fs::write(
         home.join("config.toml"),

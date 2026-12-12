@@ -696,6 +696,9 @@ export function RoleTabHeader(props: {
                   () => {
                     if (moving()) closeOptions();
                   },
+                  () => {
+                    if (moving()) focusOptions();
+                  },
                 ),
               )();
             }

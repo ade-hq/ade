@@ -406,10 +406,22 @@ impl RateTable {
         client: AccountClient,
         at: i64,
     ) -> impl Iterator<Item = &UsageRate> {
-        self.index
-            .keys()
-            .filter(move |(owner, _)| *owner == client)
-            .filter_map(move |(_, model)| self.lookup(client, model, at))
+        let mut models: Vec<_> = self
+            .index
+            .iter()
+            .filter(|((owner, _), _)| *owner == client)
+            .filter_map(|((_, model), positions)| {
+                self.lookup(client, model, at)
+                    .map(|rate| (&self.entries[positions[0]].from, rate))
+            })
+            .collect();
+        // The first effective S4 rate dates the model; later price changes keep its place.
+        models.sort_by(|(left_date, left), (right_date, right)| {
+            right_date
+                .cmp(left_date)
+                .then_with(|| left.model.cmp(&right.model))
+        });
+        models.into_iter().map(|(_, rate)| rate)
     }
 
     /// The entries named by `ids`, in id order.

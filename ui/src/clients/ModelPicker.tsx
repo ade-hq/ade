@@ -18,9 +18,10 @@ const other = "other";
 const listed = (model: string) => `model:${model}`;
 
 export function effortLabel(value: string) {
-  return value
-    ? (text.levels[value as keyof typeof text.levels] ?? value)
-    : text.default;
+  if (!value) return text.default;
+  return Object.hasOwn(text.levels, value)
+    ? text.levels[value as keyof typeof text.levels]
+    : value;
 }
 
 export function createModelOptions(
@@ -29,8 +30,15 @@ export function createModelOptions(
 ) {
   const [options, setOptions] =
     createSignal<Common_account_model_options_result>();
+  const selection = createMemo(scope, {
+    equals: (previous, next) =>
+      previous?.client === next?.client &&
+      previous?.account_id === next?.account_id &&
+      previous?.project_id === next?.project_id &&
+      previous?.role_id === next?.role_id,
+  });
   createEffect(
-    () => ({ actions: actions(), scope: scope() }),
+    () => ({ actions: actions(), scope: selection() }),
     ({ actions, scope }) => {
       setOptions(undefined);
       if (!actions || !scope) return;
@@ -90,20 +98,23 @@ export function ModelPicker(props: {
   const [editing, setEditing] = createSignal(false);
   let input: HTMLInputElement | undefined;
   const models = () => props.options?.models ?? [];
-  const priceRange = createMemo(() => {
-    const prices = models().flatMap((model) =>
-      model.output_micros_per_mtok === null
-        ? []
-        : [model.output_micros_per_mtok],
-    );
-    return { low: Math.min(...prices), high: Math.max(...prices) };
-  });
-  const priceHint = (price: number | null) => {
-    const { low, high } = priceRange();
-    if (price === null || low === high) return;
-    if (price === low) return text.cheaper;
-    if (price === high) return text.pricier;
+  const defaultModel = () => props.options?.default_model;
+  const defaultPrice = createMemo(
+    () =>
+      models().find((model) => model.id === defaultModel())
+        ?.output_micros_per_mtok ?? null,
+  );
+  const priceHint = (id: string, price: number | null) => {
+    const baseline = defaultPrice();
+    if (id === defaultModel() || price === null || baseline === null) return;
+    if (price === baseline) return text.samePrice;
+    if (price === 0) return text.free;
+    if (baseline === 0) return text.paid;
+    const factor = Math.max(price, baseline) / Math.min(price, baseline);
+    return text.priceDifference(price > baseline, factor);
   };
+  const priceTitle = (price: number | null) =>
+    price === null ? undefined : text.outputRate(price / 1_000_000);
   const current = () => models().find((item) => item.id === props.model);
   const selection = () =>
     editing() ? other : props.model ? listed(props.model) : "";
@@ -145,15 +156,13 @@ export function ModelPicker(props: {
               label: props.options?.default_model
                 ? text.namedDefault(props.options.default_model)
                 : text.default,
+              title: priceTitle(defaultPrice()),
             },
             ...models().map((model) => ({
               value: listed(model.id),
               label: model.id,
-              hint: priceHint(model.output_micros_per_mtok),
-              title:
-                model.output_micros_per_mtok === null
-                  ? undefined
-                  : text.outputRate(model.output_micros_per_mtok / 1_000_000),
+              hint: priceHint(model.id, model.output_micros_per_mtok),
+              title: priceTitle(model.output_micros_per_mtok),
             })),
             ...(props.model && !editing() && !current()
               ? [

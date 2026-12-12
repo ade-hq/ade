@@ -268,7 +268,7 @@ A rename alone does not trigger a request; labels refresh with the next one.
 
 ## 4. «Модели»
 
-The launch picker reads `account.model_options` ([core-ipc 14.3](core-ipc.md#143-accountmodel_options)). The read combines the current S4 exact model IDs and published output rates with metadata from the selected home. For Codex the home catalogue determines the choices and S4 supplies prices only. Where there are distinct priced tiers in the picker, the lowest and highest output rates get relative hints. Exact prices appear in the option tooltip. The activity view below still counts only models with recorded usage in its period.
+The launch picker reads `account.model_options` ([core-ipc 14.3](core-ipc.md#143-accountmodel_options)). The read combines the current S4 exact model IDs and published output rates with metadata from the selected home. For Codex the home catalogue determines the choices and S4 supplies prices only. When the default and a choice both have a known output rate in the list, the picker compares their prices. Equal rates get the same-price hint. Differences under 1.5 times get a slight difference hint and larger differences round to a whole factor. The default itself has no comparison hint. Exact prices appear in the option tooltip. The activity view below still counts only models with recorded usage in its period.
 
 ### 4.1 What the data supports today
 

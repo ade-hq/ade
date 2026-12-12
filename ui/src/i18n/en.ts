@@ -328,8 +328,15 @@ export const en = {
     namedDefault: (model: string) => `Default · ${model}`,
     other: "Other model…",
     custom: "Model ID",
-    cheaper: "Faster, cheaper",
-    pricier: "Stronger, more expensive",
+    samePrice: "Same price",
+    free: "Free",
+    paid: "Paid, default is free",
+    priceDifference: (higher: boolean, factor: number) =>
+      factor < 1.5
+        ? higher
+          ? "Slightly more expensive"
+          : "Slightly cheaper"
+        : `${Math.round(factor)} times ${higher ? "more expensive" : "cheaper"}`,
     outputRate: (usd: number) =>
       `API output · ${usd.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1M tokens`,
     levels: {
@@ -339,6 +346,7 @@ export const en = {
       high: "High",
       xhigh: "Extra high",
       max: "Maximum",
+      persistent: "Persistent",
       ultra: "Ultra",
       ultracode: "Ultracode",
     },

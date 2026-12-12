@@ -164,6 +164,7 @@ function coreBridge({
   let index = 0;
   let ev = 1;
   const requests: unknown[] = [];
+  let modelOptionsReads = 0;
   const terminals = extraTerminal ? [terminal, extraTerminal] : [terminal];
   let rejectRestart = refuseRestart;
   // The account move the page asked for last (accounts.md 5.4).
@@ -212,6 +213,7 @@ function coreBridge({
     ADE_ROLE_REQUESTS: requests,
     ADE_UPDATE_ROLE_TERMINAL: updateTerminal,
     ADE_MOVE_READS: () => moveReads,
+    ADE_MODEL_OPTIONS_READS: () => modelOptionsReads,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = callbacks.size + 1;
@@ -278,6 +280,7 @@ function coreBridge({
                 reply(frame.id, { worktrees: [] });
                 break;
               case "account.model_options":
+                modelOptionsReads++;
                 reply(frame.id, {
                   default_model: "claude-opus-5-5",
                   models: [
@@ -957,6 +960,54 @@ test.describe("account move", () => {
   };
 
   for (const width of [390, 1440]) {
+    test(`a terminal update keeps the open effort list at ${width}px`, async ({
+      page,
+    }) => {
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: { ...stopped.agent!, state: "running", effort: null },
+      };
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .click();
+      const form = header.getByRole("form", { name: "Параметры перезапуска" });
+      const effort = form.getByRole("combobox", { name: "Усилие" });
+      await expect(effort).toHaveText("По умолчанию");
+      await effort.click();
+      const list = form.getByRole("listbox", { name: "Усилие" });
+      await expect(list).toBeVisible();
+      const updated: Common_Terminal = {
+        ...running,
+        agent: { ...running.agent!, state: "waiting_input" },
+      };
+      await page.evaluate((next) => {
+        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        update(next);
+      }, updated);
+      await expect(header.getByText("Ждёт вас", { exact: true })).toBeVisible();
+      await expect(list).toBeVisible();
+      expect(
+        await page.evaluate(() =>
+          (Reflect.get(window, "ADE_MODEL_OPTIONS_READS") as () => number)(),
+        ),
+      ).toBe(1);
+      await list.getByRole("option", { name: "Высокое", exact: true }).click();
+      await expect(effort).toHaveText("Высокое");
+    });
+
     test(`restart sends the effort shown and restores focus on refusal at ${width}px`, async ({
       page,
     }) => {
@@ -1383,6 +1434,17 @@ test.describe("account move", () => {
         path: info.outputPath(`role-tab-move-refused-${width}.png`),
         animations: "disabled",
       });
+      const form = header.getByRole("form", {
+        name: "Перенести на другой аккаунт",
+      });
+      await expect(
+        form.getByRole("combobox", { name: "Аккаунт" }),
+      ).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(form).toHaveCount(0);
+      await expect(
+        header.getByRole("button", { name: "Ещё действия" }),
+      ).toBeFocused();
     });
   }
 

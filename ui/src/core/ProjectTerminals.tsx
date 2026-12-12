@@ -138,17 +138,25 @@ export function createProjectTerminals(
   const setMoved = (move: Common_AccountMove) =>
     setMoves((held) => withMove(held, move));
 
-  function moveAccount(args: Args<"account.move">, onSuccess?: () => void) {
+  function moveAccount(
+    args: Args<"account.move">,
+    onSuccess?: () => void,
+    onFailure?: () => void,
+  ) {
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
     setActivity("changingRole");
-    void action.run(async (track) => {
-      const operation = prepareOperation("account.move", args);
-      track(operation.opId);
-      setMoved((await operation.attempt(connected)).move);
-      onSuccess?.();
-    });
+    void action
+      .run(async (track) => {
+        const operation = prepareOperation("account.move", args);
+        track(operation.opId);
+        setMoved((await operation.attempt(connected)).move);
+        onSuccess?.();
+      })
+      .then((ok) => {
+        if (!ok) onFailure?.();
+      });
   }
 
   function close() {

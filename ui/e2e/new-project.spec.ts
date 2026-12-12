@@ -1092,12 +1092,27 @@ function coreBridge(setup: Setup) {
                   models: [
                     {
                       id: "opus",
-                      output_micros_per_mtok: 25_000_000,
+                      output_micros_per_mtok: 40_000_000,
                       efforts: null,
                     },
                     {
                       id: "sonnet",
-                      output_micros_per_mtok: 15_000_000,
+                      output_micros_per_mtok: 10_000_000,
+                      efforts: null,
+                    },
+                    {
+                      id: "claude-opus-5-5",
+                      output_micros_per_mtok: 20_000_000,
+                      efforts: null,
+                    },
+                    {
+                      id: "equal-fixture",
+                      output_micros_per_mtok: 20_000_000,
+                      efforts: null,
+                    },
+                    {
+                      id: "near-fixture",
+                      output_micros_per_mtok: 21_000_000,
                       efforts: null,
                     },
                   ],
@@ -2098,11 +2113,20 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · claude-opus-5-5");
   await page.keyboard.press("Enter");
-  const opus = box.getByRole("option", { name: /opus.*Сильнее, дороже/ });
+  const opus = box.getByRole("option", { name: /^opus.*В 2 раза дороже/ });
   await expect(opus).toBeVisible();
-  await expect(opus).toHaveAttribute("title", /25.*1 млн токенов/);
+  await expect(opus).toHaveAttribute("title", /40.*1 млн токенов/);
   await expect(
-    box.getByRole("option", { name: /sonnet.*Быстрее, дешевле/ }),
+    box.getByRole("option", { name: /^sonnet.*В 2 раза дешевле/ }),
+  ).toBeVisible();
+  await expect(
+    box.getByRole("option", { name: /^equal-fixture.*Та же цена/ }),
+  ).toBeVisible();
+  await expect(
+    box.getByRole("option", { name: /^near-fixture.*Чуть дороже/ }),
+  ).toBeVisible();
+  await expect(
+    box.getByRole("option", { name: "claude-opus-5-5", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");

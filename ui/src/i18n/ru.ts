@@ -322,8 +322,15 @@ export const ru = {
     namedDefault: (model: string) => `По умолчанию · ${model}`,
     other: "Другая модель…",
     custom: "Идентификатор модели",
-    cheaper: "Быстрее, дешевле",
-    pricier: "Сильнее, дороже",
+    samePrice: "Та же цена",
+    free: "Бесплатно",
+    paid: "Платно, модель по умолчанию бесплатна",
+    priceDifference: (higher: boolean, factor: number) => {
+      const difference = higher ? "дороже" : "дешевле";
+      if (factor < 1.5) return `Чуть ${difference}`;
+      const whole = Math.round(factor);
+      return `В ${whole} ${pluralRules.select(whole) === "few" ? "раза" : "раз"} ${difference}`;
+    },
     outputRate: (usd: number) =>
       `Ответ API · ${usd.toLocaleString("ru-RU", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1 млн токенов`,
     levels: {
@@ -333,6 +340,7 @@ export const ru = {
       high: "Высокое",
       xhigh: "Очень высокое",
       max: "Максимальное",
+      persistent: "Настойчивое",
       ultra: "Ultra",
       ultracode: "Ultracode",
     },

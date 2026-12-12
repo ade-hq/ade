@@ -1,5 +1,5 @@
 //! Read-only launch choices from the account's home and the S4 rate table.
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{collections::HashSet, fs::File, io::Read, path::Path};
 
 use serde_json::Value;
 
@@ -31,7 +31,7 @@ impl Service {
                 Err(error) => return Err(error),
             }
         };
-        let mut models = BTreeMap::new();
+        let mut models = Vec::new();
         let default_model = account.as_ref().and_then(|row| {
             let home = row.canonical.as_path();
             match args.client {
@@ -64,7 +64,7 @@ impl Service {
                             .iter()
                             .filter_map(|entry| entry["id"].as_str().and_then(model_id))
                         {
-                            models.insert(id, None);
+                            models.push((id, None));
                         }
                     }
                     model_id(settings["model"]["name"].as_str()?)
@@ -77,11 +77,19 @@ impl Service {
         // those entries; neither a price nor a configured default proves access.
         if args.client != AccountClient::Codex {
             for rate in rates.models_for(args.client, at) {
-                models.entry(rate.model.clone()).or_insert(None);
+                models.push((rate.model.clone(), None));
             }
             if let Some(id) = &default_model {
-                models.entry(id.clone()).or_insert(None);
+                models.push((id.clone(), None));
             }
+        }
+        let mut seen = HashSet::new();
+        models.retain(|(id, _)| seen.insert(id.clone()));
+        if !matches!(
+            args.client,
+            AccountClient::Codex | AccountClient::ClaudeCode
+        ) {
+            models.sort_by(|(left, _), (right, _)| left.cmp(right));
         }
         let models = models
             .into_iter()
