@@ -313,6 +313,14 @@
         "data": { "$ref": "common.schema.json#/$defs/usage_changed_data" }
       }
     },
+    "task_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": { "name": { "const": "task.updated" }, "data": { "$ref": "common.schema.json#/$defs/task_updated_data" } }
+    },
+    "mail_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": { "name": { "const": "mail.updated" }, "data": { "$ref": "common.schema.json#/$defs/task_mail_updated_data" } }
+    },
     "subscription_event": {
       "oneOf": [
         { "$ref": "#/$defs/core_updated" },
@@ -335,6 +343,8 @@
         { "$ref": "#/$defs/control_approval_updated" },
         { "$ref": "#/$defs/control_session_updated" },
         { "$ref": "#/$defs/usage_changed" },
+        { "$ref": "#/$defs/task_updated" },
+        { "$ref": "#/$defs/mail_updated" },
         { "$ref": "#/$defs/account_added" },
         { "$ref": "#/$defs/account_updated" },
         { "$ref": "#/$defs/account_removed" },

@@ -10,6 +10,7 @@ use super::{
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
     projects::{Project, ProjectCreation},
+    tasks::{TaskMailUpdatedData, TaskUpdatedData},
     telemetry::{MachineLoad, ProjectCi},
     terminals::Terminal,
     usage::UsageChangedData,
@@ -119,6 +120,10 @@ pub enum SubscriptionData {
     ControlApprovalUpdated(super::control::ApprovalResult),
     #[serde(rename = "control.session.updated")]
     ControlSessionUpdated(super::control::SessionUpdated),
+    #[serde(rename = "task.updated")]
+    TaskUpdated(Box<TaskUpdatedData>),
+    #[serde(rename = "mail.updated")]
+    MailUpdated(Box<TaskMailUpdatedData>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

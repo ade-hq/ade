@@ -38,15 +38,23 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
 
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(9));
-    let backup = Connection::open(status.last_backup.unwrap()).unwrap();
+    assert_eq!(status.schema_version, Some(10));
+    let db = Connection::open(&database).unwrap();
+    let v8_backup: String = db
+        .query_row(
+            "SELECT path FROM backups WHERE from_version = 8 AND to_version = 9",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let backup =
+        Connection::open(database.parent().unwrap().join("backups").join(v8_backup)).unwrap();
     let version: i64 = backup
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(version, 8);
     assert!(backup.prepare("SELECT seat FROM roles").is_err());
 
-    let db = Connection::open(&database).unwrap();
     for (key, expected_set) in [
         ("pm", "pm"),
         ("lead", "lead"),
@@ -70,11 +78,11 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
     }
     assert_eq!(
         db.query_row(
-            "SELECT from_version, to_version FROM backups",
+            "SELECT from_version, to_version FROM backups WHERE from_version = 9",
             params![],
             |row| { Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)) }
         )
         .unwrap(),
-        (8, 9)
+        (9, 10)
     );
 }

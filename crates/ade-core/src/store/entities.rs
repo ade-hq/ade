@@ -266,6 +266,13 @@ pub(super) fn apply_changes(
                 super::accounts::clear_preferences(connection, id)?
             }
             Change::PutProject(record) => put_project(connection, record)?,
+            Change::PutTaskPolicy(project, policy) => {
+                super::tasks::put_policy(connection, project, policy)?
+            }
+            Change::InsertTask(task, next, entry) => {
+                super::tasks::insert(connection, task, *next, entry)?
+            }
+            Change::UpdateTask(task, entry) => super::tasks::update(connection, task, entry)?,
             Change::RemoveProjectRoles { project_id, at } => {
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL
@@ -391,7 +398,7 @@ pub(super) fn read_many<T>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
-    decode: fn(&Row<'_>) -> Result<T, StoreError>,
+    decode: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Vec<T>, StoreError> {
     connection
         .prepare(sql)?

@@ -1,0 +1,623 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/tasks.schema.json",
+  "title": "Task journal operations (optional tasks feature)",
+  "$defs": {
+    "task_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.list"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_list_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "task_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_list_result"
+        }
+      }
+    },
+    "task_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_get_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "task_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_get_result"
+        }
+      }
+    },
+    "task_events_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.events"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_events_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "task_events_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_events_result"
+        }
+      }
+    },
+    "task_report_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.report"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_report_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "task_report_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_report_result"
+        }
+      }
+    },
+    "task_create_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.create"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_create_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_create_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_update_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.update"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_update_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_update_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_dispatch_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.dispatch"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_dispatch_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_dispatch_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_return_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.return"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_return_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_return_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_recall_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.recall"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_recall_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_recall_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_reassign_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.reassign"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_reassign_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_reassign_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_reassign_result"
+        }
+      }
+    },
+    "task_close_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.close"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_close_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_close_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_reopen_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.reopen"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_reopen_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_reopen_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_policy_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.policy.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_policy_get_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "task_policy_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_policy_result"
+        }
+      }
+    },
+    "task_policy_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.policy.set"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_policy_set_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "task_policy_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_policy_result"
+        }
+      }
+    },
+    "mail_send_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "mail.send"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/mail_send_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "mail_send_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/mail_result"
+        }
+      }
+    },
+    "mail_inbox_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "mail.inbox"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/mail_inbox_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "mail_inbox_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/mail_inbox_result"
+        }
+      }
+    },
+    "mail_ack_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "mail.ack"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/mail_ack_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "mail_ack_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/mail_ack_result"
+        }
+      }
+    },
+    "mail_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "mail.list"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/mail_list_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "mail_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/mail_list_result"
+        }
+      }
+    },
+    "event_wait_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "event.wait"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/event_wait_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "event_wait_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/event_wait_result"
+        }
+      }
+    },
+    "review_submit_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "review.submit"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/review_submit_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "review_submit_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "review_resolve_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "review.resolve"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/review_resolve_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "review_resolve_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "review_verify_fix_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "review.verify_fix"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/review_verify_fix_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "review_verify_fix_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "review_allow_same_maker_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "review.allow_same_maker"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/review_allow_same_maker_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "review_allow_same_maker_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "merge_check_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "merge.check"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/merge_check_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "merge_check_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/merge_check_result"
+        }
+      }
+    },
+    "merge_approve_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "merge.approve"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/merge_approve_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "merge_approve_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/merge_receipt_result"
+        }
+      }
+    },
+    "merge_record_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "merge.record"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/merge_record_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "merge_record_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/merge_receipt_result"
+        }
+      }
+    }
+  }
+}

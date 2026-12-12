@@ -1,15 +1,16 @@
 //! Request handling after the wire decoder has established the request shape.
 
+mod task_calls;
+
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
 
-use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Fault, error, granted, internal, not_found, object, receipts};
+use super::{Fault, Features, error, granted, internal, not_found, object, receipts};
 use crate::{
     events::{ConnectionId, response_failure},
     git,
@@ -21,6 +22,7 @@ use crate::{
         accounts::ClientIconsResult,
         agents::{REPORT_OP, RoleListResult},
         common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
+        control::ControlSet,
         envelope::{Failure, Success},
         events::CoreData,
         requests::Request,
@@ -32,6 +34,33 @@ use crate::{
     },
 };
 
+/// Task callers after authentication. CT-2 will populate role and CLI identities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    Owner,
+    Role {
+        role_id: String,
+        terminal_id: String,
+        generation: u64,
+        seat: ControlSet,
+    },
+    Cli {
+        project_id: Option<String>,
+        seat: Option<ControlSet>,
+        session: Option<String>,
+    },
+}
+
+impl Caller {
+    pub(crate) fn seat(&self) -> Option<ControlSet> {
+        match self {
+            Self::Owner => None,
+            Self::Role { seat, .. } => Some(*seat),
+            Self::Cli { seat, .. } => *seat,
+        }
+    }
+}
+
 pub(super) struct Call {
     pub(super) id: u32,
     trace: CallTrace,
@@ -40,6 +69,7 @@ pub(super) struct Call {
     agents: bool,
     create_project: bool,
     control: bool,
+    tasks: bool,
     decoded: Result<Request, DecodeError>,
 }
 
@@ -81,6 +111,8 @@ impl Call {
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
+                | Request::TaskPolicyGet(_)
+                | Request::TaskCreate(_)
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
                 | Request::ProjectSetAgentMode(_)
@@ -126,12 +158,17 @@ impl Service {
     pub(super) fn decode_call(
         &self,
         message: Value,
-        agents: bool,
-        accounts: bool,
-        create_project: bool,
-        usage: bool,
-        (sandbox, control): (bool, bool),
+        features: Features,
+        sandbox: bool,
     ) -> Result<Call, Fault> {
+        let Features {
+            agents,
+            accounts,
+            create_project,
+            usage,
+            control,
+            tasks,
+        } = features;
         let received_at = Instant::now();
         let fields = message.as_object().ok_or(Fault::BadFrame("syntax"))?;
         let id = fields
@@ -155,7 +192,14 @@ impl Service {
         let decoded = self
             .decoder
             .requests
-            .decode_with_control(message, agents, accounts, create_project, usage, control)
+            .decode_with_extensions(
+                message,
+                agents,
+                accounts,
+                create_project,
+                usage,
+                (control, tasks),
+            )
             .and_then(|request| {
                 if !sandbox
                     && matches!(
@@ -171,6 +215,7 @@ impl Service {
                             || (*topic == Topic::Accounts && !accounts)
                             || (*topic == Topic::Usage && !usage)
                             || (*topic == Topic::Control && !control)
+                            || (*topic == Topic::Tasks && !tasks)
                     })
                 {
                     return Err(DecodeError::InvalidArgument {
@@ -195,6 +240,7 @@ impl Service {
             agents,
             create_project,
             control,
+            tasks,
             decoded,
         })
     }
@@ -316,6 +362,7 @@ impl Service {
         }
         let agents = call.agents;
         let create_project = call.create_project;
+        let tasks = call.tasks;
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -370,6 +417,15 @@ impl Service {
         if request.has_approval() {
             return Err(unsupported(op));
         }
+        if crate::wire::tasks::OPS.contains(&op) {
+            return self
+                .dispatch_task(&Caller::Owner, principal, call, request)
+                .map(Execution::Reply);
+        }
+        if matches!(request, Request::AgentStart(start) if start.args.task.is_some()) {
+            return Err(crate::tasks::unsupported());
+        }
+
         let result = match request {
             Request::CoreStatus(_) => object(StatusResult {
                 state,
@@ -480,6 +536,9 @@ impl Service {
                     receipts::get_visible(&*store, op_id, agents, accounts, create_project)?;
                 if !call_control {
                     crate::wire::control::strip_operation(&mut operation);
+                }
+                if !tasks && crate::wire::tasks::OPS.contains(&operation.op.as_str()) {
+                    return Err(not_found("operation", op_id));
                 }
                 object(OperationGetResult { operation })
             }

@@ -11,7 +11,7 @@ use ade_core::wire::{
     control,
     envelope::{Failure, Frame, Success},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
-    lan, projects, remote, session,
+    lan, projects, remote, session, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -24,6 +24,7 @@ const ENVELOPE: &str = "envelope.schema.json";
 const ERROR_V1: &str = "envelope.schema.json#/$defs/error_response_v1";
 const ACCOUNTS: &str = "accounts.schema.json#/$defs/";
 const AGENTS: &str = "agents.schema.json#/$defs/";
+const TASKS: &str = "tasks.schema.json#/$defs/";
 const USAGE: &str = "usage.schema.json#/$defs/";
 /// The five requests of feature `create_project` (projects.md 2).
 const CREATE_PROJECT: [&str; 5] = [
@@ -179,6 +180,84 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "tasks.schema.json#/$defs/task_list_response" => {
+            round_trip::<Success<tasks::TaskListResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_get_response" => {
+            round_trip::<Success<tasks::TaskGetResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_events_response" => {
+            round_trip::<Success<tasks::TaskEventsResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_report_response" => {
+            round_trip::<Success<tasks::TaskReportResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_create_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_update_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_dispatch_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_return_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_recall_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_reassign_response" => {
+            round_trip::<Success<tasks::TaskReassignResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_close_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_reopen_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_policy_get_response" => {
+            round_trip::<Success<tasks::TaskPolicyResult>>(example)
+        }
+        "tasks.schema.json#/$defs/task_policy_set_response" => {
+            round_trip::<Success<tasks::TaskPolicyResult>>(example)
+        }
+        "tasks.schema.json#/$defs/mail_send_response" => {
+            round_trip::<Success<tasks::MailResult>>(example)
+        }
+        "tasks.schema.json#/$defs/mail_inbox_response" => {
+            round_trip::<Success<tasks::MailInboxResult>>(example)
+        }
+        "tasks.schema.json#/$defs/mail_ack_response" => {
+            round_trip::<Success<tasks::MailAckResult>>(example)
+        }
+        "tasks.schema.json#/$defs/mail_list_response" => {
+            round_trip::<Success<tasks::MailListResult>>(example)
+        }
+        "tasks.schema.json#/$defs/event_wait_response" => {
+            round_trip::<Success<tasks::EventWaitResult>>(example)
+        }
+        "tasks.schema.json#/$defs/review_submit_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/review_resolve_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/review_verify_fix_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/review_allow_same_maker_response" => {
+            round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/merge_check_response" => {
+            round_trip::<Success<tasks::MergeCheckResult>>(example)
+        }
+        "tasks.schema.json#/$defs/merge_approve_response" => {
+            round_trip::<Success<tasks::MergeReceiptResult>>(example)
+        }
+        "tasks.schema.json#/$defs/merge_record_response" => {
+            round_trip::<Success<tasks::MergeReceiptResult>>(example)
+        }
         "accounts.schema.json#/$defs/generator_get_response" => {
             round_trip::<Success<accounts::GeneratorOptions>>(example)
         }
@@ -454,13 +533,15 @@ fn decode_example(
     message: Value,
 ) -> Result<ade_core::wire::requests::Request, DecodeError> {
     let control = control_example(example);
-    decoder.decode_with_control(
+    let tasks =
+        example.reference.starts_with(TASKS) || example.message["args"].get("task").is_some();
+    decoder.decode_with_extensions(
         message,
-        control || example.reference.starts_with(AGENTS),
+        tasks || control || example.reference.starts_with(AGENTS),
         control || example.reference.starts_with(ACCOUNTS),
         creates(&example.reference),
         example.reference.starts_with(USAGE),
-        control,
+        (control, tasks),
     )
 }
 
@@ -596,8 +677,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 13);
-    assert_eq!(examples.len(), 22);
+    assert_eq!(schemas.len(), 14);
+    assert_eq!(examples.len(), 24);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));

@@ -5,7 +5,7 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, projects, remote, session, telemetry, terminals, usage, worktrees,
+    lan, projects, remote, session, tasks, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +106,32 @@ requests! {
     AgentHandoverConfirm(IdempotentCall<agents::HandoverConfirmArgs>) => "agent.handover_confirm", "agents", "handover_confirm_request";
     RoleList(Call<agents::RoleListArgs>) => "role.list", "agents", "role_list_request";
     RoleRemove(IdempotentCall<agents::RoleRemoveArgs>) => "role.remove", "agents", "role_remove_request";
+    TaskList(Call<tasks::TaskListArgs>) => "task.list", "tasks", "task_list_request";
+    TaskGet(Call<tasks::TaskGetArgs>) => "task.get", "tasks", "task_get_request";
+    TaskEvents(Call<tasks::TaskEventsArgs>) => "task.events", "tasks", "task_events_request";
+    TaskReport(Call<tasks::TaskReportArgs>) => "task.report", "tasks", "task_report_request";
+    TaskCreate(IdempotentCall<tasks::TaskCreateArgs>) => "task.create", "tasks", "task_create_request";
+    TaskUpdate(IdempotentCall<tasks::TaskUpdateArgs>) => "task.update", "tasks", "task_update_request";
+    TaskDispatch(IdempotentCall<tasks::TaskDispatchArgs>) => "task.dispatch", "tasks", "task_dispatch_request";
+    TaskReturn(IdempotentCall<tasks::TaskReturnArgs>) => "task.return", "tasks", "task_return_request";
+    TaskRecall(IdempotentCall<tasks::TaskRecallArgs>) => "task.recall", "tasks", "task_recall_request";
+    TaskReassign(IdempotentCall<tasks::TaskReassignArgs>) => "task.reassign", "tasks", "task_reassign_request";
+    TaskClose(IdempotentCall<tasks::TaskCloseArgs>) => "task.close", "tasks", "task_close_request";
+    TaskReopen(IdempotentCall<tasks::TaskReopenArgs>) => "task.reopen", "tasks", "task_reopen_request";
+    TaskPolicyGet(Call<tasks::TaskPolicyGetArgs>) => "task.policy.get", "tasks", "task_policy_get_request";
+    TaskPolicySet(Call<tasks::TaskPolicySetArgs>) => "task.policy.set", "tasks", "task_policy_set_request";
+    MailSend(IdempotentCall<tasks::MailSendArgs>) => "mail.send", "tasks", "mail_send_request";
+    MailInbox(Call<tasks::MailInboxArgs>) => "mail.inbox", "tasks", "mail_inbox_request";
+    MailAck(Call<tasks::MailAckArgs>) => "mail.ack", "tasks", "mail_ack_request";
+    MailList(Call<tasks::MailListArgs>) => "mail.list", "tasks", "mail_list_request";
+    EventWait(Call<tasks::EventWaitArgs>) => "event.wait", "tasks", "event_wait_request";
+    ReviewSubmit(IdempotentCall<tasks::ReviewSubmitArgs>) => "review.submit", "tasks", "review_submit_request";
+    ReviewResolve(Call<tasks::ReviewResolveArgs>) => "review.resolve", "tasks", "review_resolve_request";
+    ReviewVerifyFix(IdempotentCall<tasks::ReviewVerifyFixArgs>) => "review.verify_fix", "tasks", "review_verify_fix_request";
+    ReviewAllowSameMaker(IdempotentCall<tasks::ReviewAllowSameMakerArgs>) => "review.allow_same_maker", "tasks", "review_allow_same_maker_request";
+    MergeCheck(Call<tasks::MergeCheckArgs>) => "merge.check", "tasks", "merge_check_request";
+    MergeApprove(IdempotentCall<tasks::MergeApproveArgs>) => "merge.approve", "tasks", "merge_approve_request";
+    MergeRecord(IdempotentCall<tasks::MergeRecordArgs>) => "merge.record", "tasks", "merge_record_request";
     UsageLimits(Call<usage::UsageLimitsArgs>) => "usage.limits", "usage", "limits_request";
     UsageSpend(Call<usage::UsageSpendArgs>) => "usage.spend", "usage", "spend_request";
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";

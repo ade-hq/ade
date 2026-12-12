@@ -23,6 +23,7 @@ mod handovers;
 mod moves;
 mod operations;
 mod restoration;
+pub mod tasks;
 mod usage;
 
 pub use accounts::AccountRecord;
@@ -387,6 +388,9 @@ pub enum Change<'a> {
     PutClaudeLaunch(&'a claude::PreparedLaunch),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
+    PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
+    InsertTask(&'a tasks::TaskRecord, u64, &'a tasks::TaskJournalEntry),
+    UpdateTask(&'a tasks::TaskRecord, &'a tasks::TaskJournalEntry),
 }
 
 /// Counts of records removed by retention (§6.6).

@@ -1,0 +1,203 @@
+#[path = "fixtures/task_store.rs"]
+mod task_store;
+
+use std::path::Path;
+
+use ade_core::store::Store;
+use ade_platform::fake::{self, FakeConfig};
+use rusqlite::{Connection, ErrorCode, params, types::Value};
+
+#[test]
+fn populated_v9_migrates_without_changing_existing_entities() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let paths = platform.paths.as_ref();
+    paths.ensure_private_dir(&paths.dirs().state).unwrap();
+    let database = paths.dirs().state.join("ade.sqlite3");
+
+    let before = Connection::open(&database).unwrap();
+    task_store::legacy_schema(&before, 9);
+    before
+        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
+        .unwrap();
+    let tables: Vec<String> = before
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+         AND name <> 'backups' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let records: Vec<_> = tables
+        .iter()
+        .map(|table| {
+            let columns: Vec<String> = before
+                .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+                .unwrap()
+                .query_map([table], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let quoted = columns
+                .iter()
+                .map(|column| format!("\"{column}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let query = format!("SELECT {quoted} FROM \"{table}\" ORDER BY rowid");
+            let values = rows(&before, &query);
+            (table, query, values)
+        })
+        .collect();
+    assert!(
+        records
+            .iter()
+            .filter(|(_, _, rows)| !rows.is_empty())
+            .count()
+            >= 14
+    );
+    drop(before);
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let store = Store::open(paths, &guard).unwrap();
+    let status = store.status().unwrap();
+    assert_eq!(status.schema_version, Some(10));
+    let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
+    let after = Connection::open(&database).unwrap();
+    for (table, query, expected) in records {
+        assert_eq!(rows(&after, &query), expected, "{table} after migration");
+        assert_eq!(rows(&backup, &query), expected, "{table} in the backup");
+    }
+    let defaults: (Option<String>, i64) = after
+        .query_row(
+            "SELECT task_policy, task_next FROM projects WHERE id = 'p'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(defaults, (None, 1));
+    for table in ["tasks", "task_events", "messages", "task_assignments"] {
+        assert_eq!(
+            rows(&after, &format!("SELECT * FROM {table}")),
+            Vec::<Vec<Value>>::new()
+        );
+    }
+    assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());
+    assert_eq!(
+        rows(&after, "SELECT from_version, to_version FROM backups"),
+        vec![vec![Value::Integer(9), Value::Integer(10)]]
+    );
+}
+
+fn rows(connection: &Connection, query: &str) -> Vec<Vec<Value>> {
+    let mut statement = connection.prepare(query).unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| {
+            (0..columns).map(|column| row.get(column)).collect()
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn assignments_and_approvals_enforce_uniqueness_and_holder_checks() {
+    let database = Connection::open_in_memory().unwrap();
+    task_store::legacy_schema(&database, 9);
+    database
+        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
+        .unwrap();
+    database
+        .execute_batch(include_str!("../src/store/schema-v10.sql"))
+        .unwrap();
+    database
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+         INSERT INTO tasks (id, project_id, key, title, kind, state, last_step,
+          created_by, created_at, opened_at, updated_at)
+          VALUES ('a', 'p', 'SHOP-1', 'A', 'routine', 'open', 'pm', '{}', 1, 1, 1),
+                 ('b', 'p', 'SHOP-2', 'B', 'routine', 'open', 'pm', '{}', 1, 1, 1),
+                 ('c', 'p', 'SHOP-3', 'C', 'routine', 'open', 'pm', '{}', 1, 1, 1);
+         INSERT INTO merge_receipts VALUES ('m1', 'p', 'approved', '{}', 1),
+                                           ('m2', 'p', 'approved', '{}', 2),
+                                           ('m0', 'p', 'merged', '{}', 0);",
+        )
+        .unwrap();
+    let assignment = |id: &str,
+                      task: &str,
+                      parent: Option<&str>,
+                      role: Option<&str>,
+                      session: Option<&str>,
+                      purpose: &str,
+                      ended: Option<i64>| {
+        database.execute(
+            "INSERT INTO task_assignments (id, task_id, parent_id, role_id, session, purpose,
+              attempt, by_actor, started_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, '{}', 1, ?7)",
+            params![id, task, parent, role, session, purpose, ended],
+        )
+    };
+    assignment("top", "a", None, Some("lead"), None, "plan", None).unwrap();
+    constraint(
+        assignment("top2", "a", None, None, Some("lead"), "lead", None),
+        "task_assignments.task_id",
+    );
+    assignment("old-top", "a", None, None, Some("lead"), "lead", Some(2)).unwrap();
+    assignment("next", "a", Some("top"), Some("worker"), None, "work", None).unwrap();
+    constraint(
+        assignment("next2", "a", Some("top"), None, Some("lead"), "lead", None),
+        "task_assignments.parent_id",
+    );
+    assignment(
+        "old-next",
+        "a",
+        Some("top"),
+        None,
+        Some("lead"),
+        "lead",
+        Some(2),
+    )
+    .unwrap();
+    constraint(
+        assignment("busy", "b", None, Some("worker"), None, "review", None),
+        "task_assignments.role_id",
+    );
+    assignment("old-work", "b", None, Some("worker"), None, "work", Some(2)).unwrap();
+    assignment("also-plans", "b", None, Some("worker"), None, "plan", None).unwrap();
+
+    constraint(
+        assignment("missing", "c", None, None, None, "plan", None),
+        "(role_id IS NULL) <> (session IS NULL)",
+    );
+    constraint(
+        assignment("both", "c", None, Some("lead"), Some("lead"), "plan", None),
+        "(role_id IS NULL) <> (session IS NULL)",
+    );
+    for purpose in ["work", "review"] {
+        constraint(
+            assignment(purpose, "c", None, None, Some("lead"), purpose, None),
+            "session IS NULL OR purpose",
+        );
+    }
+    assignment("session", "c", None, None, Some("lead"), "lead", None).unwrap();
+
+    let member = |receipt: &str, state: &str| {
+        database.execute(
+            "INSERT INTO merge_members VALUES (?1, 1, 'a', ?2, '{}')",
+            params![receipt, state],
+        )
+    };
+    member("m0", "merged").unwrap();
+    member("m1", "approved").unwrap();
+    constraint(member("m2", "approved"), "merge_members.task_id");
+}
+
+fn constraint(result: rusqlite::Result<usize>, expected: &str) {
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::ConstraintViolation)
+    );
+    assert!(error.to_string().contains(expected), "{error}");
+}

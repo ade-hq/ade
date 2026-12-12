@@ -14,7 +14,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 9;
+pub(super) const SCHEMA_VERSION: u64 = 10;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -270,6 +270,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v7(&transaction)?;
     install_v8(&transaction)?;
     install_v9(&transaction)?;
+    install_v10(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
     Ok(connection)
@@ -353,6 +354,7 @@ fn migrate_transaction(
         6 => install_v7(&transaction)?,
         7 => install_v8(&transaction)?,
         8 => install_v9(&transaction)?,
+        9 => install_v10(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -456,6 +458,11 @@ fn install_v8(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v9(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v9.sql"))?;
+    Ok(())
+}
+
+fn install_v10(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v10.sql"))?;
     Ok(())
 }
 
@@ -645,27 +652,24 @@ mod tests {
             assert_eq!(mode(&state.join(name)), 0o600, "{name}");
         }
 
-        // Recreate the previous schema to exercise the actual migration backup.
-        store
-            .connection
-            .execute_batch(
-                "DROP TRIGGER control_project_removed;
-             DROP TRIGGER control_account_changed;
-             DROP TABLE control_sessions;
-             DROP TABLE control_overage;
-             ALTER TABLE roles DROP COLUMN seat;
-             ALTER TABLE roles DROP COLUMN started_by;
-             ALTER TABLE roles DROP COLUMN keep;
-             ALTER TABLE accounts DROP COLUMN limit_ceiling_percent;
-             ALTER TABLE project_account_settings DROP COLUMN limit_share_percent;
-             DROP TABLE role_handovers;
-             DROP TABLE project_creations;
-             ALTER TABLE roles DROP COLUMN first_prompt;
-             ALTER TABLE roles DROP COLUMN standing;
-             PRAGMA user_version = 5;",
-            )
-            .unwrap();
         drop(store);
+        // Build the historical fixture to exercise migration backups under this umask.
+        for name in DATABASE_FILES {
+            remove_if_exists(&state.join(name)).unwrap();
+        }
+        paths.create_private_file(&db).unwrap();
+        {
+            let connection = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+            connection
+                .pragma_update(None, "application_id", APPLICATION_ID)
+                .unwrap();
+            connection.execute_batch(SCHEMA_V1).unwrap();
+            install_v2(&connection).unwrap();
+            install_v3(&connection).unwrap();
+            install_v4(&connection).unwrap();
+            install_v5(&connection).unwrap();
+            connection.pragma_update(None, "user_version", 5).unwrap();
+        }
         let store = Store::open(paths, &guard).unwrap();
         let backup = PathBuf::from(store.status().unwrap().last_backup.unwrap());
         assert_eq!(mode(&backup), 0o600);

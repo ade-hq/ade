@@ -210,6 +210,7 @@ pub(crate) fn create(
                 prompt: None,
                 size: None,
                 control: None,
+                task: None,
             },
         )?;
     }

@@ -1,0 +1,126 @@
+//! Authorization and persistence for the task journal (tasks.md 7.3).
+
+pub(crate) mod policy;
+pub(crate) mod record;
+
+use serde_json::json;
+
+use crate::{
+    ipc::{Caller, error, internal, not_found},
+    store::{ProjectRecord, Store},
+    wire::{
+        agents::AdapterAgentMode,
+        common::{Error, ErrorCode},
+        control::ControlSet,
+        tasks::TaskHolder,
+    },
+};
+
+pub(crate) type TaskFault = Error<ErrorCode>;
+
+pub(crate) fn unsupported() -> TaskFault {
+    error(
+        ErrorCode::Unsupported,
+        "This task operation is unavailable",
+        false,
+        json!({"what": "tasks"}),
+    )
+}
+
+pub(crate) fn denied(caller: &Caller, op: &str, reason: &str) -> TaskFault {
+    let mut details = json!({"op": op, "reason": reason});
+    if let Some(seat) = caller.seat() {
+        details["set"] = json!(seat);
+    }
+    error(
+        ErrorCode::PermissionDenied,
+        "The caller cannot access this task operation",
+        false,
+        details,
+    )
+}
+
+pub(crate) fn missing(caller: &Caller, op: &str, kind: &str, id: &str) -> TaskFault {
+    if matches!(caller, Caller::Owner) {
+        not_found(kind, id)
+    } else {
+        denied(caller, op, "outside_scope")
+    }
+}
+
+pub(crate) fn project(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+) -> Result<ProjectRecord, TaskFault> {
+    let allowed = match caller {
+        Caller::Owner
+        | Caller::Cli {
+            project_id: None,
+            seat: None,
+            session: None,
+        } => true,
+        Caller::Role { role_id, .. } => {
+            store
+                .task_role_project(role_id)
+                .map_err(|_| internal())?
+                .as_deref()
+                == Some(id)
+        }
+        Caller::Cli {
+            project_id: Some(project_id),
+            seat: Some(_),
+            session: Some(_),
+        } => project_id == id,
+        Caller::Cli { .. } => false,
+    };
+    if !allowed {
+        return Err(denied(caller, op, "outside_scope"));
+    }
+    let project = store
+        .project(id)
+        .map_err(|_| internal())?
+        .filter(|project| project.removed_at.is_none())
+        .ok_or_else(|| missing(caller, op, "project", id))?;
+    if store.agent_mode(id).map_err(|_| internal())? == Some(AdapterAgentMode::Single) {
+        return Err(error(
+            ErrorCode::Conflict,
+            "Tasks require a team project",
+            false,
+            json!({"reason": "single_agent_project"}),
+        ));
+    }
+    Ok(project)
+}
+
+pub(crate) fn require_planner(caller: &Caller, op: &str) -> Result<(), TaskFault> {
+    match caller {
+        Caller::Owner => Ok(()),
+        Caller::Cli { session: None, .. } => Err(denied(caller, op, "owner_only")),
+        _ if matches!(caller.seat(), Some(ControlSet::Pm | ControlSet::Lead)) => Ok(()),
+        _ => Err(denied(caller, op, "not_in_set")),
+    }
+}
+
+pub(crate) fn caller_holder(caller: &Caller) -> Option<TaskHolder> {
+    match caller {
+        Caller::Owner => None,
+        Caller::Role { role_id, .. } => Some(TaskHolder::Role {
+            role_id: role_id.clone(),
+        }),
+        Caller::Cli { session, .. } => session.clone().map(|session| TaskHolder::Cli { session }),
+    }
+}
+
+pub(crate) fn invalid(pointer: &str, message: &str) -> TaskFault {
+    error(
+        ErrorCode::InvalidArgument,
+        message,
+        false,
+        json!({"pointer": pointer}),
+    )
+}
+
+#[cfg(test)]
+mod tests;

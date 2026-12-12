@@ -997,6 +997,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 prompt: wanted.prompt.clone(),
                 size: None,
                 control: None,
+                task: None,
             };
             let request =
                 child_request(&self.request, "agent.start", child, &start).map_err(broken)?;

@@ -187,7 +187,7 @@ fn read(platform: &Platform, context: &GitContext<'_>, project: &ProjectRecord) 
         return ProjectCi::Unavailable;
     }
     let path = project.canonical_path.as_path();
-    let Ok(remote) = git_value(context.runner, path, &["remote", "get-url", "origin"], 2) else {
+    let Ok(remote) = origin_url(context.runner, path) else {
         return ProjectCi::Unavailable;
     };
     let Some(repository) = remote.as_deref().and_then(github_repo) else {
@@ -296,7 +296,11 @@ fn git_value(
     }
 }
 
-fn github_repo(remote: &str) -> Option<&str> {
+pub(crate) fn origin_url(runner: &GitRunner, path: &Path) -> Result<Option<String>, ()> {
+    git_value(runner, path, &["remote", "get-url", "origin"], 2)
+}
+
+pub(crate) fn github_repo(remote: &str) -> Option<&str> {
     let path = if let Some((scheme, address)) = remote.split_once("://") {
         let (authority, path) = address.split_once('/')?;
         let host = authority.rsplit('@').next()?;

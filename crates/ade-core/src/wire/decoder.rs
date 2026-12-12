@@ -26,6 +26,7 @@ const SCHEMAS: &[&str] = &[
     include_str!("../../../../contracts/core-ipc/projects.schema.json"),
     include_str!("../../../../contracts/core-ipc/remote.schema.json"),
     include_str!("../../../../contracts/core-ipc/session.schema.json"),
+    include_str!("../../../../contracts/core-ipc/tasks.schema.json"),
     include_str!("../../../../contracts/core-ipc/terminals.schema.json"),
     include_str!("../../../../contracts/core-ipc/usage.schema.json"),
     include_str!("../../../../contracts/core-ipc/worktrees.schema.json"),
@@ -105,6 +106,7 @@ enum Feature {
     CreateProject,
     Usage,
     Control,
+    Tasks,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +164,7 @@ impl RequestDecoder {
                     Some(("accounts", _)) => Some(Feature::Accounts),
                     Some(("control", _)) => Some(Feature::Control),
                     Some(("usage", _)) => Some(Feature::Usage),
+                    Some(("tasks", _)) => Some(Feature::Tasks),
                     _ => None,
                 };
                 compile(reference).map(|index| (op, (index, feature)))
@@ -217,6 +220,25 @@ impl RequestDecoder {
         usage: bool,
         control: bool,
     ) -> Result<Request, DecodeError> {
+        self.decode_with_extensions(
+            message,
+            agents,
+            accounts,
+            create_project,
+            usage,
+            (control, false),
+        )
+    }
+
+    pub fn decode_with_extensions(
+        &self,
+        message: Value,
+        agents: bool,
+        accounts: bool,
+        create_project: bool,
+        usage: bool,
+        (control, tasks): (bool, bool),
+    ) -> Result<Request, DecodeError> {
         let control = control && agents && accounts;
         if self.schemas.validate(&message, self.base).is_err() {
             return Err(DecodeError::BadFrame);
@@ -229,6 +251,7 @@ impl RequestDecoder {
             Some(Feature::CreateProject) => create_project,
             Some(Feature::Usage) => usage,
             Some(Feature::Control) => control,
+            Some(Feature::Tasks) => tasks && agents,
             None => true,
         }) else {
             return Err(DecodeError::UnknownOp {
@@ -243,6 +266,12 @@ impl RequestDecoder {
             })
         {
             return Err(DecodeError::TerminalControlCharacters { id });
+        }
+        if op == "agent.start" && !tasks && message["args"].get("task").is_some() {
+            return Err(DecodeError::InvalidArgument {
+                id,
+                pointer: "/args/task".into(),
+            });
         }
         if let Err(error) = self.schemas.validate(&message, schema) {
             return Err(DecodeError::InvalidArgument {

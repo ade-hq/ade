@@ -51,6 +51,7 @@ struct Subscription {
     accounts: bool,
     create_project: bool,
     control: bool,
+    tasks: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -61,10 +62,20 @@ impl Subscription {
     fn matches(&self, entry: &Entry) -> bool {
         let project_scoped = matches!(
             entry.topic,
-            Topic::Worktrees | Topic::Terminals | Topic::Roles | Topic::Usage | Topic::Control
+            Topic::Worktrees
+                | Topic::Terminals
+                | Topic::Roles
+                | Topic::Usage
+                | Topic::Control
+                | Topic::Tasks
         ) || matches!(&entry.data, SubscriptionData::ProjectCiUpdated { .. });
         self.topics.contains(&entry.topic)
             && (self.control || entry.topic != Topic::Control)
+            && (self.tasks
+                || (entry.topic != Topic::Tasks
+                    && !matches!(&entry.data,
+                        SubscriptionData::OperationUpdated { operation } if crate::wire::tasks::OPS.contains(&operation.op.as_str())
+                    )))
             && (self.accounts
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::OPS.contains(&operation.op.as_str())
@@ -94,6 +105,7 @@ struct Outbox {
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
     control: bool,
+    tasks: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     notify: Arc<Notify>,
@@ -213,6 +225,12 @@ impl Hub {
     pub(crate) fn enable_control(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.control = true;
+        }
+    }
+
+    pub(crate) fn enable_tasks(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.tasks = true;
         }
     }
 
@@ -418,6 +436,8 @@ impl Hub {
             ControlApprovalUpdated(data) => (Topic::Control, data.approval.project_id.clone()),
             ControlSessionUpdated(data) => (Topic::Control, Some(data.session.project_id.clone())),
             UsageChanged(data) => (Topic::Usage, Some(data.project_id.clone())),
+            TaskUpdated(data) => (Topic::Tasks, Some(data.task.project_id.clone())),
+            MailUpdated(data) => (Topic::Tasks, Some(data.message.project_id.clone())),
             AccountAdded { .. }
             | AccountUpdated { .. }
             | AccountClientVersionUpdated { .. }
@@ -514,6 +534,7 @@ impl Hub {
             accounts: outbox.accounts,
             create_project: outbox.create_project,
             control: outbox.control,
+            tasks: outbox.tasks,
             topics: args.topics,
             project: args.project_id,
             written: start,

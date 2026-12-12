@@ -678,6 +678,7 @@ impl Manager {
                         terminal: view,
                         handover: None,
                         r#move: None,
+                        assignment_id: None,
                     })
                 } else {
                     object(TerminalResult { terminal: view })
@@ -788,6 +789,7 @@ impl Manager {
                         terminal,
                         handover: Some(handover),
                         r#move: None,
+                        assignment_id: None,
                     }))
                 },
             )

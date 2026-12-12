@@ -1,5 +1,8 @@
 //! The v6 to v7 migration of the store (core IPC 15.4): the mode column stays what it was.
 
+#[path = "fixtures/task_store.rs"]
+mod task_store;
+
 use ade_core::store::Store;
 use ade_core::wire::agents::AdapterAgentMode;
 use ade_platform::fake::{self, FakeConfig};
@@ -16,29 +19,9 @@ fn migrating_a_populated_v6_store_keeps_every_projects_mode() {
     paths.ensure_private_dir(&paths.dirs().state).unwrap();
     let database = paths.dirs().state.join("ade.sqlite3");
 
-    // A current store, taken back to what a v6 core wrote.
-    {
-        let guard = platform.lifetime.acquire_instance().unwrap();
-        drop(Store::open(paths, &guard).unwrap());
-    }
     {
         let connection = Connection::open(&database).unwrap();
-        connection
-            .execute_batch(
-                "DROP TRIGGER control_project_removed;
-                 DROP TRIGGER control_account_changed;
-                 DROP TABLE control_sessions;
-                 DROP TABLE control_overage;
-                 ALTER TABLE roles DROP COLUMN seat;
-                 ALTER TABLE roles DROP COLUMN started_by;
-                 ALTER TABLE roles DROP COLUMN keep;
-                 DROP TABLE role_handovers;
-                 DROP TABLE project_creations;
-                 ALTER TABLE roles DROP COLUMN first_prompt;
-                 ALTER TABLE roles DROP COLUMN standing;
-                 PRAGMA user_version = 6;",
-            )
-            .unwrap();
+        task_store::legacy_schema(&connection, 6);
         for (id, key, origin, mode) in [
             // A v6 row of the sandbox project: its mode came from its origin, not from the column.
             ("sandbox", "ade-sandbox", r#"{"kind":"sandbox"}"#, "single"),
@@ -67,7 +50,7 @@ fn migrating_a_populated_v6_store_keeps_every_projects_mode() {
 
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, Some(9));
+    assert_eq!(store.status().unwrap().schema_version, Some(10));
     assert_eq!(
         store.agent_mode("sandbox").unwrap(),
         Some(AdapterAgentMode::Team)

@@ -1043,6 +1043,7 @@ impl Flow<'_> {
             terminal,
             handover: Some(handover),
             r#move: None,
+            assignment_id: None,
         }))
     }
 

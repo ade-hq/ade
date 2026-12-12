@@ -646,6 +646,136 @@ export type Wire = {
       result: Common_control_terminal_wait_result;
       idempotent: false;
     };
+    "task.list": {
+      args: Common_task_list_args;
+      result: Common_task_list_result;
+      idempotent: false;
+    };
+    "task.get": {
+      args: Common_task_get_args;
+      result: Common_task_get_result;
+      idempotent: false;
+    };
+    "task.events": {
+      args: Common_task_events_args;
+      result: Common_task_events_result;
+      idempotent: false;
+    };
+    "task.report": {
+      args: Common_task_report_args;
+      result: Common_task_report_result;
+      idempotent: false;
+    };
+    "task.create": {
+      args: Common_task_create_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.update": {
+      args: Common_task_update_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.dispatch": {
+      args: Common_task_dispatch_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.return": {
+      args: Common_task_return_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.recall": {
+      args: Common_task_recall_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.reassign": {
+      args: Common_task_reassign_args;
+      result: Common_task_reassign_result;
+      idempotent: true;
+    };
+    "task.close": {
+      args: Common_task_close_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.reopen": {
+      args: Common_task_reopen_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.policy.get": {
+      args: Common_task_policy_get_args;
+      result: Common_task_policy_result;
+      idempotent: false;
+    };
+    "task.policy.set": {
+      args: Common_task_policy_set_args;
+      result: Common_task_policy_result;
+      idempotent: false;
+    };
+    "mail.send": {
+      args: Common_mail_send_args;
+      result: Common_mail_result;
+      idempotent: true;
+    };
+    "mail.inbox": {
+      args: Common_mail_inbox_args;
+      result: Common_mail_inbox_result;
+      idempotent: false;
+    };
+    "mail.ack": {
+      args: Common_mail_ack_args;
+      result: Common_mail_ack_result;
+      idempotent: false;
+    };
+    "mail.list": {
+      args: Common_mail_list_args;
+      result: Common_mail_list_result;
+      idempotent: false;
+    };
+    "event.wait": {
+      args: Common_event_wait_args;
+      result: Common_event_wait_result;
+      idempotent: false;
+    };
+    "review.submit": {
+      args: Common_review_submit_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "review.resolve": {
+      args: Common_review_resolve_args;
+      result: Common_task_result;
+      idempotent: false;
+    };
+    "review.verify_fix": {
+      args: Common_review_verify_fix_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "review.allow_same_maker": {
+      args: Common_review_allow_same_maker_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "merge.check": {
+      args: Common_merge_check_args;
+      result: Common_merge_check_result;
+      idempotent: false;
+    };
+    "merge.approve": {
+      args: Common_merge_approve_args;
+      result: Common_merge_receipt_result;
+      idempotent: true;
+    };
+    "merge.record": {
+      args: Common_merge_record_args;
+      result: Common_merge_receipt_result;
+      idempotent: true;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -1035,6 +1165,7 @@ export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
   control?: Common_ControlStart;
+  task?: Common_task_assign_args;
   project_id: Common_Uuid7;
   role: {
     key: Common_Slug;
@@ -1050,6 +1181,7 @@ export type Common_adapter_start_args = {
 };
 
 export type Common_adapter_start_result = {
+  assignment_id?: Common_Uuid7;
   role: Common_AdapterRole;
   terminal: Common_Terminal;
 };
@@ -1624,6 +1756,286 @@ export type Common_control_terminal_wait_result = {
   as_of: Common_Timestamp;
 };
 
+export type Common_task_list_args = {
+  project_id: Common_Uuid7;
+  state?: "open" | "closed" | "all";
+  parent_id?: Common_Uuid7;
+  holder?: Common_TaskHolder;
+  before?: Common_Uuid7;
+  limit?: number;
+};
+
+export type Common_task_list_result = {
+  tasks: Common_TaskSummary[];
+  next: Common_Uuid7 | null;
+};
+
+export type Common_task_get_args = {
+  task: Common_TaskRef;
+};
+
+export type Common_task_get_result = {
+  task: Common_TaskDetail;
+};
+
+export type Common_task_events_args = {
+  task_id: Common_Uuid7;
+  before_n?: number;
+  limit?: number;
+};
+
+export type Common_task_events_result = {
+  events: Common_TaskEvent[];
+  next: number | null;
+};
+
+export type Common_task_report_args = {
+  report_id: Common_Uuid7;
+};
+
+export type Common_task_report_result = {
+  report: Common_TaskReportRef;
+  text: string | null;
+};
+
+export type Common_task_create_args = {
+  project_id: Common_Uuid7;
+  key?: Common_TaskKey;
+  title: string;
+  kind: Common_TaskKind;
+  body?: string;
+  words?: Common_TaskWords[];
+  parent_id?: Common_Uuid7;
+  stacked_on?: Common_Uuid7;
+  max_review_rounds?: number;
+};
+
+export type Common_task_result = {
+  task: Common_TaskSummary;
+  assignment_id?: Common_Uuid7;
+  receipt_id?: Common_Uuid7;
+};
+
+export type Common_task_update_args = {
+  task_id: Common_Uuid7;
+  title?: string;
+  kind?: Common_TaskKind;
+  body?: string;
+  head?: Common_CommitId;
+  add_words?: Common_TaskWords[];
+  worktree_id?: Common_Uuid7;
+  stacked_on?: Common_Uuid7 | null;
+  max_review_rounds?: number;
+};
+
+export type Common_task_dispatch_args = {
+  task_id: Common_Uuid7;
+  to: Common_TaskHolder;
+  purpose: "lead" | "work" | "review";
+  note?: Common_TaskText;
+  continues?: Common_TaskContinues;
+  same_maker?: Common_task_same_maker_args;
+};
+
+export type Common_task_return_args = {
+  task_id: Common_Uuid7;
+  result: "ready" | "blocked" | "declined";
+  summary: Common_TaskText;
+  head?: Common_CommitId;
+  report?: string;
+};
+
+export type Common_task_recall_args = {
+  assignment_id: Common_Uuid7;
+  why: Common_TaskText;
+};
+
+export type Common_task_reassign_args = {
+  project_id: Common_Uuid7;
+  from: Common_TaskHolder;
+  to: Common_TaskHolder;
+  task_ids?: Common_Uuid7[];
+};
+
+export type Common_task_reassign_result = {
+  tasks: Common_TaskSummary[];
+  messages: number;
+};
+
+export type Common_task_close_args = {
+  task_id: Common_Uuid7;
+  outcome: Common_TaskOutcome;
+  superseded_by?: Common_Uuid7;
+  note?: Common_TaskText;
+  withdraw?: boolean;
+  typed?: {
+    gate?: "pass" | "fail" | "none";
+    first_gate?: "pass" | "fail";
+    reviews?: number;
+    verdict?: "approve" | "changes";
+    serious?: number;
+    dropped?: number;
+    rollback?: number;
+    commits?: Common_CommitId[];
+  };
+};
+
+export type Common_task_reopen_args = {
+  task_id: Common_Uuid7;
+  why: Common_TaskText;
+  regression?: boolean;
+};
+
+export type Common_task_policy_get_args = {
+  project_id: Common_Uuid7;
+};
+
+export type Common_task_policy_result = {
+  policy: Common_TaskPolicy;
+};
+
+export type Common_task_policy_set_args = {
+  project_id: Common_Uuid7;
+  policy: Common_TaskPolicy;
+};
+
+export type Common_mail_send_args = {
+  project_id: Common_Uuid7;
+  to: Common_TaskMailTo;
+  kind?: "note" | "question" | "answer";
+  text: Common_TaskMailText;
+  task_id?: Common_Uuid7;
+  reply_to?: Common_Uuid7;
+};
+
+export type Common_mail_result = {
+  message: Common_TaskMail;
+};
+
+export type Common_mail_inbox_args = {
+  limit?: number;
+  task_id?: Common_Uuid7;
+};
+
+export type Common_mail_inbox_result = {
+  messages: Common_TaskMail[];
+  more: number;
+};
+
+export type Common_mail_ack_args = {
+  message_ids: Common_Uuid7[];
+};
+
+export type Common_mail_ack_result = {
+  messages: Common_TaskMail[];
+};
+
+export type Common_mail_list_args = {
+  project_id: Common_Uuid7;
+  task_id?: Common_Uuid7;
+  holder?: Common_TaskHolder;
+  to_owner?: boolean;
+  unanswered?: boolean;
+  before?: Common_Uuid7;
+  limit?: number;
+};
+
+export type Common_mail_list_result = {
+  messages: Common_TaskMail[];
+  next: Common_Uuid7 | null;
+};
+
+export type Common_event_wait_args = {
+  for: Common_TaskWaitFor[];
+  wait_ms: number;
+};
+
+export type Common_event_wait_result = {
+  state: "met" | "timeout" | "replaced";
+  met: {
+    index: number;
+    ci?: {
+      head: Common_CommitId;
+      state: "passed" | "failed";
+      receipts: Common_TaskCiReceipt[];
+    };
+    message?: Common_TaskMail;
+  }[];
+  messages: Common_TaskMail[];
+  now: Common_Timestamp;
+};
+
+export type Common_review_submit_args = {
+  task_id: Common_Uuid7;
+  of: Common_TaskSubjectRef;
+  verdict: "approve" | "changes";
+  findings: {
+    id?: Common_TaskFindingId;
+    severity: "blocking" | "minor";
+    trigger: "observed" | "constructed";
+    where?: string;
+    text: string;
+  }[];
+  report: string;
+};
+
+export type Common_review_resolve_args = {
+  task_id: Common_Uuid7;
+  finding: Common_TaskFindingId;
+  action: "fixed" | "backlog" | "dropped";
+  ref: Common_TaskText;
+};
+
+export type Common_review_verify_fix_args = {
+  task_id: Common_Uuid7;
+  review_id: Common_Uuid7;
+  of: Common_TaskSubjectRef;
+  cause: "findings" | "ci" | "conflict";
+  ci_receipt_id?: Common_Uuid7;
+  why_bounded?: Common_TaskText;
+  report: string;
+};
+
+export type Common_review_allow_same_maker_args = {
+  task_id: Common_Uuid7;
+  review_id: Common_Uuid7;
+  why: Common_TaskText;
+};
+
+export type Common_merge_check_args = {
+  project_id: Common_Uuid7;
+  task_ids: Common_Uuid7[];
+};
+
+export type Common_merge_check_result = {
+  check: Common_TaskMergeCheck;
+};
+
+export type Common_merge_approve_args = {
+  project_id: Common_Uuid7;
+  members: {
+    task_id: Common_Uuid7;
+    head: Common_CommitId;
+  }[];
+  integration_head: Common_CommitId;
+};
+
+export type Common_merge_receipt_result = {
+  receipt: Common_TaskMergeReceipt;
+  tasks: Common_TaskSummary[];
+};
+
+export type Common_merge_record_args = {
+  project_id: Common_Uuid7;
+  commit: Common_CommitId;
+  receipt_id?: Common_Uuid7;
+  members?: {
+    task_id: Common_Uuid7;
+    head: Common_CommitId;
+  }[];
+  accept_unverified?: boolean;
+} & (unknown | unknown);
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -1767,7 +2179,8 @@ export type Common_Topic =
   | Common_AdapterTopic
   | Common_AccountTopic
   | Common_UsageTopic
-  | Common_ControlTopic;
+  | Common_ControlTopic
+  | Common_TaskTopic;
 
 export type Events_stream_event =
   | Events_stream_snapshot
@@ -1798,6 +2211,8 @@ export type Events_subscription_event =
   | Events_control_approval_updated
   | Events_control_session_updated
   | Events_usage_changed
+  | Events_task_updated
+  | Events_mail_updated
   | Events_account_added
   | Events_account_updated
   | Events_account_removed
@@ -2120,6 +2535,14 @@ export type Remote_EndpointId = string;
 
 export type Common_ControlStart = {
   set: Common_ControlSet;
+};
+
+export type Common_task_assign_args = {
+  task_id: Common_Uuid7;
+  purpose: "lead" | "work" | "review";
+  note?: Common_TaskText;
+  continues?: Common_TaskContinues;
+  same_maker?: Common_task_same_maker_args;
 };
 
 export type Common_AdapterCwd =
@@ -2705,6 +3128,314 @@ export type Common_ControlTab = {
   limit: Common_AdapterLimit | null;
 };
 
+export type Common_TaskHolder =
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+    }
+  | {
+      kind: "cli";
+      session: Common_Slug;
+    };
+
+export type Common_TaskSummary = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  key: Common_TaskKey;
+  title: string;
+  kind: Common_TaskKind;
+  state: Common_TaskState;
+  step: Common_TaskStep;
+  status: Common_TaskStatus;
+  holder: {
+    holder: Common_TaskHolder;
+    assignment_id: Common_Uuid7;
+    purpose: Common_TaskPurpose;
+  } | null;
+  parent_id: Common_Uuid7 | null;
+  worktree_id: Common_Uuid7 | null;
+  branch: string | null;
+  head: Common_CommitId | null;
+  report_id: Common_Uuid7 | null;
+  stacked_on: Common_Uuid7 | null;
+  review: {
+    rounds_used: number;
+    max_rounds: number;
+    verdict: "approve" | "changes" | null;
+    accepted_by: "review" | "lead" | null;
+    covers: boolean;
+  } | null;
+  ci: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
+  outcome: Common_TaskOutcome | null;
+  created_at: Common_Timestamp;
+  updated_at: Common_Timestamp;
+};
+
+export type Common_TaskRef =
+  | {
+      task_id: Common_Uuid7;
+    }
+  | {
+      project_id: Common_Uuid7;
+      key: Common_TaskKey;
+    };
+
+export type Common_TaskDetail = {
+  body: string;
+  words: Common_TaskWords[];
+  max_review_rounds: number;
+  created_by: Common_TaskActor;
+  assignments: Common_TaskAssignment[];
+  reviews: Common_TaskReviewReceipt[];
+  verifications: Common_TaskFixVerification[];
+  findings: Common_TaskFinding[];
+  same_maker: Common_TaskSameMaker[];
+  checks: Common_TaskCiReceipt[];
+  merge: Common_TaskMergeReceipt | null;
+  close: Common_TaskClose | null;
+  earlier_closes: Common_TaskClose[];
+} & Common_TaskSummary;
+
+export type Common_TaskEvent = {
+  n: number;
+  task_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  kind:
+    | "created"
+    | "updated"
+    | "dispatched"
+    | "returned"
+    | "withdrawn"
+    | "session_changed"
+    | "reassigned"
+    | "worker_ended"
+    | "head_changed"
+    | "review_submitted"
+    | "finding_resolved"
+    | "fix_verified"
+    | "same_maker_allowed"
+    | "review_carried"
+    | "ci_updated"
+    | "merge_approved"
+    | "merged"
+    | "closed"
+    | "reopened"
+    | "regression";
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+  data: {
+    assignment_id?: Common_Uuid7;
+    receipt_id?: Common_Uuid7;
+    finding?: Common_TaskFindingId;
+    head?: Common_CommitId;
+    fields?: string[];
+    cause?:
+      | "restart"
+      | "resume"
+      | "move"
+      | "handover"
+      | "limit"
+      | "exited"
+      | "replaced";
+    from?: Common_TaskHolder;
+    to?: Common_TaskHolder;
+    note?: Common_TaskText;
+  };
+};
+
+export type Common_TaskReportRef = {
+  report_id: Common_Uuid7;
+  bytes: number;
+  sha256: Common_Sha256Hex;
+  kept: boolean;
+};
+
+export type Common_TaskKey = string;
+
+export type Common_TaskKind =
+  "implementation" | "critical" | "design" | "research" | "routine";
+
+export type Common_TaskWords = {
+  text: string;
+  said_at?: Common_Timestamp;
+  source?: string;
+};
+
+export type Common_TaskText = string;
+
+export type Common_TaskContinues = {
+  assignment_id: Common_Uuid7;
+  cause: "limit" | "exited" | "replaced";
+};
+
+export type Common_task_same_maker_args = {
+  why: Common_TaskText;
+};
+
+export type Common_TaskOutcome =
+  "merged" | "abandoned" | "superseded" | "unknown";
+
+export type Common_TaskPolicy = {
+  prefix: Common_TaskPrefix;
+  target: {
+    branch: string;
+    remote: string | null;
+  };
+  independence: "vendor" | "role" | "none";
+  max_review_rounds: number;
+  handin: {
+    pushed: boolean;
+    ci: Common_TaskCiChecks;
+  };
+  ci: Common_TaskCiChecks;
+  refuse_attribution: boolean;
+  require_files_named: boolean;
+};
+
+export type Common_TaskMailTo =
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+    }
+  | {
+      kind: "cli";
+      session: Common_Slug;
+    }
+  | {
+      kind: "role_key";
+      key: Common_Slug;
+    }
+  | {
+      kind: "dispatcher" | "owner";
+    };
+
+export type Common_TaskMailText = string;
+
+export type Common_TaskMail = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  task_id: Common_Uuid7 | null;
+  origin: {
+    installation_id: Common_Uuid7;
+  };
+  from: Common_TaskActor;
+  to:
+    | Common_TaskHolder
+    | {
+        kind: "owner";
+      };
+  kind: "note" | "question" | "answer" | "notice";
+  notice: Common_TaskNotice | null;
+  text: Common_TaskMailText;
+  reply_to: Common_Uuid7 | null;
+  sent_at: Common_Timestamp;
+  delivery: Common_TaskMailDelivery;
+};
+
+export type Common_TaskWaitFor =
+  | {
+      kind: "mail";
+    }
+  | {
+      kind: "task";
+      task_id: Common_Uuid7;
+    }
+  | {
+      kind: "ci";
+      project_id: Common_Uuid7;
+      head: Common_CommitId;
+      checks?: "merge" | "handin";
+      newer_than?: Common_Uuid7;
+      attempt?: {
+        run_id: number;
+        attempt: number;
+      };
+    }
+  | {
+      kind: "delivered";
+      message_id: Common_Uuid7;
+    };
+
+export type Common_TaskCiReceipt = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  head: Common_CommitId;
+  check: string;
+  check_id: number;
+  app: string | null;
+  status: "queued" | "running" | "completed" | "unknown";
+  conclusion: string | null;
+  run: {
+    id: number;
+    attempt: number;
+    head: Common_CommitId;
+    repository: string;
+    workflow: string;
+    event: string;
+    ref: string | null;
+    url: string;
+  } | null;
+  runner: {
+    labels: string[];
+    group: string | null;
+    name: string | null;
+  } | null;
+  accepted: boolean;
+  refused:
+    | "conclusion"
+    | "app"
+    | "run_head"
+    | "repository"
+    | "workflow"
+    | "event"
+    | "ref"
+    | "runner"
+    | "malformed"
+    | null;
+  superseded_by: Common_Uuid7 | null;
+  read_at: Common_Timestamp;
+};
+
+export type Common_TaskSubjectRef =
+  | {
+      kind: "commit";
+      head: Common_CommitId;
+    }
+  | {
+      kind: "report";
+      report_id: Common_Uuid7;
+    };
+
+export type Common_TaskFindingId = string;
+
+export type Common_TaskMergeCheck = {
+  project_id: Common_Uuid7;
+  target: string | null;
+  target_head: Common_CommitId | null;
+  integration_head: Common_CommitId | null;
+  ready: boolean;
+  items: Common_TaskMergeCheckItem[];
+  members: Common_TaskMergeMember[];
+  at: Common_Timestamp;
+};
+
+export type Common_TaskMergeReceipt = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  state: "approved" | "merged" | "void";
+  target: string | null;
+  target_before: Common_CommitId | null;
+  integration_head: Common_CommitId | null;
+  items: Common_TaskMergeCheckItem[];
+  members: Common_TaskMergeMember[];
+  approved_by: Common_TaskActor | null;
+  approved_at: Common_Timestamp | null;
+  method: "ff" | "merge" | "squash" | "none" | "other" | null;
+  commit: Common_CommitId | null;
+  recorded_by: Common_TaskActor | null;
+  merged_at: Common_Timestamp | null;
+};
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -2831,6 +3562,8 @@ export type Common_AccountTopic = "accounts";
 export type Common_UsageTopic = "usage";
 
 export type Common_ControlTopic = "control";
+
+export type Common_TaskTopic = "tasks";
 
 export type Events_stream_snapshot = Envelope_stream_event_base & {
   name?: "stream.snapshot";
@@ -3005,6 +3738,16 @@ export type Events_control_session_updated = Envelope_sub_event_base & {
 export type Events_usage_changed = Envelope_sub_event_base & {
   name?: "usage.changed";
   data?: Common_usage_changed_data;
+};
+
+export type Events_task_updated = Envelope_sub_event_base & {
+  name?: "task.updated";
+  data?: Common_task_updated_data;
+};
+
+export type Events_mail_updated = Envelope_sub_event_base & {
+  name?: "mail.updated";
+  data?: Common_task_mail_updated_data;
 };
 
 export type Events_account_added = Envelope_sub_event_base & {
@@ -3592,6 +4335,270 @@ export type Common_ControlLaunch = {
   at: Common_Timestamp;
 };
 
+export type Common_TaskState = "open" | "closed";
+
+export type Common_TaskStep = "pm" | "lead" | "worker" | "review" | "merge";
+
+export type Common_TaskStatus =
+  "working" | "waiting" | "owner" | "returned" | "failed" | "closed";
+
+export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
+
+export type Common_TaskActor =
+  | {
+      kind: "owner" | "core";
+    }
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+      terminal_id: Common_Uuid7;
+      generation: number;
+    }
+  | {
+      kind: "cli";
+      session: Common_Slug;
+    };
+
+export type Common_TaskAssignment = {
+  id: Common_Uuid7;
+  task_id: Common_Uuid7;
+  parent_id: Common_Uuid7 | null;
+  holder: Common_TaskHolder;
+  purpose: Common_TaskPurpose;
+  attempt: number;
+  by: Common_TaskActor;
+  note: Common_TaskText | null;
+  subject: Common_TaskSubject | null;
+  continues: Common_TaskContinues | null;
+  same_maker_id: Common_Uuid7 | null;
+  state: "open" | "ended";
+  end: Common_TaskAssignmentEnd | null;
+  worker_ended: Common_TaskWorkerEnded | null;
+  generations: Common_TaskGeneration[];
+  started_at: Common_Timestamp;
+};
+
+export type Common_TaskReviewReceipt = {
+  id: Common_Uuid7;
+  task_id: Common_Uuid7;
+  assignment_id: Common_Uuid7;
+  round: number;
+  subject: Common_TaskSubject;
+  by: Common_TaskActor;
+  vendors: Common_TaskVendor[];
+  author_vendors: Common_TaskVendor[];
+  same_maker_id: Common_Uuid7 | null;
+  verdict: "approve" | "changes";
+  blocking: number;
+  minor: number;
+  finding_ids: Common_TaskFindingId[];
+  files: {
+    changed: number;
+    unnamed_count: number;
+    unnamed: string[];
+  } | null;
+  report: Common_TaskReportRef;
+  at: Common_Timestamp;
+};
+
+export type Common_TaskFixVerification = {
+  id: Common_Uuid7;
+  task_id: Common_Uuid7;
+  review_id: Common_Uuid7;
+  cause: "findings" | "ci" | "conflict";
+  from: Common_TaskSubject;
+  subject: Common_TaskSubject;
+  finding_ids: Common_TaskFindingId[];
+  ci_receipt_id: Common_Uuid7 | null;
+  size: {
+    files: number;
+    added: number;
+    deleted: number;
+  };
+  outside: string[];
+  why_bounded: Common_TaskText | null;
+  report: Common_TaskReportRef;
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+};
+
+export type Common_TaskFinding = {
+  id: Common_TaskFindingId;
+  severity: "blocking" | "minor";
+  reported: {
+    receipt_id: Common_Uuid7;
+    severity: "blocking" | "minor";
+    trigger: "observed" | "constructed";
+    where: string | null;
+    text: string;
+  }[];
+  action: {
+    action: "fixed" | "backlog" | "dropped";
+    ref: Common_TaskText;
+    by: Common_TaskActor;
+    at: Common_Timestamp;
+  } | null;
+};
+
+export type Common_TaskSameMaker = {
+  id: Common_Uuid7;
+  task_id: Common_Uuid7;
+  reviewer_vendors: Common_TaskVendor[];
+  author_vendors: Common_TaskVendor[];
+  pool: {
+    account_id: Common_Uuid7;
+    client: Common_AccountClient;
+    vendor: Common_TaskVendor;
+    reason:
+      | "home_missing"
+      | "signed_out"
+      | "expired"
+      | "client_not_installed"
+      | "runtime_unavailable"
+      | "ceiling_reached"
+      | "ceiling_unknown"
+      | "share_reached"
+      | "share_unknown"
+      | "limit_reached"
+      | "needs_approval";
+    until: Common_Timestamp | null;
+  }[];
+  why: Common_TaskText;
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+};
+
+export type Common_TaskClose = {
+  outcome: Common_TaskOutcome;
+  gate: {
+    result: "pass" | "fail" | "none";
+    head: Common_CommitId | null;
+    receipt_ids: Common_Uuid7[];
+  } | null;
+  first_gate: "pass" | "fail" | null;
+  reviews: number | null;
+  verdict: "approve" | "changes" | null;
+  accepted: {
+    by: "review" | "lead";
+    receipt_id: Common_Uuid7;
+  } | null;
+  serious: number | null;
+  findings: {
+    fixed: number | null;
+    backlog: number | null;
+    dropped: number | null;
+    open: number | null;
+  } | null;
+  rollback: number | null;
+  commits: Common_CommitId[] | null;
+  size: {
+    files: number;
+    added: number;
+    deleted: number;
+  } | null;
+  worker_ended_at: Common_Timestamp | null;
+  superseded_by: Common_Uuid7 | null;
+  note: Common_TaskText | null;
+  typed: (
+    | "gate"
+    | "first_gate"
+    | "reviews"
+    | "verdict"
+    | "serious"
+    | "dropped"
+    | "rollback"
+    | "commits"
+  )[];
+  missing: (
+    | "gate"
+    | "first_gate"
+    | "reviews"
+    | "verdict"
+    | "accepted"
+    | "serious"
+    | "findings"
+    | "rollback"
+    | "commits"
+    | "size"
+  )[];
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+};
+
+export type Common_TaskPrefix = string;
+
+export type Common_TaskCiChecks =
+  | {
+      mode: "none" | "all";
+    }
+  | {
+      mode: "required";
+      required: Common_TaskCiRequirement[];
+    };
+
+export type Common_TaskNotice = {
+  subject?: Common_TaskSubjectRef;
+  event:
+    | "dispatched"
+    | "hand_in"
+    | "verdict"
+    | "withdrawn"
+    | "worker_stopped"
+    | "ci_final"
+    | "reassigned"
+    | "closed"
+    | "mail_failed";
+  n: number | null;
+  assignment_id: Common_Uuid7 | null;
+  receipt_id: Common_Uuid7 | null;
+  result?: string;
+};
+
+export type Common_TaskMailDelivery = {
+  state: "queued" | "delivered" | "acked" | "failed";
+  reach: "waiting" | "nudge" | "on_read" | "stopped" | "owner";
+  deliveries: number;
+  delivered_at: Common_Timestamp | null;
+  acked_at: Common_Timestamp | null;
+  nudge: {
+    at: Common_Timestamp;
+    result: "confirmed" | "unconfirmed" | "no_source" | "pending";
+  } | null;
+  failed: "role_removed" | "not_acknowledged" | null;
+};
+
+export type Common_TaskMergeCheckItem = {
+  name:
+    | "head_is_tip"
+    | "base_contained"
+    | "worktree_clean"
+    | "review_approved"
+    | "review_independent"
+    | "findings_settled"
+    | "files_named"
+    | "ci_passed"
+    | "no_attribution";
+  state: "pass" | "fail" | "pending" | "not_required";
+  reason: string | null;
+  evidence: {
+    receipt_ids?: Common_Uuid7[];
+    commits?: Common_CommitId[];
+    detail?: string;
+  };
+};
+
+export type Common_TaskMergeMember = {
+  task_id: Common_Uuid7;
+  subject: Common_TaskSubject;
+  items: Common_TaskMergeCheckItem[];
+  covered_by: {
+    receipt_id: Common_Uuid7;
+    kind: "review" | "fix_verification";
+    how: "same" | "carried";
+  }[];
+  commits: Common_CommitId[];
+};
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -3679,6 +4686,15 @@ export type Common_usage_changed_data = {
   first_hour: Common_Timestamp;
   last_hour: Common_Timestamp;
   account_ids: Common_Uuid7[];
+};
+
+export type Common_task_updated_data = {
+  task: Common_TaskSummary;
+  event: Common_TaskEvent | null;
+};
+
+export type Common_task_mail_updated_data = {
+  message: Common_TaskMail;
 };
 
 export type Common_account_data = {
@@ -3891,6 +4907,76 @@ export type Common_ControlIgnored = {
   truncated: boolean;
 };
 
+export type Common_TaskSubject =
+  | {
+      kind: "commit";
+      base: Common_CommitId;
+      head: Common_CommitId;
+    }
+  | {
+      kind: "report";
+      report_id: Common_Uuid7;
+      sha256: Common_Sha256Hex;
+    };
+
+export type Common_TaskAssignmentEnd = {
+  reason:
+    | "returned"
+    | "reviewed"
+    | "withdrawn"
+    | "taken_over"
+    | "closed"
+    | "role_removed"
+    | "start_failed";
+  result?: "ready" | "blocked" | "declined";
+  summary?: Common_TaskText;
+  report?: Common_TaskReportRef;
+  head?: Common_CommitId;
+  handin_receipt_ids?: Common_Uuid7[];
+  at: Common_Timestamp;
+};
+
+export type Common_TaskWorkerEnded = {
+  reason: "turn_ended" | "exited" | "at_limit" | "needs_approval";
+  evidence:
+    | "confirmed_idle"
+    | "turn_report"
+    | "quiet"
+    | "process_exit"
+    | "adapter_state";
+  at: Common_Timestamp;
+};
+
+export type Common_TaskGeneration = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  client: Common_AccountClient;
+  model: Common_AdapterModel | null;
+  vendors: Common_TaskVendor[];
+  started_at: Common_Timestamp;
+  ended_at: Common_Timestamp | null;
+};
+
+export type Common_TaskVendor =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "alibaba"
+  | "deepseek"
+  | "zhipu"
+  | "unknown";
+
+export type Common_TaskCiRequirement = {
+  check: string;
+  workflow?: string;
+  events?: string[];
+  refs?: string[];
+  runner?: {
+    hosted?: true;
+    labels?: string[];
+  };
+};
+
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;
   terminal_id: Common_Uuid7;
@@ -4003,10 +5089,12 @@ export type Common_ErrorV1 = Common_Error & {
     | Common_ErrorCode
     | Common_AccountErrorCode
     | Common_AdapterErrorCode
-    | Common_CreationErrorCode;
+    | Common_CreationErrorCode
+    | Common_TaskErrorCodeExceptWorktreeDirty;
 } & unknown &
   unknown &
   Common_DetailsByCode &
+  Common_TaskDetailsByCode &
   unknown;
 
 export type Common_AdapterErrorCode =
@@ -4087,3 +5175,37 @@ export type Common_ControlAvailability = {
   available: boolean;
   cause?: Common_ControlUnavailableCause;
 };
+
+export type Common_TaskErrorCode =
+  | "future_time"
+  | "not_holder"
+  | "task_closed"
+  | "task_busy"
+  | "stale_head"
+  | "worktree_dirty"
+  | "role_busy"
+  | "not_independent"
+  | "round_limit"
+  | "merge_refused";
+
+export type Common_TaskErrorCodeExceptWorktreeDirty =
+  | "future_time"
+  | "not_holder"
+  | "task_closed"
+  | "task_busy"
+  | "stale_head"
+  | "role_busy"
+  | "not_independent"
+  | "round_limit"
+  | "merge_refused";
+
+export type Common_TaskDetailsByCode = unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown;

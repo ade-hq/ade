@@ -1,0 +1,465 @@
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{
+    TaskFault, caller_holder, denied, invalid, missing, project, require_planner, unsupported,
+};
+use crate::{
+    ipc::{Caller, error, internal},
+    store::{
+        Millis, Store,
+        tasks::{TaskJournalEntry, TaskRecord, step},
+    },
+    supervisor::timestamp,
+    wire::{
+        common::ErrorCode,
+        control::ControlSet,
+        tasks::{
+            TaskActor, TaskCiState, TaskCreateArgs, TaskCurrentHolder, TaskDetail, TaskErrorCode,
+            TaskEventData, TaskEventKind, TaskHolder, TaskPolicy, TaskPurpose, TaskRef, TaskResult,
+            TaskState, TaskStatus, TaskStep, TaskSummary, TaskUpdateArgs,
+        },
+    },
+};
+
+const MAX_KEY_NUMBER: u64 = 9_999_999;
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_WORDS: usize = 50;
+
+pub(crate) fn find(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    reference: &TaskRef,
+) -> Result<TaskRecord, TaskFault> {
+    let id = match reference {
+        TaskRef::Key { project_id, key } => {
+            project(store, caller, op, project_id)?;
+            key
+        }
+        TaskRef::Id { task_id } => task_id,
+    };
+    let task = store
+        .task(reference)
+        .map_err(|_| internal())?
+        .ok_or_else(|| missing(caller, op, "task", id))?;
+    project(store, caller, op, &task.summary.project_id)?;
+    Ok(task)
+}
+
+pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, TaskFault> {
+    let policy = store
+        .task_policy(&task.summary.project_id)
+        .map_err(|_| internal())?
+        .ok_or_else(internal)?;
+    Ok(TaskDetail {
+        max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
+        assignments: store
+            .task_assignments(&task.summary.id)
+            .map_err(|_| internal())?,
+        summary: task.summary,
+        body: task.body,
+        words: task.words,
+        created_by: task.created_by,
+        close: task.close,
+        earlier_closes: task.earlier_closes,
+        reviews: Vec::new(),
+        verifications: Vec::new(),
+        findings: Vec::new(),
+        same_maker: Vec::new(),
+        checks: Vec::new(),
+        merge: None,
+    })
+}
+
+pub(crate) struct CreatedTask {
+    pub record: TaskRecord,
+    pub next: u64,
+    pub journal: TaskJournalEntry,
+}
+
+pub(crate) fn create(
+    store: &Store,
+    caller: &Caller,
+    policy: &TaskPolicy,
+    args: &TaskCreateArgs,
+    at: Millis,
+) -> Result<CreatedTask, TaskFault> {
+    const OP: &str = "task.create";
+    require_planner(caller, OP)?;
+    if let Some(parent_id) = &args.parent_id {
+        let parent = linked_task(
+            store,
+            caller,
+            OP,
+            &args.project_id,
+            parent_id,
+            "/args/parent_id",
+        )?;
+        require_open(&parent)?;
+    }
+    if let Some(stacked_on) = &args.stacked_on {
+        linked_task(
+            store,
+            caller,
+            OP,
+            &args.project_id,
+            stacked_on,
+            "/args/stacked_on",
+        )?;
+    }
+    validate_rounds(caller, OP, policy, args.max_review_rounds)?;
+    validate_title(&args.title)?;
+    let body = args.body.clone().unwrap_or_default();
+    validate_body(&body)?;
+    let (key, next) = allocate_key(store, policy, args)?;
+    let by = actor(caller)?;
+    let holder = initial_assignment(store, caller, &args.project_id)?;
+    let journal = TaskJournalEntry {
+        kind: TaskEventKind::Created,
+        by: by.clone(),
+        at,
+        data: TaskEventData {
+            assignment_id: holder.as_ref().map(|current| current.assignment_id.clone()),
+            ..TaskEventData::default()
+        },
+    };
+    Ok(CreatedTask {
+        record: TaskRecord {
+            summary: TaskSummary {
+                id: Uuid::now_v7().to_string(),
+                project_id: args.project_id.clone(),
+                key,
+                title: args.title.clone(),
+                kind: args.kind,
+                state: TaskState::Open,
+                step: holder
+                    .as_ref()
+                    .map_or(TaskStep::Pm, |current| step(current.purpose)),
+                status: TaskStatus::Waiting,
+                holder,
+                parent_id: args.parent_id.clone(),
+                worktree_id: None,
+                branch: None,
+                head: None,
+                report_id: None,
+                stacked_on: args.stacked_on.clone(),
+                review: None,
+                ci: TaskCiState::None,
+                outcome: None,
+                created_at: timestamp(at),
+                updated_at: timestamp(at),
+            },
+            body,
+            words: args.words.clone().unwrap_or_default(),
+            max_review_rounds: args.max_review_rounds,
+            created_by: by,
+            close: None,
+            earlier_closes: Vec::new(),
+        },
+        next,
+        journal,
+    })
+}
+
+fn initial_assignment(
+    store: &Store,
+    caller: &Caller,
+    project_id: &str,
+) -> Result<Option<TaskCurrentHolder>, TaskFault> {
+    let assignment = match caller {
+        Caller::Owner => store
+            .task_planning_role(project_id)
+            .map_err(|_| internal())?
+            .map(|(role_id, purpose)| (TaskHolder::Role { role_id }, purpose)),
+        _ => caller_holder(caller).zip(match caller.seat() {
+            Some(ControlSet::Pm) => Some(TaskPurpose::Plan),
+            Some(ControlSet::Lead) => Some(TaskPurpose::Lead),
+            _ => None,
+        }),
+    };
+    Ok(assignment.map(|(holder, purpose)| TaskCurrentHolder {
+        holder,
+        purpose,
+        assignment_id: Uuid::now_v7().to_string(),
+    }))
+}
+
+fn allocate_key(
+    store: &Store,
+    policy: &TaskPolicy,
+    args: &TaskCreateArgs,
+) -> Result<(String, u64), TaskFault> {
+    let next = store.task_next(&args.project_id).map_err(|_| internal())?;
+    let number = if let Some(key) = &args.key {
+        let number = key
+            .split_once('-')
+            .and_then(|(prefix, number)| (prefix == policy.prefix).then_some(number))
+            .and_then(|number| number.parse::<u64>().ok())
+            .filter(|number| (1..=MAX_KEY_NUMBER).contains(number))
+            .ok_or_else(|| invalid("/args/key", "Use the project's prefix and a task number"))?;
+        if store
+            .task_key_exists(&args.project_id, key)
+            .map_err(|_| internal())?
+        {
+            return Err(error(
+                ErrorCode::AlreadyExists,
+                "The task key is already in use",
+                false,
+                json!({"kind": "task", "id": key, "project_id": args.project_id}),
+            ));
+        }
+        number
+    } else {
+        if next > MAX_KEY_NUMBER {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The project's task numbers are exhausted",
+                false,
+                json!({"reason": "task_number_exhausted"}),
+            ));
+        }
+        next
+    };
+    Ok((format!("{}-{number}", policy.prefix), next.max(number + 1)))
+}
+
+pub(crate) fn update(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    args: &TaskUpdateArgs,
+    at: Millis,
+) -> Result<Option<TaskJournalEntry>, TaskFault> {
+    const OP: &str = "task.update";
+    if args.head.is_some() {
+        return Err(unsupported());
+    }
+    require_planner(caller, OP)?;
+    let by = actor(caller)?;
+    if let Some(holder) = caller_holder(caller)
+        && !same_creator(&by, &task.created_by)
+        && !store
+            .task_has_planning_assignment(&task.summary.id, &holder)
+            .map_err(|_| internal())?
+    {
+        return Err(error(
+            TaskErrorCode::NotHolder.into(),
+            "The caller does not hold a planning assignment for this task",
+            false,
+            json!({"holder": task.summary.holder.as_ref().map(|current| &current.holder)}),
+        ));
+    }
+    require_open(task)?;
+    let mut fields = Vec::new();
+    let summary = &mut task.summary;
+    if let Some(title) = &args.title {
+        validate_title(title)?;
+        replace(&mut summary.title, title.clone(), "title", &mut fields);
+    }
+    if let Some(kind) = args.kind {
+        replace(&mut summary.kind, kind, "kind", &mut fields);
+    }
+    if let Some(body) = &args.body {
+        validate_body(body)?;
+        replace(&mut task.body, body.clone(), "body", &mut fields);
+    }
+    if let Some(words) = &args.add_words {
+        if task.words.len() + words.len() > MAX_WORDS {
+            return Err(invalid(
+                "/args/add_words",
+                "A task can keep up to 50 quotes",
+            ));
+        }
+        task.words.extend_from_slice(words);
+        fields.push("words".into());
+    }
+    if let Some(worktree_id) = &args.worktree_id {
+        let worktree = store
+            .worktree(worktree_id)
+            .map_err(|_| internal())?
+            .filter(|worktree| worktree.project_id == summary.project_id)
+            .ok_or_else(|| missing(caller, OP, "worktree", worktree_id))?;
+        replace(
+            &mut summary.worktree_id,
+            Some(worktree.id),
+            "worktree_id",
+            &mut fields,
+        );
+        replace(&mut summary.branch, worktree.branch, "branch", &mut fields);
+    }
+    if let Some(stacked_on) = &args.stacked_on {
+        if let Some(id) = stacked_on {
+            let mut link = Some(id.clone());
+            while let Some(id) = link {
+                if id == summary.id {
+                    return Err(invalid(
+                        "/args/stacked_on",
+                        "Task stacks cannot be circular",
+                    ));
+                }
+                link = linked_task(
+                    store,
+                    caller,
+                    OP,
+                    &summary.project_id,
+                    &id,
+                    "/args/stacked_on",
+                )?
+                .summary
+                .stacked_on;
+            }
+        }
+        replace(
+            &mut summary.stacked_on,
+            stacked_on.clone(),
+            "stacked_on",
+            &mut fields,
+        );
+    }
+    if let Some(rounds) = args.max_review_rounds {
+        let policy = store
+            .task_policy(&summary.project_id)
+            .map_err(|_| internal())?
+            .ok_or_else(internal)?;
+        validate_rounds(caller, OP, &policy, Some(rounds))?;
+        replace(
+            &mut task.max_review_rounds,
+            Some(rounds),
+            "max_review_rounds",
+            &mut fields,
+        );
+    }
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    summary.updated_at = timestamp(at);
+    Ok(Some(TaskJournalEntry {
+        kind: TaskEventKind::Updated,
+        by,
+        at,
+        data: TaskEventData {
+            fields: Some(fields),
+            ..TaskEventData::default()
+        },
+    }))
+}
+
+pub(crate) fn result(task: &TaskRecord, assignment_id: Option<String>) -> TaskResult {
+    TaskResult {
+        task: task.summary.clone(),
+        assignment_id,
+        receipt_id: None,
+    }
+}
+
+fn replace<T: PartialEq>(field: &mut T, value: T, name: &str, fields: &mut Vec<String>) {
+    if *field != value {
+        *field = value;
+        fields.push(name.into());
+    }
+}
+
+fn linked_task(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    project_id: &str,
+    id: &str,
+    pointer: &str,
+) -> Result<TaskRecord, TaskFault> {
+    let task = store
+        .task(&TaskRef::Id { task_id: id.into() })
+        .map_err(|_| internal())?
+        .ok_or_else(|| missing(caller, op, "task", id))?;
+    if task.summary.project_id != project_id {
+        return Err(if matches!(caller, Caller::Owner) {
+            invalid(pointer, "Choose a task in the same project")
+        } else {
+            denied(caller, op, "outside_scope")
+        });
+    }
+    Ok(task)
+}
+
+fn require_open(task: &TaskRecord) -> Result<(), TaskFault> {
+    if task.summary.state == TaskState::Open {
+        return Ok(());
+    }
+    let outcome = task.summary.outcome.ok_or_else(internal)?;
+    Err(error(
+        TaskErrorCode::TaskClosed.into(),
+        "The task is closed",
+        false,
+        json!({"outcome": outcome}),
+    ))
+}
+
+fn validate_rounds(
+    caller: &Caller,
+    op: &str,
+    policy: &TaskPolicy,
+    rounds: Option<u64>,
+) -> Result<(), TaskFault> {
+    if rounds.is_some_and(|rounds| rounds > policy.max_review_rounds)
+        && !matches!(caller, Caller::Owner)
+        && caller.seat() != Some(ControlSet::Pm)
+    {
+        return Err(denied(caller, op, "not_in_set"));
+    }
+    Ok(())
+}
+
+fn validate_title(title: &str) -> Result<(), TaskFault> {
+    if title.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        return Err(invalid(
+            "/args/title",
+            "Use a single line for the task title",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_body(body: &str) -> Result<(), TaskFault> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err(invalid("/args/body", "Keep the task brief within 64 KiB"));
+    }
+    Ok(())
+}
+
+fn actor(caller: &Caller) -> Result<TaskActor, TaskFault> {
+    match caller {
+        Caller::Owner => Ok(TaskActor::Owner),
+        Caller::Role {
+            role_id,
+            terminal_id,
+            generation,
+            ..
+        } => Ok(TaskActor::Role {
+            role_id: role_id.clone(),
+            terminal_id: terminal_id.clone(),
+            generation: *generation,
+        }),
+        Caller::Cli {
+            session: Some(session),
+            ..
+        } => Ok(TaskActor::Cli {
+            session: session.clone(),
+        }),
+        Caller::Cli { session: None, .. } => Err(internal()),
+    }
+}
+
+fn same_creator(current: &TaskActor, creator: &TaskActor) -> bool {
+    match (current, creator) {
+        (
+            TaskActor::Role {
+                role_id: current, ..
+            },
+            TaskActor::Role {
+                role_id: creator, ..
+            },
+        ) => current == creator,
+        _ => current == creator,
+    }
+}

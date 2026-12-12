@@ -64,7 +64,7 @@
         "device.pair"
       ]
     },
-    "Topic": { "oneOf": [{ "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] }, { "$ref": "#/$defs/AdapterTopic" }, { "$ref": "#/$defs/AccountTopic" }, { "$ref": "#/$defs/UsageTopic" }, { "$ref": "#/$defs/ControlTopic" }] },
+    "Topic": { "oneOf": [{ "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] }, { "$ref": "#/$defs/AdapterTopic" }, { "$ref": "#/$defs/AccountTopic" }, { "$ref": "#/$defs/UsageTopic" }, { "$ref": "#/$defs/ControlTopic" }, { "$ref": "#/$defs/TaskTopic" }] },
     "ErrorCodeSyntax": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$" },
     "ErrorCode": {
       "description": "The closed v1 vocabulary (section 2.9). approval_required, approval_invalid and session_expired are reserved for S7 and S12; capability_revoked and pairing_code_invalid come with the LAN access of section 4.7.",
@@ -533,7 +533,7 @@
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "dependency": {
                     "description": "remote_endpoint: the remote endpoint of section 4.8 cannot start; failure says why.",
-                    "enum": ["git", "shell", "remote_endpoint"]
+                    "enum": ["git", "shell", "remote_endpoint", "github"]
                   },
                   "failure": {
                     "enum": ["key_unavailable", "os_error"]
@@ -931,8 +931,9 @@
           "then": {
             "properties": {
               "details": {
-                "required": ["modified", "untracked"],
+                "oneOf": [{ "required": ["modified", "untracked"] }, { "required": ["count"] }],
                 "properties": {
+                  "count": { "type": "integer", "minimum": 0 },
                   "modified": { "type": "integer", "minimum": 0 },
                   "untracked": { "type": "integer", "minimum": 0 }
                 }
@@ -1648,7 +1649,8 @@
                 { "$ref": "#/$defs/ErrorCode" },
                 { "$ref": "#/$defs/AccountErrorCode" },
                 { "$ref": "#/$defs/AdapterErrorCode" },
-                { "$ref": "#/$defs/CreationErrorCode" }
+                { "$ref": "#/$defs/CreationErrorCode" },
+                { "$ref": "#/$defs/TaskErrorCodeExceptWorktreeDirty" }
               ]
             }
           }
@@ -1705,6 +1707,7 @@
           }
         },
         { "$ref": "#/$defs/DetailsByCode" },
+        { "$ref": "#/$defs/TaskDetailsByCode" },
         {
           "if": {
             "properties": {
@@ -2703,6 +2706,7 @@
       "required": ["project_id", "role", "client"],
       "properties": {
         "control": {"$ref":"#/$defs/ControlStart"},
+        "task": { "$ref": "#/$defs/task_assign_args" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "role": {
           "type": "object",
@@ -2723,7 +2727,8 @@
     "adapter_start_result": {
       "type": "object",
       "required": ["role", "terminal"],
-      "properties": { "role": { "$ref": "#/$defs/AdapterRole" }, "terminal": { "$ref": "#/$defs/Terminal" } }
+      "properties": {
+        "assignment_id": { "$ref": "#/$defs/Uuid7" }, "role": { "$ref": "#/$defs/AdapterRole" }, "terminal": { "$ref": "#/$defs/Terminal" } }
     },
     "adapter_relaunch_args": {
       "description": "agent.relaunch (op_id, adapters.md 8): restart, resume or replace in the same tab.",
@@ -4636,6 +4641,263 @@
     "ControlNotIdleReason": {"enum":["working","draft_possible","needs_owner","no_source"]},
     "ControlUnavailableCause": {"enum":["no_containment","platform"]},
     "ControlAvailability": {"type":"object","required":["available"],"properties":{"available":{"type":"boolean"},"cause":{"$ref":"#/$defs/ControlUnavailableCause"}},"additionalProperties":false},
-    "ControlTopic": {"const":"control"}
+    "ControlTopic": {"const":"control"},
+    "TaskTopic": { "description": "Event topic the tasks feature adds (tasks.md 7.4).", "const": "tasks" },
+    "TaskKey": { "description": "The task's name for people: the project's prefix and a number (tasks.md 1.1).", "type": "string", "pattern": "^[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,6}$" },
+    "TaskPrefix": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{0,9}$" },
+    "TaskRef": { "description": "A task by id, or by key inside a project.", "oneOf": [
+      { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+      { "type": "object", "required": ["project_id", "key"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "key": { "$ref": "#/$defs/TaskKey" } }, "additionalProperties": false } ] },
+    "TaskKind": { "enum": ["implementation", "critical", "design", "research", "routine"] },
+    "TaskState": { "enum": ["open", "closed"] },
+    "TaskStep": { "description": "tasks.md 2.5.", "enum": ["pm", "lead", "worker", "review", "merge"] },
+    "TaskStatus": { "description": "tasks.md 2.5.", "enum": ["working", "waiting", "owner", "returned", "failed", "closed"] },
+    "TaskOutcome": { "enum": ["merged", "abandoned", "superseded", "unknown"] },
+    "TaskPurpose": { "enum": ["plan", "lead", "work", "review"] },
+    "TaskVendor": { "description": "The maker of a model, whichever client serves it (tasks.md 5.1).", "enum": ["anthropic", "openai", "google", "alibaba", "deepseek", "zhipu", "unknown"] },
+    "TaskText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "TaskActor": { "description": "Who did it. generation is the caller's live generation, present on a role.", "oneOf": [
+      { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["owner", "core"] } } },
+      { "type": "object", "required": ["kind", "role_id", "terminal_id", "generation"], "properties": { "kind": { "const": "role" }, "role_id": { "$ref": "#/$defs/Uuid7" }, "terminal_id": { "$ref": "#/$defs/Uuid7" }, "generation": { "type": "integer", "minimum": 1 } } },
+      { "type": "object", "required": ["kind", "session"], "properties": { "kind": { "const": "cli" }, "session": { "description": "The name of a command line session (control.md 3.4).", "$ref": "#/$defs/Slug" } } } ] },
+    "TaskHolder": { "description": "A role, or a command line session of the set pm or lead (tasks.md 2.1).", "oneOf": [
+      { "type": "object", "required": ["kind", "role_id"], "properties": { "kind": { "const": "role" }, "role_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind", "session"], "properties": { "kind": { "const": "cli" }, "session": { "$ref": "#/$defs/Slug" } }, "additionalProperties": false } ] },
+    "TaskWords": { "description": "Words of a person, kept as given (tasks.md 1.2).", "type": "object", "required": ["text"], "properties": { "text": { "type": "string", "minLength": 1, "maxLength": 8000 }, "said_at": { "$ref": "#/$defs/Timestamp" }, "source": { "type": "string", "minLength": 1, "maxLength": 200 } }, "additionalProperties": false },
+    "TaskReportRef": { "type": "object", "required": ["report_id", "bytes", "sha256", "kept"], "properties": { "report_id": { "$ref": "#/$defs/Uuid7" }, "bytes": { "type": "integer", "minimum": 1, "maximum": 262144 }, "sha256": { "$ref": "#/$defs/Sha256Hex" }, "kept": { "description": "false once the text was deleted (tasks.md 6.3).", "type": "boolean" } } },
+    "TaskSubject": { "description": "What a task offers and a receipt is about (tasks.md 1.3).", "oneOf": [
+      { "type": "object", "required": ["kind", "base", "head"], "properties": { "kind": { "const": "commit" }, "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" } } },
+      { "type": "object", "required": ["kind", "report_id", "sha256"], "properties": { "kind": { "const": "report" }, "report_id": { "$ref": "#/$defs/Uuid7" }, "sha256": { "$ref": "#/$defs/Sha256Hex" } } } ] },
+    "TaskSubjectRef": { "description": "How a caller names the subject it read.", "oneOf": [
+      { "type": "object", "required": ["kind", "head"], "properties": { "kind": { "const": "commit" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind", "report_id"], "properties": { "kind": { "const": "report" }, "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false } ] },
+    "TaskGeneration": { "description": "One role generation that held an assignment (tasks.md 5.1).", "type": "object", "required": ["terminal_id", "generation", "client", "model", "vendors", "started_at", "ended_at"], "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" }, "generation": { "type": "integer", "minimum": 1 }, "client": { "$ref": "#/$defs/AccountClient" }, "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] }, "vendors": { "description": "The vendor of the launch model, then of other models its usage records name.", "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "started_at": { "$ref": "#/$defs/Timestamp" }, "ended_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } },
+    "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval"] }, "evidence": { "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state"] }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskContinues": { "description": "The assignment this one takes over from another agent (tasks.md 2.7).", "type": "object", "required": ["assignment_id", "cause"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "cause": { "enum": ["limit", "exited", "replaced"] } }, "additionalProperties": false },
+    "TaskAssignmentEnd": { "type": "object", "required": ["reason", "at"], "properties": { "reason": { "enum": ["returned", "reviewed", "withdrawn", "taken_over", "closed", "role_removed", "start_failed"] }, "result": { "description": "With returned only.", "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "report": { "$ref": "#/$defs/TaskReportRef" }, "head": { "$ref": "#/$defs/CommitId" }, "handin_receipt_ids": { "description": "The CI receipts the hand-in checks were accepted with (tasks.md 2.2).", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/Uuid7" } }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskAssignment": { "type": "object", "required": ["id", "task_id", "parent_id", "holder", "purpose", "attempt", "by", "note", "subject", "continues", "same_maker_id", "state", "end", "worker_ended", "generations", "started_at"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" },
+      "parent_id": { "description": "The assignment of the role that handed it over; null on the first.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "holder": { "$ref": "#/$defs/TaskHolder" }, "purpose": { "$ref": "#/$defs/TaskPurpose" },
+      "attempt": { "description": "1 for the task's first assignment of this purpose. For review it is the round.", "type": "integer", "minimum": 1 },
+      "by": { "$ref": "#/$defs/TaskActor" },
+      "note": { "oneOf": [{ "$ref": "#/$defs/TaskText" }, { "type": "null" }] },
+      "subject": { "description": "What a review is asked for, fixed at dispatch; null for other purposes.", "oneOf": [{ "$ref": "#/$defs/TaskSubject" }, { "type": "null" }] },
+      "continues": { "oneOf": [{ "$ref": "#/$defs/TaskContinues" }, { "type": "null" }] },
+      "same_maker_id": { "description": "The exception a review was dispatched under (tasks.md 5.2).", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "state": { "enum": ["open", "ended"] },
+      "end": { "oneOf": [{ "$ref": "#/$defs/TaskAssignmentEnd" }, { "type": "null" }] },
+      "worker_ended": { "oneOf": [{ "$ref": "#/$defs/TaskWorkerEnded" }, { "type": "null" }] },
+      "generations": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/TaskGeneration" } },
+      "started_at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskClose": { "description": "tasks.md 2.6. A null value was not recorded, is listed in missing and is never read as zero or a pass.", "type": "object", "required": ["outcome", "gate", "first_gate", "reviews", "verdict", "accepted", "serious", "findings", "rollback", "commits", "size", "worker_ended_at", "superseded_by", "note", "typed", "missing", "by", "at"], "properties": {
+      "outcome": { "$ref": "#/$defs/TaskOutcome" },
+      "gate": { "oneOf": [{ "type": "object", "required": ["result", "head", "receipt_ids"], "properties": { "result": { "enum": ["pass", "fail", "none"] }, "head": { "description": "The commit the checks ran on: the integration head of a stack. null when typed or none.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] }, "receipt_ids": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/Uuid7" } } } }, { "type": "null" }] },
+      "first_gate": { "enum": ["pass", "fail", null] },
+      "reviews": { "description": "Independent reviews only.", "type": ["integer", "null"], "minimum": 0 },
+      "verdict": { "description": "Of the last independent review.", "enum": ["approve", "changes", null] },
+      "accepted": { "description": "What let it through: the review itself, or the lead's fix verification.", "oneOf": [{ "type": "object", "required": ["by", "receipt_id"], "properties": { "by": { "enum": ["review", "lead"] }, "receipt_id": { "$ref": "#/$defs/Uuid7" } } }, { "type": "null" }] },
+      "serious": { "description": "Findings that were blocking in any round, as found, dropped ones included.", "type": ["integer", "null"], "minimum": 0 },
+      "findings": { "description": "What became of the serious ones.", "oneOf": [{ "type": "object", "required": ["fixed", "backlog", "dropped", "open"], "properties": { "fixed": { "type": ["integer", "null"], "minimum": 0 }, "backlog": { "type": ["integer", "null"], "minimum": 0 }, "dropped": { "type": ["integer", "null"], "minimum": 0 }, "open": { "type": ["integer", "null"], "minimum": 0 } } }, { "type": "null" }] },
+      "rollback": { "type": ["integer", "null"], "minimum": 0 },
+      "commits": { "description": "null: unknown, and in missing. Empty: none, as for a report.", "type": ["array", "null"], "maxItems": 100, "items": { "$ref": "#/$defs/CommitId" } },
+      "size": { "oneOf": [{ "type": "object", "required": ["files", "added", "deleted"], "properties": { "files": { "type": "integer", "minimum": 0 }, "added": { "type": "integer", "minimum": 0 }, "deleted": { "type": "integer", "minimum": 0 } } }, { "type": "null" }] },
+      "worker_ended_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }, "superseded_by": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "note": { "oneOf": [{ "$ref": "#/$defs/TaskText" }, { "type": "null" }] },
+      "typed": { "description": "The fields the closer typed instead of the core deriving them.", "type": "array", "uniqueItems": true, "items": { "enum": ["gate", "first_gate", "reviews", "verdict", "serious", "dropped", "rollback", "commits"] } },
+      "missing": { "description": "The fields nothing is known about.", "type": "array", "uniqueItems": true, "items": { "enum": ["gate", "first_gate", "reviews", "verdict", "accepted", "serious", "findings", "rollback", "commits", "size"] } },
+      "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskSummary": { "type": "object", "required": ["id", "project_id", "key", "title", "kind", "state", "step", "status", "holder", "parent_id", "worktree_id", "branch", "head", "report_id", "stacked_on", "review", "ci", "outcome", "created_at", "updated_at"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "key": { "$ref": "#/$defs/TaskKey" },
+      "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" },
+      "state": { "$ref": "#/$defs/TaskState" }, "step": { "$ref": "#/$defs/TaskStep" }, "status": { "$ref": "#/$defs/TaskStatus" },
+      "holder": { "oneOf": [{ "type": "object", "required": ["holder", "assignment_id", "purpose"], "properties": { "holder": { "$ref": "#/$defs/TaskHolder" }, "assignment_id": { "$ref": "#/$defs/Uuid7" }, "purpose": { "$ref": "#/$defs/TaskPurpose" } } }, { "type": "null" }] },
+      "parent_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "worktree_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "branch": { "type": ["string", "null"], "minLength": 1, "maxLength": 255 },
+      "head": { "description": "The commit the task offers (tasks.md 1.3).", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "report_id": { "description": "The report it offers when head is null.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "stacked_on": { "description": "The unmerged task this one builds on.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "review": { "oneOf": [{ "type": "object", "required": ["rounds_used", "max_rounds", "verdict", "accepted_by", "covers"], "properties": { "rounds_used": { "description": "Independent reviews since the task was last opened.", "type": "integer", "minimum": 0 }, "max_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "verdict": { "enum": ["approve", "changes", null] }, "accepted_by": { "enum": ["review", "lead", null] }, "covers": { "description": "Whether the newest receipt covers what the task offers now (tasks.md 5.2).", "type": "boolean" } } }, { "type": "null" }] },
+      "ci": { "description": "The required checks of head (tasks.md 5.3).", "enum": ["none", "missing", "running", "passed", "failed", "unavailable"] },
+      "outcome": { "oneOf": [{ "$ref": "#/$defs/TaskOutcome" }, { "type": "null" }] },
+      "created_at": { "$ref": "#/$defs/Timestamp" }, "updated_at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskDetail": { "allOf": [{ "$ref": "#/$defs/TaskSummary" }], "type": "object", "required": ["body", "words", "max_review_rounds", "created_by", "assignments", "reviews", "verifications", "findings", "same_maker", "checks", "merge", "close", "earlier_closes"], "properties": {
+      "body": { "type": "string", "maxLength": 65536 }, "words": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } },
+      "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "created_by": { "$ref": "#/$defs/TaskActor" },
+      "assignments": { "description": "Oldest first, all of them.", "type": "array", "items": { "$ref": "#/$defs/TaskAssignment" } },
+      "reviews": { "type": "array", "items": { "$ref": "#/$defs/TaskReviewReceipt" } },
+      "verifications": { "type": "array", "items": { "$ref": "#/$defs/TaskFixVerification" } },
+      "findings": { "type": "array", "items": { "$ref": "#/$defs/TaskFinding" } },
+      "same_maker": { "type": "array", "items": { "$ref": "#/$defs/TaskSameMaker" } },
+      "checks": { "description": "The CI receipts of head, every attempt.", "type": "array", "items": { "$ref": "#/$defs/TaskCiReceipt" } },
+      "merge": { "oneOf": [{ "$ref": "#/$defs/TaskMergeReceipt" }, { "type": "null" }] },
+      "close": { "oneOf": [{ "$ref": "#/$defs/TaskClose" }, { "type": "null" }] },
+      "earlier_closes": { "description": "Closes that a reopening ended, newest first.", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/TaskClose" } } } },
+    "TaskEvent": { "description": "One row of the journal (tasks.md 1.4).", "type": "object", "required": ["n", "task_id", "project_id", "kind", "by", "at", "data"], "properties": {
+      "n": { "type": "integer", "minimum": 1 }, "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+      "kind": { "enum": ["created", "updated", "dispatched", "returned", "withdrawn", "session_changed", "reassigned", "worker_ended", "head_changed", "review_submitted", "finding_resolved", "fix_verified", "same_maker_allowed", "review_carried", "ci_updated", "merge_approved", "merged", "closed", "reopened", "regression"] },
+      "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" },
+      "data": { "description": "The ids of the rows the event names (tasks.md 1.4).", "type": "object", "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "receipt_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "head": { "$ref": "#/$defs/CommitId" }, "fields": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 64 } }, "cause": { "description": "session_changed: the first four. dispatched with continues: the last three.", "enum": ["restart", "resume", "move", "handover", "limit", "exited", "replaced"] }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "note": { "$ref": "#/$defs/TaskText" } } } } },
+    "TaskMailTo": { "oneOf": [
+      { "type": "object", "required": ["kind", "role_id"], "properties": { "kind": { "const": "role" }, "role_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind", "session"], "properties": { "kind": { "const": "cli" }, "session": { "$ref": "#/$defs/Slug" } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind", "key"], "properties": { "kind": { "const": "role_key" }, "key": { "$ref": "#/$defs/Slug" } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["dispatcher", "owner"] } }, "additionalProperties": false } ] },
+    "TaskMailText": { "type": "string", "minLength": 1, "maxLength": 16384 },
+    "TaskNotice": { "description": "What a notice is about, so a reader tells the events apart without parsing text (tasks.md 3.1).", "type": "object", "required": ["event", "n", "assignment_id", "receipt_id"], "properties": {
+      "subject": { "description": "hand_in when ready, and verdict: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
+      "event": { "enum": ["dispatched", "hand_in", "verdict", "withdrawn", "worker_stopped", "ci_final", "reassigned", "closed", "mail_failed"] },
+      "n": { "description": "The journal row; null for mail_failed.", "type": ["integer", "null"], "minimum": 1 },
+      "assignment_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "receipt_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "result": { "description": "hand_in: ready, blocked or declined. verdict: approve or changes. worker_stopped: its reason. withdrawn: recalled, closed, role_removed or taken_over. ci_final: passed or failed.", "type": "string", "maxLength": 32 } } },
+    "TaskMailDelivery": { "type": "object", "required": ["state", "reach", "deliveries", "delivered_at", "acked_at", "nudge", "failed"], "properties": {
+      "state": { "enum": ["queued", "delivered", "acked", "failed"] },
+      "reach": { "description": "How a queued message can reach the recipient now (tasks.md 3.3).", "enum": ["waiting", "nudge", "on_read", "stopped", "owner"] },
+      "deliveries": { "type": "integer", "minimum": 0, "maximum": 3 },
+      "delivered_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "acked_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "nudge": { "oneOf": [{ "type": "object", "required": ["at", "result"], "properties": { "at": { "$ref": "#/$defs/Timestamp" }, "result": { "enum": ["confirmed", "unconfirmed", "no_source", "pending"] } } }, { "type": "null" }] },
+      "failed": { "enum": ["role_removed", "not_acknowledged", null] } } },
+    "TaskMail": { "type": "object", "required": ["id", "project_id", "task_id", "origin", "from", "to", "kind", "notice", "text", "reply_to", "sent_at", "delivery"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "origin": { "description": "core-ipc 7: the installation the message was written on, kept when another forwards it.", "type": "object", "required": ["installation_id"], "properties": { "installation_id": { "$ref": "#/$defs/Uuid7" } } },
+      "from": { "$ref": "#/$defs/TaskActor" },
+      "to": { "oneOf": [{ "$ref": "#/$defs/TaskHolder" }, { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false }] },
+      "kind": { "enum": ["note", "question", "answer", "notice"] }, "notice": { "description": "Set when kind is notice.", "oneOf": [{ "$ref": "#/$defs/TaskNotice" }, { "type": "null" }] }, "text": { "$ref": "#/$defs/TaskMailText" },
+      "reply_to": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "sent_at": { "$ref": "#/$defs/Timestamp" }, "delivery": { "$ref": "#/$defs/TaskMailDelivery" } } },
+    "TaskFindingId": { "description": "The round it was first reported in and its number there. It keeps the id when its severity changes (tasks.md 5.2).", "type": "string", "pattern": "^F[1-9][0-9]?\\.[1-9][0-9]{0,2}$" },
+    "TaskFinding": { "description": "One finding over all rounds.", "type": "object", "required": ["id", "severity", "reported", "action"], "properties": {
+      "id": { "$ref": "#/$defs/TaskFindingId" }, "severity": { "description": "As last reported.", "enum": ["blocking", "minor"] },
+      "reported": { "description": "Oldest first: what each review that named it said.", "type": "array", "minItems": 1, "maxItems": 99, "items": { "type": "object", "required": ["receipt_id", "severity", "trigger", "where", "text"], "properties": { "receipt_id": { "$ref": "#/$defs/Uuid7" }, "severity": { "enum": ["blocking", "minor"] }, "trigger": { "description": "Whether the reviewer saw it happen or built the case.", "enum": ["observed", "constructed"] }, "where": { "type": ["string", "null"], "minLength": 1, "maxLength": 500 }, "text": { "type": "string", "minLength": 1, "maxLength": 4000 } } } },
+      "action": { "description": "null while open, and again when a later review reports it anew.", "oneOf": [{ "type": "object", "required": ["action", "ref", "by", "at"], "properties": { "action": { "enum": ["fixed", "backlog", "dropped"] }, "ref": { "$ref": "#/$defs/TaskText" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } }, { "type": "null" }] } } },
+    "TaskReviewReceipt": { "description": "An independent review (tasks.md 5.2).", "type": "object", "required": ["id", "task_id", "assignment_id", "round", "subject", "by", "vendors", "author_vendors", "same_maker_id", "verdict", "blocking", "minor", "finding_ids", "files", "report", "at"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "assignment_id": { "$ref": "#/$defs/Uuid7" }, "round": { "type": "integer", "minimum": 1, "maximum": 99 },
+      "subject": { "description": "The assignment's, fixed at dispatch.", "$ref": "#/$defs/TaskSubject" }, "by": { "$ref": "#/$defs/TaskActor" },
+      "vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } },
+      "author_vendors": { "description": "At submission. The merge check uses the authors up to its own moment.", "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } },
+      "same_maker_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "verdict": { "enum": ["approve", "changes"] }, "blocking": { "type": "integer", "minimum": 0, "maximum": 200 }, "minor": { "type": "integer", "minimum": 0, "maximum": 200 },
+      "finding_ids": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/TaskFindingId" } },
+      "files": { "oneOf": [{ "type": "object", "required": ["changed", "unnamed_count", "unnamed"], "properties": { "changed": { "type": "integer", "minimum": 0 }, "unnamed_count": { "type": "integer", "minimum": 0 }, "unnamed": { "description": "The first 50.", "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 4096 } } } }, { "type": "null" }] },
+      "report": { "$ref": "#/$defs/TaskReportRef" }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskFixVerification": { "description": "The lead's check of a bounded fix after an independent review (tasks.md 5.2).", "type": "object", "required": ["id", "task_id", "review_id", "cause", "from", "subject", "finding_ids", "ci_receipt_id", "size", "outside", "why_bounded", "report", "by", "at"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "review_id": { "description": "The independent review it goes on from.", "$ref": "#/$defs/Uuid7" },
+      "cause": { "enum": ["findings", "ci", "conflict"] }, "from": { "description": "The subject covered before the fix.", "$ref": "#/$defs/TaskSubject" }, "subject": { "$ref": "#/$defs/TaskSubject" },
+      "finding_ids": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/TaskFindingId" } }, "ci_receipt_id": { "description": "cause ci: the failed receipt.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "size": { "type": ["object", "null"], "required": ["files", "added", "deleted"], "properties": { "files": { "type": "integer", "minimum": 0 }, "added": { "type": "integer", "minimum": 0 }, "deleted": { "type": "integer", "minimum": 0 } } },
+      "outside": { "description": "Files the fix changes that the reviewed change did not; the first 50.", "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 4096 } },
+      "why_bounded": { "description": "Needed when outside is not empty.", "oneOf": [{ "$ref": "#/$defs/TaskText" }, { "type": "null" }] },
+      "report": { "$ref": "#/$defs/TaskReportRef" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskSameMaker": { "description": "The recorded exception that lets a reviewer of an author's maker count (tasks.md 5.2).", "type": "object", "required": ["id", "task_id", "reviewer_vendors", "author_vendors", "pool", "why", "by", "at"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reviewer_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "author_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } },
+      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
+      "why": { "$ref": "#/$defs/TaskText" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskCiReceipt": { "description": "One check run on one exact commit, as GitHub reports it (tasks.md 5.3).", "type": "object", "required": ["id", "project_id", "head", "check", "check_id", "app", "status", "conclusion", "run", "runner", "accepted", "refused", "superseded_by", "read_at"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" },
+      "check": { "type": "string", "minLength": 1, "maxLength": 255 }, "check_id": { "type": "integer", "minimum": 1 }, "app": { "type": ["string", "null"], "maxLength": 100 },
+      "status": { "enum": ["queued", "running", "completed", "unknown"] }, "conclusion": { "type": ["string", "null"], "maxLength": 64 },
+      "run": { "oneOf": [{ "type": "object", "required": ["id", "attempt", "head", "repository", "workflow", "event", "ref", "url"], "properties": { "id": { "type": "integer", "minimum": 1 }, "attempt": { "description": "The job's run_attempt.", "type": "integer", "minimum": 1 }, "head": { "$ref": "#/$defs/CommitId" }, "repository": { "type": "string", "maxLength": 255 }, "workflow": { "type": "string", "maxLength": 500 }, "event": { "type": "string", "maxLength": 64 }, "ref": { "type": ["string", "null"], "maxLength": 255 }, "url": { "type": "string", "maxLength": 2000 } } }, { "type": "null" }] },
+      "runner": { "oneOf": [{ "type": "object", "required": ["labels", "group", "name"], "properties": { "labels": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 255 } }, "group": { "type": ["string", "null"], "maxLength": 255 }, "name": { "type": ["string", "null"], "maxLength": 255 } } }, { "type": "null" }] },
+      "accepted": { "description": "Completed with success, and every condition of the policy holds. Only a receipt that is not superseded decides.", "type": "boolean" },
+      "refused": { "description": "The first condition that fails, null when accepted or not finished.", "enum": ["conclusion", "app", "run_head", "repository", "workflow", "event", "ref", "runner", "malformed", null] },
+      "superseded_by": { "description": "The receipt of a newer run or attempt of the same check. This one keeps its own result.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+      "read_at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskMergeCheckItem": { "type": "object", "required": ["name", "state", "reason", "evidence"], "properties": {
+      "name": { "enum": ["head_is_tip", "base_contained", "worktree_clean", "review_approved", "review_independent", "findings_settled", "files_named", "ci_passed", "no_attribution"] },
+      "state": { "enum": ["pass", "fail", "pending", "not_required"] },
+      "reason": { "description": "A short code for fail and pending (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
+      "evidence": { "description": "Ids of the receipts and the commits the check read.", "type": "object", "properties": { "receipt_ids": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/Uuid7" } }, "commits": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/CommitId" } }, "detail": { "type": "string", "maxLength": 2000 } } } } },
+    "TaskMergeMember": { "description": "One task of a merge, in order.", "type": "object", "required": ["task_id", "subject", "items", "covered_by", "commits"], "properties": {
+      "task_id": { "$ref": "#/$defs/Uuid7" }, "subject": { "$ref": "#/$defs/TaskSubject" }, "items": { "description": "head_is_tip, worktree_clean, review_approved, review_independent, findings_settled, files_named, no_attribution.", "type": "array", "minItems": 7, "maxItems": 7, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },
+      "covered_by": { "description": "The review, then the verifications after it; how says whether it is for this subject or was carried over a rebase or a merge.", "type": "array", "maxItems": 50, "items": { "type": "object", "required": ["receipt_id", "kind", "how"], "properties": { "receipt_id": { "$ref": "#/$defs/Uuid7" }, "kind": { "enum": ["review", "fix_verification"] }, "how": { "description": "same: base and head are the reviewed ones. carried: rule 2 of tasks.md 5.2.", "enum": ["same", "carried"] } } } },
+      "commits": { "description": "Its commits on the target, oldest first; empty before the merge.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/CommitId" } } } },
+    "TaskMergeCheck": { "type": "object", "required": ["project_id", "target", "target_head", "integration_head", "ready", "items", "members", "at"], "properties": {
+      "project_id": { "$ref": "#/$defs/Uuid7" }, "target": { "type": ["string", "null"], "maxLength": 255 }, "target_head": { "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] }, "integration_head": { "description": "The commit that goes to the target and that CI ran on: the last member's head. null for a report.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "ready": { "type": "boolean" }, "items": { "description": "base_contained, ci_passed.", "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },
+      "members": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "#/$defs/TaskMergeMember" } }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskMergeReceipt": { "description": "One update of the target, for one task or a stack (tasks.md 5.5).", "type": "object", "required": ["id", "project_id", "state", "target", "target_before", "integration_head", "items", "members", "approved_by", "approved_at", "method", "commit", "recorded_by", "merged_at"], "properties": {
+      "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "state": { "enum": ["approved", "merged", "void"] }, "target": { "type": ["string", "null"], "maxLength": 255 }, "target_before": { "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] }, "integration_head": { "description": "The commit that goes to the target and that CI ran on: the last member's head. null for a report.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "items": { "description": "As they stood at approval, or at recording for a merge nobody approved.", "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },
+      "members": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "#/$defs/TaskMergeMember" } },
+      "approved_by": { "description": "null: merged without an approval.", "oneOf": [{ "$ref": "#/$defs/TaskActor" }, { "type": "null" }] }, "approved_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "method": { "enum": ["ff", "merge", "squash", "none", "other", null] }, "commit": { "description": "The target's commit after the update.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "recorded_by": { "oneOf": [{ "$ref": "#/$defs/TaskActor" }, { "type": "null" }] }, "merged_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } },
+    "TaskCiRequirement": { "type": "object", "required": ["check"], "properties": {
+      "check": { "type": "string", "minLength": 1, "maxLength": 255 }, "workflow": { "type": "string", "minLength": 1, "maxLength": 500 },
+      "events": { "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z_]{1,64}$" } },
+      "refs": { "description": "Branch names; a trailing /* matches every branch under the prefix.", "type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 255 } },
+      "runner": { "type": "object", "minProperties": 1, "properties": { "hosted": { "description": "GitHub's own machine: the group GitHub Actions and a name of the form GitHub Actions <number>.", "const": true }, "labels": { "description": "Exactly these.", "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "maxLength": 255 } } }, "additionalProperties": false } }, "additionalProperties": false },
+    "TaskCiChecks": { "oneOf": [{ "type": "object", "required": ["mode"], "properties": { "mode": { "enum": ["none", "all"] } }, "additionalProperties": false }, { "type": "object", "required": ["mode", "required"], "properties": { "mode": { "const": "required" }, "required": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/TaskCiRequirement" } } }, "additionalProperties": false }] },
+    "TaskPolicy": { "description": "Per project, changed by the owner only (tasks.md 5.6).", "type": "object", "required": ["prefix", "target", "independence", "max_review_rounds", "handin", "ci", "refuse_attribution", "require_files_named"], "properties": {
+      "prefix": { "$ref": "#/$defs/TaskPrefix" },
+      "target": { "type": "object", "required": ["branch", "remote"], "properties": { "branch": { "type": "string", "minLength": 1, "maxLength": 255 }, "remote": { "description": "null: the local branch is the target.", "type": ["string", "null"], "minLength": 1, "maxLength": 100 } }, "additionalProperties": false },
+      "independence": { "enum": ["vendor", "role", "none"] }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "handin": { "description": "What a ready return needs (tasks.md 2.2).", "type": "object", "required": ["pushed", "ci"], "properties": { "pushed": { "type": "boolean" }, "ci": { "$ref": "#/$defs/TaskCiChecks" } }, "additionalProperties": false },
+      "ci": { "description": "On the commit that is merged (tasks.md 5.3).", "$ref": "#/$defs/TaskCiChecks" },
+      "refuse_attribution": { "type": "boolean" }, "require_files_named": { "type": "boolean" } }, "additionalProperties": false },
+    "TaskWaitFor": { "description": "tasks.md 4.1.", "oneOf": [
+      { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "mail" } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind", "task_id"], "properties": { "kind": { "const": "task" }, "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind", "project_id", "head"], "properties": { "kind": { "const": "ci" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" }, "checks": { "enum": ["merge", "handin"] }, "newer_than": { "description": "A CI receipt: hold only for a later run or attempt of its check.", "$ref": "#/$defs/Uuid7" }, "attempt": { "type": "object", "required": ["run_id", "attempt"], "properties": { "run_id": { "type": "integer", "minimum": 1 }, "attempt": { "type": "integer", "minimum": 1 } }, "additionalProperties": false } }, "additionalProperties": false },
+      { "type": "object", "required": ["kind", "message_id"], "properties": { "kind": { "const": "delivered" }, "message_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false } ] },
+    "TaskErrorCode": { "description": "Error codes the tasks feature adds (tasks.md 7.5).", "enum": ["future_time", "not_holder", "task_closed", "task_busy", "stale_head", "worktree_dirty", "role_busy", "not_independent", "round_limit", "merge_refused"] },
+    "task_assign_args": { "description": "agent.start's optional assignment member (tasks.md 2.2).", "type": "object", "required": ["task_id", "purpose"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "purpose": { "enum": ["lead", "work", "review"] }, "note": { "$ref": "#/$defs/TaskText" }, "continues": { "$ref": "#/$defs/TaskContinues" }, "same_maker": { "$ref": "#/$defs/task_same_maker_args" } }, "additionalProperties": false },
+    "task_same_maker_args": { "description": "Ask for the exception of tasks.md 5.2 with this dispatch.", "type": "object", "required": ["why"], "properties": { "why": { "$ref": "#/$defs/TaskText" } }, "additionalProperties": false },
+    "task_list_args": { "type": "object", "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "state": { "enum": ["open", "closed", "all"] }, "parent_id": { "$ref": "#/$defs/Uuid7" }, "holder": { "$ref": "#/$defs/TaskHolder" }, "before": { "description": "The last id of the previous page.", "$ref": "#/$defs/Uuid7" }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
+    "task_list_result": { "type": "object", "required": ["tasks", "next"], "properties": { "tasks": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskSummary" } }, "next": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] } } },
+    "task_get_args": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskRef" } }, "additionalProperties": false },
+    "task_get_result": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskDetail" } } },
+    "task_events_args": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "before_n": { "type": "integer", "minimum": 1 }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
+    "task_events_result": { "type": "object", "required": ["events", "next"], "properties": { "events": { "description": "Newest first.", "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskEvent" } }, "next": { "type": ["integer", "null"], "minimum": 1 } } },
+    "task_report_args": { "type": "object", "required": ["report_id"], "properties": { "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "task_report_result": { "type": "object", "required": ["report", "text"], "properties": { "report": { "$ref": "#/$defs/TaskReportRef" }, "text": { "type": ["string", "null"], "maxLength": 262144 } } },
+    "task_create_args": { "type": "object", "required": ["project_id", "title", "kind"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "key": { "description": "Omitted: the project's next number.", "$ref": "#/$defs/TaskKey" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" }, "body": { "type": "string", "maxLength": 65536 }, "words": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } }, "parent_id": { "$ref": "#/$defs/Uuid7" }, "stacked_on": { "$ref": "#/$defs/Uuid7" }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 } }, "additionalProperties": false },
+    "task_result": { "description": "The task after the operation.", "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskSummary" }, "assignment_id": { "description": "dispatch, recall, return and review.submit: the assignment they opened or ended.", "$ref": "#/$defs/Uuid7" }, "receipt_id": { "description": "review.submit, review.verify_fix, review.allow_same_maker: the record.", "$ref": "#/$defs/Uuid7" } } },
+    "task_update_args": { "type": "object", "required": ["task_id"], "minProperties": 2, "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" }, "body": { "type": "string", "maxLength": 65536 }, "head": { "description": "From a plan or lead holder: the new tip to offer, after a rebase or a merge (tasks.md 1.3).", "$ref": "#/$defs/CommitId" }, "add_words": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } }, "worktree_id": { "$ref": "#/$defs/Uuid7" }, "stacked_on": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 } }, "additionalProperties": false },
+    "task_dispatch_args": { "type": "object", "required": ["task_id", "to", "purpose"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskHolder" }, "purpose": { "enum": ["lead", "work", "review"] }, "note": { "$ref": "#/$defs/TaskText" }, "continues": { "$ref": "#/$defs/TaskContinues" }, "same_maker": { "$ref": "#/$defs/task_same_maker_args" } }, "additionalProperties": false },
+    "task_return_args": { "type": "object", "required": ["task_id", "result", "summary"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "result": { "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "head": { "$ref": "#/$defs/CommitId" }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 } }, "additionalProperties": false },
+    "task_recall_args": { "type": "object", "required": ["assignment_id", "why"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "why": { "$ref": "#/$defs/TaskText" } }, "additionalProperties": false },
+    "task_reassign_args": { "type": "object", "required": ["project_id", "from", "to"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "task_ids": { "description": "Omitted: every task it holds for plan or lead, and its unread mail.", "type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": true, "items": { "$ref": "#/$defs/Uuid7" } } }, "additionalProperties": false },
+    "task_reassign_result": { "type": "object", "required": ["tasks", "messages"], "properties": { "tasks": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskSummary" } }, "messages": { "description": "How many unread messages moved.", "type": "integer", "minimum": 0 } } },
+    "task_close_args": { "type": "object", "required": ["task_id", "outcome"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "outcome": { "$ref": "#/$defs/TaskOutcome" }, "superseded_by": { "$ref": "#/$defs/Uuid7" }, "note": { "$ref": "#/$defs/TaskText" }, "withdraw": { "description": "End the open assignments below the caller too.", "type": "boolean" }, "typed": { "type": "object", "minProperties": 1, "properties": { "gate": { "enum": ["pass", "fail", "none"] }, "first_gate": { "enum": ["pass", "fail"] }, "reviews": { "type": "integer", "minimum": 0 }, "verdict": { "enum": ["approve", "changes"] }, "serious": { "type": "integer", "minimum": 0 }, "dropped": { "type": "integer", "minimum": 0 }, "rollback": { "type": "integer", "minimum": 0 }, "commits": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/CommitId" } } }, "additionalProperties": false } }, "additionalProperties": false },
+    "task_reopen_args": { "type": "object", "required": ["task_id", "why"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "why": { "$ref": "#/$defs/TaskText" }, "regression": { "type": "boolean" } }, "additionalProperties": false },
+    "task_policy_get_args": { "type": "object", "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "task_policy_set_args": { "type": "object", "required": ["project_id", "policy"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "policy": { "$ref": "#/$defs/TaskPolicy" } }, "additionalProperties": false },
+    "task_policy_result": { "type": "object", "required": ["policy"], "properties": { "policy": { "$ref": "#/$defs/TaskPolicy" } } },
+    "mail_send_args": { "type": "object", "required": ["project_id", "to", "text"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskMailTo" }, "kind": { "enum": ["note", "question", "answer"] }, "text": { "$ref": "#/$defs/TaskMailText" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reply_to": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "mail_result": { "type": "object", "required": ["message"], "properties": { "message": { "$ref": "#/$defs/TaskMail" } } },
+    "mail_inbox_args": { "type": "object", "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "mail_inbox_result": { "type": "object", "required": ["messages", "more"], "properties": { "messages": { "description": "Oldest first, not acknowledged; now marked delivered to the caller.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } }, "more": { "type": "integer", "minimum": 0 } } },
+    "mail_ack_args": { "type": "object", "required": ["message_ids"], "properties": { "message_ids": { "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": { "$ref": "#/$defs/Uuid7" } } }, "additionalProperties": false },
+    "mail_ack_result": { "type": "object", "required": ["messages"], "properties": { "messages": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } } } },
+    "mail_list_args": { "type": "object", "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "holder": { "description": "Sent by or to this role or session.", "$ref": "#/$defs/TaskHolder" }, "to_owner": { "type": "boolean" }, "unanswered": { "type": "boolean" }, "before": { "$ref": "#/$defs/Uuid7" }, "limit": { "type": "integer", "minimum": 1, "maximum": 200 } }, "additionalProperties": false },
+    "mail_list_result": { "type": "object", "required": ["messages", "next"], "properties": { "messages": { "description": "Newest first.", "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/TaskMail" } }, "next": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] } } },
+    "event_wait_args": { "type": "object", "required": ["for", "wait_ms"], "properties": { "for": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/TaskWaitFor" } }, "wait_ms": { "type": "integer", "minimum": 0, "maximum": 60000 } }, "additionalProperties": false },
+    "event_wait_result": { "type": "object", "required": ["state", "met", "messages", "now"], "properties": { "state": { "enum": ["met", "timeout", "replaced"] },
+      "met": { "description": "The ci and delivered conditions that hold, by their index in for.", "type": "array", "maxItems": 32, "items": { "type": "object", "required": ["index"], "properties": { "index": { "type": "integer", "minimum": 0, "maximum": 31 }, "ci": { "type": "object", "required": ["head", "state", "receipts"], "properties": { "head": { "$ref": "#/$defs/CommitId" }, "state": { "enum": ["passed", "failed"] }, "receipts": { "type": "array", "items": { "$ref": "#/$defs/TaskCiReceipt" } } } }, "message": { "$ref": "#/$defs/TaskMail" } } } },
+      "messages": { "description": "With a mail or task condition: the unread messages and notices it covers, oldest first, now marked delivered.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } }, "now": { "$ref": "#/$defs/Timestamp" } } },
+    "review_submit_args": { "type": "object", "required": ["task_id", "of", "verdict", "findings", "report"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "of": { "$ref": "#/$defs/TaskSubjectRef" }, "verdict": { "enum": ["approve", "changes"] }, "findings": { "type": "array", "maxItems": 200, "items": { "type": "object", "required": ["severity", "trigger", "text"], "properties": { "id": { "description": "An earlier finding that is still there or is now judged differently. Omitted: a new one.", "$ref": "#/$defs/TaskFindingId" }, "severity": { "enum": ["blocking", "minor"] }, "trigger": { "enum": ["observed", "constructed"] }, "where": { "type": "string", "minLength": 1, "maxLength": 500 }, "text": { "type": "string", "minLength": 1, "maxLength": 4000 } }, "additionalProperties": false } }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 } }, "additionalProperties": false },
+    "review_resolve_args": { "type": "object", "required": ["task_id", "finding", "action", "ref"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "action": { "enum": ["fixed", "backlog", "dropped"] }, "ref": { "description": "fixed: a commit id, or a report id for a task that offers a report. backlog: a task key. dropped: the reason.", "$ref": "#/$defs/TaskText" } }, "additionalProperties": false },
+    "review_verify_fix_args": { "type": "object", "required": ["task_id", "review_id", "of", "cause", "report"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "review_id": { "$ref": "#/$defs/Uuid7" }, "of": { "$ref": "#/$defs/TaskSubjectRef" }, "cause": { "enum": ["findings", "ci", "conflict"] }, "ci_receipt_id": { "$ref": "#/$defs/Uuid7" }, "why_bounded": { "$ref": "#/$defs/TaskText" }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 } }, "additionalProperties": false },
+    "review_allow_same_maker_args": { "type": "object", "required": ["task_id", "review_id", "why"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "review_id": { "$ref": "#/$defs/Uuid7" }, "why": { "$ref": "#/$defs/TaskText" } }, "additionalProperties": false },
+    "merge_check_args": { "type": "object", "required": ["project_id", "task_ids"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "task_ids": { "description": "In the order they go onto the target.", "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true, "items": { "$ref": "#/$defs/Uuid7" } } }, "additionalProperties": false },
+    "merge_check_result": { "type": "object", "required": ["check"], "properties": { "check": { "$ref": "#/$defs/TaskMergeCheck" } } },
+    "merge_approve_args": { "type": "object", "required": ["project_id", "members", "integration_head"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "members": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "required": ["task_id", "head"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false } }, "integration_head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
+    "merge_record_args": { "type": "object", "required": ["project_id", "commit"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "commit": { "description": "The target's commit after the update.", "$ref": "#/$defs/CommitId" }, "receipt_id": { "description": "The approval.", "$ref": "#/$defs/Uuid7" }, "members": { "description": "For a merge nobody approved.", "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "required": ["task_id", "head"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false } }, "accept_unverified": { "description": "Record a merge whose content is not the approved one, as method other (tasks.md 5.5).", "type": "boolean" } }, "oneOf": [{ "required": ["receipt_id"] }, { "required": ["members"] }], "additionalProperties": false },
+    "merge_receipt_result": { "type": "object", "required": ["receipt", "tasks"], "properties": { "receipt": { "$ref": "#/$defs/TaskMergeReceipt" }, "tasks": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "#/$defs/TaskSummary" } } } },
+    "task_updated_data": { "type": "object", "required": ["task", "event"], "properties": { "task": { "$ref": "#/$defs/TaskSummary" }, "event": { "oneOf": [{ "$ref": "#/$defs/TaskEvent" }, { "type": "null" }] } } },
+    "task_mail_updated_data": { "type": "object", "required": ["message"], "properties": { "message": { "$ref": "#/$defs/TaskMail" } } },
+    "TaskErrorCodeExceptWorktreeDirty": { "enum": ["future_time", "not_holder", "task_closed", "task_busy", "stale_head", "role_busy", "not_independent", "round_limit", "merge_refused"] },
+    "TaskDetailsByCode": { "allOf": [
+        { "if": {"properties": {"code": {"const": "future_time"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["time", "stamp", "pointer"], "properties": {"time": {"$ref": "#/$defs/Timestamp"}, "stamp": {"$ref": "#/$defs/Timestamp"}, "pointer": {"type": "string", "pattern": "^/"}}}}} },
+        { "if": {"properties": {"code": {"const": "not_holder"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["holder"], "properties": {"holder": {"oneOf": [{"$ref": "#/$defs/TaskHolder"}, {"type": "null"}]}}}}} },
+        { "if": {"properties": {"code": {"const": "task_closed"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["outcome"], "properties": {"outcome": {"$ref": "#/$defs/TaskOutcome"}}}}} },
+        { "if": {"properties": {"code": {"const": "task_busy"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "properties": {"assignment_ids": {"type": "array", "items": {"$ref": "#/$defs/Uuid7"}}, "task_ids": {"type": "array", "items": {"$ref": "#/$defs/Uuid7"}}}, "oneOf": [{"required": ["assignment_ids"]}, {"required": ["task_ids"]}]}}} },
+        { "if": {"properties": {"code": {"const": "stale_head"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["expected", "actual"], "properties": {"expected": {"oneOf": [{"$ref": "#/$defs/CommitId"}, {"type": "null"}]}, "actual": {"oneOf": [{"$ref": "#/$defs/CommitId"}, {"type": "null"}]}}}}} },
+        { "if": {"properties": {"code": {"const": "worktree_dirty"}, "details": {"required": ["count"]}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}}} },
+        { "if": {"properties": {"code": {"const": "role_busy"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["task_id"], "properties": {"task_id": {"$ref": "#/$defs/Uuid7"}}}}} },
+        { "if": {"properties": {"code": {"const": "not_independent"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["independence", "vendors", "author_vendors", "available"], "properties": {"independence": {"enum": ["vendor", "role", "none"]}, "vendors": {"type": "array", "items": {"$ref": "#/$defs/TaskVendor"}}, "author_vendors": {"type": "array", "items": {"$ref": "#/$defs/TaskVendor"}}, "available": {"type": "array", "items": {"$ref": "#/$defs/TaskVendor"}}}}}} },
+        { "if": {"properties": {"code": {"const": "round_limit"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["round", "max_rounds"], "properties": {"round": {"type": "integer", "minimum": 1}, "max_rounds": {"type": "integer", "minimum": 1, "maximum": 10}}}}} },
+        { "if": {"properties": {"code": {"const": "merge_refused"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"type": "object", "required": ["name", "task_id", "reason"], "properties": {"name": {"enum": ["head_is_tip", "base_contained", "worktree_clean", "review_approved", "review_independent", "findings_settled", "files_named", "ci_passed", "no_attribution"]}, "task_id": {"oneOf": [{"$ref": "#/$defs/Uuid7"}, {"type": "null"}]}, "reason": {"type": "string", "minLength": 1, "maxLength": 64}}}, "minItems": 1}}}}} }
+      ] }
   }
 }

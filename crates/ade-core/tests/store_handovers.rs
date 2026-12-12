@@ -1,5 +1,8 @@
 //! The `role_handovers` table and the kept first prompt (handover.md 4.6, core-ipc 16.4, 16.6).
 
+#[path = "fixtures/task_store.rs"]
+mod task_store;
+
 use std::fs;
 
 use ade_core::store::{
@@ -664,29 +667,24 @@ fn a_part_carries_only_the_detail_of_its_kind() {
 #[test]
 fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let fixture = Fixture::new();
-    {
-        let (_guard, mut store) = fixture.open();
-        setup(&fixture, &mut store, &[("role-a", "lead")]);
-    }
-    // The store as S5a-1a's core left it: schema 7, a role with its brief and a creation row, and
-    // no handover table.
+    fixture
+        .platform
+        .paths
+        .ensure_private_dir(&fixture.platform.paths.dirs().state)
+        .unwrap();
     {
         let connection = Connection::open(fixture.database()).unwrap();
+        task_store::legacy_schema(&connection, 7);
         connection
             .execute_batch(
-                "DROP TRIGGER control_project_removed;
-                 DROP TRIGGER control_account_changed;
-                 DROP TABLE control_sessions;
-                 DROP TABLE control_overage;
-                 ALTER TABLE roles DROP COLUMN seat;
-                 ALTER TABLE roles DROP COLUMN started_by;
-                 ALTER TABLE roles DROP COLUMN keep;
-                 DROP TABLE role_handovers;
-                 PRAGMA user_version = 7;
-                 DELETE FROM backups;
-                 UPDATE roles SET first_prompt = 'Draw the screens',
-                   standing = '{\"area\":\"design\",\"reason\":\"owner asked\"}'
-                   WHERE id = 'role-a';
+                "INSERT INTO projects (
+                    id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id,
+                    state, added_at, updated_at
+                 ) VALUES ('project-id', 'example', 'Example', '/p', '/p', '1:2', '/p/.git', '1:3', 'ok', 1, 2);
+                 INSERT INTO roles (
+                    id, project_id, key, title, client, state, created_at, updated_at, first_prompt, standing
+                 ) VALUES ('role-a', 'project-id', 'lead', 'Lead', 'codex', 'never_started', 1, 2,
+                    'Draw the screens', '{\"area\":\"design\",\"reason\":\"owner asked\"}');
                  INSERT INTO project_creations (id, op_id, key, name, kind, path, canonical_path,
                    agent_mode, plan, plan_hash, args, steps, project_id, state, left_paths,
                    created_at, updated_at)
@@ -702,8 +700,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
-    assert_eq!(store.status().unwrap().schema_version, Some(9));
+    assert_eq!(version, 10);
+    assert_eq!(store.status().unwrap().schema_version, Some(10));
 
     // What v7 wrote is still there.
     assert_eq!(
@@ -752,9 +750,10 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(backups.len(), 2, "{backups:?}");
+    assert_eq!(backups.len(), 3, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
     assert_eq!((backups[1].0, backups[1].1), (8, 9));
+    assert_eq!((backups[2].0, backups[2].1), (9, 10));
     // The row holds the file's name; the file is in the backups folder.
     let backup_path = fixture
         .platform
@@ -782,6 +781,6 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let last = store.status().unwrap().last_backup.unwrap();
     assert_eq!(
         Path::new(&last).file_name().unwrap().to_str().unwrap(),
-        backups[1].2
+        backups[2].2
     );
 }

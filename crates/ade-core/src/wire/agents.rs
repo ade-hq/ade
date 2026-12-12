@@ -239,6 +239,8 @@ pub struct StartArgs {
     pub size: Option<Size>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control: Option<super::control::ControlStart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<super::tasks::TaskAssignArgs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +286,8 @@ pub struct LaunchResult {
     /// A resume under another account (handover.md 1.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#move: Option<AccountMove>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<Uuid7>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

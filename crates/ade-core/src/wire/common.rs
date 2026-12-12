@@ -22,7 +22,8 @@ wire_enum!(Topic {
     Roles,
     Accounts,
     Usage,
-    Control
+    Control,
+    Tasks
 });
 
 wire_enum!(ErrorCode {
@@ -121,7 +122,16 @@ wire_enum!(ErrorCode {
     CreationInProgress,
     CreationCancelled,
     CreationFinished,
-    CreationRunning
+    CreationRunning,
+    FutureTime,
+    NotHolder,
+    TaskClosed,
+    TaskBusy,
+    StaleHead,
+    RoleBusy,
+    NotIndependent,
+    RoundLimit,
+    MergeRefused
 });
 
 /// Clients can decode an error code from a future feature. Use `ErrorCode` as
