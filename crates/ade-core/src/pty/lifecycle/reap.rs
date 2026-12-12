@@ -235,26 +235,21 @@ impl Manager {
         let Some(process) = session.running() else {
             return Ok(None);
         };
-        let last_write = process.writer.last_write();
         let rest = store
             .claude_generation(&session.id, process.generation)
             .map_err(store_failure)?;
         let rest = rest
             .as_ref()
             .map(|adapter| self.role_rest(&session.id, adapter));
-        Ok(fence_rest(rest, &process.writer, last_write, dry_run)
-            .map(|reason| Reaped::Keep(reason, None)))
+        Ok(fence_rest(rest, &process.writer, dry_run).map(|reason| Reaped::Keep(reason, None)))
     }
 }
 
-fn fence_rest(
-    rest: Option<Rest<'_>>,
-    writer: &Writer,
-    last_write: Option<i64>,
-    dry_run: bool,
-) -> Option<Reason> {
+fn fence_rest(rest: Option<Rest<'_>>, writer: &Writer, dry_run: bool) -> Option<Reason> {
     match rest {
-        Some(Rest::Ready { .. }) if dry_run || writer.stop_if_unchanged(last_write) => None,
+        Some(Rest::Ready { last_write, .. }) if dry_run || writer.stop_if_unchanged(last_write) => {
+            None
+        }
         Some(Rest::Ready { .. } | Rest::DraftPossible) => Some(Reason::DraftPossible),
         Some(Rest::NeedsOwner) => Some(Reason::NeedsOwner),
         Some(Rest::NoSource) | None => Some(Reason::NoSource),
@@ -330,16 +325,17 @@ mod tests {
         let rest = || {
             Some(Rest::Ready {
                 at: "2026-01-02T12:00:00.000Z",
+                last_write,
             })
         };
         assert_eq!(
-            fence_rest(rest(), &writer, last_write, false),
+            fence_rest(rest(), &writer, false),
             Some(Reason::DraftPossible)
         );
         drop(input);
-        assert!(fence_rest(rest(), &writer, last_write, true).is_none());
+        assert!(fence_rest(rest(), &writer, true).is_none());
         assert!(writer.resting_since(last_write));
-        assert!(fence_rest(rest(), &writer, last_write, false).is_none());
+        assert!(fence_rest(rest(), &writer, false).is_none());
         assert!(writer.reserve_input(1).is_err());
     }
 }
