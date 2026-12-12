@@ -104,6 +104,27 @@ cleanup() {
     wait "$core_pid" 2>/dev/null || true
   fi
   cp "$root"/logs/*.log "$out/" 2>/dev/null || true
+  # ADE-171: the task path run's core, its roles and its driver.
+  if [[ -n ${tasks_driver_pid:-} ]]; then
+    kill "$tasks_driver_pid" 2>/dev/null || true
+    wait "$tasks_driver_pid" 2>/dev/null || true
+  fi
+  if [[ -n ${tasks_core_pid:-} ]]; then
+    kill -TERM "$tasks_core_pid" 2>/dev/null || true
+    for ((i = 0; i < 400; i++)); do
+      kill -0 "$tasks_core_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL "$tasks_core_pid" 2>/dev/null || true
+    wait "$tasks_core_pid" 2>/dev/null || true
+  fi
+  if [[ -n ${tasks_scope:-} ]]; then
+    XDG_RUNTIME_DIR="$user_runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime/bus" \
+      systemctl --user stop "$tasks_scope.scope" 2>/dev/null || true
+  fi
+  if [[ -n ${tasks_root:-} ]]; then
+    cp "$tasks_root"/logs/*.log "$out/tasks/" 2>/dev/null || true
+  fi
   rm -rf -- "$work"
   if [[ -n ${ADE_E2E_BREAK:-} ]]; then
     git apply -R "$ADE_E2E_BREAK"
@@ -680,5 +701,452 @@ else
   : >"$pause/after_register.go"
   check_new_project e2e-choose
   check_new_project e2e-cancel
+fi
+# ADE-171 (tasks.md S3-T6): the task path on a real core, from the PM to the merge, at 1440 and
+# 390. Roles take `ade` commands only with control, and control needs a delegated cgroup
+# (control.md 3.3), which the first core never has. So this run has its own core in a systemd user
+# scope with Delegate=yes; the core confirms the delegation over the runner's user bus, which the
+# job's user-bus setup provides, and keeps the scratch runtime folder. Its alpha is a fresh
+# repository in its own projects folder. The driver below starts the PM and the lead, then types
+# each step's `ade` commands into the roles' tabs when the window asks (fake-claude.mjs runs them).
+tasks_root="$work/tasks-root"
+tasks_projects="$work/tasks-projects"
+tasks_state="$work/tasks-state.json"
+tasks_driver="$work/tasks-driver.mjs"
+tasks_instance="${suffix}t"
+tasks_scope="ade-e2e-tasks-$$"
+user_runtime="/run/user/$(id -u)"
+scratch_runtime=$XDG_RUNTIME_DIR
+mkdir -p "$out/tasks" "$out/lan" "$tasks_projects"
+install -d -m 0700 "$tasks_root" "$tasks_root/config"
+git init -q -b main "$tasks_projects/alpha"
+git -C "$tasks_projects/alpha" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
+  commit -q --allow-empty -m 'Start alpha'
+printf 'config_version = 1\nprojects_root = "%s"\nrelay_url = "%s"\napp_url = "%s"\n' \
+  "$tasks_projects" "http://127.0.0.1:47399" "http://127.0.0.1:47398" >"$tasks_root/config/config.toml"
+cat >"$tasks_driver" <<'DRIVER'
+// ADE-171: the harness's half of the task path run (real-core.js, ADE_E2E_TASKS).
+// `setup` registers alpha on the task core in team mode with one Claude Code
+// account and starts its PM and lead with control; `run <width>` answers the
+// window's step notes by typing each step's `ade` commands into the roles'
+// tabs (ui/e2e-phone/fake-claude.mjs runs them) and Git where an agent would.
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const [action, portFile, answers, notes, state, ...rest] = process.argv.slice(2);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const label = "Claude e2e";
+
+function uuidv7() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let now = Date.now();
+  for (let index = 5; index >= 0; index--) {
+    bytes[index] = now % 256;
+    now = Math.floor(now / 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x70;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0"));
+  return [
+    hex.slice(0, 4),
+    hex.slice(4, 6),
+    hex.slice(6, 8),
+    hex.slice(8, 10),
+    hex.slice(10),
+  ]
+    .map((part) => part.join(""))
+    .join("-");
+}
+
+async function until(what, probe, timeout = 60_000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const value = await probe();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(200);
+  }
+}
+
+/** One owner connection; replies are matched by id, other frames ignored. */
+async function connect() {
+  // The listener creates the file before it writes its JSON line.
+  const owner = await until("the task core's port file", async () => {
+    const port = await readFile(portFile, "utf8").catch(() => "");
+    return port.endsWith("\n") ? JSON.parse(port) : null;
+  });
+  const socket = new WebSocket(`ws://127.0.0.1:${owner.port}/core`, {
+    protocols: ["ade-core.1"],
+    headers: { Origin: "http://127.0.0.1" },
+  });
+  socket.binaryType = "arraybuffer";
+  const waiting = new Map();
+  let first;
+  const greeted = new Promise((resolve) => (first = resolve));
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data !== "string") return;
+    const frame = JSON.parse(event.data);
+    if (frame.t === "res") waiting.get(frame.id)?.(frame);
+    else first(frame);
+  });
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, { once: true });
+    socket.addEventListener(
+      "error",
+      () => reject(new Error("no connection to the task core")),
+      { once: true },
+    );
+  });
+  socket.send(
+    JSON.stringify({
+      t: "hello",
+      protocol: { versions: [1] },
+      client: { name: "ade-tasks-e2e", version: "0.1.0" },
+      features: ["agents", "accounts", "usage", "control", "tasks"],
+      auth: { scheme: "loopback-token", proof: owner.token },
+    }),
+  );
+  const welcome = await Promise.race([greeted, sleep(15_000)]);
+  if (welcome?.t !== "welcome")
+    throw new Error(`the task core did not welcome: ${welcome?.t}`);
+  let next = 1;
+  const request = (op, args, write = false) =>
+    new Promise((resolve, reject) => {
+      const id = next++;
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        reject(new Error(`${op}: no reply within 30 s`));
+      }, 30_000);
+      waiting.set(id, (reply) => {
+        waiting.delete(id);
+        clearTimeout(timer);
+        if (reply.ok) resolve(reply.result);
+        else
+          reject(
+            new Error(`${op}: ${reply.error?.code} ${reply.error?.message}`),
+          );
+      });
+      socket.send(
+        JSON.stringify({
+          t: "req",
+          id,
+          op,
+          args,
+          ...(write ? { op_id: uuidv7() } : {}),
+        }),
+      );
+    });
+  return { request, close: () => socket.close() };
+}
+
+const roleOf = async (client, project, id) =>
+  (await client.request("role.list", { project_id: project })).roles.find(
+    (role) => role.id === id,
+  );
+
+/** Waits until the role's agent took its tab: the stand-in reads lines then. */
+async function ready(client, project, id) {
+  return until(`role ${id} running`, async () => {
+    const role = await roleOf(client, project, id);
+    return role?.terminal_id &&
+      !["never_started", "starting", "ended"].includes(role.state)
+      ? role
+      : null;
+  });
+}
+
+/** Types `ade <words> --json` into the role's tab; its JSON answer. */
+async function ade(client, project, id, words) {
+  const role = await ready(client, project, id);
+  const answer = join(answers, `${id}.answer`);
+  await rm(answer, { force: true });
+  const tab = await client.request("terminal.attach", {
+    terminal_id: role.terminal_id,
+    mode: "control",
+    window_bytes: 65_536,
+  });
+  const line = `ade ${JSON.stringify([...words, "--json"])}\r`;
+  try {
+    await client.request("terminal.input", {
+      stream: tab.stream,
+      expect_generation: tab.generation,
+      data: Buffer.from(line).toString("base64"),
+    });
+  } finally {
+    await client.request("terminal.detach", { stream: tab.stream });
+  }
+  await until(`the answer to ade ${words.slice(0, 2).join(" ")}`, () =>
+    existsSync(answer),
+  );
+  const reply = JSON.parse(await readFile(answer, "utf8"));
+  const out = reply.status === 0 ? reply.stdout : reply.stderr;
+  if (reply.status !== 0)
+    throw new Error(
+      `ade ${words.slice(0, 2).join(" ")} exited ${reply.status}: ${out.trim().slice(-300)}`,
+    );
+  return JSON.parse(out.trim().split("\n").at(-1));
+}
+
+const git = (cwd, ...args) =>
+  execFileSync(
+    "git",
+    ["-C", cwd, "-c", "user.name=ADE e2e", "-c", "user.email=e2e@example.invalid", ...args],
+    { encoding: "utf8" },
+  ).trim();
+
+async function file(name, text) {
+  const path = join(answers, name);
+  await writeFile(path, text);
+  return path;
+}
+
+async function setup() {
+  const [repo] = rest;
+  const client = await connect();
+  try {
+    const { project } = await client.request(
+      "project.register",
+      { path: repo, key: "alpha" },
+      true,
+    );
+    await client.request("project.set_agent_mode", {
+      project_id: project.id,
+      mode: "team",
+    });
+    const { account } = await client.request(
+      "account.create",
+      { client: "claude_code", label, kind: "subscription", make_default: true },
+      true,
+    );
+    await client.request("control.overage.set", {
+      project_id: project.id,
+      account_id: account.id,
+      allowed: true,
+    });
+    const roles = {};
+    for (const [key, title] of [
+      ["pm", "ПМ"],
+      ["lead", "Лид"],
+    ]) {
+      const started = await client.request(
+        "agent.start",
+        {
+          project_id: project.id,
+          role: { key, title },
+          client: "claude_code",
+          account_id: account.id,
+          cwd: { kind: "project" },
+          control: { set: key },
+        },
+        true,
+      );
+      roles[key] = started.role.id;
+    }
+    for (const id of Object.values(roles)) await ready(client, project.id, id);
+    await writeFile(state, JSON.stringify({ project: project.id, repo, roles }));
+  } finally {
+    client.close();
+  }
+}
+
+/** The window's request for a step; its data. */
+async function asked(name) {
+  const path = join(notes, name);
+  await until(`the window's ${name}`, () => existsSync(path), 240_000);
+  return JSON.parse((await readFile(path, "utf8")) || "{}");
+}
+
+async function done(name, text) {
+  const path = join(notes, name);
+  await writeFile(`${path}.tmp`, text);
+  await rename(`${path}.tmp`, path);
+}
+
+async function run() {
+  const [width] = rest;
+  const { project, repo, roles } = JSON.parse(await readFile(state, "utf8"));
+  const n = width === "1440" ? 1 : 2;
+  const key = `ALPHA-${n}`;
+  const tree = `alpha-${n}`;
+  const pm = (words) => ade(client, project, roles.pm, words);
+  const lead = (words) => ade(client, project, roles.lead, words);
+  let worker, reviewer, path, head;
+  const steps = {
+    async 1({ title }) {
+      const body = await file(
+        `${key}-body.md`,
+        "Кнопка «Сбросить» возвращает счётчик к нулю.\n",
+      );
+      await pm([
+        "task", "create", "--key", key, "--title", title,
+        "--kind", "implementation", "--body", body,
+        "--words", "Нужна кнопка, которая сбрасывает счётчик",
+        "--said-at", new Date().toISOString(), "--source", "Чат с владельцем",
+      ]);
+    },
+    async 2() {
+      await pm(["task", "dispatch", key, "--to", "lead", "--for", "lead"]);
+    },
+    async 3() {
+      const made = await lead(["worktree", "create", tree, "--branch", tree]);
+      path = made.worktree.path;
+      await lead(["task", "update", key, "--worktree", tree]);
+      const started = await lead([
+        "role", "start", `worker-${n}`, "--title", "Разработчик",
+        "--worktree", tree, "--client", "claude_code", "--account", label,
+        "--task", key, "--for", "work",
+      ]);
+      worker = started.role.id;
+      await ready(client, project, worker);
+    },
+    async 4({ text }) {
+      const question = await file(`${key}-question.md`, `${text}\n`);
+      await pm([
+        "mail", "send", "--to", "owner", "--task", key, "--question",
+        "--text-file", question,
+      ]);
+    },
+    async 5() {
+      await writeFile(join(path, "reset.txt"), `${key}\n`);
+      git(path, "add", "reset.txt");
+      git(path, "commit", "-q", "-m", "Add the reset button");
+      head = git(path, "rev-parse", "HEAD");
+      await ade(client, project, worker, [
+        "task", "return", key, "--ready", "--summary", "Кнопка готова",
+        "--head", head,
+      ]);
+    },
+    async 6() {
+      const started = await lead([
+        "role", "start", `reviewer-${n}`, "--title", "Ревьюер",
+        "--worktree", tree, "--client", "claude_code", "--account", label,
+        "--task", key, "--for", "review",
+      ]);
+      reviewer = started.role.id;
+      await ready(client, project, reviewer);
+    },
+    async 7() {
+      const findings = await file(`${key}-findings.json`, "[]");
+      const report = await file(`${key}-review.md`, "Кнопка сбрасывает счётчик.\n");
+      await ade(client, project, reviewer, [
+        "review", "submit", key, "--approve", "--head", head,
+        "--findings", findings, "--report", report,
+      ]);
+    },
+    async 8() {
+      await lead(["merge", "approve", key, "--head", head]);
+      git(repo, "merge", "-q", "--ff-only", head);
+      await lead(["merge", "record", key, "--commit", head]);
+    },
+  };
+  const client = await connect();
+  try {
+    for (let step = 1; step <= 8; step++) {
+      const data = await asked(`tasks-${width}-step-${step}`);
+      try {
+        await steps[step](data);
+        console.log(`step ${step} done`);
+        await done(`tasks-${width}-done-${step}`, `ok ${head ?? ""}`.trim());
+      } catch (error) {
+        await done(`tasks-${width}-done-${step}`, `fail ${error.message}`);
+        throw error;
+      }
+    }
+  } finally {
+    client.close();
+  }
+}
+
+try {
+  if (action === "setup") await setup();
+  else if (action === "run") await run();
+  else throw new Error(`unknown action ${action}`);
+} catch (error) {
+  console.error(`task path driver: ${error?.message ?? error}`);
+  process.exit(1);
+}
+DRIVER
+
+# One window of the task path at `$1` x `$2`. The steps start roles and wait for them, so its
+# limit is longer than window()'s; the checks are the same.
+tasks_window() {
+  local width=$1 height=$2 log="$out/tasks-$1.log" run=0 started=$SECONDS
+  local display=(xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24"
+    env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11)
+  if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; then
+    start_weston "$width" "$height" "ade-e2e-tasks-$width" || {
+      echo "Weston did not start for the task path at ${width}px" >&2
+      status=1
+      tasks_failed=1
+      return
+    }
+    display=(env -u DISPLAY "${russian[@]}" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh"
+      WAYLAND_DISPLAY="ade-e2e-tasks-$width" GDK_BACKEND=wayland)
+  fi
+  node "$tasks_driver" run "$tasks_root/port.json" "$out/tasks" "$out/lan" "$tasks_state" \
+    "$width" >"$out/tasks-driver-$width.log" 2>&1 &
+  tasks_driver_pid=$!
+  timeout --kill-after=5s 300s "${display[@]}" ADE_E2E_SCRIPT="$tasks_script" \
+    ADE_E2E_ROOT="$tasks_root" ADE_E2E_INSTANCE="$tasks_instance" "$desktop" >"$log" 2>&1 || run=$?
+  stop_weston
+  grep '^ADE_E2E ' "$log" || true
+  echo "Task path window at ${width}px took $((SECONDS - started)) s"
+  if ! grep -q '^ADE_E2E finished failures=0$' "$log" || ((run != 0)); then
+    echo "Task path run at ${width}px failed (exit $run); see $log" >&2
+    tail -n 40 "$log" >&2
+    status=1
+    tasks_failed=1
+    kill "$tasks_driver_pid" 2>/dev/null || true
+  fi
+  if ! wait "$tasks_driver_pid" && ((tasks_failed == 0)); then
+    echo "The task path driver at ${width}px failed" >&2
+    status=1
+    tasks_failed=1
+  fi
+  tail -n 20 "$out/tasks-driver-$width.log"
+  tasks_driver_pid=
+}
+
+tasks_script="$work/tasks.js"
+{
+  printf '%s\n' 'globalThis.ADE_E2E_TASKS = true;'
+  cat "$ADE_E2E_SCRIPT"
+} >"$tasks_script"
+if ! command -v systemd-run >/dev/null || [[ ! -S $user_runtime/bus ]]; then
+  echo "FAIL: the task path run needs a systemd user manager and its bus at $user_runtime/bus" >&2
+  status=1
+else
+  XDG_RUNTIME_DIR="$user_runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime/bus" \
+    systemd-run --user --scope --quiet --collect --unit="$tasks_scope" -p Delegate=yes -- \
+    env XDG_RUNTIME_DIR="$scratch_runtime" ADE_E2E_TASKS="$out/tasks" \
+    "$core" --service --test-loopback "$tasks_root/port.json" --test-origin http://127.0.0.1 \
+    --test-root "$tasks_root" --test-instance "$tasks_instance" >"$out/tasks-core.log" 2>&1 &
+  tasks_core_pid=$!
+  for ((i = 0; i < 300; i++)); do
+    [[ ! -s $tasks_root/port.json ]] || break
+    kill -0 "$tasks_core_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ ! -s $tasks_root/port.json ]]; then
+    echo "FAIL: the task core did not serve within 30 s" >&2
+    tail -n 40 "$out/tasks-core.log" >&2
+    status=1
+  elif ! node "$tasks_driver" setup "$tasks_root/port.json" "$out/tasks" "$out/lan" \
+    "$tasks_state" "$tasks_projects/alpha" >"$out/tasks-setup.log" 2>&1; then
+    echo "FAIL: the task path setup failed" >&2
+    cat "$out/tasks-setup.log" >&2
+    status=1
+  else
+    echo "Task path at 1440x900, then 390x844"
+    tasks_failed=0
+    tasks_window 1440 900
+    if ((tasks_failed)); then
+      echo "Skipping the task path at 390x844 after the 1440x900 failure"
+    else
+      tasks_window 390 844
+    fi
+  fi
 fi
 exit "$status"

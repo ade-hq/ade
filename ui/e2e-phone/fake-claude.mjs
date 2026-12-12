@@ -6,8 +6,17 @@
 // you). Then each line typed into the tab alternates: the first of a turn
 // writes the transcript with one response's usage and reports
 // UserPromptSubmit (working), the next reports Stop (waiting for you).
+//
+// ADE-171: when the core that started the role has ADE_E2E_TASKS (the task
+// path run of scripts/desktop-e2e.sh), a line `ade ["task","show",...]` typed
+// into the tab runs the role's own `ade` (ADE_CLI, with the role's control)
+// with those words, shows what it printed, and leaves {status, stdout, stderr}
+// in `$ADE_E2E_TASKS/<role id>.answer` for the harness. Such a line is not a
+// turn: it reports nothing. Every other line goes on as above.
 import { execSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -45,10 +54,49 @@ function report(event, payload) {
 
 report("SessionStart", { source: resume ? "resume" : "startup" });
 process.stdout.write("ADE65 ready\r\n");
+// ADE-171: a role started for a task gets its brief as the launch prompt
+// (after `--`). On the task path run that prompt is one finished turn, the
+// evidence `ade role start` waits for (control.md 6.4).
+const launchPrompt = args.indexOf("--");
+if (process.env.ADE_E2E_TASKS && launchPrompt >= 0 && args[launchPrompt + 1]) {
+  report("UserPromptSubmit", { prompt: args[launchPrompt + 1] });
+  report("Stop", { stop_hook_active: false });
+}
 let turn = 0;
 let working = false;
 const lines = createInterface({ input: process.stdin });
+const adeAnswers = process.env.ADE_E2E_TASKS;
+function runAde(line) {
+  if (!adeAnswers || !line.startsWith("ade [")) return false;
+  let words = null;
+  try {
+    words = JSON.parse(line.slice("ade ".length));
+  } catch {
+    words = null;
+  }
+  const run =
+    Array.isArray(words) && words.every((word) => typeof word === "string")
+      ? spawnSync(process.env.ADE_CLI, words, {
+          encoding: "utf8",
+          timeout: 45_000,
+        })
+      : { status: 2, stdout: "", stderr: "ADE171 not a JSON list of words\n" };
+  process.stdout.write(`${run.stdout ?? ""}${run.stderr ?? ""}`);
+  const answer = join(adeAnswers, `${process.env.ADE_ROLE_ID}.answer`);
+  writeFileSync(
+    `${answer}.tmp`,
+    JSON.stringify({
+      status: run.status,
+      stdout: run.stdout ?? "",
+      stderr: run.stderr ?? "",
+      error: run.error?.message ?? null,
+    }),
+  );
+  renameSync(`${answer}.tmp`, answer);
+  return true;
+}
 lines.on("line", (line) => {
+  if (runAde(line)) return;
   if (working) {
     report("Stop", { stop_hook_active: false });
     working = false;

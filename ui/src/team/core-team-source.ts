@@ -103,6 +103,8 @@ interface Feed {
    * 2.4), by task id; null once something happened after it.
    */
   ended: Map<string, string | null>;
+  /** Role ids whose names the window has read. */
+  named: Set<string>;
 }
 
 export function createCoreTeamSource(core: CoreSource): TeamSource {
@@ -137,6 +139,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         pending: new Map(),
         stop: null,
         ended: new Map(),
+        named: new Set(),
       };
       feeds.set(projectId, feed);
     }
@@ -242,7 +245,10 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         project_id: feed.projectId,
         include_removed: true,
       });
-      for (const role of roles) names[role.id] = role.title;
+      for (const role of roles) {
+        names[role.id] = role.title;
+        feed.named.add(role.id);
+      }
     } catch {
       // Without the roles a holder shows as an unknown agent.
     }
@@ -323,7 +329,6 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     if (event.name === "task.updated") {
       const summary = event.data.task;
       if (summary.project_id !== feed.projectId) return;
-      const known = feed.byId.has(summary.id);
       remember(feed, summary);
       // A journal row after the stop means the holder went on (tasks.md 2.4).
       const journal = event.data.event;
@@ -332,8 +337,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       else if (journal) feed.ended.set(summary.id, null);
       emit(feed, { kind: "task", task: row(feed, summary) });
       if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
-      // A new holder's name may be new to the window.
-      if (!known && summary.holder?.holder.kind === "role")
+      // A holder started after the board loaded is new to the window.
+      const holder = summary.holder?.holder;
+      if (holder?.kind === "role" && !feed.named.has(holder.role_id))
         void readNames(client, feed).then((names) =>
           emit(feed, { kind: "names", names }),
         );

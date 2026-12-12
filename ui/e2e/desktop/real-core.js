@@ -199,6 +199,261 @@
   }
 
   /**
+   * ADE-171 (tasks.md S3-T6): the task path on a real core, at 1440 and 390.
+   * scripts/desktop-e2e.sh gives this run its own core, where alpha is in
+   * team mode with a PM and a lead (the stand-in of
+   * ui/e2e-phone/fake-claude.mjs). For each step the window asks for, the
+   * harness types the step's `ade` commands into the roles' tabs; the window
+   * sees each step arrive without a reload, answers the PM's question in
+   * «Ждёт вас», reloads in the middle and follows the task to its merge. The
+   * wide run starts on an empty journal: the board shows its empty text and
+   * no demo task.
+   */
+  const tasksMark = "ade-e2e-tasks";
+  const taskQuestion = "Спрашивать ли подтверждение перед сбросом?";
+  const taskAnswer = "Нет, сбрасывать сразу";
+  const taskPlan = (width) =>
+    width < 600
+      ? { key: "ALPHA-2", title: "Сброс счётчика на телефоне" }
+      : { key: "ALPHA-1", title: "Кнопка сброса счётчика" };
+
+  /** One step by the harness; what it reports after «ok». */
+  async function taskStep(width, step, data = {}) {
+    await call("e2e_note", {
+      name: `tasks-${width}-step-${step}`,
+      text: JSON.stringify(data),
+    });
+    const outcome = (
+      await call("e2e_wait", {
+        name: `tasks-${width}-done-${step}`,
+        timeoutMs: 90_000,
+      })
+    ).trim();
+    if (!outcome.startsWith("ok"))
+      throw new Error(`the harness, step ${step}: ${outcome}`);
+    return outcome.slice(2).trim();
+  }
+
+  async function projectPanel(name) {
+    const tab = await until(`the ${name} tab`, () =>
+      all(".project-tab").find((item) => shown(item) && text(item) === name),
+    );
+    tab.click();
+    return until(`the ${name} panel`, () => {
+      const panel = document.getElementById(tab.getAttribute("aria-controls"));
+      return shown(panel) ? panel : null;
+    });
+  }
+
+  const taskRow = (key) =>
+    all("button.task-row").find(
+      (row) => shown(row) && text(row.querySelector(".task-id")) === key,
+    );
+  const rowMeta = (key) => text(taskRow(key)?.querySelector(".task-row-meta"));
+  const taskView = () => {
+    const view = document.querySelector(".task-detail");
+    return shown(view) ? view : null;
+  };
+  /** A part of the open task, unfolded on a phone. */
+  function taskPart(name) {
+    const part = taskView()?.querySelector(`[data-part="${name}"]`);
+    const toggle = part?.querySelector(".task-part-toggle");
+    if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+    return part && shown(part.querySelector(".task-part-body")) ? part : null;
+  }
+  const viewBadge = () =>
+    text(taskView()?.querySelector(".team-view-head .team-badges"));
+
+  /** Opens the task from the board, unless its page is open already. */
+  async function openTaskRow(key, title) {
+    const heading = () => {
+      const found = taskView()?.querySelector("h3[data-view-title]");
+      return text(found) === title ? found : null;
+    };
+    if (heading()) return;
+    const row = await until(`the row of ${key}`, () => taskRow(key));
+    row.click();
+    await until(`the page of ${key}`, heading);
+  }
+
+  function fillText(field, value) {
+    const prototype =
+      field instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  async function tasksFlow(width) {
+    const { key, title } = taskPlan(width);
+    await openProject("alpha");
+    const panel = await projectPanel("Задачи");
+    if (width >= 600)
+      await check(
+        "with a core and no tasks the board shows its empty text",
+        () =>
+          until("the empty text", () => {
+            if (all("button.task-row", panel).some(shown))
+              throw new Error("a task row on an empty journal");
+            return text(panel).includes("Задач пока нет");
+          }),
+      );
+    await check(`the PM's new task appears at ${width}px`, async () => {
+      await taskStep(width, 1, { title });
+      await until(`${key} on the board`, () =>
+        text(taskRow(key)?.querySelector(".task-row-title")).includes(title),
+      );
+    });
+    await check(`the PM hands ${key} to the lead`, async () => {
+      await taskStep(width, 2);
+      await until("the lead as holder", () => rowMeta(key).includes("Лид"));
+    });
+    await check(`the lead starts a worker on ${key}`, async () => {
+      await taskStep(width, 3);
+      await until("the worker as holder", () =>
+        rowMeta(key).includes("Разработчик"),
+      );
+      if (taskRow(key).dataset.status !== "working")
+        throw new Error(`the row is ${taskRow(key).dataset.status}`);
+    });
+    await shot(`tasks-${width}-board`);
+    await check(`the path of ${key} names each holder`, async () => {
+      await openTaskRow(key, title);
+      await until("the path with the worker", () => {
+        const path = text(taskPart("task-path"));
+        return ["ПМ", "Лид", "Разработчик"].every((name) =>
+          path.includes(name),
+        );
+      });
+    });
+    await check("the PM's question waits in «Ждёт вас»", async () => {
+      await taskStep(width, 4, { text: taskQuestion });
+      await until("the task waiting for the owner", () =>
+        viewBadge().includes("ждёт вас"),
+      );
+      await projectPanel("Обзор");
+      const item = await until("the question", () =>
+        all(".ov-question").find(
+          (row) => shown(row) && text(row).includes(taskQuestion),
+        ),
+      );
+      item.querySelector("button.ov-row").click();
+      const field = await until("the answer field", () => {
+        const found = item.querySelector("textarea, input");
+        return shown(found) ? found : null;
+      });
+      await until(
+        "the answer field to take the focus",
+        () => document.activeElement === field,
+      );
+      if (!text(item).includes(`alpha · ${key} · ПМ`))
+        throw new Error(`the question says: ${text(item)}`);
+      await shot(`tasks-${width}-question`);
+      fillText(field, taskAnswer);
+      await press("Ответить", item);
+      await until("the question to leave «Ждёт вас»", () =>
+        all(".ov-question").every((row) => !text(row).includes(taskQuestion)),
+      );
+    });
+    // The page goes away here; its next ready starts this file again, and
+    // `tasksResumed` takes the path up.
+    sessionStorage.setItem(tasksMark, JSON.stringify({ failures, width }));
+    location.reload();
+    await new Promise(() => {});
+  }
+
+  /** The rest of `tasksFlow`, after its reload; true when this start was it. */
+  async function tasksResumed() {
+    const mark = globalThis.ADE_E2E_TASKS && sessionStorage.getItem(tasksMark);
+    if (!mark) return false;
+    sessionStorage.removeItem(tasksMark);
+    const before = JSON.parse(mark);
+    failures = before.failures;
+    try {
+      // The reload may come back on the project's page rather than the list.
+      await until(
+        "the core connection after the reload",
+        () =>
+          !document.querySelector("[data-core]") &&
+          (shown(document.getElementById("projects")) ||
+            shown(document.getElementById("project-title"))),
+        30_000,
+      );
+      await tasksAfterReload(before.width);
+    } catch (error) {
+      if (!(error instanceof Stop)) {
+        failures += 1;
+        await log(`fail scenario: ${error?.message ?? error}`);
+      }
+      await shot(`failed-tasks-${before.width}`);
+    }
+    return true;
+  }
+
+  async function tasksAfterReload(width) {
+    const { key, title } = taskPlan(width);
+    await check(`after a reload ${key} keeps its path and thread`, async () => {
+      const page = document.getElementById("project-title");
+      if (!shown(page) || text(page) !== "alpha") await openProject("alpha");
+      await projectPanel("Задачи");
+      await openTaskRow(key, title);
+      await until("the question, then the answer, in the thread", () => {
+        const part = taskPart("task-messages");
+        const items = part ? all(".thread > li", part).map(text) : [];
+        const asked = items.findIndex((item) => item.includes(taskQuestion));
+        return (
+          asked >= 0 &&
+          items.slice(asked + 1).some((item) => item.includes(taskAnswer))
+        );
+      });
+      if (viewBadge().includes("ждёт вас"))
+        throw new Error("the answered task still waits for the owner");
+    });
+    await shot(`tasks-${width}-after-reload`);
+    await check(`the worker hands ${key} in`, async () => {
+      await taskStep(width, 5);
+      await until("the return in the path", () =>
+        text(taskPart("task-path")).includes("вернул"),
+      );
+    });
+    await check(`the lead sends ${key} to review`, async () => {
+      await taskStep(width, 6);
+      await until("the reviewer in the path", () =>
+        text(taskPart("task-path")).includes("Ревьюер"),
+      );
+    });
+    await check(`the reviewer approves ${key}`, async () => {
+      await taskStep(width, 7);
+      await until("the approval", () =>
+        text(taskPart("task-review")).includes("одобрено"),
+      );
+    });
+    await shot(`tasks-${width}-review`);
+    await check(`the lead merges ${key}`, async () => {
+      const head = await taskStep(width, 8);
+      await until("the merged task", () => viewBadge().includes("влита"));
+      const merge = await until("the merge part", () => taskPart("task-merge"));
+      if (!text(merge).includes(head.slice(0, 7)))
+        throw new Error(`the merge part does not name ${head.slice(0, 7)}`);
+    });
+    await shot(`tasks-${width}-merged`);
+    await check(`${key} is among the merged tasks`, async () => {
+      await press("Все задачи", taskView());
+      const group = await until("the merged group", () =>
+        all("button[aria-expanded]").find(
+          (item) => shown(item) && text(item).startsWith("Влиты"),
+        ),
+      );
+      if (group.getAttribute("aria-expanded") === "false") group.click();
+      await until(
+        `${key} merged`,
+        () => taskRow(key)?.dataset.status === "merged",
+      );
+    });
+  }
+
+  /**
    * ADE-65: single-agent mode. Beta, added by the wide run, shows no team on
    * «Обзор» but its agent; one button starts Claude Code (the stand-in of
    * ui/e2e-phone/fake-claude.mjs) on the account the harness made, the state
@@ -2700,6 +2955,10 @@
     await call("e2e_finish", { failures });
     return;
   }
+  if (await tasksResumed()) {
+    await call("e2e_finish", { failures });
+    return;
+  }
 
   try {
     await log(
@@ -2733,6 +2992,7 @@
       await usageViews();
     } else if (globalThis.ADE_E2E_SANDBOX)
       await sandboxProject(window.innerWidth);
+    else if (globalThis.ADE_E2E_TASKS) await tasksFlow(window.innerWidth);
     else if (messagesRun) await messages();
     else if (expectedLanguage === "en") await english();
     else if (globalThis.ADE_E2E_REOPEN_ONLY) {
