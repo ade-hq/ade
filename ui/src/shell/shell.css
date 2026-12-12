@@ -29,6 +29,11 @@ button.primary {
   color: var(--on-accent);
 }
 
+button.primary:disabled {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+}
+
 button.primary .icon {
   inline-size: 1.125rem;
   block-size: 1.125rem;

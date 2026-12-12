@@ -1,5 +1,7 @@
 //! The deliberate desktop stop and the next start share the role lifecycle.
 
+use std::io::{Read, Seek, SeekFrom};
+
 use crate::{
     store::{
         StoreError,
@@ -7,7 +9,7 @@ use crate::{
     },
     wire::{
         accounts::{LimitVerdict, parse_limit_timestamp},
-        agents::{AdapterLimit, AdapterState},
+        agents::{AdapterBinding, AdapterLimit, AdapterState},
         session::RestoreOutcome,
     },
 };
@@ -16,6 +18,63 @@ use super::*;
 
 const REST_WAIT_MS: u32 = 5_000;
 const INTERRUPT_WAIT_MS: u32 = 8_000;
+const CLAUDE_QUIET_MS: i64 = 2_000;
+const INTERRUPT_TAIL_BYTES: u64 = 64 * 1024;
+
+pub(crate) fn active_limit(binding: &AdapterBinding) -> Option<AdapterLimit> {
+    (binding.state == AdapterState::AtLimit)
+        .then(|| binding.limit.clone())
+        .flatten()
+}
+
+struct CloseInterrupt {
+    sent_at: i64,
+    transcript: Option<(PathBuf, u64)>,
+}
+
+impl CloseInterrupt {
+    fn recorded_by_claude(&self) -> bool {
+        let Some((path, before)) = &self.transcript else {
+            return false;
+        };
+        let read = || -> std::io::Result<Vec<u8>> {
+            let mut file = std::fs::File::open(path)?;
+            let start = file.metadata()?.len().saturating_sub(INTERRUPT_TAIL_BYTES);
+            file.seek(SeekFrom::Start(start.max(*before)))?;
+            let mut bytes = Vec::new();
+            file.take(INTERRUPT_TAIL_BYTES).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        read().is_ok_and(|bytes| {
+            bytes.split_inclusive(|byte| *byte == b'\n').any(|line| {
+                if !line.ends_with(b"\n") {
+                    return false;
+                }
+                let Ok(row) = serde_json::from_slice::<serde_json::Value>(line) else {
+                    return false;
+                };
+                let interrupted = |text: &serde_json::Value| {
+                    matches!(
+                        text.as_str(),
+                        Some(
+                            "[Request interrupted by user]"
+                                | "[Request interrupted by user for tool use]"
+                        )
+                    )
+                };
+                let content = &row["message"]["content"];
+                row["type"] == "user"
+                    && row["isSidechain"] != true
+                    && (interrupted(content)
+                        || content.as_array().is_some_and(|blocks| {
+                            blocks
+                                .iter()
+                                .any(|block| block["type"] == "text" && interrupted(&block["text"]))
+                        }))
+            })
+        })
+    }
+}
 
 pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreError> {
     let roles = store
@@ -53,6 +112,7 @@ pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreEr
             terminal_id: row.id,
             generation: row.generation,
             client: binding.client,
+            limit: active_limit(&binding),
             session: binding.session,
             can_resume: !binding.notes.contains(&AdapterNote::UnsupportedVersion),
             model: binding.model,
@@ -60,8 +120,8 @@ pub(crate) fn capture(store: &Store) -> std::result::Result<RestoreList, StoreEr
             account_id,
             worktree_id: row.worktree_id,
             cwd: row.cwd,
-            limit: binding.limit,
             stopped: None,
+            escape_sent: false,
             problem: None,
         });
     }
@@ -107,13 +167,34 @@ impl Manager {
             if let Some(fence) = self.window_stop_fence(store, &session, REST_WAIT_MS, None)? {
                 (fence, StopState::AtRest)
             } else {
-                let interrupted_at = now();
+                // Capture the verified transcript's length before Escape so
+                // a marker from an earlier turn cannot settle this one.
+                let transcript = if entry.client == AccountClient::ClaudeCode {
+                    let adapter = store
+                        .lock()
+                        .expect("store poisoned")
+                        .claude_generation(&entry.terminal_id, entry.generation)
+                        .map_err(store_failure)?;
+                    adapter
+                        .and_then(|adapter| adapter.transcript().ok().flatten())
+                        .and_then(|transcript| {
+                            let len = std::fs::metadata(&transcript.path).ok()?.len();
+                            Some((transcript.path, len))
+                        })
+                } else {
+                    None
+                };
+                let interrupt = CloseInterrupt {
+                    sent_at: now(),
+                    transcript,
+                };
                 if let Some(process) = session.running() {
                     // Escape lets the agent interrupt its own turn and retain its session.
                     process.writer.priority(vec![0x1b])?;
+                    entry.escape_sent = true;
                 }
                 let fence = self
-                    .window_stop_fence(store, &session, INTERRUPT_WAIT_MS, Some(interrupted_at))?
+                    .window_stop_fence(store, &session, INTERRUPT_WAIT_MS, Some(&interrupt))?
                     .ok_or_else(|| {
                         error(
                             ErrorCode::NotIdle,
@@ -124,6 +205,14 @@ impl Manager {
                     })?;
                 (fence, StopState::Interrupted)
             };
+        if let Some(adapter) = store
+            .lock()
+            .expect("store poisoned")
+            .claude_generation(&entry.terminal_id, entry.generation)
+            .map_err(store_failure)?
+        {
+            entry.limit = active_limit(&adapter.binding).or(entry.limit.take());
+        }
         self.stop_role_process(service, store, &session, None, None)?;
         drop(fence);
 
@@ -141,7 +230,6 @@ impl Manager {
             .map_err(store_failure)?
         {
             entry.session = adapter.binding.session;
-            entry.limit = adapter.binding.limit.or(entry.limit.take());
         }
         Ok(outcome)
     }
@@ -151,7 +239,7 @@ impl Manager {
         store: &SharedStore,
         session: &'a Session,
         wait_ms: u32,
-        interrupted_at: Option<i64>,
+        interrupt: Option<&CloseInterrupt>,
     ) -> Result<Option<MutexGuard<'a, ()>>> {
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
@@ -168,17 +256,31 @@ impl Manager {
                 if let Some(adapter) = adapter {
                     let last_write = process.writer.last_write();
                     let waiting = adapter.binding.state == AdapterState::WaitingInput;
-                    let settled_after_interrupt = interrupted_at.is_some_and(|interrupt| {
-                        waiting
-                            && last_write.is_some_and(|write| write >= interrupt)
-                            && parse_limit_timestamp(&adapter.binding.state_since)
-                                .is_some_and(|since| since >= last_write.unwrap_or(interrupt))
-                    });
-                    let idle = adapter.confirmed_idle(last_write)
+                    let ordinary_idle = adapter.confirmed_idle(last_write)
                         || process.turn_ended(last_write)
                         || adapter.quiet_since_limit(last_write)
-                        || waiting && last_write.is_none()
-                        || settled_after_interrupt;
+                        || waiting && last_write.is_none();
+                    let idle = match interrupt {
+                        Some(interrupt) if adapter.binding.client == AccountClient::ClaudeCode => {
+                            last_write.is_some_and(|write| {
+                                write >= interrupt.sent_at
+                                    && (interrupt.recorded_by_claude()
+                                        || now().saturating_sub(
+                                            write.max(session.ring.last_output().unwrap_or(write)),
+                                        ) >= CLAUDE_QUIET_MS)
+                            })
+                        }
+                        Some(interrupt) => {
+                            ordinary_idle
+                                || waiting
+                                    && last_write.is_some_and(|write| {
+                                        write >= interrupt.sent_at
+                                            && parse_limit_timestamp(&adapter.binding.state_since)
+                                                .is_some_and(|since| since >= write)
+                                    })
+                        }
+                        None => ordinary_idle,
+                    };
                     if idle && process.writer.stop_if_unchanged(last_write) {
                         return Ok(Some(fence));
                     }
@@ -282,19 +384,34 @@ impl Manager {
     }
 }
 
-pub(super) fn check_resume_limit(store: &Store, row: &TerminalRecord) -> Result<()> {
+pub(super) fn check_resume_limit(
+    service: &Service,
+    store: &Store,
+    row: &TerminalRecord,
+) -> Result<()> {
     let Some(reset) = store
         .restore_limit(&row.id, row.generation)
         .map_err(store_failure)?
     else {
         return Ok(());
     };
-    if reset
-        .as_deref()
-        .and_then(parse_limit_timestamp)
-        .is_some_and(|reset| reset <= now())
-    {
-        return Ok(());
+    match reset.as_deref().and_then(parse_limit_timestamp) {
+        Some(reset) if reset <= now() => return Ok(()),
+        None => {
+            let account = match store
+                .claude_account(&row.id, row.generation)
+                .map_err(store_failure)?
+            {
+                Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
+                None => None,
+            };
+            if service.move_verdict(account.and_then(|row| row.account.limits))
+                != LimitVerdict::Full
+            {
+                return Ok(());
+            }
+        }
+        _ => {}
     }
     Err(error(
         ErrorCode::AccountUnusable,
@@ -309,22 +426,22 @@ fn waiting_limit(
     store: &Store,
     entry: &RestoreRole,
 ) -> Result<Option<Option<String>>> {
-    let fresh = |reset: Option<&str>| {
+    let future = |reset: Option<&str>| {
         reset
             .and_then(parse_limit_timestamp)
-            .is_none_or(|reset| reset > now())
+            .is_some_and(|reset| reset > now())
     };
     if let Some(account_id) = &entry.account_id
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
-        match service.target_verdict(&account) {
-            LimitVerdict::Room if account.account.limits.is_some() => return Ok(None),
+        match service.move_verdict(account.account.limits.clone()) {
+            LimitVerdict::Room => return Ok(None),
             LimitVerdict::Full => {
                 let reset = account.account.limits.and_then(|reading| {
                     reading
                         .windows
                         .into_iter()
-                        .filter(|window| window.reached && fresh(window.resets_at.as_deref()))
+                        .filter(|window| window.reached && future(window.resets_at.as_deref()))
                         .filter_map(|window| window.resets_at)
                         .max()
                 });
@@ -336,6 +453,6 @@ fn waiting_limit(
     Ok(entry
         .limit
         .as_ref()
-        .filter(|limit: &&AdapterLimit| fresh(limit.resets_at.as_deref()))
+        .filter(|limit| future(limit.resets_at.as_deref()))
         .map(|limit| limit.resets_at.clone()))
 }

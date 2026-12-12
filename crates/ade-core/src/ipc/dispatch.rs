@@ -688,7 +688,7 @@ impl Service {
                 object(json!({"behavior": call.args.behavior}))
             }
             Request::CorePrepareWindowClose(_) => {
-                self.prepare_window_close(receipt.as_ref().ok_or_else(internal)?)?
+                self.prepare_window_close(connection, receipt.as_ref().ok_or_else(internal)?)?
             }
             Request::CoreCancelWindowClose(_) => {
                 self.cancel_window_close()?;
@@ -736,7 +736,7 @@ impl Service {
                             self,
                             &call.args,
                             store.as_deref(),
-                            (agents, accounts, create_project),
+                            (agents, accounts, create_project, call.features.window_close),
                         )
                         .map_err(|_| internal())?,
                     )
@@ -924,7 +924,7 @@ impl Service {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let mut list = self.pty.list(self, &store, &request.args)?;
                 for terminal in &mut list.terminals {
-                    terminal.filter_features(call.agents, accounts);
+                    terminal.filter_features(call.agents, accounts, call.features.window_close);
                 }
                 object(list)
             }

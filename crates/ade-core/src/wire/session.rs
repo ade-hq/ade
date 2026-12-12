@@ -289,5 +289,6 @@ pub struct WindowCloseFailure {
     pub role_id: Uuid7,
     pub project_id: Uuid7,
     pub title: String,
+    pub interrupted: bool,
     pub reason: String,
 }

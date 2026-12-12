@@ -1,33 +1,66 @@
-use std::sync::{Mutex, atomic::Ordering};
+use std::{
+    sync::{Mutex, atomic::Ordering},
+    time::{Duration, Instant},
+};
 
 use tauri::{State, Window, ipc::Channel};
 
 use crate::bridge::Bridge;
 
 #[derive(Default)]
-pub struct CloseRequests(Mutex<Option<Channel<()>>>);
+pub struct CloseRequests(Mutex<Watcher>);
+
+#[derive(Default)]
+struct Watcher {
+    channel: Option<Channel<()>>,
+    asked_at: Option<Instant>,
+}
 
 impl CloseRequests {
-    pub fn ask_webview(&self) -> bool {
-        self.0
-            .lock()
-            .expect("window close watcher poisoned")
+    pub fn ask_webview(&self, stopping: bool) -> bool {
+        if stopping {
+            return true;
+        }
+        let mut watcher = self.0.lock().expect("window close watcher poisoned");
+        let now = Instant::now();
+        if watcher
+            .asked_at
+            .take()
+            .is_some_and(|at| now.duration_since(at) <= Duration::from_secs(5))
+        {
+            // A repeated native close is an escape hatch when the renderer
+            // never finished the request. Disconnect cancels any preparation.
+            return false;
+        }
+        let sent = watcher
+            .channel
             .as_ref()
-            .is_some_and(|watcher| watcher.send(()).is_ok())
+            .is_some_and(|channel| channel.send(()).is_ok());
+        watcher.asked_at = sent.then_some(now);
+        sent
     }
 }
 
 #[tauri::command]
 pub fn window_watch_close(state: State<'_, CloseRequests>, channel: Channel<()>) {
-    *state.0.lock().expect("window close watcher poisoned") = Some(channel);
+    *state.0.lock().expect("window close watcher poisoned") = Watcher {
+        channel: Some(channel),
+        asked_at: None,
+    };
 }
 
 #[tauri::command]
 pub async fn window_finish_close(
     window: Window,
     bridge: State<'_, Bridge>,
+    close: State<'_, CloseRequests>,
     stop_core: bool,
 ) -> Result<(), String> {
+    close
+        .0
+        .lock()
+        .expect("window close watcher poisoned")
+        .asked_at = None;
     if !stop_core {
         return window.destroy().map_err(|error| error.to_string());
     }

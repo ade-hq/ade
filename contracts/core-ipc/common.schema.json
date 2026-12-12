@@ -2037,6 +2037,15 @@
         "agent": {
           "description": "S2 agents feature (adapters.md 1.1): present exactly when the terminal is a role tab. Absent without the feature.",
           "$ref": "#/$defs/AdapterBinding"
+        },
+        "restore_limit": {
+          "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
+          "type": "object",
+          "required": ["resets_at"],
+          "properties": {
+            "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+          },
+          "additionalProperties": false
         }
       },
       "allOf": [

@@ -4,6 +4,29 @@ import { language, strings } from "../strings";
 import { useCore } from "./parts";
 
 const text = strings.windowClose;
+export type RestoreCounts = Record<
+  "continued" | "interrupted" | "waiting_limit" | "started_new" | "skipped",
+  number
+>;
+
+export function countRestores(
+  entries: readonly Session_RestoreEntry[],
+): RestoreCounts {
+  const counts: RestoreCounts = {
+    continued: 0,
+    interrupted: 0,
+    waiting_limit: 0,
+    started_new: 0,
+    skipped: 0,
+  };
+  for (const { state } of entries) {
+    counts[
+      state === "removed" || state === "unavailable" ? "skipped" : state
+    ]++;
+  }
+  return counts;
+}
+
 const clientNames = {
   claude_code: "Claude Code",
   codex: "Codex",
@@ -54,18 +77,10 @@ export function RestoreSummary(props: {
   dismiss?: () => void;
 }) {
   const title = createUniqueId();
-  const resumed = () =>
-    props.entries.filter(
-      (entry) => entry.state === "continued" || entry.state === "interrupted",
-    ).length;
-  const waiting = () =>
-    props.entries.filter((entry) => entry.state === "waiting_limit").length;
   return (
     <section class="restore-summary settings-group" aria-labelledby={title}>
       <h3 id={title}>{text.summary}</h3>
-      <p class="muted">
-        {text.summaryCount(resumed(), waiting(), props.entries.length)}
-      </p>
+      <p class="muted">{text.summaryCount(countRestores(props.entries))}</p>
       <ul>
         <For each={props.entries}>
           {(entry) => (

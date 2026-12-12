@@ -36,6 +36,8 @@ pub(crate) struct RestoreRole {
     pub cwd: String,
     pub limit: Option<AdapterLimit>,
     pub stopped: Option<StopState>,
+    #[serde(default)]
+    pub escape_sent: bool,
     pub problem: Option<String>,
 }
 

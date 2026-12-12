@@ -94,7 +94,12 @@ fn main() {
             WindowEvent::Destroyed => window.state::<Bridge>().close_label(window.label()),
             #[cfg(not(feature = "e2e"))]
             WindowEvent::CloseRequested { api, .. }
-                if window.state::<window_close::CloseRequests>().ask_webview() =>
+                if window.state::<window_close::CloseRequests>().ask_webview(
+                    window
+                        .state::<Bridge>()
+                        .closing_core
+                        .load(std::sync::atomic::Ordering::Acquire),
+                ) =>
             {
                 api.prevent_close();
             }

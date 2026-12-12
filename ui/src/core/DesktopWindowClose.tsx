@@ -40,13 +40,13 @@ export function DesktopWindowClose() {
       if (result?.failures.length) {
         setPrompt({
           state: "failed",
-          names: result.failures.map((role) => role.title),
+          failures: result.failures,
         });
         return;
       }
       await finish(prepared);
     } catch {
-      setPrompt({ state: "failed", names: [] });
+      setPrompt({ state: "failed", failures: [] });
     } finally {
       busy = false;
     }
@@ -80,7 +80,7 @@ export function DesktopWindowClose() {
       prepared = false;
       setPrompt(null);
     } catch {
-      setPrompt({ state: "failed", names: [] });
+      setPrompt({ state: "failed", failures: [] });
     } finally {
       busy = false;
     }
@@ -93,7 +93,7 @@ export function DesktopWindowClose() {
       if (prepared) setPrompt({ state: "stopping", count: 0 });
       await finish(prepared);
     } catch {
-      setPrompt({ state: "failed", names: [] });
+      setPrompt({ state: "failed", failures: [] });
     } finally {
       busy = false;
     }
