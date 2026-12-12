@@ -10,6 +10,7 @@ import {
   For,
   Loading,
   Show,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
@@ -22,12 +23,16 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import type {
   Common_AccountClient,
   Common_AccountLimitWindow,
+  Common_ControlApproval,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import type { ControlActions } from "../data/projects-source";
 import { Bar, Card, noValue, usageTone } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, PlayIcon } from "../shell/icons";
 import { strings } from "../strings";
+import { pendingApprovals } from "./approvals";
+import { ApprovalRows, useControlActions } from "./Approvals";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { RoleTabHeader } from "./RoleTabHeader";
@@ -74,6 +79,15 @@ export function SingleAgent(props: {
     props.onTerminals();
   };
   const waiting = () => waitingFor(roleTab());
+  // control.md section 10: the approvals agents need wait here too.
+  const control = useControlActions();
+  const approvals = createMemo(() => {
+    const actions = control();
+    return actions
+      ? pendingApprovals(actions.approvals(), props.controls.projectId())
+      : [];
+  });
+  const anyWaiting = () => waiting() !== null || approvals().length > 0;
   return (
     <section class="single-agent" aria-labelledby={heading}>
       <h3 id={heading} class="visually-hidden">
@@ -81,7 +95,10 @@ export function SingleAgent(props: {
       </h3>
       {/* ADE-73: with nothing waiting, «Ждёт вас» is one quiet line and the
           agent's card takes the row. */}
-      <div class="single-agent-top" data-waiting={waiting() ? "" : undefined}>
+      <div
+        class="single-agent-top"
+        data-waiting={anyWaiting() ? "" : undefined}
+      >
         <div class="single-agent-card">
           <Show when={client()}>
             <Show
@@ -117,18 +134,18 @@ export function SingleAgent(props: {
           <Show when={action.error()}>
             {(error) => <ErrorMessage error={error()} />}
           </Show>
-          <Show when={!waiting()}>
+          <Show when={!anyWaiting()}>
             <p class="single-agent-waiting-none">{text.waitingNone}</p>
           </Show>
         </div>
-        <Show when={waiting()}>
-          {(kind) => (
-            <AgentWaiting
-              kind={kind()}
-              terminal={roleTab()}
-              onOpen={toDialog}
-            />
-          )}
+        <Show when={anyWaiting()}>
+          <AgentWaiting
+            kind={waiting()}
+            terminal={roleTab()}
+            onOpen={toDialog}
+            approvals={approvals()}
+            actions={control()}
+          />
         </Show>
       </div>
       {props.children}
@@ -214,11 +231,16 @@ function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
     : null;
 }
 
-/** «Ждёт вас» for the one agent: what it waits for and since when. */
+/**
+ * «Ждёт вас» for the one agent: what it waits for and since when, then the
+ * approvals of role control (control.md section 10).
+ */
 function AgentWaiting(props: {
-  kind: Waiting;
+  kind: Waiting | null;
   terminal: Common_Terminal | undefined;
   onOpen: () => void;
+  approvals: readonly Common_ControlApproval[];
+  actions: ControlActions | null;
 }) {
   const minutes = () => {
     const since = props.terminal?.agent?.state_since;
@@ -227,20 +249,35 @@ function AgentWaiting(props: {
       : 0;
   };
   return (
-    <Card area="agent-waiting" title={strings.overview.waiting.title} count={1}>
-      <ul class="ov-rows">
-        <li>
-          <button
-            type="button"
-            class="ov-row ov-waiting-row"
-            onClick={() => props.onOpen()}
-          >
-            <ArrowRight />
-            <span class="ov-row-main">{text.waiting[props.kind]}</span>
-            <span class="ov-row-meta">{strings.overview.ago(minutes())}</span>
-          </button>
-        </li>
-      </ul>
+    <Card
+      area="agent-waiting"
+      title={strings.overview.waiting.title}
+      count={(props.kind ? 1 : 0) + props.approvals.length}
+    >
+      <Show when={props.kind}>
+        {(kind) => (
+          <ul class="ov-rows">
+            <li>
+              <button
+                type="button"
+                class="ov-row ov-waiting-row"
+                onClick={() => props.onOpen()}
+              >
+                <ArrowRight />
+                <span class="ov-row-main">{text.waiting[kind()]}</span>
+                <span class="ov-row-meta">
+                  {strings.overview.ago(minutes())}
+                </span>
+              </button>
+            </li>
+          </ul>
+        )}
+      </Show>
+      <Show when={props.approvals.length > 0 && props.actions}>
+        {(actions) => (
+          <ApprovalRows approvals={props.approvals} actions={actions()} />
+        )}
+      </Show>
     </Card>
   );
 }

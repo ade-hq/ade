@@ -20,6 +20,11 @@ import { strings } from "../strings";
 import { agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
 import { ErrorMessage } from "./parts";
+import {
+  RoleControlLine,
+  unverifiedLaunch,
+  useRoleControl,
+} from "./RoleControl";
 import { roleStateLabel } from "./RoleTabHeader";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -136,6 +141,43 @@ function RoleRow(props: {
         <ChevronRight />
       </span>
     </button>
+  );
+}
+
+/**
+ * control.md section 10: under a role's row, its set, who started it and an
+ * active keep; a launch nothing confirmed says so, with «Открыть вкладку».
+ */
+function RosterControl(props: {
+  terminal: Common_Terminal;
+  onScreen: (terminalId: string) => void;
+}) {
+  const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const launch = () => unverifiedLaunch(control(), props.terminal.generation);
+  const words = strings.control.role;
+  return (
+    <Show when={control()}>
+      {(current) => (
+        <div
+          class="roster-launch"
+          data-launch={launch() ? "unverified" : undefined}
+        >
+          <RoleControlLine control={current()} />
+          <Show when={launch()}>
+            <span class="agent-row-launch" role="status">
+              {words.unverified}
+            </span>
+            <button
+              type="button"
+              aria-label={words.openTabLabel(props.terminal.title)}
+              onClick={() => props.onScreen(props.terminal.id)}
+            >
+              {words.openTab}
+            </button>
+          </Show>
+        </div>
+      )}
+    </Show>
   );
 }
 
@@ -311,6 +353,13 @@ export function CoreRoster(props: {
                     terminal={item()}
                     onOpen={props.onOpen}
                   />
+                  <RosterControl
+                    terminal={item()}
+                    onScreen={(terminalId) => {
+                      props.controls.setRoleView("terminal");
+                      props.onOpen(terminalId);
+                    }}
+                  />
                 </li>
               )}
             </For>
@@ -318,6 +367,13 @@ export function CoreRoster(props: {
               {(item) => (
                 <li class="roster-item">
                   <WaitingRow controls={props.controls} role={item()} />
+                  <Show when={item().control}>
+                    {(current) => (
+                      <div class="roster-launch">
+                        <RoleControlLine control={current()} />
+                      </div>
+                    )}
+                  </Show>
                 </li>
               )}
             </For>
