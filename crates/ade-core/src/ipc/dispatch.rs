@@ -970,6 +970,7 @@ impl Service {
                 &call.args,
                 agents,
                 accounts,
+                window_close,
             )?),
             Request::TerminalWait(call) => {
                 return TerminalWait::prepare(self, &call.args, principal.role_id.as_deref())

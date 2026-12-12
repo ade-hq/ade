@@ -21,12 +21,13 @@ impl Manager {
         args: &ReadArgs,
         agents: bool,
         accounts: bool,
+        window_close: bool,
     ) -> Result<ReadResult> {
         let store = store.lock().expect("store poisoned");
         let row = terminal(&store, &args.terminal_id)?;
         ensure_open(&row)?;
         let mut terminal = self.load_view(service, &store, row)?;
-        terminal.filter_features(agents, accounts);
+        terminal.filter_features(agents, accounts, window_close);
         let (seq, screen, lines, truncated) = if let Some(session) = self
             .get(&args.terminal_id)
             .filter(|_| terminal.state != State::Lost)
