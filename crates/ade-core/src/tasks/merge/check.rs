@@ -137,21 +137,17 @@ impl Input {
             .transpose()
             .map_err(|_| git_unavailable())?
             .flatten();
+        let compared_target = git.previous_target.or(local_target.as_deref());
         let mut members = Vec::with_capacity(self.members.len());
         let mut order = true;
         let mut previous = None::<(&str, &str)>;
         for input in &self.members {
             let id = input.task.summary.id.as_str();
             let head = input.task.summary.head.as_deref().ok_or_else(internal)?;
-            let base = input.base(
-                repo,
-                git.previous_target.or(local_target.as_deref()),
-                &self.policy.target,
-                head,
-            )?;
+            let base = input.base(repo, compared_target, &self.policy.target, head)?;
             let linked = input.task.summary.stacked_on.as_deref();
             order &= match previous {
-                None => linked.is_none(),
+                None => input.stacked.is_none(),
                 Some((previous_id, previous_head)) => {
                     linked == Some(previous_id) && base == previous_head && base != head
                 }
@@ -171,7 +167,7 @@ impl Input {
         let TaskSubject::Commit { base, head: first } = &members[0].0.subject else {
             return Err(internal());
         };
-        let reason = match (local_target.as_deref(), order) {
+        let reason = match (compared_target, order) {
             (_, false) => Some("stack_order"),
             (None, _) => Some("target_unknown"),
             (Some(tip), _) if repo.is_ancestor(head, tip).map_err(|_| git_unavailable())? => {
@@ -180,8 +176,12 @@ impl Input {
             (Some(tip), _) if tip != base || tip == first => Some("behind"),
             _ => None,
         };
-        let base =
-            CheckItem::reason(BaseContained, reason).commits(target.iter().cloned().collect());
+        let evidence_tip = git.previous_target.or(target.as_deref());
+        let mut base = CheckItem::reason(BaseContained, reason)
+            .commits(evidence_tip.into_iter().map(str::to_owned).collect());
+        if reason == Some("target_unknown") && self.policy.target.remote.is_some() {
+            base.0.evidence.detail = Some("Fetch the target branch and retry".into());
+        }
         Ok(self.finished(
             members,
             Some(self.policy.target.branch.clone()),

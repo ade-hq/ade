@@ -87,15 +87,20 @@ impl MergeRead<'_> {
             .collect()
     }
 
-    pub(crate) fn previous_local_target(
+    pub(crate) fn previous_target(
         &self,
         target: &TaskTarget,
         commit: &str,
     ) -> Result<Option<String>, Error> {
-        if target.remote.is_some() {
+        let reference = match &target.remote {
+            Some(remote) => format!("refs/remotes/{remote}/{}", target.branch),
+            None => format!("refs/heads/{}", target.branch),
+        };
+        let exists = self.read(&["reflog", "exists", &reference])?;
+        if exists.exit_code() == Some(1) {
             return Ok(None);
         }
-        let reference = format!("refs/heads/{}", target.branch);
+        exists.checked()?;
         let bytes = self
             .read(&["reflog", "show", "--format=%H", "-100", &reference, "--"])?
             .checked()?;
