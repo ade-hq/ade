@@ -13,6 +13,7 @@
   display: grid;
   flex: 1 0 auto;
   grid-template-columns: minmax(0, 1fr);
+  align-items: start;
   gap: 0.5rem;
 }
 
