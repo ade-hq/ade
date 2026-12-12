@@ -62,7 +62,7 @@ impl Core {
 
     pub fn write(&self, stream: &mut dyn IpcStream, message: &Value) {
         self.runtime
-            .block_on(timeout_on(write_frame(stream, message)));
+            .block_on(timeout_on(IO_BOUND, write_frame(stream, message)));
     }
 
     pub fn read(&self, stream: &mut dyn IpcStream) -> Value {
@@ -70,10 +70,7 @@ impl Core {
     }
 
     pub fn read_with_timeout(&self, stream: &mut dyn IpcStream, bound: Duration) -> Value {
-        self.runtime
-            .block_on(timeout(bound, read_frame(stream)))
-            .expect("bounded local I/O")
-            .expect("local I/O")
+        self.runtime.block_on(timeout_on(bound, read_frame(stream)))
     }
 
     pub fn greet(&self, stream: &mut dyn IpcStream) -> Value {
@@ -135,8 +132,8 @@ fn request_stop(lifetime: Arc<dyn CoreLifetime>) -> bool {
     lifetime.stop(IO_BOUND).is_ok()
 }
 
-async fn timeout_on<T>(operation: impl Future<Output = std::io::Result<T>>) -> T {
-    timeout(IO_BOUND, operation)
+async fn timeout_on<T>(bound: Duration, operation: impl Future<Output = std::io::Result<T>>) -> T {
+    timeout(bound, operation)
         .await
         .expect("bounded local I/O")
         .expect("local I/O")
