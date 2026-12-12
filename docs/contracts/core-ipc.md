@@ -1131,7 +1131,7 @@ Finished operations are deleted 30 days after they finish (2.8); running ones ne
 
 ## 7. Events and subscriptions
 
-The S3 task journal contract will carry the originating installation's `installation_id` on every agent message, including messages forwarded by another installation.
+The S3 task journal contract (`docs/contracts/tasks.md` 3.1) carries the originating installation's `installation_id` as `origin` on every agent message, including messages forwarded by another installation.
 
 ### 7.1 Topics and names (`events.schema.json`)
 
@@ -1740,3 +1740,47 @@ With the feature, `agent.start` takes `control` and `AdapterRole` carries it (co
 ### 18.3 Store and configuration
 
 One migration step to the next schema version (6.4) adds `seat`, `started_by` and `keep` to `roles` and the tables `control_sessions` and `control_overage`; control.md 9 gives the SQL. `config.toml` (6.1) gains `cli_session_ms` (604,800,000) and `approval_pending_ms` (43,200,000). Approvals, capabilities and launch results are kept in memory only.
+
+## 19. S3 additions: feature `tasks` (ADE-139)
+
+Task ADE-139, 2026-12-12. `docs/contracts/tasks.md` gives the meaning of everything below: the task journal, role mail, waiting, and the review, CI and merge receipts. This section names what changes in this contract. The definitions go into `common.schema.json` with card S3-T1 (tasks.md 10), with the family file `tasks.schema.json`, its conformance examples and the Rust types. Section 18 is the feature `control` (ADE-138, `docs/contracts/control.md`), written at the same time on its own branch.
+
+### 19.1 Feature and operations
+
+The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
+
+| Operations | Class | Target | Idempotency | Meaning |
+| --- | --- | --- | --- | --- |
+| `task.list`, `task.policy.get` | read | project | none needed | tasks.md 1, 5.6 |
+| `task.get`, `task.events`, `task.report` | read | task | none needed | tasks.md 1 |
+| `task.create` | write | project | `op_id` | tasks.md 2.2 |
+| `task.update`, `task.dispatch`, `task.return`, `task.recall`, `task.close`, `task.reopen` | write | task | `op_id` | tasks.md 2 |
+| `task.policy.set` | write | project | by value | tasks.md 5.6, the owner only |
+| `mail.send` | write | project, task | `op_id` | tasks.md 3 |
+| `mail.inbox`, `mail.ack` | write | the caller's messages | by value | tasks.md 3.4 |
+| `mail.list` | read | project | none needed | tasks.md 3.4 |
+| `event.wait` | write | what it waits for | by value | tasks.md 4 |
+| `review.submit`, `review.verify_fix` | write | task | `op_id` | tasks.md 5.2 |
+| `review.resolve` | write | task | by value | tasks.md 5.2 |
+| `merge.check` | read | task | none needed | tasks.md 5.4 |
+| `merge.approve`, `merge.record` | write | task | `op_id` | tasks.md 5.5 |
+
+With the feature, `agent.start` takes `task` and its result carries `assignment_id` (tasks.md 2.2, 7.2).
+
+### 19.2 Changes to earlier rules
+
+- 1.5: at an ordered stop an open `event.wait` is answered with `shutting_down` at once. It holds no request guard, so it does not delay the stop.
+- 1.7 step 6: start-up also settles messages, nudges and assignments whose generation has ended (tasks.md 6.2).
+- 2.8: the scope stored with an `op_id` names the task for the operations whose target is a task.
+- 2.9: ten new codes, none of them admitted or retryable, sent only with the feature (tasks.md 7.5): `future_time`, `not_holder`, `task_closed`, `task_busy`, `stale_head`, `worktree_dirty`, `role_busy`, `not_independent`, `round_limit`, `merge_refused`. `unavailable` gains `details.dependency` `github`.
+- 3.2: the `task` of a `task` scope is the id of a task of this contract, not a worktree's slug.
+- 4.2: `events.subscribe` takes `tasks` only on a connection that negotiated the feature, else `invalid_argument` with the topic's pointer; `project_id` filters it.
+- 4.9: a question to the owner sends a notice with the reason `question`, without its text (tasks.md 9.2).
+- 7.1: the topic `tasks` joins the table, with `task.updated` and `mail.updated` (tasks.md 7.4). It has no snapshot.
+- 13.1: `role.remove` ends the role's open assignments (tasks.md 2.2).
+- 17: on a connection with both features, `usage.models` carries outcomes per model with card S3-T7 (tasks.md 8.2).
+- The schema registry of the request decoder and both family lists of `ui/src/ipc/generate-wire.mjs` gain `tasks`.
+
+### 19.3 Store and configuration
+
+One migration step to the next schema version after the newest on `main` when card S3-T1 starts, under the rules of 6.4. It adds two columns to `projects`, the column `roles.seat` unless card CT-1 of control.md has added it, and the tables of tasks.md 6.1. Retention (6.6): tasks, receipts and the journal stay while their project is registered; messages and report texts are deleted 90 days after their task closed (tasks.md 6.3). `config.toml` (6.1) gains `worker_ended_quiet_ms` (300,000) and `mail_lease_ms` (600,000).
