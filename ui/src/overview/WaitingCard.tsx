@@ -1,6 +1,5 @@
 // «Ждёт вас»: the team's tasks waiting for the owner's decision, newest first.
-// The card shows three at most, so it never grows with the tasks; the count
-// says how many there are and the arrow opens «Задачи», where all of them are.
+// The card previews three tasks. The arrow opens «Задачи».
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
@@ -13,12 +12,11 @@ import {
 import { strings } from "../strings";
 import type { TeamSession } from "../team/session";
 import type { WaitingItem, WaitingKind } from "./overview-source";
-import { Card, NoData, PlaceLink } from "./parts";
+import { Card, ListPreview, NoData, PlaceLink } from "./parts";
 import { waitingItems } from "./team-view";
 
 const text = strings.overview.waiting;
 
-/** Rows the card shows; the rest are behind the arrow. */
 const waitingShown = 3;
 
 const kindIcon: Record<WaitingKind, () => JSX.Element> = {
@@ -88,11 +86,15 @@ export function WaitingCard(props: {
           when={items().length > 0}
           fallback={<NoData title={text.empty} text={text.emptyText} />}
         >
-          <ul class="ov-rows">
-            <For each={items().slice(0, waitingShown)}>
-              {(item) => <WaitingRow item={item} onOpen={props.onOpen} />}
-            </For>
-          </ul>
+          <ListPreview count={items().length} initial={waitingShown}>
+            {(limit, id) => (
+              <ul class="ov-rows" id={id}>
+                <For each={items().slice(0, limit())}>
+                  {(item) => <WaitingRow item={item} onOpen={props.onOpen} />}
+                </For>
+              </ul>
+            )}
+          </ListPreview>
         </Show>
       </Show>
     </Card>

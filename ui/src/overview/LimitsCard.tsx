@@ -1,6 +1,6 @@
 // «Лимиты проекта»: the accounts the project draws on, in the window the
-// switch picks (docs/contracts/usage.md 6.2). Three rows at most; a longer
-// list ends in «ещё N», and the arrow opens «Лимиты» for the project.
+// switch picks (docs/contracts/usage.md 6.2). The arrow opens «Лимиты»
+// for the project.
 import { For, Show, createSignal, useContext } from "solid-js";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
@@ -12,7 +12,7 @@ import {
   type LimitsAccount,
   type LimitsWatch,
 } from "../usage/usage-source";
-import { Bar, Card, NoData, usageTone } from "./parts";
+import { Bar, Card, ListPreview, NoData, usageTone } from "./parts";
 
 const text = strings.overview.limits;
 const usage = strings.usage;
@@ -84,12 +84,8 @@ export function LimitsCard(props: {
   const accounts = () =>
     watch.result()?.accounts.filter((account) => account.place !== "other") ??
     [];
-  // A list longer than the card gives its last row to «ещё N».
-  const rows = () =>
-    accounts().length > accountsShown
-      ? accounts().slice(0, accountsShown - 1)
-      : accounts();
-  const hidden = () => accounts().length - rows().length;
+  const previewSize = () =>
+    accounts().length > accountsShown ? accountsShown - 1 : accountsShown;
   const href = () => usageHref("limits", { scope: props.projectId });
   return (
     <Card
@@ -138,22 +134,29 @@ export function LimitsCard(props: {
             when={accounts().length > 0}
             fallback={<NoData title={text.none} text={text.noneText} />}
           >
-            <ul class="ov-limit-list">
-              <For each={rows()} keyed={(account) => account.account_id}>
-                {(account) => (
-                  <AccountRow
-                    account={account()}
-                    window={window()}
-                    watch={watch}
-                  />
-                )}
-              </For>
-              <Show when={hidden() > 0}>
-                <li class="ov-limit ov-limit-more muted">
-                  {strings.overview.more(hidden())}
-                </li>
-              </Show>
-            </ul>
+            <ListPreview count={accounts().length} initial={previewSize()}>
+              {(limit, id) => (
+                <ul class="ov-limit-list" id={id}>
+                  <For
+                    each={accounts().slice(0, limit())}
+                    keyed={(account) => account.account_id}
+                  >
+                    {(account) => (
+                      <AccountRow
+                        account={account()}
+                        window={window()}
+                        watch={watch}
+                      />
+                    )}
+                  </For>
+                  <Show when={accounts().length > limit()}>
+                    <li class="ov-limit ov-limit-more muted">
+                      {strings.overview.more(accounts().length - limit())}
+                    </li>
+                  </Show>
+                </ul>
+              )}
+            </ListPreview>
           </Show>
         </Show>
       </Show>

@@ -7,7 +7,7 @@ import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
 import { UsageSourceContext } from "../usage/usage-source";
-import { NoData, RowBlock, noValue } from "./parts";
+import { ListPreview, NoData, RowBlock, noValue } from "./parts";
 
 const text = strings.overview.models;
 const usage = strings.usage;
@@ -58,26 +58,30 @@ export function ModelsCard(props: { projectId: string; open: boolean }) {
       }
     >
       <Show when={models().length > 0} fallback={<NoData text={without()} />}>
-        <ul class="ov-model-list">
-          <For each={models().slice(0, modelsShown)}>
-            {(model) => (
-              <li class="ov-model">
-                <span
-                  class="ov-model-name"
-                  translate={model.model === null ? undefined : "no"}
-                  title={name(model)}
-                >
-                  {name(model)}
-                </span>
-                <span class="ov-model-count muted">
-                  {usage.spend.sessions(model.sessions)}
-                  {" · "}
-                  {strings.overview.spend.tokens(model.counted_tokens)}
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
+        <ListPreview count={models().length} initial={modelsShown}>
+          {(limit, id) => (
+            <ul class="ov-model-list" id={id}>
+              <For each={models().slice(0, limit())}>
+                {(model) => (
+                  <li class="ov-model">
+                    <span
+                      class="ov-model-name"
+                      translate={model.model === null ? undefined : "no"}
+                      title={name(model)}
+                    >
+                      {name(model)}
+                    </span>
+                    <span class="ov-model-count muted">
+                      {usage.spend.sessions(model.sessions)}
+                      {" · "}
+                      {strings.overview.spend.tokens(model.counted_tokens)}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          )}
+        </ListPreview>
         <p class="muted ov-model-note">{usage.models.noRating}</p>
       </Show>
     </RowBlock>

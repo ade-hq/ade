@@ -1,11 +1,55 @@
 // Pieces every overview block shares: the card with its heading, the row that
 // opens in place, a usage bar, the «нет данных» state, and a link that opens
 // a tab in place.
-import { Show, createUniqueId } from "solid-js";
+import { Show, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ChevronDown } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
 import { strings } from "../strings";
+
+export function ShowAll(props: {
+  count: number;
+  controls: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const labels = strings.team.tasks;
+  return (
+    <button
+      type="button"
+      class="ov-button ov-show-all quiet"
+      aria-controls={props.controls}
+      aria-expanded={props.expanded ? "true" : "false"}
+      onClick={props.onToggle}
+    >
+      {props.expanded ? labels.showFewer : labels.showAll(props.count)}
+    </button>
+  );
+}
+
+/** A list that reveals the remaining rows in place. */
+export function ListPreview(props: {
+  count: number;
+  initial: number;
+  children: (limit: () => number, id: string) => JSX.Element;
+}) {
+  const id = createUniqueId();
+  const [all, setAll] = createSignal(false);
+  const limit = () => (all() ? props.count : props.initial);
+  return (
+    <>
+      {props.children(limit, id)}
+      <Show when={props.count > props.initial}>
+        <ShowAll
+          count={props.count}
+          controls={id}
+          expanded={all()}
+          onToggle={() => setAll((value) => !value)}
+        />
+      </Show>
+    </>
+  );
+}
 
 /** A block of the overview: icon, title with qualifier, an optional head control. */
 export function Card(props: {

@@ -1,6 +1,6 @@
 // «Worktree»: a row with the number of linked worktrees; opened, the main
-// checkout and the two linked worktrees with the most changes, each with its
-// branch and change count. «Все N» opens the tab.
+// checkout and a preview of the linked worktrees with the most changes.
+// «Все N» opens the tab.
 import {
   For,
   Loading,
@@ -18,7 +18,7 @@ import {
 import { BranchIcon, ChevronRight, FolderIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { changeCount, type WorktreeStatus } from "./overview-source";
-import { PlaceLink, RowBlock } from "./parts";
+import { ListPreview, PlaceLink, RowBlock } from "./parts";
 
 const text = strings.overview.worktree;
 
@@ -34,10 +34,9 @@ function changes(
 }
 
 /** The main checkout first, then linked worktrees by most changes. */
-export function pickWorktrees(
+function rankedWorktrees(
   worktrees: readonly Worktree[],
   statuses: Readonly<Record<string, WorktreeStatus>>,
-  count: number,
 ): Worktree[] {
   const main = worktrees.filter((worktree) => worktree.location === "main");
   const linked = worktrees
@@ -49,7 +48,7 @@ export function pickWorktrees(
     }))
     .sort((a, b) => b.changes - a.changes || a.index - b.index)
     .map((entry) => entry.worktree);
-  return [...main, ...linked].slice(0, count);
+  return [...main, ...linked];
 }
 
 function WorktreeRow(props: {
@@ -91,17 +90,19 @@ function WorktreeRows(props: {
 }) {
   const source = useContext(ProjectsSourceContext);
   const worktrees = createMemo(() => source.listWorktrees(props.projectId));
-  const shown = createMemo(() =>
-    pickWorktrees(worktrees(), props.statuses, worktreesShown),
-  );
+  const ranked = createMemo(() => rankedWorktrees(worktrees(), props.statuses));
   return (
-    <ul class="ov-wts">
-      <For each={shown()}>
-        {(worktree) => (
-          <WorktreeRow worktree={worktree} statuses={props.statuses} />
-        )}
-      </For>
-    </ul>
+    <ListPreview count={ranked().length} initial={worktreesShown}>
+      {(limit, id) => (
+        <ul class="ov-wts" id={id}>
+          <For each={ranked().slice(0, limit())}>
+            {(worktree) => (
+              <WorktreeRow worktree={worktree} statuses={props.statuses} />
+            )}
+          </For>
+        </ul>
+      )}
+    </ListPreview>
   );
 }
 

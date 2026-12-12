@@ -1,7 +1,6 @@
 /* The project overview and the project tabs' panels. One column on a phone;
-   from a 44rem pane a twelve-column grid whose four rows fill the pane, so a
-   1440x900 window shows every block without scrolling. Lists in the blocks
-   are capped, so nothing here grows with the data. */
+   from a 44rem pane a twelve-column grid that fills the pane and grows with
+   opened cards. */
 
 .ov {
   display: flex;
@@ -12,7 +11,7 @@
 
 .ov-grid {
   display: grid;
-  flex: 1;
+  flex: 1 0 auto;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
 }
@@ -107,6 +106,11 @@
   inline-size: 1.125rem;
   block-size: 1.125rem;
   color: inherit;
+}
+
+.ov-show-all {
+  align-self: start;
+  justify-self: start;
 }
 
 .ov-link {
@@ -509,6 +513,22 @@
   block-size: 1rem;
 }
 
+.ov-stages[data-long] {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.ov-stages[data-long] .ov-stage {
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  justify-items: start;
+  column-gap: var(--space-2);
+}
+
+.ov-stages[data-long] .ov-stage-detail {
+  justify-self: end;
+}
+
 .ov-ci-line {
   display: flex;
   align-items: center;
@@ -632,14 +652,10 @@
   font-weight: 400;
 }
 
-/* The open part scrolls inside the block. On a phone all of it does. */
 .ov-ci-panel {
   display: grid;
   align-content: start;
   gap: 0.375rem;
-  max-block-size: 20rem;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .ov-ci-panel[hidden] {
@@ -650,32 +666,10 @@
   display: contents;
 }
 
-/* From a 44rem pane the block's height is its grid row's. The open part is
-   at least one stage strip high, so the row makes room for a whole strip,
-   and all of it scrolls inside the block: in a low row (the worst case with
-   CI and Деплой open, every row of the 1440x900 overview at its least
-   height) the strip scrolls away and each live run and «Все прогоны» come
-   into view whole. The strip is compact here, its height set by its line
-   heights (--ov-ci-strip); each stage takes the width its text needs, so
-   «1 290/1 290» and «312 пакетов» stay whole beside «58/58». */
+/* On wide panes the stage strip is compact. Each stage can take the width
+   its text needs. */
 @container (min-width: 44rem) {
-  .ov-ci {
-    --ov-ci-strip: calc(1rem + 1.25rem + 1.125rem + 2 * 0.25rem + 2px);
-  }
-
-  .ov-ci-panel {
-    display: flex;
-    flex: 1 1 0;
-    flex-direction: column;
-    gap: 0.25rem;
-    min-block-size: var(--ov-ci-strip);
-    max-block-size: none;
-    scrollbar-width: thin;
-  }
-
   .ov-ci-panel > .ov-stages {
-    flex: none;
-    block-size: var(--ov-ci-strip);
     padding-block: 0.25rem;
   }
 
@@ -1003,8 +997,7 @@
   pointer-events: auto;
 }
 
-/* The open part scrolls, so it takes the pointer itself; so does a dialog
-   the block opens. */
+/* Details take the pointer so users can select text without closing the card. */
 .ov-disclosure > :is(.ov-ci-panel, .ov-row-panel, dialog) {
   pointer-events: auto;
 }

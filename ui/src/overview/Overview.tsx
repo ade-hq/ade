@@ -1,6 +1,5 @@
-// The project's «Обзор» tab: every block on one screen of a desktop window,
-// none growing with the number of tasks, agents, accounts or worktrees. On a
-// phone the blocks stack in reading order: PM, «Ждёт вас», CI first.
+// The project's «Обзор» tab: a compact grid when closed, with room for
+// opened cards to grow. On a phone the blocks stack in reading order.
 import {
   Errored,
   For,

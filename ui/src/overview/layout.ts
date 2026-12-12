@@ -183,12 +183,12 @@ export function placeBlocks(
     blocks.push({ id, column, row, columns: span.columns, rows: span.rows });
     column += span.columns;
   }
-  // A row that some full block starts in shares the free height; a row of
-  // compact blocks or of spanning tails only takes what it needs.
+  // Every track can fit its contents. Rows that start with a full block
+  // also share any spare height in the pane.
   const rows = Array.from({ length: taken.length }, (_, index) =>
     blocks.some((block) => block.row === index && !blockSpec(block.id).compact)
-      ? "auto"
-      : "min-content",
+      ? "minmax(max-content, auto)"
+      : "max-content",
   );
   return { blocks, rows };
 }

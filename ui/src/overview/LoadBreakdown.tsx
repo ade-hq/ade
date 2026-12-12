@@ -10,7 +10,7 @@ import { ClientMark } from "../clients/ClientMark";
 import type { ClientIconId } from "../clients/marks";
 import { strings } from "../strings";
 import { agents } from "../terminal/agents";
-import { NoData } from "./parts";
+import { ListPreview, NoData } from "./parts";
 
 const text = strings.overview.load;
 
@@ -56,9 +56,13 @@ function LoadRow(props: {
   );
 }
 
-function LoadTable(props: { label: string; children: JSX.Element }) {
+function LoadTable(props: {
+  id?: string;
+  label: string;
+  children: JSX.Element;
+}) {
   return (
-    <table class="ov-load-table" aria-label={props.label}>
+    <table id={props.id} class="ov-load-table" aria-label={props.label}>
       <thead>
         <tr>
           <td />
@@ -84,28 +88,32 @@ function terminalLabel(terminal: Events_terminal_load) {
 }
 
 export function ProjectBreakdown(props: { project: Events_project_load }) {
-  const top = () => [...props.project.terminals].sort(byLoad).slice(0, 2);
+  const terminals = () => [...props.project.terminals].sort(byLoad);
   return (
     <>
-      <LoadTable label={text.title}>
-        <LoadRow
-          class="ov-load-project"
-          label={props.project.name}
-          load={props.project.load}
-        />
-        <For each={top()}>
-          {(terminal) => (
+      <ListPreview count={props.project.terminals.length} initial={2}>
+        {(limit, id) => (
+          <LoadTable id={id} label={text.title}>
             <LoadRow
-              class="ov-load-terminal"
-              label={terminalLabel(terminal)}
-              load={terminal.load}
-              client={
-                terminal.agent ? agents[terminal.agent].client : undefined
-              }
+              class="ov-load-project"
+              label={props.project.name}
+              load={props.project.load}
             />
-          )}
-        </For>
-      </LoadTable>
+            <For each={terminals().slice(0, limit())}>
+              {(terminal) => (
+                <LoadRow
+                  class="ov-load-terminal"
+                  label={terminalLabel(terminal)}
+                  load={terminal.load}
+                  client={
+                    terminal.agent ? agents[terminal.agent].client : undefined
+                  }
+                />
+              )}
+            </For>
+          </LoadTable>
+        )}
+      </ListPreview>
       <Show when={!props.project.terminals.length}>
         <p class="ov-empty muted">{text.noTerminals}</p>
       </Show>

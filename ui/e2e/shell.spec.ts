@@ -38,6 +38,18 @@ function opener(page: Page, block: string) {
     .getByRole("button", { name: block, exact: true });
 }
 
+async function expectOverviewCardToFit(card: Locator) {
+  await expect(card).toBeVisible();
+  const clipped = await card.evaluate((element) =>
+    [element, ...element.querySelectorAll(".ov-ci-panel, .ov-row-panel")]
+      .filter((box) => box.scrollHeight > box.clientHeight)
+      .map(
+        (box) => `${box.className}: ${box.scrollHeight} > ${box.clientHeight}`,
+      ),
+  );
+  expect(clipped).toEqual([]);
+}
+
 function collectErrors(page: Page): string[] {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -286,7 +298,7 @@ function badgeContrast(page: Page) {
 test.describe("Overview at 1440x900", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("«Обзор» has no page scroll with demo and worst-case data", async ({
+  test("«Обзор» fits when collapsed and grows when expanded", async ({
     page,
   }, info) => {
     const errors = collectErrors(page);
@@ -313,7 +325,6 @@ test.describe("Overview at 1440x900", () => {
         .toBeLessThanOrEqual(layout.paneClient + 1);
     }
 
-    // CI and Деплой opened in place still fit: the open part scrolls inside.
     for (const { projectId, name, open } of [
       { projectId: lotos, name: "ci-expanded", open: ["CI"] },
       {
@@ -334,13 +345,14 @@ test.describe("Overview at 1440x900", () => {
           "aria-expanded",
           "true",
         );
+        await expectOverviewCardToFit(
+          page.getByRole("region", { name: block, exact: true }),
+        );
       }
       await capture(page, info, name);
       const expanded = await measure(page);
       console.log(`${info.project.name} ${name} ${JSON.stringify(expanded)}`);
-      expect
-        .soft(expanded.paneScroll, `${name}: the pane does not scroll`)
-        .toBeLessThanOrEqual(expanded.paneClient + 1);
+      expect.soft(expanded.document, `${name}: document height`).toBe(900);
     }
     expect(errors, "browser console errors and uncaught exceptions").toEqual(
       [],
@@ -380,13 +392,17 @@ test.describe("CI block at 1440x900", () => {
     await expect(button).toHaveAttribute("aria-expanded", "false");
     await expect(stages()).toHaveCount(0);
 
-    // Worst case: main's run heads even when a branch ran later; five live
-    // runs at most, the rest behind «Все прогоны».
+    // Worst case: main's run heads even when a branch ran later.
     await openOverview(page, payments);
     await expect(headline()).toContainText("main #4820");
     await expect(headline()).toContainText("упал на unit");
     await expect(headline()).toContainText("ещё 7 идут");
     await opener(page, "CI").click();
+    await expect(live()).toHaveCount(5);
+    await ci().getByRole("button", { name: "Показать все (7)" }).click();
+    await expect(live()).toHaveCount(7);
+    await expectOverviewCardToFit(ci());
+    await ci().getByRole("button", { name: "Свернуть", exact: true }).click();
     await expect(live()).toHaveCount(5);
     await ci().getByRole("link", { name: "Все прогоны" }).click();
     await expect(
@@ -412,7 +428,7 @@ test.describe("CI block at 1440x900", () => {
     await expect(going.last()).toContainText("#4823");
   });
 
-  test("an open CI block keeps its stages whole and scrolls its runs into view", async ({
+  test("an open CI block keeps its stages and runs whole", async ({
     page,
   }, info) => {
     // The long-named worst project: two accounts in Лимиты, so the row is
@@ -429,19 +445,25 @@ test.describe("CI block at 1440x900", () => {
       await expect(
         ci.getByRole("list", { name: "Этапы прогона" }).getByRole("listitem"),
       ).toHaveCount(stages);
+      await ci
+        .getByRole("list", { name: "Этапы прогона" })
+        .scrollIntoViewIfNeeded();
       expect.soft(await cutCiText(page), `${name}: CI open`).toEqual([]);
       await opener(page, "Деплой (сервер)").click();
       await expect(opener(page, "Деплой (сервер)")).toHaveAttribute(
         "aria-expanded",
         "true",
       );
+      await ci
+        .getByRole("list", { name: "Этапы прогона" })
+        .scrollIntoViewIfNeeded();
       if (projectId === longName) await capture(page, info, name);
       expect
         .soft(await cutCiText(page), `${name}: CI and Деплой open`)
         .toEqual([]);
 
-      // Each live run and «Все прогоны» scroll whole into view inside the
-      // block, and the page still does not scroll.
+      await expectOverviewCardToFit(ci);
+      // The overview pane can bring every run and the link into view.
       const rows = ci.locator(".ov-live-runs > li");
       await expect(rows).toHaveCount(live);
       for (let index = 0; index < live; index++) {
@@ -458,9 +480,6 @@ test.describe("CI block at 1440x900", () => {
       const fit = await measure(page);
       console.log(`${info.project.name} ${name} ${JSON.stringify(fit)}`);
       expect.soft(fit.document, `${name}: document height`).toBe(900);
-      expect
-        .soft(fit.paneScroll, `${name}: the pane does not scroll`)
-        .toBeLessThanOrEqual(fit.paneClient + 1);
     }
   });
 
@@ -767,6 +786,9 @@ test.describe("Overview at 390px", () => {
       .getByRole("region", { name: "CI", exact: true })
       .getByText("Идут сейчас")
       .scrollIntoViewIfNeeded();
+    await expectOverviewCardToFit(
+      page.getByRole("region", { name: "CI", exact: true }),
+    );
     await capture(page, info, "ci-expanded");
 
     await openOverview(page, payments);
@@ -789,6 +811,40 @@ for (const { width, height } of [
       viewport: { width, height },
       isMobile: phone,
       hasTouch: phone,
+    });
+
+    test("Overview card details and revealed list rows fit in place", async ({
+      page,
+    }) => {
+      await openOverview(page, lotos);
+      const grid = page.locator(".ov-grid");
+      for (const area of [
+        "ci",
+        "worktree",
+        "load",
+        "deploy",
+        "models",
+        "spend",
+      ]) {
+        const card = grid.locator(`.ov-${area}`);
+        const button = card.locator(".ov-disclosure-hit");
+        await button.focus();
+        await button.press("Enter");
+        await expect(button).toHaveAttribute("aria-expanded", "true");
+        await expectOverviewCardToFit(card);
+        await button.press("Enter");
+      }
+
+      const limits = grid.locator(".ov-limits");
+      const accounts = limits.locator("[data-account]");
+      await expect(accounts).toHaveCount(2);
+      await limits.getByRole("button", { name: "Показать все (5)" }).click();
+      await expect(accounts).toHaveCount(5);
+      await expectOverviewCardToFit(limits);
+      await limits
+        .getByRole("button", { name: "Свернуть", exact: true })
+        .click();
+      await expect(accounts).toHaveCount(2);
     });
 
     test("Код, Worktree, CI and Настройки show their panels", async ({
