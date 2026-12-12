@@ -1231,32 +1231,40 @@ article.project-page > .back {
   }
 }
 
-.window-close-setting {
-  min-inline-size: 0;
-  padding: var(--space-2) 0 0;
+.window-close-setting h4 {
   margin: 0;
-}
-
-.window-close-setting legend {
-  padding-inline: var(--space-3);
-  font-weight: 600;
+  padding-block: var(--space-2);
 }
 
 .window-close-setting .settings-row {
-  justify-content: flex-start;
-  align-items: start;
+  flex-wrap: nowrap;
+  cursor: pointer;
 }
 
-.window-close-setting input,
-.window-close-remember input {
+.window-close-setting input {
+  appearance: none;
   flex: none;
-  accent-color: var(--accent);
+  inline-size: 1.375rem;
+  block-size: 1.375rem;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-raised);
+  cursor: inherit;
 }
 
-.window-close-remember {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+.window-close-setting input:checked {
+  border-color: var(--accent-primary);
+  background: radial-gradient(
+    circle,
+    var(--on-accent) 25%,
+    var(--accent-primary) 30%
+  );
+}
+
+.window-close-setting input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .restore-summary {
@@ -1270,16 +1278,23 @@ article.project-page > .back {
 }
 
 .restore-summary ul {
-  padding-inline-start: var(--space-4);
+  display: grid;
+  gap: var(--space-1);
+  padding: 0;
+  list-style: none;
 }
 
-.restore-summary li {
-  padding-block: var(--space-1);
+.restore-summary .settings-link {
+  border-color: var(--border);
 }
 
-.restore-summary li span {
+.restore-summary .settings-link > .icon:last-child {
   display: block;
-  font-size: var(--text-sm);
+  flex-shrink: 0;
+}
+
+.restore-summary .restore-summary-static {
+  padding: var(--space-2) var(--space-3);
 }
 
 .restore-notices .restore-summary {

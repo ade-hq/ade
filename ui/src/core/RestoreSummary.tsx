@@ -1,5 +1,6 @@
 import { For, Show, createUniqueId } from "solid-js";
 import type { Session_RestoreEntry } from "../ipc/wire.generated";
+import { ChevronRight } from "../shell/icons";
 import { language, strings } from "../strings";
 import { useCore } from "./parts";
 
@@ -83,17 +84,27 @@ export function RestoreSummary(props: {
       <p class="muted">{text.summaryCount(countRestores(props.entries))}</p>
       <ul>
         <For each={props.entries}>
-          {(entry) => (
-            <li>
-              <Show
-                when={entry.state !== "removed"}
-                fallback={<strong>{entry.title}</strong>}
-              >
-                <a href={terminalHref(entry)}>{entry.title}</a>
-              </Show>
-              <span class="muted">{outcome(entry)}</span>
-            </li>
-          )}
+          {(entry) => {
+            const row = (
+              <span class="settings-link-text">
+                <span class="settings-link-title">{entry.title}</span>
+                <span class="settings-link-hint muted">{outcome(entry)}</span>
+              </span>
+            );
+            return (
+              <li>
+                <Show
+                  when={entry.state !== "removed"}
+                  fallback={<div class="restore-summary-static">{row}</div>}
+                >
+                  <a class="settings-link" href={terminalHref(entry)}>
+                    {row}
+                    <ChevronRight />
+                  </a>
+                </Show>
+              </li>
+            );
+          }}
         </For>
       </ul>
       <Show when={props.dismiss}>

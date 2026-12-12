@@ -47,30 +47,34 @@ export function WindowCloseSetting(props: {
   }
 
   return (
-    <fieldset
+    <div
       class="settings-group window-close-setting"
-      disabled={props.disabled || pending()}
+      role="radiogroup"
+      aria-labelledby={group}
     >
-      <legend>{text.title}</legend>
+      <h4 id={group}>{text.title}</h4>
       <For each={closeBehaviors}>
         {(behavior) => {
+          const label = createUniqueId();
           const hint = createUniqueId();
           return (
             <label class="settings-row">
+              <span class="settings-row-text">
+                <span id={label}>{text.choices[behavior]}</span>
+                <span id={hint} class="muted">
+                  {text.phone[behavior]}
+                </span>
+              </span>
               <input
                 type="radio"
                 name={group}
                 value={behavior}
                 checked={(draft() ?? props.behavior) === behavior}
+                disabled={props.disabled || pending()}
+                aria-labelledby={label}
                 aria-describedby={hint}
                 onChange={() => void choose(behavior)}
               />
-              <span class="settings-row-text">
-                <span>{text.choices[behavior]}</span>
-                <span id={hint} class="muted">
-                  {text.phone[behavior]}
-                </span>
-              </span>
             </label>
           );
         }}
@@ -80,7 +84,7 @@ export function WindowCloseSetting(props: {
           {text.saveFailed}
         </p>
       </Show>
-    </fieldset>
+    </div>
   );
 }
 
@@ -91,6 +95,7 @@ export function WindowCloseDialog(props: {
   cancel: () => void;
 }) {
   const heading = createUniqueId();
+  const choiceHints = { keep: createUniqueId(), stop: createUniqueId() };
   const [remember, setRemember] = createSignal(false);
   let dialog: HTMLDialogElement | undefined;
   createEffect(
@@ -108,7 +113,7 @@ export function WindowCloseDialog(props: {
   return (
     <dialog
       ref={(element) => (dialog = element)}
-      class="core-dialog"
+      class="core-dialog window-close-dialog"
       aria-labelledby={heading}
       onCancel={(event) => {
         event.preventDefault();
@@ -122,7 +127,21 @@ export function WindowCloseDialog(props: {
       <Show when={props.prompt} keyed>
         {(prompt) => (
           <div class="core-form">
-            <h2 id={heading}>{text.title}</h2>
+            <div class="window-close-heading">
+              <h2 id={heading} tabindex="-1" autofocus>
+                {text.title}
+              </h2>
+              <Show when={prompt.state === "ask"}>
+                <button
+                  type="button"
+                  class="icon-button"
+                  aria-label={text.cancelClose}
+                  onClick={props.cancel}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              </Show>
+            </div>
             {prompt.state === "stopping" ? (
               <p role="status">{text.stopping(prompt.count)}</p>
             ) : prompt.state === "restoring" ? (
@@ -161,30 +180,35 @@ export function WindowCloseDialog(props: {
                 <Show when={prompt.error}>
                   <p role="alert">{text.saveFailed}</p>
                 </Show>
-                <label class="window-close-remember">
+                <label class="settings-switch">
+                  {text.remember}
                   <input
                     type="checkbox"
+                    role="switch"
                     checked={remember()}
                     onChange={(event) =>
                       setRemember(event.currentTarget.checked)
                     }
                   />
-                  {text.remember}
                 </label>
-                <div class="core-form-actions">
-                  <button
-                    type="button"
-                    class="primary"
-                    onClick={() => props.choose("keep", remember())}
-                  >
-                    {text.choices.keep}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => props.choose("stop", remember())}
-                  >
-                    {text.choices.stop}
-                  </button>
+                <div class="window-close-actions">
+                  <For each={["keep", "stop"] as const}>
+                    {(choice) => (
+                      <div>
+                        <button
+                          type="button"
+                          class={choice === "keep" ? "primary" : undefined}
+                          aria-describedby={choiceHints[choice]}
+                          onClick={() => props.choose(choice, remember())}
+                        >
+                          {text.choices[choice]}
+                        </button>
+                        <p class="muted" id={choiceHints[choice]}>
+                          {text.phone[choice]}
+                        </p>
+                      </div>
+                    )}
+                  </For>
                 </div>
               </>
             )}

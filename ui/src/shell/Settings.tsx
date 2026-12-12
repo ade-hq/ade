@@ -212,12 +212,13 @@ export function SettingsPage(props: {
     props.developer !== undefined &&
     (props.developerShown === true || developerMode());
   // S11-f: «Навыки и MCP» runs on demo data until the catalogue's wire
-  // (S11-j, S11-b) lands; a window on the core does not offer it yet.
+  // (S11-j, S11-b) lands; keep the catalogue in demo mode even when
+  // the preview supplies simulated core actions for other settings.
   const sections = () =>
     sectionIds.filter(
       (id) =>
         (id !== "developer" || developer()) &&
-        (id !== "catalogue" || !core) &&
+        (id !== "catalogue" || !core || props.developerShown) &&
         // control.md section 10: a source without role control has no sessions.
         (id !== "cli" || source.control !== undefined),
     );

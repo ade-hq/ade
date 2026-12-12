@@ -436,12 +436,13 @@ test("desktop close remembers the choice and restores stopped roles when the win
 }) => {
   await page.addInitScript(fakeDesktop, { own, old: own, running: 0, folders });
   await page.goto("./?section=settings&settings=general");
-  const choices = page.getByRole("group", { name: "При закрытии окна" });
+  const choices = page.getByRole("radiogroup", { name: "При закрытии окна" });
   await expect(choices.getByRole("radio")).toHaveCount(3);
   await expect(
     choices.getByRole("radio", { name: "Оставить агентов работать" }),
   ).toBeChecked();
-  await choices.getByRole("radio", { name: "Спрашивать каждый раз" }).check();
+  const ask = choices.getByRole("radio", { name: "Спрашивать каждый раз" });
+  await ask.check();
 
   const close = () =>
     page.evaluate(() => {
@@ -449,9 +450,23 @@ test("desktop close remembers the choice and restores stopped roles when the win
         window as unknown as { ADE_FAKE_REQUEST_CLOSE: () => void }
       ).ADE_FAKE_REQUEST_CLOSE();
     });
-  await close();
   const dialog = page.getByRole("dialog", { name: "При закрытии окна" });
-  await dialog.getByRole("checkbox", { name: "Запомнить выбор" }).check();
+  const remember = dialog.getByRole("switch", { name: "Запомнить выбор" });
+  await close();
+  await remember.check();
+  await dialog.getByRole("button", { name: "Отменить закрытие окна" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(ask).toBeChecked();
+
+  await close();
+  await expect(remember).not.toBeChecked();
+  await remember.check();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(ask).toBeChecked();
+
+  await close();
+  await remember.check();
   await dialog.getByRole("button", { name: "Остановить всех агентов" }).click();
   await expect(dialog.getByText("Fixture role")).toBeVisible();
   await expect(
@@ -474,5 +489,17 @@ test("desktop close remembers the choice and restores stopped roles when the win
             .ADE_FAKE_CLOSE_CALLS,
       ),
     )
-    .toEqual(["ack", "prepare", "cancel", "release", "ack", "prepare", "stop"]);
+    .toEqual([
+      "ack",
+      "release",
+      "ack",
+      "release",
+      "ack",
+      "prepare",
+      "cancel",
+      "release",
+      "ack",
+      "prepare",
+      "stop",
+    ]);
 });

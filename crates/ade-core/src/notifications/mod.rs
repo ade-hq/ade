@@ -301,7 +301,7 @@ impl Notifications {
                     RestoreOutcome::StartedNew => (
                         3,
                         format!(
-                            "started a new session because {} could not resume",
+                            "started a new session: ADE cannot resume sessions with this version of {}",
                             match entry.client {
                                 crate::wire::agents::AccountClient::ClaudeCode => "Claude Code",
                                 crate::wire::agents::AccountClient::Codex => "Codex",

@@ -90,6 +90,7 @@ export const en = {
       ask: "The phone stays connected if you keep the agents running.",
     },
     remember: "Remember my choice",
+    cancelClose: "Cancel window close",
     saveFailed: "Could not save the choice.",
     stopping: (count: number) =>
       count === 1
@@ -133,7 +134,7 @@ export const en = {
         .filter(Boolean)
         .join(" · "),
     startedNew: (client: string) =>
-      `Started a new session because ${client} could not resume`,
+      `Started a new session: ADE cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
     unavailable: "Could not restore the session",
     dismissSummary: "Dismiss summary",

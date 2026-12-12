@@ -92,6 +92,7 @@ export const ru = {
       ask: "Телефон останется на связи, если оставить агентов работать.",
     },
     remember: "Запомнить выбор",
+    cancelClose: "Отменить закрытие окна",
     saveFailed: "Не удалось сохранить выбор.",
     stopping: (count: number) =>
       `Останавливаем ${numbers.format(count)} ${count % 10 === 1 && count % 100 !== 11 ? "агента" : "агентов"}…`,
@@ -135,7 +136,7 @@ export const ru = {
         .filter(Boolean)
         .join(" · "),
     startedNew: (client: string) =>
-      `Начат заново: ${client} не умеет продолжать сеанс`,
+      `Начат новый сеанс: ADE не поддерживает возобновление с этой версией ${client}`,
     removed: "Роль или проект удалены",
     unavailable: "Не удалось восстановить сеанс",
     dismissSummary: "Скрыть сводку",
