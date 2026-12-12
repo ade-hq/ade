@@ -389,7 +389,7 @@ jobs:
           - name: macOS
             os: macos-15
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.name == 'macOS' && 45 || 30 }}
     defaults:
       run:
         shell: bash
