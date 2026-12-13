@@ -29,9 +29,6 @@ declare global {
   }
 }
 
-/** Lines the window keeps: the core's terminal history (core-ipc 5.1, ADE-39). */
-const HISTORY_LINES = 1_000;
-
 type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 // The bundled JetBrains Mono first; a glyph it lacks (a few agent TUI
 // symbols) comes from a common Linux mono or symbol font before any other.
@@ -89,7 +86,8 @@ export function TerminalView(props: {
       fontSize,
       fontWeight: "400",
       fontWeightBold: "700",
-      scrollback: HISTORY_LINES,
+      // The scrollback is the core's terminal history from the attach result
+      // (core-ipc 4.5.4, ADE-39); nothing is written before an attachment.
       disableStdin: true,
       // xterm draws on a canvas, so it takes the theme's colours as values,
       // read from the tokens when the terminal mounts.
@@ -369,6 +367,10 @@ export function TerminalView(props: {
           if (next !== attachment) return;
           setOwner(owns);
           scheduleFit();
+        },
+        (lines) => {
+          if (next !== attachment) return;
+          terminal.options.scrollback = lines;
         },
       );
       attachment = next;
