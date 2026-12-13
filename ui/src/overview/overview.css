@@ -933,8 +933,10 @@
 /* Нагрузка */
 
 /* ADE-42: «Нагрузка ПК» draws a border, so its box stays as tall as the row
-   head and sits level with the title; the 44 px target reaches above and
-   below it, unseen, as the other rows' links do. */
+   head and sits level with the title; the touch target reaches above and
+   below it, unseen, as the other rows' links do. The target is measured from
+   the button's padding box, its containing block, so the border does not
+   shorten it. */
 .ov-load .ov-row-end {
   margin-block: 0;
 }
@@ -947,7 +949,7 @@
 
 .ov-load .ov-row-end > .ov-button::before {
   position: absolute;
-  inset-block: calc((1.75rem - var(--touch-target)) / 2);
+  inset-block: calc((100% - var(--touch-target)) / 2);
   inset-inline: 0;
   content: "";
 }
