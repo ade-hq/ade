@@ -231,7 +231,7 @@ fn foreign_newer_and_orphaned_files_are_preserved() {
         connection
             .pragma_update(None, "application_id", id)
             .unwrap();
-        connection.execute_batch("PRAGMA user_version = 13; CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('kept');").unwrap();
+        connection.execute_batch("PRAGMA user_version = 14; CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('kept');").unwrap();
         drop(connection);
         let before = fs::read(fixture.db()).unwrap();
         open_failure(&fixture, expected);
