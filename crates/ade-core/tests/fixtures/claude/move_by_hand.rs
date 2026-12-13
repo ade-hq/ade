@@ -1505,6 +1505,9 @@ fn a_resume_after_a_crash_in_the_move_runs_on_the_source_whatever_the_default_is
         json!({"expect_generation":generation + 1}),
     );
     ok(resumed);
+    poll("the third launch", || {
+        (setup.claude.launches() >= 3).then_some(())
+    });
     let launches = setup.claude.launches.lock().unwrap();
     let last = launches.last().unwrap();
     assert!(last.args.contains(&"--resume".to_owned()));
