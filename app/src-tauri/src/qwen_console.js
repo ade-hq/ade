@@ -48,9 +48,10 @@
   if (globalThis.__adeQwenRead?.result === null) return "busy";
 
   const unavailable = { state: "unavailable" };
+  const deadlineMs = 3500;
   const requestJson = async (url, options) => {
     const control = new AbortController();
-    const deadline = setTimeout(() => control.abort(), 3500);
+    const deadline = setTimeout(() => control.abort(), deadlineMs);
     try {
       const response = await fetch(url, {
         ...options,
@@ -67,7 +68,15 @@
     }
   };
   const read = async () => {
-    const helper = await import(helperUrl.origin + helperUrl.pathname);
+    let importDeadline;
+    const helper = await Promise.race([
+      import(helperUrl.origin + helperUrl.pathname),
+      new Promise((resolve) => {
+        importDeadline = setTimeout(() => resolve(null), deadlineMs);
+      }),
+    ]).finally(() => clearTimeout(importDeadline));
+    if (helper === null) return unavailable;
+
     const api = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage";
     const metadata = helper.o();
     const region = helper.n({}, api);

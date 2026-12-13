@@ -28,8 +28,14 @@ const LABEL: &str = "qwen-console-";
 const PAGE_PROBE: &str = include_str!("qwen_console.js");
 const TICK: Duration = Duration::from_secs(20);
 const HOUR: Duration = Duration::from_secs(3600);
-const FAILURE_RETRY: Duration = Duration::from_secs(60);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(13);
+const FAILURE_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    HOUR,
+];
+// Allow a 3.5-second import and up to three 3.5-second requests, plus polling.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(16);
 
 #[derive(Default)]
 pub struct Consoles {
@@ -78,6 +84,7 @@ enum PageResult {
 struct Slot {
     last_probe: Option<Instant>,
     last_report: Option<Report>,
+    failed_probes: usize,
     sent: Option<(Report, Instant)>,
     login_page: bool,
 }
@@ -85,12 +92,26 @@ struct Slot {
 impl Slot {
     fn due(&self, now: Instant, retry: bool) -> bool {
         let healthy = matches!(self.last_report, Some(Report::Month { .. }));
-        let interval = if healthy { HOUR } else { FAILURE_RETRY };
+        let interval = if healthy {
+            HOUR
+        } else {
+            FAILURE_BACKOFF[self.failed_probes.saturating_sub(1)]
+        };
         self.login_page
             || (retry && !healthy)
             || self
                 .last_probe
                 .is_none_or(|at| now.duration_since(at) >= interval)
+    }
+
+    fn complete_probe(&mut self, report: Report) -> Report {
+        self.failed_probes = if matches!(report, Report::Month { .. }) {
+            0
+        } else {
+            (self.failed_probes + 1).min(FAILURE_BACKOFF.len())
+        };
+        self.last_report = Some(report.clone());
+        report
     }
 }
 
@@ -407,10 +428,7 @@ async fn sample(window: &WebviewWindow, slot: &mut Slot, retry: bool) -> Report 
                     slot.last_probe = previous;
                     return Report::Loading;
                 }
-                None => {
-                    slot.last_report = Some(Report::Unavailable);
-                    return Report::Unavailable;
-                }
+                None => return slot.complete_probe(Report::Unavailable),
             }
             let result = time::timeout(PROBE_TIMEOUT, result(window))
                 .await
@@ -432,8 +450,7 @@ async fn sample(window: &WebviewWindow, slot: &mut Slot, retry: bool) -> Report 
                 },
                 _ => Report::Unavailable,
             };
-            slot.last_report = Some(report.clone());
-            report
+            slot.complete_probe(report)
         }
         Some("sign_in") => {
             slot.login_page = true;
@@ -535,24 +552,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retries_failed_and_signed_out_probes_before_the_hour() {
-        let started = Instant::now();
-        let mut slot = Slot {
-            last_probe: Some(started),
-            ..Slot::default()
-        };
-        for report in [Report::Unavailable, Report::SignIn] {
-            slot.last_report = Some(report);
+    fn failed_probes_back_off_and_manual_retries_bypass_the_delay() {
+        let mut started = Instant::now();
+        let mut slot = Slot::default();
+        for (report, minutes) in [
+            (Report::SignIn, 1),
+            (Report::Unavailable, 5),
+            (Report::Unavailable, 15),
+            (Report::Unavailable, 60),
+            (Report::Unavailable, 60),
+        ] {
+            slot.last_probe = Some(started);
+            slot.complete_probe(report);
+            let next = started + Duration::from_secs(minutes * 60);
             assert!(slot.due(started, true));
-            assert!(!slot.due(started + TICK, false));
-            assert!(slot.due(started + FAILURE_RETRY, false));
+            assert!(!slot.due(next - Duration::from_millis(1), false));
+            assert!(slot.due(next, false));
+            started = next;
         }
-        slot.last_report = Some(Report::Month {
+        slot.last_probe = Some(started);
+        slot.complete_probe(Report::Month {
             used_percent: 42.,
             resets_at_ms: 2,
             read_at_ms: 1,
         });
-        assert!(!slot.due(started + FAILURE_RETRY, true));
+        assert!(!slot.due(started + Duration::from_secs(60), true));
         assert!(slot.due(started + HOUR, false));
+        slot.last_probe = Some(started + HOUR);
+        slot.complete_probe(Report::Unavailable);
+        assert!(slot.due(started + HOUR + Duration::from_secs(60), false));
     }
 }
