@@ -321,7 +321,7 @@ fn handshake_lost() -> Failure {
     Failure::new(
         7,
         "core_unreachable",
-        "The ADE core did not complete the handshake",
+        "The adehq core did not complete the handshake",
         "Ask the owner to check ADE.",
     )
 }
@@ -342,10 +342,10 @@ fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
     {
         let message = match details.get("cause").and_then(Value::as_str) {
             Some("no_containment") => {
-                "This ADE core cannot offer role control without process containment"
+                "This adehq core cannot offer role control without process containment"
             }
             Some("platform") => "This platform does not offer ADE role control",
-            _ => "This ADE core cannot offer role control",
+            _ => "This adehq core cannot offer role control",
         };
         let mut failure = Failure::new(
             7,

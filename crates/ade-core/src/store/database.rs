@@ -143,7 +143,7 @@ fn open(
             status.state = StoreState::StoreTooNew;
             status.schema_version = Some(version);
             return Err(StoreError::InvalidData(
-                "the store schema requires a newer ADE core",
+                "the store schema requires a newer adehq core",
             ));
         }
         Ok(Some((APPLICATION_ID, version, _))) => Some(version),
