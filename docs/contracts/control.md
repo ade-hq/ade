@@ -22,7 +22,7 @@ Read on main on 2026-12-12.
 | Worktrees | `worktree.list`, `worktree.create`, `worktree.remove` with base, holder, cleanliness and merge checks. | core-ipc 4.4 |
 | Typing | One writer per generation. The handover types one line and a carriage return under a hold, and takes a `UserPromptSubmit` report as proof (handover 2.5). Everything else goes through `terminal.input`, which needs a `control` attachment and claims the tab's size. | `pty/input.rs`, `pty/handover_note.rs` |
 | End of a turn | Confirmed idle for Claude Code (adapters 6.1). For Codex, an `agent-turn-complete` report after the tab's latest input (accounts 4.4). Nothing for Qwen Code and Antigravity. | `pty/mod.rs` `turn_ended`, `pty/lifecycle/gates.rs` |
-| Text of a tab | The core's emulator holds the screen and up to 10,000 lines of history (core-ipc 5.1). No operation returns it as text. `dialogue.read` returns the conversation of a role tab (adapters 13). | `pty/screen.rs` |
+| Text of a tab | The core's emulator holds the screen and up to 1,000 lines of history (core-ipc 5.1). No operation returns it as text. `dialogue.read` returns the conversation of a role tab (adapters 13). | `pty/screen.rs` |
 | Programs | One binary answers as the core, the hook forwarder, `ade-memory` and `ade-mcp`, chosen by a flag or by the name it was started under; the names are links in `<data>/bin`. No `ade` program exists. | `crates/ade-core/src/main.rs`, `ade_memory::launcher::install_link` |
 
 ## 1. Rules
