@@ -343,6 +343,15 @@
       );
       await shellOutput("Trust this folder?");
     });
+    // The Projects section link keeps the selected project open. Go back to
+    // the list before the task path tries to open alpha on a phone.
+    history.back();
+    await until(
+      "the Projects list after checking Overview",
+      () =>
+        document.querySelector('.workspace[data-view="list"]') &&
+        railNames().includes("Overview team"),
+    );
   }
 
   const taskView = () => {
@@ -383,7 +392,6 @@
   async function tasksFlow(width) {
     const { key, title } = taskPlan(width);
     await overviewTeam(width);
-    await open("projects");
     await openProject("alpha");
     const panel = await projectPanel("Задачи");
     if (width >= 600)
