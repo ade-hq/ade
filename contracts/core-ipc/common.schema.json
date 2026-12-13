@@ -522,6 +522,8 @@
                   },
                   "after_ms": { "type": "integer", "minimum": 0 },
                   "phase": { "type": "string", "maxLength": 64 },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
                   "found": {
