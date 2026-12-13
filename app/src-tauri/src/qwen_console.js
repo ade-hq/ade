@@ -11,9 +11,21 @@
   }
 
   const signIn = Array.from(document.querySelectorAll("iframe[src]")).some(
-    (frame) =>
-      frame.getClientRects().length > 0 &&
-      new URL(frame.src).origin === "https://passport.alibabacloud.com",
+    (frame) => {
+      const url = new URL(frame.src);
+      if (
+        url.origin !== "https://passport.alibabacloud.com" ||
+        url.pathname !== "/mini_login.htm"
+      ) {
+        return false;
+      }
+      const { width, height } = frame.getBoundingClientRect();
+      return (
+        width > 1 &&
+        height > 1 &&
+        getComputedStyle(frame).visibility === "visible"
+      );
+    },
   );
   if (signIn) return "sign_in";
 

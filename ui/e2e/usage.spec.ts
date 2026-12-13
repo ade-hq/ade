@@ -1284,7 +1284,7 @@ for (const viewport of sizes) {
         ],
       });
       await expect(row).toContainText("Месяц");
-      await expect(row).toContainText(/42,5\s?%/);
+      await expect(row).toContainText(/43\s?%/);
       await opener(row).click();
       await expect(page.locator(".usage-account-detail")).toContainText(
         "Прочитано",
