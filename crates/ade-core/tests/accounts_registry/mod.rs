@@ -1886,6 +1886,10 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
     );
 }
 
+fn claude_usage_control_args(args: &[String]) -> bool {
+    matches!(args, [.., flag, format] if flag == "--input-format" && format == "stream-json")
+}
+
 #[test]
 fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
     let mut fx = Fixture::start("", true);
@@ -1914,7 +1918,7 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
                 .unwrap();
             } else if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
-            } else if args.ends_with(&["--input-format", "stream-json"]) {
+            } else if claude_usage_control_args(&args) {
                 ctx.exit(1);
             } else {
                 assert_eq!(config, selected.as_path());
@@ -2008,7 +2012,7 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
                         .as_bytes(),
                 )
                 .unwrap();
-            } else if args.ends_with(&["--input-format", "stream-json"]) {
+            } else if claude_usage_control_args(&args) {
                 ctx.exit(1);
             } else {
                 assert_eq!(args.last().unwrap(), "/usage");
@@ -2091,7 +2095,7 @@ fn idle_claude_incomplete_and_api_retry_probes_stay_blocked_after_restart() {
                         .as_bytes(),
                 )
                 .unwrap();
-            } else if args.ends_with(&["--input-format", "stream-json"]) {
+            } else if claude_usage_control_args(&args) {
                 ctx.exit(1);
             } else {
                 assert_eq!(args.last().unwrap(), "/usage");

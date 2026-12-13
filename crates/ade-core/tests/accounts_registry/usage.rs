@@ -191,7 +191,8 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
         Arc::new(move |ctx, args| {
             let config = Path::new(ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
             let name = config.file_name().and_then(OsStr::to_str).unwrap();
-            match args {
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            match args.as_slice() {
                 ["--version"] => {
                     let version = match name {
                         "older" => "2.1.317",
