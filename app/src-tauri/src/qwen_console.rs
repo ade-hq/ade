@@ -267,11 +267,13 @@ async fn sample(window: &WebviewWindow, slot: &mut Slot) -> Report {
             slot.login_page = false;
             let previous = slot.last_probe.replace(Instant::now());
             let start = format!("({PAGE_PROBE})(true)");
-            if let Some(state) = evaluate::<String>(window, start).await
-                && state != "started"
-            {
-                slot.last_probe = previous;
-                return Report::Loading;
+            match evaluate::<String>(window, start).await.as_deref() {
+                Some("started") => {}
+                Some(_) => {
+                    slot.last_probe = previous;
+                    return Report::Loading;
+                }
+                None => return slot.last_report.clone().unwrap_or(Report::Unavailable),
             }
             let result = time::timeout(PROBE_TIMEOUT, result(window))
                 .await
