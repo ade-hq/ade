@@ -1679,7 +1679,7 @@ export const en = {
       cloneHint: "Git repository over HTTPS or SSH",
       url: "Repository URL",
       urlEmpty: "Enter a repository URL.",
-      cloneAuthRequired:
+      cloneInTerminal:
         "Clone the repository in a terminal tab, then choose its folder.",
       mode: "How to work",
       team: "Team",

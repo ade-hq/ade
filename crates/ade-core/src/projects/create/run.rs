@@ -763,6 +763,10 @@ impl<'a, 'c> Run<'a, 'c> {
         }
         self.write_progress()?;
         let annotate = |mut failure: Error| {
+            if phase == "clone" && failure.code == "timeout" {
+                failure.message = CLONE_IN_TERMINAL.into();
+                failure.details.insert("phase".into(), json!("clone"));
+            }
             if possible {
                 failure
                     .details
@@ -774,16 +778,16 @@ impl<'a, 'c> Run<'a, 'c> {
         if output.exit_code() == Some(0) {
             return Ok(output);
         }
-        let auth_required = phase == "clone" && clone_needs_terminal(&output.stderr_tail);
+        let terminal_reason = (phase == "clone")
+            .then(|| clone_terminal_reason(&output.stderr_tail))
+            .flatten();
         let mut failure = output
             .checked()
             .err()
             .unwrap_or_else(|| internal("A failing Git command returned a successful status"));
-        if auth_required {
-            failure.message = "Clone in a terminal tab, then choose that folder".into();
-            failure
-                .details
-                .insert("reason".into(), json!("clone_auth_required"));
+        if let Some(reason) = terminal_reason {
+            failure.message = CLONE_IN_TERMINAL.into();
+            failure.details.insert("reason".into(), json!(reason));
         }
         Err(annotate(failure))
     }
@@ -1361,8 +1365,14 @@ fn os_error(cause: &std::io::Error) -> Error {
 /// The actions the owner is offered after a failure (projects.md 7.2).
 fn next_for(step: CreationStepName, failure: &Error) -> Vec<CreationNext> {
     let reason = failure.details.get("reason").and_then(Value::as_str);
+    let phase = failure.details.get("phase").and_then(Value::as_str);
     match (step, failure.code.as_str()) {
-        (CreationStepName::Repository, "git_failed") if reason == Some("clone_auth_required") => {
+        (CreationStepName::Repository, "git_failed")
+            if matches!(reason, Some("clone_auth_required" | "clone_timeout")) =>
+        {
+            vec![CreationNext::Retry, CreationNext::OpenAsFolder]
+        }
+        (CreationStepName::Repository, "timeout") if phase == Some("clone") => {
             vec![CreationNext::Retry, CreationNext::OpenAsFolder]
         }
         (_, "folder_not_empty" | "folder_taken") => {
@@ -1383,8 +1393,22 @@ fn next_for(step: CreationStepName, failure: &Error) -> Vec<CreationNext> {
     }
 }
 
-fn clone_needs_terminal(stderr: &str) -> bool {
+const CLONE_IN_TERMINAL: &str = "Clone in a terminal tab, then choose that folder";
+
+fn clone_terminal_reason(stderr: &str) -> Option<&'static str> {
     let stderr = stderr.to_ascii_lowercase();
+    if [
+        "operation too slow",
+        "connection timed out",
+        "operation timed out",
+        "timeout was reached",
+    ]
+    .iter()
+    .any(|phrase| stderr.contains(phrase))
+        || (stderr.contains("timeout, server ") && stderr.contains(" not responding"))
+    {
+        return Some("clone_timeout");
+    }
     [
         "terminal prompts disabled",
         "could not read username",
@@ -1397,4 +1421,5 @@ fn clone_needs_terminal(stderr: &str) -> bool {
     ]
     .iter()
     .any(|phrase| stderr.contains(phrase))
+    .then_some("clone_auth_required")
 }

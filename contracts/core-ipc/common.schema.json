@@ -1109,7 +1109,7 @@
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "exit_code": { "type": "integer" },
                   "stderr_tail": { "type": "string", "minLength": 0, "maxLength": 2048 },
-                  "reason": { "const": "clone_auth_required" },
+                  "reason": { "enum": ["clone_auth_required", "clone_timeout"] },
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },

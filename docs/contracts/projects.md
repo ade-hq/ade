@@ -280,9 +280,10 @@ Card S5a-3, clone from a URL:
 - Accepted forms are `https://host/path`, `ssh://[user@]host[:port]/path`, and `user@host:path`. The core rejects passwords, HTTPS userinfo, queries and fragments before any write. The accepted URL is covered by `plan_hash` and saved as `remote.origin.url`. Planning performs no network request.
 - The supervised clone runs without a terminal and with closed input. It clears inherited `GIT_*` variables, disables askpass and interactive Git credential collection, and accepts HTTPS and SSH transports. It uses the owner’s configured Git credential helper. OpenSSH runs in batch mode using the SSH agent and the default known-hosts files. A failure that needs authentication or host confirmation returns `git_failed` with `details.reason: "clone_auth_required"`. The wizard tells the owner to clone in a terminal tab and choose the resulting folder.
 - For HTTPS, libcurl 8.16 and newer honor ADE’s empty `NETRC` location. Older Git/libcurl builds may also use the owner’s existing `.netrc`.
+- Clone has an overall cap of one hour for transfer and checkout. HTTPS aborts after 120 seconds below 1,024 bytes per second (`http.lowSpeedLimit` and `http.lowSpeedTime`). SSH allows 30 seconds to connect and sends an encrypted keepalive every 30 seconds without data, disconnecting after four unanswered probes. An SSH server that answers probes can keep working up to the overall cap. The cap returns `timeout` with `details.phase: "clone"`. A timeout reported by the Git transport returns `git_failed` with `details.reason: "clone_timeout"`. Both show the terminal hint and offer `retry` and `open_as_folder`.
 - Clone stdout is discarded. Failures with a Git exit status keep it and up to 2 KiB of stderr with the URLs reduced to their hosts before the final cut.
 - The `clone` substep uses the recovery rules of section 7.2 and the Git process fence of core-ipc 4.4.8.
-- A fixture: a repository served over HTTPS by the test loopback, with cases for a URL with a token, a prompt, and a clone interrupted after it wrote into the target.
+- A fixture: a repository served over HTTPS by the test loopback, with cases for a URL with a token, a prompt, a transport stall, the overall clone deadline, and a clone interrupted after it wrote into the target.
 
 ## 12. Points the owner's answer can change
 

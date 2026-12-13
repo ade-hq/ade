@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -145,6 +145,14 @@ fn respond(stream: TcpStream, config: &Arc<ServerConfig>, repository: &Path) -> 
         if tls.read_line(&mut line)? == 0 || line == "\r\n" {
             break;
         }
+    }
+    if target == "/stalled.git/info/refs" {
+        // Begin the response, then leave the body pending until Git closes the connection.
+        let mut tls = tls.into_inner();
+        tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 32\r\n\r\n")?;
+        tls.flush()?;
+        let _ = tls.read(&mut [0]);
+        return Ok(());
     }
     let (status, headers, body) = response;
     let mut tls = tls.into_inner();

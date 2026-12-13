@@ -793,6 +793,48 @@ fn clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_
 }
 
 #[test]
+fn clone_timeouts_offer_terminal_and_folder_recovery() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let (_scratch, server, _) = https_git();
+    let setup = clone_setup(&server, None);
+    let args = clone_args("stalled", &server.url("stalled.git"));
+    for (fault, code) in [
+        ("clone_low_speed=fail", "git_failed"),
+        ("clone_deadline=fail", "timeout"),
+    ] {
+        let mut core = Core::start_with(&setup, Some(fault)).unwrap();
+        let response = core.create(&args);
+        assert_eq!(error_code(&response), code, "{response}");
+        let error = &response["error"];
+        assert_eq!(
+            error["message"],
+            "Clone in a terminal tab, then choose that folder"
+        );
+        let details = &error["details"];
+        if code == "git_failed" {
+            assert_eq!(details["reason"], "clone_timeout");
+            assert_eq!(details["exit_code"], 128);
+            let tail = details["stderr_tail"].as_str().unwrap();
+            assert!(tail.contains("127.0.0.1"), "{tail}");
+            assert!(!tail.contains("stalled.git"), "{tail}");
+        } else {
+            assert_eq!(details["phase"], "clone");
+            assert_eq!(details["after_ms"], 1000);
+        }
+        let creation = failed_creation(&mut core);
+        assert_eq!(creation["failure"]["step"], "repository");
+        assert_eq!(creation["failure"]["error"]["code"], code);
+        assert_eq!(
+            creation["failure"]["next"],
+            json!(["retry", "open_as_folder"])
+        );
+        assert!(core.projects().is_empty());
+    }
+}
+
+#[test]
 fn a_clone_interrupted_after_checkout_is_adopted_without_another_fetch() {
     if std::env::consts::OS != "linux" {
         return;

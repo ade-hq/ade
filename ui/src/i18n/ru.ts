@@ -1679,7 +1679,7 @@ export const ru = {
       cloneHint: "Git-репозиторий по HTTPS или SSH",
       url: "Ссылка на репозиторий",
       urlEmpty: "Укажите ссылку на репозиторий.",
-      cloneAuthRequired:
+      cloneInTerminal:
         "Клонируйте репозиторий во вкладке терминала, затем выберите его папку.",
       mode: "Как работать",
       team: "Команда",

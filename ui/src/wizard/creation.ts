@@ -445,8 +445,12 @@ export function failedLine(creation: Common_ProjectCreation): string | null {
  */
 export function failureText(error: Common_Error): string {
   const reason = error.details.reason;
-  if (error.code === "git_failed" && reason === "clone_auth_required")
-    return text.cloneAuthRequired;
+  if (
+    (error.code === "git_failed" &&
+      (reason === "clone_auth_required" || reason === "clone_timeout")) ||
+    (error.code === "timeout" && error.details.phase === "clone")
+  )
+    return text.cloneInTerminal;
   const unusable =
     error.code === "account_unusable" && typeof reason === "string"
       ? strings.core.unusable[reason]

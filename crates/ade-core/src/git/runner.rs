@@ -19,6 +19,7 @@ use super::{error, internal};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+const CLONE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const STDERR_BYTES: usize = 64 * 1024;
 const STDERR_TAIL_BYTES: usize = 2 * 1024;
@@ -121,7 +122,12 @@ impl GitRunner {
         tag: String,
         record: impl FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     ) -> CommandResult {
-        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), GitMode::Clone)
+        let timeout = if crate::projects::create::fault::fails("clone_deadline") {
+            Duration::from_secs(1)
+        } else {
+            CLONE_TIMEOUT
+        };
+        self.execute(cwd, args, tag, timeout, Some(record), GitMode::Clone)
     }
 
     pub(super) fn mutate(
@@ -298,10 +304,22 @@ impl GitRunner {
                 env.set("GCM_INTERACTIVE", "never");
                 env.set("NETRC", hooks.join("netrc").as_os_str());
                 env.set("GIT_ALLOW_PROTOCOL", "https:ssh");
+                // Git's environment settings also override URL-specific http config.
+                env.set("GIT_HTTP_LOW_SPEED_LIMIT", "1024");
+                let low_speed_time = if crate::projects::create::fault::fails("clone_low_speed") {
+                    "1"
+                } else {
+                    "120"
+                };
+                env.set("GIT_HTTP_LOW_SPEED_TIME", low_speed_time);
                 env.set("GIT_SSH_VARIANT", "ssh");
                 env.set(
                     "GIT_SSH_COMMAND",
-                    "ssh -F none -o BatchMode=yes -o IdentityFile=none -o PreferredAuthentications=publickey",
+                    concat!(
+                        "ssh -F none -o BatchMode=yes -o IdentityFile=none ",
+                        "-o PreferredAuthentications=publickey -o ConnectTimeout=30 ",
+                        "-o ServerAliveInterval=30 -o ServerAliveCountMax=4",
+                    ),
                 );
             }
         }

@@ -99,6 +99,8 @@ interface Scenario {
   failStart?: "signed_out" | "not_installed";
   /** The first register step fails: Git is unavailable (projects.md 7.2). */
   failRegister?: boolean;
+  /** The clone reaches its overall deadline (projects.md 11). */
+  cloneDeadline?: boolean;
   /**
    * The first «Да» meets a changed plan (projects.md 6): a new folder that
    * appeared empty, or an existing repository whose branch and HEAD moved.
@@ -710,6 +712,22 @@ function coreBridge(setup: Setup) {
         await new Promise<void>((done) => (release = done));
       await pause(60);
       if (cancelling(creation)) return cancelled(creation);
+      if (
+        step.step === "repository" &&
+        plan.kind === "clone" &&
+        scenario.cloneDeadline
+      ) {
+        return fail(
+          creation,
+          "repository",
+          {
+            code: "timeout",
+            message: "The clone reached its deadline",
+            details: { what: "git", after_ms: 3_600_000, phase: "clone" },
+          },
+          ["retry", "open_as_folder"],
+        );
+      }
       if (step.step === "register") {
         if (moveAtRegister && plan.kind === "folder") {
           moveAtRegister = false;
@@ -1449,6 +1467,32 @@ for (const width of [390, 1440]) {
     await capture(page, info, "clone-6-agents");
   });
 }
+
+test("a timed-out clone offers a terminal hint and folder recovery", async ({
+  page,
+}) => {
+  await openCore(page, 390, { cloneDeadline: true });
+  await start(page);
+  await answer(page, {
+    title: "Каталог",
+    cloneUrl: "https://git.example.org/team/sample.git",
+  });
+  const box = wizard(page);
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  const failure = box.locator(".wizard-failure");
+  await expect(failure).toContainText(
+    "Клонируйте репозиторий во вкладке терминала, затем выберите его папку.",
+  );
+  await expect(
+    failure.getByRole("button", { name: "Повторить", exact: true }),
+  ).toBeVisible();
+  await expect(
+    failure.getByRole("button", {
+      name: "Открыть как существующую папку",
+      exact: true,
+    }),
+  ).toBeVisible();
+});
 
 function agentsPanel(page: Page) {
   return page.getByRole("tabpanel", { name: "Агенты", exact: true });
