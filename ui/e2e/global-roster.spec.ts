@@ -788,7 +788,18 @@ for (const { width, height } of [
         "Пустой проект",
       );
       expect(await horizontalOverflow(page)).toEqual([]);
-      if (!phone) await expectOneLinePerRole(page);
+      if (!phone) {
+        await expectOneLinePerRole(page);
+        // A typical account label is whole on a wide screen.
+        const cut = await page
+          .locator(".global-roster .agent-row-account")
+          .evaluateAll((cells) =>
+            cells
+              .filter((cell) => cell.scrollWidth > cell.clientWidth + 1)
+              .map((cell) => cell.textContent),
+          );
+        expect(cut).toEqual([]);
+      }
       await capture(page, info, "core");
     });
 

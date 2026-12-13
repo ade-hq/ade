@@ -125,6 +125,16 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* An account label such as «Claude, основной» or «Выберем при запуске»
+     (about 8.5rem) stays whole at 1440 px: the account column is at least
+     9rem and takes its room from the task and the model, whose long values
+     still end in an ellipsis. */
+  .global-roster :is(.roster-columns, .agent-row) {
+    grid-template-columns:
+      2.5rem minmax(6rem, 0.8fr) minmax(9rem, 1.3fr) minmax(9rem, 0.85fr)
+      minmax(7rem, 0.8fr) minmax(7rem, 1.25fr) 1.25rem;
+  }
+
   .global-roster .roster-columns {
     margin-inline-end: 0;
   }
