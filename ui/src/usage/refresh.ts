@@ -204,7 +204,11 @@ export function readsOnOpen(account: LimitsAccount): boolean {
   }
 }
 
-type ReadBar = "quota_only" | "signed_out" | "probe_not_eligible";
+type ReadBar =
+  | "quota_only"
+  | "signed_out"
+  | "probe_not_eligible"
+  | "claude_platform_unsupported";
 
 /**
  * Why «Обновить» would bring nothing for this account, or null where it can.
@@ -219,6 +223,7 @@ export function readBar(account: LimitsAccount): ReadBar | null {
     case "quota_only":
     case "signed_out":
     case "probe_not_eligible":
+    case "claude_platform_unsupported":
       return reading.why;
     default:
       return null;

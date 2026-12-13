@@ -471,15 +471,16 @@ fn every_reason_for_no_reading_in_its_precedence() {
     };
     assert_eq!(why("c-out").0, UsageNoneWhy::SignedOut);
     assert_eq!(why("q-out").0, UsageNoneWhy::SignedOut);
-    assert_eq!(why("c-blocked").0, UsageNoneWhy::ProbeBlocked);
-    assert_eq!(why("c-ineligible").0, UsageNoneWhy::ProbeNotEligible);
     assert_eq!(why("c-live").0, UsageNoneWhy::NoReading);
-    let idle_claude_reason = if host_os() == HostOs::Linux {
-        UsageNoneWhy::NoReading
+    if host_os() == HostOs::Windows {
+        for id in ["c-blocked", "c-ineligible", "c-plain"] {
+            assert_eq!(why(id).0, UsageNoneWhy::ClaudePlatformUnsupported);
+        }
     } else {
-        UsageNoneWhy::ProbeNotEligible
-    };
-    assert_eq!(why("c-plain").0, idle_claude_reason);
+        assert_eq!(why("c-blocked").0, UsageNoneWhy::ProbeBlocked);
+        assert_eq!(why("c-ineligible").0, UsageNoneWhy::ProbeNotEligible);
+        assert_eq!(why("c-plain").0, UsageNoneWhy::NoReading);
+    }
     assert_eq!(why("q1").0, UsageNoneWhy::QuotaOnly);
     assert_eq!(
         why("g-failed"),

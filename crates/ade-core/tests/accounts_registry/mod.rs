@@ -2053,6 +2053,16 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
 
     // Simulate a block from an earlier qualified version without changing the CLI.
     let id = first["id"].as_str().unwrap();
+    // Expire the cached failure so this attempt must inspect the installed version.
+    assert_eq!(
+        fx.db()
+            .execute(
+                "UPDATE account_readings SET read_at = 0 WHERE account_id = ?1",
+                [id]
+            )
+            .unwrap(),
+        1
+    );
     assert_eq!(
         fx.db()
             .execute(

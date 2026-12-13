@@ -1948,6 +1948,7 @@ export const ru = {
         signed_out: "Сначала войдите в этот аккаунт",
         probe_blocked: "Сначала запустите сессию на этом аккаунте",
         probe_not_eligible: "Сначала запустите сессию на этом аккаунте",
+        claude_platform_unsupported: "Чтение без сессии недоступно в Windows",
       },
       source: (name: string) => `Источник: ${name}`,
       sources: {
@@ -1976,25 +1977,30 @@ export const ru = {
         signed_out: "Аккаунт не вошёл: лимиты появятся после входа",
         quota_only: "Qwen Code сообщает лимит, только когда квота исчерпана",
         probe_blocked:
-          "Проверка лимитов без сессии приостановлена для этой версии Claude Code",
+          "Проверка приостановлена для этой версии Claude Code. Запустите сессию на этом аккаунте или обновите Claude Code.",
         probe_not_eligible:
-          "Без запущенной сессии adehq не может прочитать лимиты этого аккаунта",
-        claude_client_missing: "Claude Code не установлен",
+          "Без запущенной сессии лимиты недоступны. Запустите сессию на этом аккаунте.",
+        claude_platform_unsupported:
+          "В Windows adehq пока не может прочитать лимиты Claude Code без сессии. Для чтения без сессии используйте adehq на Linux или macOS.",
+        claude_client_missing: "Установите Claude Code и нажмите «Обновить».",
         claude_version_unsupported:
-          "Для чтения лимитов без сессии нужен Claude Code 2.1.318 или новее",
+          "Обновите Claude Code до 2.1.318 или новее.",
         claude_auth_unverified:
-          "Не удалось подтвердить вход через Claude.ai для папки этого аккаунта",
+          "Войдите снова в этот аккаунт в Claude Code и нажмите «Обновить».",
         claude_plan_unsupported:
-          "Чтение лимитов без сессии доступно на тарифах Claude Pro, Max и Ultra",
+          "Claude Code не показывает лимиты для этого тарифа. Менять тариф не нужно.",
         claude_output_unrecognised:
-          "Claude Code вернул лимиты в неизвестном формате",
-        claude_probe_failed: "Не удалось проверить лимиты в Claude Code",
+          "Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code и нажмите «Обновить».",
+        claude_probe_failed:
+          "Не удалось прочитать лимиты Claude Code. Подождите и нажмите «Обновить».",
         claude_model_call:
-          "Проверка лимитов без сессии остановлена после попытки вызова модели Claude Code",
+          "Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.",
         claude_capture_incomplete:
-          "Проверка лимитов без сессии остановлена после неполного ответа Claude Code",
-        codex_no_windows: "Codex не вернул данные о лимитах",
-        agy_no_windows: "Antigravity не вернул данные о лимитах",
+          "Claude Code вернул неполный ответ. Запустите сессию на этом аккаунте или обновите Claude Code.",
+        codex_no_windows:
+          "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
+        agy_no_windows:
+          "Antigravity не вернул данные о лимитах. Проверьте, что agy установлен и вы вошли, затем нажмите «Обновить».",
         no_reading: "Ожидается первое чтение лимитов",
       } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>

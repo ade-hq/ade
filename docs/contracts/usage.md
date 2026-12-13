@@ -51,16 +51,16 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 
 1. `signed_out`: the account's `sign_in.state` is `signed_out` or `expired`. A changed sign-in deletes the reading (accounts 4.3).
 2. `quota_only`: a Qwen Code account. Its only reader is the quota error (accounts 4.1), so without one stored the account has not hit its quota since the last successful turn, or ADE has not seen it.
-3. For Claude Code without a live session, the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
-4. `probe_not_eligible`: a Claude Code account with no live session for which `claude_usage::eligible` is false at `as_of`. That check covers only what the reader tests before running anything: Linux, a subscription signed in through `claude.ai`, a usable home, and no managed settings files. The core runs the same check; it reads file existence and nothing else. The reader deletes the stored reading in this case too.
+3. For Claude Code without a live session on Windows, `claude_platform_unsupported` describes the missing piped process support (accounts 4.1). On supported platforms the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
+4. `probe_not_eligible`: a Claude Code account with no live session on Linux or macOS for which the idle reader requires a subscription signed in through `claude.ai`, a usable home, and no managed settings files (accounts 4.1). The core runs the same check; it reads file existence and nothing else. The reader deletes the stored reading in this case too.
 5. `agy_no_windows`: an Antigravity account whose `sign_in.state` is `unknown` with a `checked_at`. Its sign-in check tries `agy usage --json` and sets `signed_in` and stores the windows only when that gives a complete report; anything else sets `unknown` with `checked_at` and deletes the reading (`accounts/sign_in.rs` `agy_probe`, `agy_usage::read`, accounts 1.5). So a check was tried at `checked_at` and no usable window came back. That covers a client that is missing or older than the reader's minimum, a home the reader does not accept, a run that did not start or failed, and an incomplete report; in several of these `agy usage` never ran. The store does not tell them apart. `checked_at` is returned, and the source is `agy_usage` by the client.
 6. `no_reading`: the account is waiting for a limits reading and the core has no specific failure reason.
 
 `completeness` of a `fresh` or `stale` reading comes from the verdict the reader stored with it, which the reader computed at `read_at` (`Policy::reading`):
 
 - `complete`: the stored verdict is `room`. The reader gives `room` only when it kept every window the source reported and each has a percent.
-- `incomplete`: the stored verdict is `unknown`, every window has a percent, and no window's `resets_at` is before `read_at`. The only remaining cause of `unknown` is then that the source reported windows the reader did not keep, as when a Claude window is malformed (`claude_windows`).
-- `unknown`: anything else. The reader sets `full` as soon as one window is reached or above the room percent, before it looks at completeness, so a `full` reading does not say whether a window was dropped; and a window without a percent is shown as such on the window itself (2.3).
+- `incomplete`: a Claude `get_usage` reading has a window with unknown utilization. For other readers the stored verdict is `unknown`, every kept window has a percent, and no window's `resets_at` is before `read_at`. This indicates that the source reported windows the reader did not keep, as when a Claude status-line window is malformed (`claude_windows`).
+- `unknown`: anything else. Except for partial Claude `get_usage` readings, the reader can set `full` before it checks completeness. A window without a percent is shown as such on the window itself (2.3).
 
 Knowing more needs the reader to store its completeness flag with the reading (O-6).
 
@@ -132,7 +132,7 @@ Under the windows the detail says that a vendor's limit counts everything the ac
 
 ### 2.6 Reading on open
 
-When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It does not call it for `signed_out`, `quota_only` or `probe_not_eligible`. A blocked Claude account is checked again so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
+When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
 
 ### 2.7 Updates and `next_change_at`
 
@@ -346,7 +346,7 @@ Errors, beyond those any operation returns (core-ipc 4.1): `not_found` with `det
 
 Args: `project_id` (optional). Result: `as_of`, `fresh_ms` (`limit_fresh_ms` in force), `next_change_at` (2.7), and `accounts`: one `UsageLimitsAccount` per live account in the order of 2.4. Each carries `account_id`, `client`, `label`, `kind`, `is_default`, `sign_in` (the state of `Account.sign_in`), `place` (exactly when `project_id` was given), `reading` (2.2, 2.3), `ceiling` (2.5, omitted without one) and `projects` (2.4, 2.5).
 
-Reads: `accounts`, `account_readings`, `claude_usage_probe_blocks`, `projects`, `project_accounts`, `project_account_settings`, `roles`, `role_accounts`, `terminals` and `generations` (the `bound` relation and the live-session test of `store/accounts.rs` `has_live_claude_account`), `usage_buckets` (the `used` relation, and the shares through `account_usage_weights`), and for `probe_not_eligible` the files `claude_usage::eligible` checks for existence.
+Reads: `accounts`, `account_readings`, `claude_usage_probe_blocks`, `projects`, `project_accounts`, `project_account_settings`, `roles`, `role_accounts`, `terminals` and `generations` (the `bound` relation and the live-session test of `store/accounts.rs` `has_live_claude_account`), `usage_buckets` (the `used` relation, and the shares through `account_usage_weights`), and for `probe_not_eligible` the files the Claude idle probe checks for existence.
 
 ### 5.4 `usage.spend`
 
@@ -1016,11 +1016,19 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | reading `empty` | «Проверка {время} через {источник}: пригодных окон нет»; detail «adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон» |
 | `none`, `signed_out` | «Аккаунт не вошёл: лимиты появятся после входа» |
 | `none`, `quota_only` | «Qwen Code сообщает лимит, только когда квота исчерпана» |
-| `none`, `probe_blocked` | «Проверка лимитов без сессии приостановлена для этой версии Claude Code» |
-| `none`, `probe_not_eligible` | «Без запущенной сессии adehq не может прочитать лимиты этого аккаунта» |
-| `none`, `agy_no_windows` | «Antigravity не вернул данные о лимитах»; detail «Проверка {время} через agy usage: окон нет» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
-| `none`, Claude failure codes | The corresponding reason from the localized limits string table |
-| `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах» |
+| `none`, `probe_blocked` | «Проверка приостановлена для этой версии Claude Code. Запустите сессию на этом аккаунте или обновите Claude Code.» |
+| `none`, `probe_not_eligible` | «Без запущенной сессии лимиты недоступны. Запустите сессию на этом аккаунте.» |
+| `none`, `claude_platform_unsupported` | «В Windows adehq пока не может прочитать лимиты Claude Code без сессии. Для чтения без сессии используйте adehq на Linux или macOS.» |
+| `none`, `claude_client_missing` | «Установите Claude Code и нажмите «Обновить».» |
+| `none`, `claude_version_unsupported` | «Обновите Claude Code до 2.1.318 или новее.» |
+| `none`, `claude_auth_unverified` | «Войдите снова в этот аккаунт в Claude Code и нажмите «Обновить».» |
+| `none`, `claude_plan_unsupported` | «Claude Code не показывает лимиты для этого тарифа. Менять тариф не нужно.» |
+| `none`, `claude_output_unrecognised` | «Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code и нажмите «Обновить».» |
+| `none`, `claude_probe_failed` | «Не удалось прочитать лимиты Claude Code. Подождите и нажмите «Обновить».» |
+| `none`, `claude_model_call` | «Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.» |
+| `none`, `claude_capture_incomplete` | «Claude Code вернул неполный ответ. Запустите сессию на этом аккаунте или обновите Claude Code.» |
+| `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».» |
+| `none`, `agy_no_windows` | «Antigravity не вернул данные о лимитах. Проверьте, что agy установлен и вы вошли, затем нажмите «Обновить».»; detail «Проверка {время} через agy usage: окон нет» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
 | `none`, `no_reading` | «Ожидается первое чтение лимитов» |
 | completeness `incomplete` | «Прочитаны не все окна» |
 | completeness `unknown` (detail only) | «Неизвестно, все ли окна прочитаны» |

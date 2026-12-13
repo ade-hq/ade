@@ -1949,6 +1949,8 @@ export const en = {
         signed_out: "Sign in to this account first",
         probe_blocked: "Start a session on this account first",
         probe_not_eligible: "Start a session on this account first",
+        claude_platform_unsupported:
+          "Reading without a session is unavailable on Windows",
       },
       source: (name: string) => `Source: ${name}`,
       sources: {
@@ -1977,25 +1979,29 @@ export const en = {
         signed_out: "Not signed in: limits will appear after sign-in",
         quota_only: "Qwen Code reports a limit only once the quota is used up",
         probe_blocked:
-          "Idle limits check is paused for this Claude Code version",
+          "The limits check is paused for this Claude Code version. Start a session on this account or update Claude Code.",
         probe_not_eligible:
-          "Without a running session, adehq cannot read this account's limits",
-        claude_client_missing: "Claude Code is not installed",
-        claude_version_unsupported:
-          "Reading limits without a session requires Claude Code 2.1.318 or later",
+          "Limits require a running session. Start a session on this account.",
+        claude_platform_unsupported:
+          "adehq cannot read Claude Code limits without a session on Windows yet. Use adehq on Linux or macOS to read limits without a session.",
+        claude_client_missing: "Install Claude Code, then select Refresh.",
+        claude_version_unsupported: "Update Claude Code to 2.1.318 or later.",
         claude_auth_unverified:
-          "Could not verify the Claude.ai sign-in for this account folder",
+          "Sign in again to this account in Claude Code, then select Refresh.",
         claude_plan_unsupported:
-          "Idle limits checks support the Pro, Max and Ultra plans",
+          "Claude Code does not show limits for this plan. You can keep your current plan.",
         claude_output_unrecognised:
-          "Claude Code returned limits in an unrecognized format",
-        claude_probe_failed: "The Claude Code limits check failed",
+          "Claude Code returned limits in an unrecognized format. Update adehq or Claude Code, then select Refresh.",
+        claude_probe_failed:
+          "Could not read Claude Code limits. Wait a moment, then select Refresh.",
         claude_model_call:
-          "The idle limits check was stopped after Claude Code attempted a model call",
+          "The check stopped after a model call was attempted. Start a session on this account or update Claude Code.",
         claude_capture_incomplete:
-          "The idle limits check was stopped after an incomplete Claude Code response",
-        codex_no_windows: "Codex did not return usable limits",
-        agy_no_windows: "Antigravity did not return usable limits",
+          "Claude Code returned an incomplete response. Start a session on this account or update Claude Code.",
+        codex_no_windows:
+          "Codex returned no usable limits. Check your Codex sign-in, then select Refresh.",
+        agy_no_windows:
+          "Antigravity returned no usable limits. Check that agy is installed and that you are signed in, then select Refresh.",
         no_reading: "Waiting for the first limits reading",
       } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>

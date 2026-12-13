@@ -4971,6 +4971,7 @@ export type Common_UsageNoneWhy =
   | "quota_only"
   | "probe_blocked"
   | "probe_not_eligible"
+  | "claude_platform_unsupported"
   | "claude_client_missing"
   | "claude_version_unsupported"
   | "claude_auth_unverified"

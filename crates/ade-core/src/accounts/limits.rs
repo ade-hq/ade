@@ -15,7 +15,7 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::accounts::{
         AccountClient, AccountLimitReading, AccountLimitWindow, AccountSignIn, LimitSource,
-        LimitVerdict, ReadLimitsResult, SignInSource, SignInState,
+        LimitVerdict, ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
     },
     wire::usage::UsageNoneWhy,
 };
@@ -26,8 +26,8 @@ pub(crate) const CLAUDE_USAGE_VERSION: &str = "2.1.341";
 
 /// What the probe tests before it runs anything: the platform, the sign-in method, the home
 /// and the managed settings files (usage.md 2.2).
-pub(crate) fn claude_probe_eligible(row: &crate::store::AccountRecord) -> bool {
-    claude_usage::eligible(row)
+pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+    claude_usage::unavailable(row)
 }
 
 pub(crate) struct Policy {
@@ -67,7 +67,11 @@ impl Policy {
         complete: bool,
         at: i64,
     ) -> AccountLimitReading {
-        let verdict = if windows.iter().any(|window| {
+        let verdict = if source == LimitSource::ClaudeUsageControl
+            && windows.iter().any(|window| window.used_percent.is_none())
+        {
+            LimitVerdict::Unknown
+        } else if windows.iter().any(|window| {
             window.reached || used(window).is_some_and(|used| used > f64::from(self.room_percent))
         }) {
             LimitVerdict::Full
@@ -114,36 +118,50 @@ impl Service {
                     if store.has_live_claude_account(id).map_err(store_error)? {
                         return Ok(self.limit_result(id, row.account.limits, at));
                     }
-                    if !claude_usage::eligible(&row) {
-                        if store
-                            .save_account_limits(&mut row, None, at)
-                            .map_err(store_error)?
-                        {
-                            self.publish_account(row, false);
-                        }
-                        return Ok(self.limit_result(id, None, at));
-                    }
                     LimitSource::ClaudeUsageCommand
                 }
                 AccountClient::Antigravity => LimitSource::AgyUsage,
                 _ => return Ok(self.limit_result(id, row.account.limits, at)),
             };
-            let cached = row.account.limits.as_ref().is_some_and(|reading| {
-                (reading.source == source
-                    || (source == LimitSource::ClaudeUsageCommand
-                        && reading.source == LimitSource::ClaudeUsageControl))
-                    && reading
-                        .age_ms(at)
-                        .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
-            });
-            let cached_failure = row.limit_failure.is_some_and(|(why, checked)| {
-                matches!(
-                    why,
-                    UsageNoneWhy::ClaudeProbeFailed | UsageNoneWhy::ClaudeOutputUnrecognised
-                ) && at.saturating_sub(checked) < self.accounts.limits.min_interval_ms
-            });
-            if cached || cached_failure {
+            let failure_age = match source {
+                LimitSource::ClaudeUsageCommand => row.limit_failure.map(|(_, checked)| checked),
+                // A failed agy read stores only the sign-in attempt's time.
+                LimitSource::AgyUsage if row.account.sign_in.state == SignInState::Unknown => row
+                    .account
+                    .sign_in
+                    .checked_at
+                    .as_deref()
+                    .and_then(parse_limit_timestamp),
+                _ => None,
+            }
+            .map(|checked| at.saturating_sub(checked));
+            let claude_unavailable = source == LimitSource::ClaudeUsageCommand
+                && claude_usage::unavailable(&row).is_some();
+            let reading_age = row
+                .account
+                .limits
+                .as_ref()
+                .filter(|reading| {
+                    !claude_unavailable
+                        && (reading.source == source
+                            || (source == LimitSource::ClaudeUsageCommand
+                                && reading.source == LimitSource::ClaudeUsageControl))
+                })
+                .and_then(|reading| reading.age_ms(at));
+            if failure_age
+                .or(reading_age)
+                .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+            {
                 return Ok(self.limit_result(id, row.account.limits, at));
+            }
+            if claude_unavailable {
+                if store
+                    .save_account_limits(&mut row, None, at)
+                    .map_err(store_error)?
+                {
+                    self.publish_account(row, false);
+                }
+                return Ok(self.limit_result(id, None, at));
             }
             (row, source)
         };

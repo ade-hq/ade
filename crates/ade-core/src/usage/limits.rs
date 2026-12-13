@@ -186,6 +186,15 @@ pub(super) fn completeness(
     match reading.verdict {
         LimitVerdict::Room => UsageCompleteness::Complete,
         LimitVerdict::Unknown
+            if reading.source == LimitSource::ClaudeUsageControl
+                && reading
+                    .windows
+                    .iter()
+                    .any(|window| window.used_percent.is_none()) =>
+        {
+            UsageCompleteness::Incomplete
+        }
+        LimitVerdict::Unknown
             if reading
                 .windows
                 .iter()
@@ -216,6 +225,10 @@ fn none_why(store: &Store, row: &AccountRecord, live_claude: bool) -> Result<Usa
     match account.client {
         AccountClient::QwenCode => return Ok(UsageNoneWhy::QuotaOnly),
         AccountClient::ClaudeCode if !live_claude => {
+            let unavailable = account_limits::claude_probe_unavailable(row);
+            if unavailable == Some(UsageNoneWhy::ClaudePlatformUnsupported) {
+                return Ok(UsageNoneWhy::ClaudePlatformUnsupported);
+            }
             if let Some((why, _)) = row.limit_failure {
                 return Ok(why);
             }
@@ -224,8 +237,8 @@ fn none_why(store: &Store, row: &AccountRecord, live_claude: bool) -> Result<Usa
             if store.has_claude_usage_probe_block(&account.id)? {
                 return Ok(UsageNoneWhy::ProbeBlocked);
             }
-            if !account_limits::claude_probe_eligible(row) {
-                return Ok(UsageNoneWhy::ProbeNotEligible);
+            if let Some(why) = unavailable {
+                return Ok(why);
             }
         }
         AccountClient::Antigravity

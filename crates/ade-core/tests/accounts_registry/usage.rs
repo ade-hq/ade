@@ -178,14 +178,16 @@ fn a_failed_codex_read_and_a_reply_of_thirty_three_windows_each_give_empty() {
 
 #[test]
 fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
-    if std::env::consts::OS != "linux" {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
         return;
     }
     let mut fx = Fixture::start("", true);
     let control_calls = Arc::new(AtomicUsize::new(0));
     let fallback_calls = Arc::new(AtomicUsize::new(0));
+    let version_calls = Arc::new(AtomicUsize::new(0));
     let control = Arc::clone(&control_calls);
     let fallback = Arc::clone(&fallback_calls);
+    let versions = Arc::clone(&version_calls);
     fx.machine.register_program(
         fx._root.path().join("bin/claude"),
         Arc::new(move |ctx, args| {
@@ -194,9 +196,10 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             match args.as_slice() {
                 ["--version"] => {
+                    versions.fetch_add(1, Ordering::SeqCst);
                     let version = match name {
                         "older" => "2.1.317",
-                        "control" => "2.1.318",
+                        "control" | "partial" => "2.1.318",
                         "baseline" => "2.1.341",
                         _ => "2.1.346",
                     };
@@ -223,9 +226,15 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
                         "control" => ctx
                             .write_out(include_bytes!("../fixtures/claude/get-usage.jsonl"))
                             .unwrap(),
-                        "model-call" => ctx
-                            .write_out(b"{\"type\":\"assistant\",\"message\":{\"model\":\"fixture-model\"}}\n")
+                        "partial" => ctx
+                            .write_out(include_bytes!("../fixtures/claude/get-usage-partial.jsonl"))
                             .unwrap(),
+                        "model-call" => {
+                            ctx.write_out(include_bytes!("../fixtures/claude/get-usage.jsonl"))
+                                .unwrap();
+                            ctx.write_out(b"{\"type\":\"assistant\",\"message\":{\"model\":\"fixture-model\"}}\n")
+                                .unwrap();
+                        }
                         _ => ctx.write_out(b"unrecognised control response\n").unwrap(),
                     }
                 }
@@ -248,6 +257,7 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
     let mut blocked_id = None;
     for (name, expected) in [
         ("control", Ok("claude_usage_control")),
+        ("partial", Ok("claude_usage_control")),
         ("baseline", Ok("claude_usage_command")),
         ("newer", Ok("claude_usage_command")),
         ("older", Err("claude_version_unsupported")),
@@ -264,7 +274,16 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
             Ok(source) => {
                 assert_eq!(result["reading"]["source"], source, "{name}");
                 assert_eq!(view["reading"]["source"], source, "{name}");
-                assert_eq!(view["reading"]["windows"][0]["used_percent"], 25, "{name}");
+                if name == "partial" {
+                    assert_eq!(result["reading"]["verdict"], "unknown");
+                    assert_eq!(view["reading"]["completeness"], "incomplete");
+                    assert!(view["reading"]["windows"][0]["used_percent"].is_null());
+                    assert_eq!(view["reading"]["windows"][0]["name"], "five_hour");
+                    assert_eq!(view["reading"]["windows"][1]["used_percent"], 100);
+                    assert_eq!(view["reading"]["windows"][1]["reached"], true);
+                } else {
+                    assert_eq!(view["reading"]["windows"][0]["used_percent"], 25, "{name}");
+                }
                 assert_eq!(
                     view["reading"]["windows"][2]["name"], "seven_day_scoped.1",
                     "{name}"
@@ -273,13 +292,22 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
             Err(why) => {
                 assert!(result["reading"].is_null(), "{name}: {result}");
                 assert_eq!(view["reading"], json!({"state":"none","why":why}), "{name}");
+                let versions = version_calls.load(Ordering::SeqCst);
+                let replay = ok(fx.read("account.read_limits", json!({"account_id":id})));
+                assert_eq!(replay, result, "{name}");
+                assert_eq!(
+                    limits_of(&fx, &mut *connection, id)["reading"],
+                    view["reading"],
+                    "{name}"
+                );
+                assert_eq!(version_calls.load(Ordering::SeqCst), versions, "{name}");
             }
         }
         if name == "model-call" {
             blocked_id = Some(id.to_owned());
         }
     }
-    assert_eq!(control_calls.load(Ordering::SeqCst), 5);
+    assert_eq!(control_calls.load(Ordering::SeqCst), 6);
     assert_eq!(fallback_calls.load(Ordering::SeqCst), 3);
 
     drop(connection);
@@ -292,7 +320,7 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
     );
     let result = ok(fx.read("account.read_limits", json!({"account_id":id})));
     assert!(result["reading"].is_null());
-    assert_eq!(control_calls.load(Ordering::SeqCst), 5);
+    assert_eq!(control_calls.load(Ordering::SeqCst), 6);
     assert_eq!(fallback_calls.load(Ordering::SeqCst), 3);
 }
 
@@ -362,6 +390,14 @@ fn a_failed_agy_run_and_a_missing_client_each_give_agy_no_windows_with_checked_a
     assert_eq!(
         view["reading"]["checked_at"],
         failed["sign_in"]["checked_at"]
+    );
+    let id = account_id(&failed);
+    let replay = ok(fx.read("account.read_limits", json!({"account_id":id})));
+    assert!(replay["reading"].is_null());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        limits_of(&fx, &mut *connection, id)["reading"],
+        view["reading"]
     );
 
     let mut missing = Fixture::without_program("agy");

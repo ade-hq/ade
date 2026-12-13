@@ -59,6 +59,7 @@ wire_enum!(UsageNoneWhy {
     QuotaOnly,
     ProbeBlocked,
     ProbeNotEligible,
+    ClaudePlatformUnsupported,
     ClaudeClientMissing,
     ClaudeVersionUnsupported,
     ClaudeAuthUnverified,

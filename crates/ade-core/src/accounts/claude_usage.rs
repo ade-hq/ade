@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, LaunchSpec, Platform};
+use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::{Number, Value};
@@ -46,23 +46,35 @@ pub(super) enum Outcome {
     Block(UsageNoneWhy),
 }
 
-pub(super) fn eligible(row: &AccountRecord) -> bool {
+pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+    let managed = Path::new(match host_os() {
+        HostOs::Linux => "/etc/claude-code",
+        HostOs::Macos => "/Library/Application Support/ClaudeCode",
+        // The native Windows process layer has no piped child support yet.
+        HostOs::Windows => return Some(UsageNoneWhy::ClaudePlatformUnsupported),
+    });
     let home = row.canonical.as_path();
-    std::env::consts::OS == "linux"
-        && row.account.kind == AccountKind::Subscription
+    let eligible = row.account.kind == AccountKind::Subscription
         && row.account.sign_in.state == SignInState::SignedIn
         && row.account.sign_in.method.as_deref() == Some("claude.ai")
         && home_state(home) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
         && [
-            Path::new("/etc/claude-code/managed-settings.json").to_owned(),
-            Path::new("/etc/claude-code/managed-settings.d").to_owned(),
-            Path::new("/etc/claude-code/managed-mcp.json").to_owned(),
+            managed.join("managed-settings.json"),
+            managed.join("managed-settings.d"),
+            managed.join("managed-mcp.json"),
             home.join("remote-settings.json"),
             home.join("remote-settings-consent.json"),
         ]
         .iter()
         .all(|path| matches!(path.try_exists(), Ok(false)))
+        && (host_os() != HostOs::Macos
+            || matches!(
+                Path::new("/Library/Managed Preferences/com.anthropic.claudecode.plist")
+                    .try_exists(),
+                Ok(false)
+            ));
+    (!eligible).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
 pub(super) struct Probe {
@@ -284,9 +296,9 @@ struct RateLimits {
 }
 
 #[derive(Deserialize)]
-struct Window {
+struct Window<P = Number> {
     kind: Kind,
-    percent: Number,
+    percent: P,
     resets_at: Option<String>,
 }
 
@@ -314,7 +326,6 @@ struct ControlSession {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ControlLimits {
     five_hour: Option<ControlWindow>,
     seven_day: Option<ControlWindow>,
@@ -322,18 +333,17 @@ struct ControlLimits {
     seven_day_opus: Option<ControlWindow>,
     seven_day_sonnet: Option<ControlWindow>,
     model_scoped: Option<Vec<ControlWindow>>,
-    #[serde(default, rename = "extra_usage")]
-    _extra_usage: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 struct ControlWindow {
-    utilization: Number,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    utilization: Option<Number>,
     resets_at: Option<String>,
 }
 
 impl ControlWindow {
-    fn into_window(self, kind: Kind) -> Window {
+    fn into_window(self, kind: Kind) -> Window<Option<Number>> {
         Window {
             kind,
             percent: self.utilization,
@@ -380,19 +390,14 @@ fn control_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
         .filter(|line| !line.trim().is_empty())
     {
         let event: Value = serde_json::from_str(line).ok()?;
-        match event["type"].as_str()? {
-            "system" => {}
-            "control_response" if report.is_none() => {
-                let response = &event["response"];
-                if response["request_id"] != CONTROL_ID || response["subtype"] != "success" {
-                    return None;
-                }
-                report = Some(
-                    serde_json::from_value::<ControlReport>(response["response"].clone()).ok()?,
-                );
-            }
-            _ => return None,
+        let response = &event["response"];
+        if event["type"] != "control_response" || response["request_id"] != CONTROL_ID {
+            continue;
         }
+        if report.is_some() || response["subtype"] != "success" {
+            return None;
+        }
+        report = Some(serde_json::from_value::<ControlReport>(response["response"].clone()).ok()?);
     }
     let report = report?;
     if !report.rate_limits_available
@@ -476,6 +481,18 @@ fn blocks_probe(event: &Value) -> bool {
                 || nonzero(&event["duration_api_ms"])
                 || nonzero(&event["total_cost_usd"])
                 || tokens(&event["usage"])
+                || event["modelUsage"]
+                    .as_object()
+                    .is_some_and(|models| !models.is_empty())
+        }
+        Some("stream_event") => {
+            let stream = &event["event"];
+            let message = &stream["message"];
+            message["model"]
+                .as_str()
+                .is_some_and(|model| model != "<synthetic>")
+                || tokens(&message["usage"])
+                || tokens(&stream["usage"])
         }
         _ => false,
     }
@@ -523,7 +540,7 @@ fn parse_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
     normalize(report?.rate_limits.limits)
 }
 
-fn normalize(windows: Vec<Window>) -> Option<Vec<AccountLimitWindow>> {
+fn normalize<P: Into<Option<Number>>>(windows: Vec<Window<P>>) -> Option<Vec<AccountLimitWindow>> {
     if windows.is_empty() || windows.len() > MAX_WINDOWS {
         return None;
     }
@@ -532,8 +549,9 @@ fn normalize(windows: Vec<Window>) -> Option<Vec<AccountLimitWindow>> {
     let mut scoped = 0;
     let mut normalized = Vec::with_capacity(windows.len());
     for window in windows {
-        let percent = window.percent.as_f64()?;
-        if !(0.0..=100.0).contains(&percent) {
+        let used_percent = window.percent.into();
+        let percent = used_percent.as_ref().and_then(Number::as_f64);
+        if used_percent.is_some() && percent.is_none_or(|value| !(0.0..=100.0).contains(&value)) {
             return None;
         }
         let (name, window_minutes) = match window.kind {
@@ -561,10 +579,10 @@ fn normalize(windows: Vec<Window>) -> Option<Vec<AccountLimitWindow>> {
         };
         normalized.push(AccountLimitWindow {
             name,
-            used_percent: Some(window.percent),
+            used_percent,
             resets_at,
             window_minutes: Some(window_minutes),
-            reached: percent == 100.0,
+            reached: percent == Some(100.0),
         });
     }
     (session || weekly).then_some(normalized)

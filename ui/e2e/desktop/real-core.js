@@ -473,7 +473,7 @@
           "the Codex read without windows",
           () =>
             text(usageRow("account", "Codex e2e")).includes(
-              "Codex не вернул данные о лимитах",
+              "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
             ),
           30_000,
         );

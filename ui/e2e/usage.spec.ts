@@ -389,13 +389,13 @@ const readings: {
   },
   {
     label: "claude-4",
-    row: "Проверка лимитов без сессии приостановлена для этой версии Claude Code",
+    row: "Проверка приостановлена для этой версии Claude Code. Запустите сессию на этом аккаунте или обновите Claude Code.",
     detail: [/Потолок adehq 0\s%: роли на этом аккаунте не запускаются/],
     bars: "none",
   },
   {
     label: "claude-5",
-    row: "Без запущенной сессии adehq не может прочитать лимиты этого аккаунта",
+    row: "Без запущенной сессии лимиты недоступны. Запустите сессию на этом аккаунте.",
     bars: "none",
   },
   {
@@ -456,7 +456,7 @@ const readings: {
   { label: "gemini-1", row: /сброс /, bars: "some" },
   {
     label: "gemini-2",
-    row: "Antigravity не вернул данные о лимитах",
+    row: "Antigravity не вернул данные о лимитах. Проверьте, что agy установлен и вы вошли, затем нажмите «Обновить».",
     detail: [
       /Проверка .+ через agy usage: окон нет/,
       "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
@@ -1219,7 +1219,9 @@ for (const viewport of sizes) {
       await openCore(page, "section=limits");
       const codex = page.locator(`[data-account="${codexId}"]`);
       // What the read left is on screen, so every request of opening is out.
-      await expect(codex).toContainText("Codex не вернул данные о лимитах");
+      await expect(codex).toContainText(
+        "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
+      );
       await expect(page.locator(`[data-account="${qwenId}"]`)).toContainText(
         "Qwen Code сообщает лимит, только когда квота исчерпана",
       );
@@ -1260,19 +1262,23 @@ for (const viewport of sizes) {
       const reasons = [
         [
           "claude_version_unsupported",
-          "Для чтения лимитов без сессии нужен Claude Code 2.1.318 или новее",
+          "Обновите Claude Code до 2.1.318 или новее.",
         ],
         [
           "claude_output_unrecognised",
-          "Claude Code вернул лимиты в неизвестном формате",
+          "Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code и нажмите «Обновить».",
         ],
         [
           "claude_plan_unsupported",
-          "Чтение лимитов без сессии доступно на тарифах Claude Pro, Max и Ultra",
+          "Claude Code не показывает лимиты для этого тарифа. Менять тариф не нужно.",
         ],
         [
           "claude_model_call",
-          "Проверка лимитов без сессии остановлена после попытки вызова модели Claude Code",
+          "Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.",
+        ],
+        [
+          "claude_platform_unsupported",
+          "В Windows adehq пока не может прочитать лимиты Claude Code без сессии. Для чтения без сессии используйте adehq на Linux или macOS.",
         ],
         ["no_reading", "Ожидается первое чтение лимитов"],
       ] satisfies [Common_UsageNoneWhy, string][];
@@ -1302,6 +1308,11 @@ for (const viewport of sizes) {
         await opener(line).click();
         const detail = page.locator(".usage-account-detail");
         await expect(detail).toContainText(expected);
+        if (fixture.reading.why === "claude_platform_unsupported") {
+          await expect(
+            detail.getByRole("button", { name: /^Обновить лимиты/ }),
+          ).toBeDisabled();
+        }
         await captureAt(detail, info, `limits-${fixture.reading.why}`);
       }
     });
