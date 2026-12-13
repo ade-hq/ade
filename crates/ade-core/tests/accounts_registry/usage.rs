@@ -331,6 +331,19 @@ fn codex_and_antigravity_read_limits_without_any_terminal() {
     let agy_home = fx.dir(".gemini/antigravity-cli");
     let codex = fx.register("codex", &codex_home);
     let agy = fx.register("antigravity", &agy_home);
+    // Registration attempts a sign-in check before the agy double is installed.
+    // Age that failure so account.read_limits can retry after its cooldown.
+    assert_eq!(agy["sign_in"]["state"], "unknown");
+    assert!(agy["sign_in"]["checked_at"].is_string());
+    assert_eq!(
+        fx.db()
+            .execute(
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.checked_at', ?1) WHERE id = ?2",
+                params!["2000-01-01T00:00:00.000Z", account_id(&agy)],
+            )
+            .unwrap(),
+        1
+    );
     fx.fake_codex(|ctx, args| {
         assert_eq!(args, ["app-server"]);
         assert_eq!(codex_request(&ctx)["method"], "account/rateLimits/read");
