@@ -94,8 +94,8 @@ pub enum Stage {
         reason: String,
     },
     RoleReapKept {
-        task_id: String,
-        role_id: Option<String>,
+        task: String,
+        role: Option<String>,
         reason: String,
     },
 }
@@ -200,13 +200,9 @@ impl Stage {
                 put("reason", json!(reason));
                 "control.refused"
             }
-            Stage::RoleReapKept {
-                task_id,
-                role_id,
-                reason,
-            } => {
-                put("task_id", json!(task_id));
-                put("role_id", json!(role_id));
+            Stage::RoleReapKept { task, role, reason } => {
+                put("task", json!(task));
+                put("role", json!(role));
                 put("reason", json!(reason));
                 "role.reap.kept"
             }

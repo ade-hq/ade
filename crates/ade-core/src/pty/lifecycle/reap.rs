@@ -17,7 +17,7 @@ use crate::{
             ControlApprovalSubject, ControlKeepReason as Reason, ControlKept, ControlReaped,
             ControlSet, ControlStartedBy, ReapArgs, ReapResult,
         },
-        tasks::{TaskHolder, TaskPurpose},
+        tasks::{TaskHolder, TaskPurpose, TaskSummary},
     },
 };
 use serde_json::json;
@@ -94,23 +94,22 @@ impl Manager {
         service: &Service,
         store: &SharedStore,
         caller: &Caller,
-        project: &str,
-        task: &str,
+        task: &TaskSummary,
     ) {
         let reap = || {
-            let operations = self.project_role_operations(project);
+            let operations = self.project_role_operations(&task.project_id);
             let _order = operations.lock().expect("role operations poisoned");
-            let _turn = roles::repository_turn(service, store, project)?;
+            let _turn = roles::repository_turn(service, store, &task.project_id)?;
             let candidates = {
                 let store = store.lock().expect("store poisoned");
                 let mut seen = HashSet::new();
                 let mut candidates = Vec::new();
-                for assignment in store.task_assignments(task).map_err(store_failure)? {
+                for assignment in store.task_assignments(&task.id).map_err(store_failure)? {
                     if matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
                         && let TaskHolder::Role { role_id } = assignment.holder
                         && seen.insert(role_id.clone())
                         && let Some(role) = store.role(&role_id).map_err(store_failure)?
-                        && role.project_id == project
+                        && role.project_id == task.project_id
                         && is_worker_or_reviewer(&role)
                     {
                         candidates.push(role);
@@ -129,13 +128,13 @@ impl Manager {
                 self.reap_candidates(service, store, candidates, &policy, false),
             )
         };
-        let trace = |role_id, reason| {
+        let trace = |role, reason| {
             service.platform.trace.emit(
                 "ade-core",
                 None,
                 ade_platform::Stage::RoleReapKept {
-                    task_id: task.into(),
-                    role_id,
+                    task: task.key.clone(),
+                    role,
                     reason,
                 },
             );
@@ -145,7 +144,7 @@ impl Manager {
                 for kept in result.kept {
                     let reason = json!(kept.reason);
                     trace(
-                        Some(kept.role_id),
+                        Some(kept.key),
                         reason.as_str().expect("reason is a string").into(),
                     );
                 }

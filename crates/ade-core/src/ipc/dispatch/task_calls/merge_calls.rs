@@ -158,7 +158,7 @@ impl Service {
             if matches!(mode, Mode::Record(_)) {
                 for (task, _) in &written.tasks {
                     self.pty
-                        .reap_after_close(self, &shared, caller, project, &task.summary.id);
+                        .reap_after_close(self, &shared, caller, &task.summary);
                 }
             }
             return Ok(response);

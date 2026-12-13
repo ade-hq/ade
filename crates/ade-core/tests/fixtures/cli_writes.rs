@@ -300,33 +300,34 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
     assert!(current(&lead));
     assert!(current(&failed));
     let protected = [
-        (&author, "task_open"),
-        (&designer, "standing"),
-        (&owner_worker, "owner_started"),
-        (&busy_worker, "task_open"),
-        (&kept, "kept"),
-        (&working, "working"),
+        (&author, "author", "task_open"),
+        (&designer, "designer", "standing"),
+        (&owner_worker, "owner-worker", "owner_started"),
+        (&busy_worker, "busy-worker", "task_open"),
+        (&kept, "kept", "kept"),
+        (&working, "working", "working"),
     ];
     let mut expected_trace: BTreeMap<_, _> = protected
         .into_iter()
-        .map(|(role, reason)| (role.clone(), reason.to_owned()))
+        .map(|(_, key, reason)| (key.to_owned(), reason.to_owned()))
         .collect();
-    expected_trace.insert(failed.clone(), "failed".into());
+    expected_trace.insert("failed".into(), "failed".into());
+    let task_key = closed["task"]["key"].as_str().unwrap();
     let trace = root.temp.path().join("trace.jsonl");
     let recorded = poll(|| {
         let lines = fs::read_to_string(&trace).ok()?;
         let roles: BTreeMap<String, String> = lines
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|event| event["stage"] == "role.reap.kept" && event["task_id"] == closing)
+            .filter(|event| event["stage"] == "role.reap.kept" && event["task"] == task_key)
             .map(|event| {
                 (
-                    event["role_id"].as_str().unwrap().into(),
+                    event["role"].as_str().unwrap().into(),
                     event["reason"].as_str().unwrap().into(),
                 )
             })
             .collect();
-        (roles.contains_key(&failed) && roles.len() >= expected_trace.len()).then_some(roles)
+        (roles.contains_key("failed") && roles.len() >= expected_trace.len()).then_some(roles)
     });
     assert_eq!(recorded, expected_trace);
 
@@ -355,7 +356,10 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
             )
         })
         .collect::<BTreeMap<_, _>>();
-    for (role, reason) in protected.into_iter().chain([(&no_task, "no_task")]) {
+    for (role, _, reason) in protected
+        .into_iter()
+        .chain([(&no_task, "no-task", "no_task")])
+    {
         assert_eq!(reasons[role.as_str()], reason);
         assert!(current(role));
     }

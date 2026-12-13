@@ -777,13 +777,8 @@ impl Service {
             )?;
             drop(store);
             if matches!(request, Request::TaskClose(_)) {
-                self.pty.reap_after_close(
-                    self,
-                    shared,
-                    caller,
-                    &task.summary.project_id,
-                    &task.summary.id,
-                );
+                self.pty
+                    .reap_after_close(self, shared, caller, &task.summary);
             }
             return Ok(result);
         }
