@@ -62,7 +62,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(13));
+    assert_eq!(status.schema_version, Some(14));
     let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
     let after = Connection::open(&database).unwrap();
     for (table, query, expected) in records {
@@ -94,6 +94,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(10), Value::Integer(11)],
             vec![Value::Integer(11), Value::Integer(12)],
             vec![Value::Integer(12), Value::Integer(13)],
+            vec![Value::Integer(13), Value::Integer(14)],
         ]
     );
 }
@@ -272,7 +273,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(13));
+    assert_eq!(status.schema_version, Some(14));
     let after = Connection::open(database).unwrap();
     let v11_backup: String = after
         .query_row(
@@ -285,7 +286,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     for (table, query, expected) in snapshots {
         assert_eq!(rows(&backup, &query), expected, "{table} in the v11 backup");
         if table != "backups" {
-            assert_eq!(rows(&after, &query), expected, "{table} after v13");
+            assert_eq!(rows(&after, &query), expected, "{table} after v14");
         }
     }
     assert_eq!(
@@ -296,6 +297,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
         vec![
             vec![Value::Integer(11), Value::Integer(12)],
             vec![Value::Integer(12), Value::Integer(13)],
+            vec![Value::Integer(13), Value::Integer(14)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

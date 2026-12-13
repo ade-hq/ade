@@ -26,7 +26,7 @@ pub enum Substep {
     Done,
 }
 
-/// The journal of a creation. Substep names are `root`, `dir`, `init`, `commit`, `register`,
+/// The journal of a creation. Substep names are `root`, `dir`, `init`, `commit`, `clone`, `register`,
 /// `role:<key>` and `start:<key>`. `children` holds the child operation id recorded before a child
 /// call (`register`, `start:<key>`, and `undo:<item>` for the removals a cancel makes). `roles` holds
 /// the ids of the roles this creation wrote, by key, and `undone` the undo items already done

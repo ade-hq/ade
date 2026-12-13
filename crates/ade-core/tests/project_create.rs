@@ -25,6 +25,8 @@ use uuid::Uuid;
 
 #[path = "fixtures/project_clone_https.rs"]
 mod project_clone_https;
+#[path = "fixtures/task_store.rs"]
+mod task_store;
 
 use project_clone_https::HttpsGit;
 
@@ -572,6 +574,102 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 }
 
 #[test]
+fn populated_store_preserves_creations_and_admits_the_clone_kind() {
+    const PREVIOUS: u32 = 13;
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) =
+        ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
+    let paths = platform.paths.as_ref();
+    paths.ensure_private_dir(&paths.dirs().state).unwrap();
+    let database = paths.dirs().state.join("ade.sqlite3");
+
+    let read_creations = |connection: &Connection| {
+        let mut statement = connection
+            .prepare("SELECT * FROM project_creations ORDER BY id")
+            .unwrap();
+        let columns = statement.column_count();
+        statement
+            .query_map([], |row| {
+                (0..columns)
+                    .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    let set_clone_kind = "UPDATE project_creations SET kind = 'clone' WHERE id = 'creation'";
+    let before = Connection::open(&database).unwrap();
+    task_store::legacy_schema(&before, 9);
+    before
+        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
+        .unwrap();
+    for schema in [
+        include_str!("../src/store/schema-v10.sql"),
+        include_str!("../src/store/schema-v11.sql"),
+        include_str!("../src/store/schema-v12.sql"),
+        include_str!("../src/store/schema-v13.sql"),
+    ] {
+        before.execute_batch(schema).unwrap();
+    }
+    before
+        .pragma_update(None, "user_version", PREVIOUS)
+        .unwrap();
+    before
+        .execute_batch(
+            "INSERT INTO project_creations (
+            id, op_id, key, name, kind, path, canonical_path, agent_mode, plan, plan_hash,
+            args, steps, project_id, state, failure, left_paths, created_at, updated_at
+         ) VALUES ('picked', 'latest', 'shop', 'Shop', 'folder', '/shop', '/shop', 'team',
+            '{}', 'picked-hash', '{}', '{}', 'p', 'failed', '{}', '[\"/shop\"]', 3, 4);",
+        )
+        .unwrap();
+    assert_eq!(
+        before
+            .execute(set_clone_kind, [])
+            .unwrap_err()
+            .sqlite_error()
+            .unwrap()
+            .extended_code,
+        rusqlite::ffi::SQLITE_CONSTRAINT_CHECK,
+    );
+    let expected = read_creations(&before);
+    assert_eq!(expected.len(), 2);
+    drop(before);
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let store = ade_core::store::Store::open(paths, &guard).unwrap();
+    let status = store.status().unwrap();
+    assert_eq!(status.schema_version, Some(u64::from(PREVIOUS + 1)));
+    let backup = Connection::open_with_flags(
+        status.last_backup.unwrap(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let backup_version: u32 = backup
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(backup_version, PREVIOUS);
+    assert_eq!(read_creations(&backup), expected);
+
+    let after = Connection::open(&database).unwrap();
+    assert_eq!(read_creations(&after), expected);
+    assert_eq!(after.execute(set_clone_kind, []).unwrap(), 1);
+    assert_eq!(
+        after
+            .execute(
+                "UPDATE project_creations SET state = 'failed' WHERE id = 'creation'",
+                []
+            )
+            .unwrap_err()
+            .sqlite_error()
+            .unwrap()
+            .extended_code,
+        rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+    );
+}
+
+#[test]
 fn clone_plan_accepts_ssh_and_refuses_credentials_without_a_receipt_or_folder() {
     let Some(mut core) = Core::start() else {
         return;
@@ -711,10 +809,11 @@ fn a_clone_interrupted_after_checkout_is_adopted_without_another_fetch() {
     );
     assert!(
         response.is_err(),
-        "the core should stop before journaling the clone"
+        "the core should stop before journaling the clone, got {response:?}"
     );
     core.wait_for_crash_and_restart(None);
     let failed = failed_creation(&mut core);
+    assert_eq!(failed["kind"], "clone");
     assert_eq!(failed["failure"]["step"], "repository");
     assert_eq!(failed["failure"]["error"]["code"], "interrupted");
     assert!(

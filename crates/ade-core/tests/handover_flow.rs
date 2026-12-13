@@ -1945,12 +1945,19 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(13));
+    assert_eq!(status.schema_version, Some(14));
+    let connection = Connection::open(database).unwrap();
+    let v12_backup: String = connection
+        .query_row(
+            "SELECT path FROM backups WHERE from_version = 12",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(
-        rows(&Connection::open(status.last_backup.unwrap()).unwrap()),
+        rows(&Connection::open(paths.dirs().state.join("backups").join(v12_backup)).unwrap()),
         old_moves
     );
-    let connection = Connection::open(database).unwrap();
     assert_eq!(rows(&connection), old_moves);
     assert_eq!(
         connection
