@@ -904,7 +904,7 @@ test.describe("starting a stopped role", () => {
     is_default: false,
   };
   // The role's account with its five-hour window used up until 14:00, and no
-  // ceiling: the core starts the client, which cannot work until the reset.
+  // ceiling, so nothing in ADE holds a start on it.
   const spent: Common_Account = {
     ...subscription,
     limit_ceiling_percent: undefined,
@@ -1019,13 +1019,13 @@ test.describe("starting a stopped role", () => {
         `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
-      const line =
-        "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Агент запустится, но работать не сможет, пока лимит исчерпан.";
+      const line = "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
       await expect(
         header.getByText("Достигнут", { exact: true }),
       ).toBeVisible();
-      // «Запустить» stays first and available, and says what a start does.
+      // «Запустить» stays first and available, described by the fact alone:
+      // with usage credits the account may still work (review 2, B1).
       const start = header.getByRole("button", {
         name: "Запустить",
         exact: true,

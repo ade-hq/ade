@@ -457,8 +457,6 @@ export const en = {
         `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
-      limitStartIdle:
-        "The agent starts, but cannot work while the limit is used up.",
       restart: "Restart options",
       closeOptions: "Close options",
       applyRestart: "Restart",

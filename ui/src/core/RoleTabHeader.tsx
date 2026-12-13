@@ -476,28 +476,27 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
-  // ADE-183: the account at its limit in plain words, the reset time, and
-  // what «Запустить» would do. The core schedules no wait for a start: with
-  // a ceiling or a project share that holds new starts (the gate line above),
-  // it refuses the start (accounts.md 4.4); otherwise the client starts and
-  // cannot work while the limit is used up. A role restored at its limit
-  // keeps the restore's own line (core-ipc 13).
+  // ADE-183: the account at its limit in plain words and the reset time, a
+  // fact that also describes «Запустить». The core schedules no wait for a
+  // start. With a ceiling or a project share that holds new starts (the gate
+  // line above) it refuses the start (accounts.md 4.4), and the line says so.
+  // Otherwise it promises nothing: the client starts, and an account with
+  // usage credits may still work. A role restored at its limit keeps the
+  // restore's own line (core-ipc 13).
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
     if (restoreLimit())
-      return { line: restoreLimitReason(), restore: true, start: undefined };
+      return { line: restoreLimitReason(), restore: true, describes: false };
     const reached = reachedLimit();
     if (!reached) return undefined;
+    const line = text.limitLine(currentAccountLabel(), reached.resetsAt);
+    const stopped = props.terminal.state !== "running";
     return {
-      line: text.limitLine(currentAccountLabel(), reached.resetsAt),
+      line:
+        stopped && gateReason() ? `${line} ${text.limitStartRefused}` : line,
       restore: false,
-      start:
-        props.terminal.state === "running"
-          ? undefined
-          : gateReason()
-            ? text.limitStartRefused
-            : text.limitStartIdle,
+      describes: stopped,
     };
   };
   /**
@@ -617,7 +616,7 @@ export function RoleTabHeader(props: {
       label={text.start}
       icon={<PlayIcon />}
       reason={startsResume() ? resumeReason() : busyReason()}
-      describedBy={limitNote()?.start ? limitNoteId : undefined}
+      describedBy={limitNote()?.describes ? limitNoteId : undefined}
       run={closeThen(() => {
         const session = startsResume() ? "resume" : "new";
         guarded(session === "resume" ? text.resume : text.newSession, (at) =>
@@ -840,7 +839,7 @@ export function RoleTabHeader(props: {
         {(note) => (
           <div class="role-tab-limit">
             <p id={limitNoteId} role={note().restore ? "status" : undefined}>
-              {note().start ? `${note().line} ${note().start}` : note().line}
+              {note().line}
             </p>
             <RoleAction
               label={text.changeAccount}
