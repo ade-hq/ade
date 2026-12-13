@@ -58,9 +58,7 @@ impl HttpsGit {
                 .success()
         );
         let config = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
+            ServerConfig::builder()
                 .with_no_client_auth()
                 .with_single_cert(
                     vec![CertificateDer::from_pem_file(&cert).unwrap()],

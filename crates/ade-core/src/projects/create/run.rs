@@ -632,7 +632,6 @@ impl<'a, 'c> Run<'a, 'c> {
             .ok_or_else(|| broken(internal("The approved clone URL is missing")))?;
         let target = PathBuf::from(&self.record.plan.target.display);
         let entered = self.record.steps.entered("clone");
-        self.enter("clone", step)?;
         let expected = self.record.plan.target.canonical.as_str();
         let matches_target = fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_dir())
             && self
@@ -667,6 +666,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 ));
             }
         }
+        self.enter("clone", step)?;
         if evidence == Some(Evidence::Partial) {
             fs::remove_dir_all(target.join(".git"))
                 .map_err(|cause| Self::failed(step, os_error(&cause)))?;
