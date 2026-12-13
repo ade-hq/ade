@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 11;
+pub(super) const SCHEMA_VERSION: u64 = 12;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -276,6 +276,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v9(&transaction)?;
     install_v10(&transaction)?;
     install_v11(&transaction)?;
+    install_v12(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
     Ok(connection)
@@ -363,6 +364,7 @@ fn migrate_transaction(
         8 => install_v9(&transaction)?,
         9 => install_v10(&transaction)?,
         10 => install_v11(&transaction)?,
+        11 => install_v12(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -476,6 +478,11 @@ fn install_v10(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v11(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v11.sql"))?;
+    Ok(())
+}
+
+fn install_v12(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v12.sql"))?;
     Ok(())
 }
 

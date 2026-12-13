@@ -634,6 +634,7 @@ pub(crate) fn decode(
         id: step.to_string(),
         model: model.into(),
         hour: millis.div_euclid(3_600_000) * 3_600_000,
+        at: millis,
         tokens: AdapterTokens {
             input_tokens: input.unwrap_or(0),
             cache_read_tokens: cached.unwrap_or(0),

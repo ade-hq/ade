@@ -577,7 +577,7 @@ impl Store {
                             &record.model,
                         )?;
                         changed_hours.push(record.hour);
-                        let tokens = record.tokens;
+                        let tokens = &record.tokens;
                         tx.execute(
                             "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
                               role_id, client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source,
@@ -595,6 +595,7 @@ impl Store {
                                 sqlite_integer(tokens.input_tokens)?, sqlite_integer(tokens.cache_read_tokens)?, sqlite_integer(tokens.cache_write_tokens)?, sqlite_integer(tokens.output_tokens)?, source,
                                 tokens.reasoning_tokens.map(sqlite_integer).transpose()?],
                         )?;
+                        super::usage::count_task_usage(&tx, terminal, generation, client, &record)?;
                     }
                 }
                 tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",

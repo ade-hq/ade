@@ -19,6 +19,7 @@ pub struct UsageRecord {
     pub id: String,
     pub model: String,
     pub hour: i64,
+    pub at: i64,
     pub tokens: AdapterTokens,
 }
 
@@ -436,6 +437,7 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Usa
             .into(),
         model: model.into(),
         hour: millis.div_euclid(3_600_000) * 3_600_000,
+        at: millis,
         tokens,
     }))
 }

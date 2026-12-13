@@ -512,3 +512,45 @@ fn tokens(row: &Row<'_>) -> Result<AdapterTokens, StoreError> {
             .transpose()?,
     })
 }
+
+/// Called only for a newly counted record, in the ledger and cursor transaction.
+pub(super) fn count_task_usage(
+    tx: &rusqlite::Transaction<'_>,
+    terminal: &str,
+    generation: u64,
+    client: &str,
+    record: &crate::claude::UsageRecord,
+) -> Result<(), StoreError> {
+    let tokens = &record.tokens;
+    tx.execute(
+        "INSERT INTO task_usage
+             (assignment_id, terminal_id, generation, client, model, input_tokens,
+              cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens)
+         SELECT a.id, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+         FROM terminals t JOIN roles r ON r.id = t.role_id
+         JOIN task_assignments a ON a.role_id = r.id
+         WHERE t.id = ?1 AND coalesce(r.seat, '') NOT IN ('pm','lead','duty')
+           AND r.standing IS NULL AND a.purpose IN ('work','review') AND a.started_at <= ?10
+         ORDER BY a.started_at DESC, a.id DESC LIMIT 1
+         ON CONFLICT DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens,
+           cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+           cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+           output_tokens = output_tokens + excluded.output_tokens,
+           client = excluded.client,
+           reasoning_tokens = CASE WHEN excluded.reasoning_tokens IS NULL THEN reasoning_tokens
+             ELSE coalesce(reasoning_tokens, 0) + excluded.reasoning_tokens END",
+        params![
+            terminal,
+            sqlite_integer(generation)?,
+            client,
+            record.model,
+            sqlite_integer(tokens.input_tokens)?,
+            sqlite_integer(tokens.cache_read_tokens)?,
+            sqlite_integer(tokens.cache_write_tokens)?,
+            sqlite_integer(tokens.output_tokens)?,
+            tokens.reasoning_tokens.map(sqlite_integer).transpose()?,
+            record.at,
+        ],
+    )?;
+    Ok(())
+}
