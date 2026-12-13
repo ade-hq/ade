@@ -488,6 +488,9 @@ pub(super) async fn execute(
                         eprintln!("ade: {}: {error}", field(&kept["error"], "code"));
                     }
                 }
+                if result["more"] == true {
+                    println!("More roles are in scope.");
+                }
             }
             if *remove_worktree && !*dry_run {
                 match remove_unheld(client, &scope, &result, args.json).await {

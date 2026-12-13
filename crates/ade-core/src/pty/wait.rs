@@ -41,6 +41,7 @@ pub(crate) struct TerminalWait {
     until: Vec<ControlCondition>,
     deadline: Instant,
     _slot: WaitSlot,
+    _role_wait: Option<crate::tasks::wait::RoleWait>,
 }
 
 pub(crate) struct WaitSlot(Arc<AtomicUsize>);
@@ -64,7 +65,11 @@ impl Manager {
 }
 
 impl TerminalWait {
-    pub(crate) fn prepare(service: &Arc<Service>, args: &WaitArgs) -> Result<Self> {
+    pub(crate) fn prepare(
+        service: &Arc<Service>,
+        args: &WaitArgs,
+        role: Option<&str>,
+    ) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_millis(u64::from(args.wait_ms));
         service.pty.check_stopping()?;
         let store = service.store_handle().ok_or_else(internal)?;
@@ -113,6 +118,7 @@ impl TerminalWait {
             until: args.until.clone(),
             deadline,
             _slot: service.pty.wait_slot()?,
+            _role_wait: crate::tasks::wait::RoleWait::track(service, role),
         })
     }
 

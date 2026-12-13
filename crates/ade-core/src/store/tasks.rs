@@ -756,6 +756,16 @@ impl Store {
         )
     }
 
+    /// The state of every task the role worked on, including ended assignments.
+    pub(crate) fn task_history_open(&self, role: &str) -> Result<Option<bool>, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT max(t.state = 'open') FROM task_assignments a JOIN tasks t ON t.id = a.task_id
+             WHERE a.role_id = ?1 AND a.purpose IN ('work','review')",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn task_open_children(&self, id: &str) -> Result<Vec<String>, StoreError> {
         read_many(
             &self.connection,

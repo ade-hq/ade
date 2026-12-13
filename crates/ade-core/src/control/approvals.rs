@@ -421,6 +421,7 @@ pub(crate) struct Wait {
     id: String,
     deadline: Instant,
     _slot: crate::pty::WaitSlot,
+    _role_wait: Option<crate::tasks::wait::RoleWait>,
 }
 
 impl Wait {
@@ -434,12 +435,15 @@ impl Wait {
         service
             .approvals
             .status(service, &caller, &args.approval_id)?;
+        let store = service.store_handle().ok_or_else(internal)?;
+        let _store = store.lock().expect("store poisoned");
         Ok(Self {
             service: service.clone(),
             caller,
             id: args.approval_id.clone(),
             deadline: Instant::now() + Duration::from_millis(u64::from(args.wait_ms)),
             _slot: service.pty.wait_slot()?,
+            _role_wait: crate::tasks::wait::RoleWait::track(service, principal.role_id.as_deref()),
         })
     }
 

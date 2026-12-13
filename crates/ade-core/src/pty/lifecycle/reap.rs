@@ -1,4 +1,4 @@
-//! Remove named worker and reviewer roles only after fencing a finished generation.
+//! Remove finished workers and reviewers after fencing their generation.
 
 use std::collections::HashSet;
 
@@ -15,12 +15,30 @@ use crate::{
         common::{Error, ErrorCode, Principal},
         control::{
             ControlApprovalSubject, ControlKeepReason as Reason, ControlKept, ControlReaped,
-            ControlSet, ReapArgs, ReapResult,
+            ControlSet, ControlStartedBy, ReapArgs, ReapResult,
         },
-        tasks::TaskHolder,
+        tasks::{TaskHolder, TaskPurpose},
     },
 };
 use serde_json::json;
+
+const REAP_LIMIT: usize = 20;
+
+struct Policy<'a> {
+    principal: Option<&'a Principal>,
+    by: Option<&'a TaskHolder>,
+    journal: bool,
+    dry_run: bool,
+}
+
+impl Policy<'_> {
+    fn pass<'a>(&self, service: &'a Service) -> Result<Option<crate::lan::Pass<'a>>> {
+        self.principal
+            .map(|principal| service.lan.fence.pass(principal))
+            .transpose()
+            .map_err(|_| Fault::CapabilityRevoked.into_error())
+    }
+}
 
 impl Manager {
     pub(crate) fn reap_roles(
@@ -32,41 +50,24 @@ impl Manager {
         args: &ReapArgs,
         approval: &Request,
     ) -> Result<ReapResult> {
-        let ids = args.role_ids.as_deref().ok_or_else(|| {
-            error(
-                ErrorCode::Unsupported,
-                "Reap requires named roles",
-                false,
-                json!({"what":"reap_without_role_ids"}),
-            )
-        })?;
-        if !(1..=20).contains(&ids.len()) {
+        let ids = args.role_ids.as_deref();
+        if ids.is_some_and(|ids| !(1..=REAP_LIMIT).contains(&ids.len())) {
             return Err(invalid("/args/role_ids"));
         }
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let _turn = roles::repository_turn(service, store, &args.project_id)?;
         let by = crate::tasks::caller_holder(caller);
-        let candidates = {
+        let policy = Policy {
+            principal: Some(principal),
+            by: by.as_ref(),
+            journal: ids.is_none(),
+            dry_run: args.dry_run.unwrap_or(false),
+        };
+        let (candidates, more) = {
             let store = store.lock().expect("store poisoned");
-            let _pass = service
-                .lan
-                .fence
-                .pass(principal)
-                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-            let mut seen = HashSet::new();
-            let candidates = ids
-                .iter()
-                .filter(|id| seen.insert(id.as_str()))
-                .map(|id| {
-                    check_role_mutation(&store, principal, "role.reap", id)?;
-                    store
-                        .role_record(id, true)
-                        .map_err(store_failure)?
-                        .filter(|role| role.project_id == args.project_id)
-                        .ok_or_else(|| not_found("role", id))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let _pass = policy.pass(service)?;
+            let (candidates, more) = candidates(&store, principal, &args.project_id, ids)?;
             let keys = candidates
                 .iter()
                 .map(|role| role.key.as_str())
@@ -81,16 +82,93 @@ impl Manager {
             };
             let checked = service.approvals.check(service, &store, approval, terms)?;
             service.approvals.consume(service, &checked);
-            candidates
+            (candidates, more)
         };
+        Ok(self.reap_candidates(service, store, candidates, &policy, more))
+    }
+
+    /// A committed close authorizes reaping its workers and reviewers. The
+    /// caller that closed the task need not have manual reap scope over them.
+    pub(crate) fn reap_after_close(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        caller: &Caller,
+        project: &str,
+        task: &str,
+    ) {
+        let reap = || {
+            let operations = self.project_role_operations(project);
+            let _order = operations.lock().expect("role operations poisoned");
+            let _turn = roles::repository_turn(service, store, project)?;
+            let candidates = {
+                let store = store.lock().expect("store poisoned");
+                let mut seen = HashSet::new();
+                let mut candidates = Vec::new();
+                for assignment in store.task_assignments(task).map_err(store_failure)? {
+                    if matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
+                        && let TaskHolder::Role { role_id } = assignment.holder
+                        && seen.insert(role_id.clone())
+                        && let Some(role) = store.role(&role_id).map_err(store_failure)?
+                        && role.project_id == project
+                        && is_worker_or_reviewer(&role)
+                    {
+                        candidates.push(role);
+                    }
+                }
+                candidates
+            };
+            let by = crate::tasks::caller_holder(caller);
+            let policy = Policy {
+                principal: None,
+                by: by.as_ref(),
+                journal: true,
+                dry_run: false,
+            };
+            Ok::<_, Error<ErrorCode>>(
+                self.reap_candidates(service, store, candidates, &policy, false),
+            )
+        };
+        let trace = |role_id, reason| {
+            service.platform.trace.emit(
+                "ade-core",
+                None,
+                ade_platform::Stage::RoleReapKept {
+                    task_id: task.into(),
+                    role_id,
+                    reason,
+                },
+            );
+        };
+        match reap() {
+            Ok(result) => {
+                for kept in result.kept {
+                    let reason = json!(kept.reason);
+                    trace(
+                        Some(kept.role_id),
+                        reason.as_str().expect("reason is a string").into(),
+                    );
+                }
+            }
+            Err(_) => trace(None, "failed".into()),
+        }
+    }
+
+    fn reap_candidates(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        candidates: Vec<AdapterRole>,
+        policy: &Policy<'_>,
+        more: bool,
+    ) -> ReapResult {
         let mut result = ReapResult {
             reaped: Vec::new(),
             kept: Vec::new(),
-            more: false,
+            more,
         };
         for role in candidates {
-            let dry_run = args.dry_run.unwrap_or(false);
-            match self.reap_one(service, store, principal, &role, by.as_ref(), dry_run) {
+            match self.reap_one(service, store, &role, policy) {
                 Ok(Reaped::Done(outcome)) => result.reaped.push(ControlReaped {
                     role_id: role.id,
                     key: role.key,
@@ -123,31 +201,26 @@ impl Manager {
                 }),
             }
         }
-        Ok(result)
+        result
     }
 
     fn reap_one(
         &self,
         service: &Service,
         store: &SharedStore,
-        principal: &Principal,
         role: &AdapterRole,
-        by: Option<&TaskHolder>,
-        dry_run: bool,
+        policy: &Policy<'_>,
     ) -> Result<Reaped> {
+        let dry_run = policy.dry_run;
         let session = {
             let mut store = store.lock().expect("store poisoned");
-            if let Some(why) = protected(&store, role)? {
+            if let Some(why) = protected(service, &store, role, policy.journal)? {
                 return Ok(why);
             }
-            let _pass = service
-                .lan
-                .fence
-                .pass(principal)
-                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            let _pass = policy.pass(service)?;
             let Some(id) = &role.terminal_id else {
                 if !dry_run {
-                    self.finish_role_removal(service, &mut store, role, None, by, None)?;
+                    self.finish_role_removal(service, &mut store, role, None, policy.by, None)?;
                 }
                 return Ok(Reaped::Done(StopOutcome::AlreadyExited));
             };
@@ -157,14 +230,10 @@ impl Manager {
         let process = session.running();
         {
             let store = store.lock().expect("store poisoned");
-            if let Some(why) = protected(&store, role)? {
+            if let Some(why) = protected(service, &store, role, policy.journal)? {
                 return Ok(why);
             }
-            let _pass = service
-                .lan
-                .fence
-                .pass(principal)
-                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            let _pass = policy.pass(service)?;
             if let Some(why) = self.reap_rest(&store, role, &session, dry_run)? {
                 return Ok(why);
             }
@@ -180,7 +249,7 @@ impl Manager {
             self.stop_role_generation(service, store, &session, process.generation)?;
         }
         let mut store = store.lock().expect("store poisoned");
-        if let Some(why) = protected(&store, role)? {
+        if let Some(why) = protected(service, &store, role, policy.journal)? {
             return Ok(why);
         }
         let row = terminal(&store, &session.id)?;
@@ -208,12 +277,15 @@ impl Manager {
         if row.state == State::Closed {
             return Ok(Reaped::Keep(Reason::Gone, None));
         }
-        let _pass = service
-            .lan
-            .fence
-            .pass(principal)
-            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-        self.finish_role_removal(service, &mut store, role, Some((&session, row)), by, None)?;
+        let _pass = policy.pass(service)?;
+        self.finish_role_removal(
+            service,
+            &mut store,
+            role,
+            Some((&session, row)),
+            policy.by,
+            None,
+        )?;
         Ok(Reaped::Done(outcome))
     }
 
@@ -262,15 +334,60 @@ enum Reaped {
     Keep(Reason, Option<String>),
 }
 
-fn protected(store: &Store, role: &AdapterRole) -> Result<Option<Reaped>> {
+fn candidates(
+    store: &Store,
+    principal: &Principal,
+    project: &str,
+    ids: Option<&[String]>,
+) -> Result<(Vec<AdapterRole>, bool)> {
+    if let Some(ids) = ids {
+        let mut seen = HashSet::new();
+        let roles = ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .map(|id| {
+                check_role_mutation(store, principal, "role.reap", id)?;
+                store
+                    .role_record(id, true)
+                    .map_err(store_failure)?
+                    .filter(|role| role.project_id == project)
+                    .ok_or_else(|| not_found("role", id))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok((roles, false));
+    }
+    let mut candidates = Vec::new();
+    for role in store.roles(Some(project), false).map_err(store_failure)? {
+        if !is_worker_or_reviewer(&role) {
+            continue;
+        }
+        match check_role_mutation(store, principal, "role.reap", &role.id) {
+            Ok(()) if candidates.len() == REAP_LIMIT => return Ok((candidates, true)),
+            Ok(()) => candidates.push(role),
+            Err(error) if error.code == ErrorCode::PermissionDenied => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((candidates, false))
+}
+
+fn is_worker_or_reviewer(role: &AdapterRole) -> bool {
+    role.control
+        .as_ref()
+        .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+}
+
+fn protected(
+    service: &Service,
+    store: &Store,
+    role: &AdapterRole,
+    journal: bool,
+) -> Result<Option<Reaped>> {
     if role.removed_at.is_some() {
         return Ok(Some(Reaped::Keep(Reason::Gone, None)));
     }
     let control = role.control.as_ref();
-    if role.standing.is_some()
-        || !control
-            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
-    {
+    if role.standing.is_some() || !is_worker_or_reviewer(role) {
         return Ok(Some(Reaped::Keep(Reason::Standing, None)));
     }
     if let Some(keep) = control.and_then(|control| control.keep.as_ref())
@@ -287,6 +404,19 @@ fn protected(store: &Store, role: &AdapterRole) -> Result<Option<Reaped>> {
         .is_some()
     {
         return Ok(Some(Reaped::Keep(Reason::TaskOpen, None)));
+    }
+    if journal {
+        if control.is_some_and(|control| control.started_by == ControlStartedBy::Owner) {
+            return Ok(Some(Reaped::Keep(Reason::OwnerStarted, None)));
+        }
+        match store.task_history_open(&role.id).map_err(store_failure)? {
+            Some(true) => return Ok(Some(Reaped::Keep(Reason::TaskOpen, None))),
+            None => return Ok(Some(Reaped::Keep(Reason::NoTask, None))),
+            Some(false) => {}
+        }
+        if service.mail.waits.open_for_role(&role.id) {
+            return Ok(Some(Reaped::Keep(Reason::Waiting, None)));
+        }
     }
     Ok(None)
 }

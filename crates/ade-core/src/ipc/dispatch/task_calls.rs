@@ -479,7 +479,7 @@ impl Service {
 impl Service {
     fn dispatch_journal(
         &self,
-        shared: &std::sync::Mutex<Store>,
+        shared: &Arc<std::sync::Mutex<Store>>,
         caller: &Caller,
         op: &str,
         request: &Request,
@@ -769,12 +769,23 @@ impl Service {
             } else {
                 std::slice::from_ref(&change)
             };
-            return self.complete_task(
+            let result = self.complete_task(
                 &mut store,
                 receipt,
                 &record::result(&task, assignment),
                 changes,
-            );
+            )?;
+            drop(store);
+            if matches!(request, Request::TaskClose(_)) {
+                self.pty.reap_after_close(
+                    self,
+                    shared,
+                    caller,
+                    &task.summary.project_id,
+                    &task.summary.id,
+                );
+            }
+            return Ok(result);
         }
         Err(chain::conflict("changed"))
     }

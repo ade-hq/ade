@@ -152,7 +152,16 @@ impl Service {
                     .map(|(task, _)| task.summary.clone())
                     .collect(),
             });
-            return self.complete_journal(&mut store, receipt, response, &changes);
+            let response = self.complete_journal(&mut store, receipt, response, &changes)?;
+            drop(_pass);
+            drop(store);
+            if matches!(mode, Mode::Record(_)) {
+                for (task, _) in &written.tasks {
+                    self.pty
+                        .reap_after_close(self, &shared, caller, project, &task.summary.id);
+                }
+            }
+            return Ok(response);
         }
         Err(chain::conflict("changed"))
     }

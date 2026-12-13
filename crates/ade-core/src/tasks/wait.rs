@@ -219,15 +219,51 @@ impl Registry {
                 }
             }
         }
-        if let Some(role) = &place.role
-            && let Some(open) = state.open.get_mut(role)
-        {
+        if let Some(role) = &place.role {
+            state.end_role_wait(role);
+        }
+    }
+}
+
+impl State {
+    fn end_role_wait(&mut self, role: &str) {
+        if let Some(open) = self.open.get_mut(role) {
             *open -= 1;
             if *open == 0 {
-                state.open.remove(role);
+                self.open.remove(role);
             }
-            state.ended.insert(role.clone(), now());
+            self.ended.insert(role.to_owned(), now());
         }
+    }
+}
+
+/// Terminal and approval waits share the role's open-wait count with event waits.
+pub(crate) struct RoleWait {
+    service: Arc<Service>,
+    role: String,
+}
+
+impl RoleWait {
+    /// The caller holds the store lock so registration cannot cross a reap's rest fence.
+    pub(crate) fn track(service: &Arc<Service>, role: Option<&str>) -> Option<Self> {
+        let role = role?.to_owned();
+        *service
+            .mail
+            .waits
+            .state()
+            .open
+            .entry(role.clone())
+            .or_default() += 1;
+        Some(Self {
+            service: service.clone(),
+            role,
+        })
+    }
+}
+
+impl Drop for RoleWait {
+    fn drop(&mut self) {
+        self.service.mail.waits.state().end_role_wait(&self.role);
     }
 }
 

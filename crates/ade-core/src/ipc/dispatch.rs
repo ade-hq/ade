@@ -882,7 +882,8 @@ impl Service {
                 accounts,
             )?),
             Request::TerminalWait(call) => {
-                return TerminalWait::prepare(self, &call.args).map(Execution::TerminalWait);
+                return TerminalWait::prepare(self, &call.args, principal.role_id.as_deref())
+                    .map(Execution::TerminalWait);
             }
             Request::ControlApprovalWait(call) => {
                 return approvals::Wait::prepare(self, principal, &call.args)
