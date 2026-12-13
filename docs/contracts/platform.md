@@ -94,7 +94,7 @@ pub enum PlatformError {
     NotFound { what: &'static str, detail: String },
     #[error("permission denied: {what}: {detail}")]
     PermissionDenied { what: &'static str, detail: String },
-    #[error("another ADE core is running (pid {pid:?}, endpoint {endpoint:?})")]
+    #[error("another adehq core is running (pid {pid:?}, endpoint {endpoint:?})")]
     AlreadyRunning { pid: Option<u32>, endpoint: EndpointAddress },
     #[error("invalid {what}: {reason}")]
     InvalidInput { what: &'static str, reason: String },
@@ -932,7 +932,7 @@ The Linux unit, written by `install()` with the core's absolute path:
 
 ```ini
 [Unit]
-Description=ADE core
+Description=adehq core
 
 [Service]
 Type=notify
