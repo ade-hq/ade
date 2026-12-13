@@ -743,6 +743,12 @@ for (const { width, height } of [
         "Claude, основной",
       );
       await expect(pm.locator(".agent-row-state")).toHaveText("Работает");
+      // The state's dot takes its tone's colour, as in the project's roster.
+      expect(
+        await pm
+          .locator(".state-dot")
+          .evaluate((dot) => getComputedStyle(dot).backgroundColor),
+      ).not.toBe("rgba(0, 0, 0, 0)");
       // The task comes from the project's task journal.
       await expect(pm.locator(".agent-row-task")).toHaveText(
         "PAY-31 Экран оплаты картой",

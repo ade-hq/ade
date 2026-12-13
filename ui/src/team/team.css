@@ -138,25 +138,25 @@
   overflow-wrap: anywhere;
 }
 
-/* Tones shared by badges, states and hints. */
+/* Tones shared by badges, states and hints; ADE-182's global roster too. */
 
-:is(.team-work, .team-summary) [data-tone="ok"] {
+:is(.team-work, .team-summary, .global-roster) [data-tone="ok"] {
   --tone: var(--ok);
 }
 
-:is(.team-work, .team-summary) [data-tone="warn"] {
+:is(.team-work, .team-summary, .global-roster) [data-tone="warn"] {
   --tone: var(--warn);
 }
 
-:is(.team-work, .team-summary) [data-tone="danger"] {
+:is(.team-work, .team-summary, .global-roster) [data-tone="danger"] {
   --tone: var(--danger);
 }
 
-:is(.team-work, .team-summary) [data-tone="accent"] {
+:is(.team-work, .team-summary, .global-roster) [data-tone="accent"] {
   --tone: var(--accent-text);
 }
 
-:is(.team-work, .team-summary) [data-tone="muted"] {
+:is(.team-work, .team-summary, .global-roster) [data-tone="muted"] {
   --tone: var(--text-muted);
 }
 

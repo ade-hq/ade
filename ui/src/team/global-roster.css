@@ -1,9 +1,11 @@
 /* ADE-182: «Агенты» in the rail. Each project's roles in the roster's own
    table (team.css): cards on a phone, from 52rem one line per role with
-   long values cut and whole on hover. As wide as «Лимиты» and «Ресурсы». */
+   long values cut and whole on hover. The table takes the page's whole
+   width, as the project's roster takes its pane: at 2300 px a cap left
+   names cut beside empty space. */
 
 .section-page[data-section="agents"] {
-  max-inline-size: 84rem;
+  max-inline-size: none;
 }
 
 .global-roster {
