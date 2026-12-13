@@ -1383,16 +1383,26 @@ for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
       await expect(waiting).toContainText("Ничего не ждёт");
       await expect(team).toContainText("3 агента");
       if (viewport.width >= 1440) {
-        await expect
-          .poll(async () => {
-            const teamBox = await team.boundingBox();
-            const waitingBox = await waiting.boundingBox();
-            if (!teamBox || !waitingBox) return Infinity;
-            return Math.abs(
-              teamBox.y + teamBox.height - waitingBox.y - waitingBox.height,
-            );
-          })
-          .toBeLessThanOrEqual(1);
+        for (const [left, right, row] of [
+          [team, waiting, "Team and waiting"],
+          [page.locator(".ov-ci"), card, "CI and project limits"],
+        ] as const) {
+          await expect
+            .poll(
+              async () => {
+                const [leftBox, rightBox] = await Promise.all([
+                  left.boundingBox(),
+                  right.boundingBox(),
+                ]);
+                if (!leftBox || !rightBox) return Infinity;
+                return Math.abs(
+                  leftBox.y + leftBox.height - rightBox.y - rightBox.height,
+                );
+              },
+              { message: `${row} end at the same height` },
+            )
+            .toBeLessThanOrEqual(1);
+        }
       }
       await capture(page, info, "overview-limits");
     });

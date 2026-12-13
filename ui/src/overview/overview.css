@@ -35,7 +35,8 @@
     grid-column: var(--ov-column);
   }
 
-  .ov-cell[data-block="waiting"] {
+  .ov-cell[data-block="waiting"],
+  .ov-cell[data-block="ci"] {
     align-self: stretch;
   }
 }
