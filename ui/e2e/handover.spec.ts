@@ -1158,15 +1158,21 @@ for (const width of [390, 1440]) {
     await expect(stop).toBeEnabled();
     await capture(header, info.outputPath(`handover-step-wait-${width}.png`));
 
-    // The note: 0:42 of 5:00, input held.
+    // A minute later the agent pauses and writes its note: 0:42 of 5:00,
+    // input held. Each step starts after the one before it, as in the core;
+    // the page keeps the record whose step started last.
+    const noteAt = new Date(now.getTime() + 60_000);
+    const since = (seconds: number) =>
+      new Date(noteAt.getTime() + seconds * 1000).toISOString();
+    await page.clock.setFixedTime(noteAt);
     await stepTo(page, roleId, {
       handover: {
         phase: "requesting_note",
-        phase_started_at: later(-42),
-        deadline_at: later(258),
+        phase_started_at: since(-42),
+        deadline_at: since(258),
         input_held: true,
       },
-      agent: { state: "waiting_input", idle_confirmed_at: later(-43) },
+      agent: { state: "waiting_input", idle_confirmed_at: since(-43) },
     });
     await expectStep("Агент пишет записку…", "0:42 из 5:00");
     await expect(stop).toBeEnabled();
@@ -1182,14 +1188,14 @@ for (const width of [390, 1440]) {
     );
     await more.click();
 
-    for (const [phase, label, name] of [
-      ["stopping", "Останавливаем агента…", "stop"],
-      ["building", "Собираем контекст…", "build"],
+    for (const [phase, label, name, started] of [
+      ["stopping", "Останавливаем агента…", "stop", -3],
+      ["building", "Собираем контекст…", "build", -2],
     ] as const) {
       await stepTo(page, roleId, {
         handover: {
           phase,
-          phase_started_at: later(-1),
+          phase_started_at: since(started),
           deadline_at: null,
           input_held: true,
         },
@@ -1205,7 +1211,7 @@ for (const width of [390, 1440]) {
     await stepTo(page, roleId, {
       handover: {
         phase: "confirming",
-        phase_started_at: later(-2),
+        phase_started_at: since(-1),
         input_held: false,
         note: { state: "received", reason: null, bytes: 2100 },
         parts,

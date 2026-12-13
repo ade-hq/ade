@@ -165,14 +165,18 @@ export function createProjectTerminals(
     if (!handover) return;
     setHeldHandovers((held) => {
       const known = held.get(roleId);
+      // A read each second mostly repeats the record: keep the one held then.
+      if (known && JSON.stringify(known) === JSON.stringify(handover))
+        return held;
       if (known && newerHandover(known, handover) === known) return held;
       return new Map(held).set(roleId, handover);
     });
   };
+  // The live roles last: within one step they are the later word.
   const handover = (roleId: string) =>
     newerHandover(
-      liveRoles()?.find((role) => role.id === roleId)?.handover,
       heldHandovers().get(roleId),
+      liveRoles()?.find((role) => role.id === roleId)?.handover,
     );
   // Without the roles topic, `role.list` is read when a role tab changes and
   // each second while a handover is unfinished.

@@ -31,7 +31,8 @@ export function unfinished(handover: Common_AdapterHandover): boolean {
 /**
  * The newer of two records of a role's handover: a later handover, or a later
  * step of the same one. The live roles, `role.list` and an operation's answer
- * can each arrive first.
+ * can each arrive first. Within one step `b`, the record that arrived later,
+ * wins: a step's fields change while it runs (the note arrives, input is held).
  */
 export function newerHandover(
   a: Common_AdapterHandover | undefined,
@@ -39,10 +40,10 @@ export function newerHandover(
 ): Common_AdapterHandover | undefined {
   if (!a) return b;
   if (!b) return a;
-  if (a.id !== b.id) return a.created_at >= b.created_at ? a : b;
+  if (a.id !== b.id) return a.created_at > b.created_at ? a : b;
   if (!unfinished(a) && unfinished(b)) return a;
   if (!unfinished(b) && unfinished(a)) return b;
-  return a.phase_started_at >= b.phase_started_at ? a : b;
+  return a.phase_started_at > b.phase_started_at ? a : b;
 }
 
 /** «7:12» for a span in milliseconds, rounded down to whole seconds. */
