@@ -153,15 +153,29 @@ export function HandoverStatus(props: {
       if (key) readPack();
     },
   );
-  // The review closes once the handover leaves `confirming`.
+  // The review closes once the handover leaves `confirming`. After a start
+  // refused with `pack_changed` it opens again when the rebuilt pack waits for
+  // the check (review B4): the core passes `starting` and `building` first.
+  const [reopen, setReopen] = createSignal(false);
   createEffect(
     () => handover().phase,
     (phase) => {
-      if (phase !== "confirming" && phase !== "done") setOpen(false);
+      if (phase === "confirming") {
+        if (reopen()) {
+          setReopen(false);
+          setOpen(true);
+        }
+        return;
+      }
+      // An ended handover leaves nothing to reopen.
+      if (phase === "done" || phase === "failed" || phase === "cancelled")
+        setReopen(false);
+      if (phase !== "done") setOpen(false);
     },
   );
   const close = () => {
     setOpen(false);
+    setReopen(false);
     setNotice(undefined);
     setError(undefined);
     onSettled(() => opener?.focus());
@@ -182,10 +196,14 @@ export function HandoverStatus(props: {
         else setOpen(false);
       },
       onFailure: (cause) => {
-        if (packChanged(cause)) {
-          setNotice(text.confirm.rebuilt);
-          readPack();
-        } else setError(cause);
+        if (!packChanged(cause)) {
+          setError(cause);
+          return;
+        }
+        setNotice(text.confirm.rebuilt);
+        if (handover().phase !== "confirming") setReopen(true);
+        else if (open()) readPack();
+        else setOpen(true);
       },
     });
   };

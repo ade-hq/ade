@@ -13,6 +13,15 @@
   align-items: start;
 }
 
+/* Review B5: the columns follow the panel's own width, so the narrow agent
+   card of the single-agent page keeps one column. On a phone the panel is no
+   container: its pack is fixed over the whole window. */
+@media (min-width: 44rem) {
+  .handover-panel {
+    container-type: inline-size;
+  }
+}
+
 @container (min-width: 44rem) {
   .handover-columns {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

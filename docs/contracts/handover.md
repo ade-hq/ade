@@ -309,6 +309,7 @@ The definitions below go into `contracts/core-ipc/common.schema.json` with card 
 - `owner_note`: optional, 1 to 4,000 characters. Like `AdapterPrompt`, it is never stored in the store: it is written into the pack and the handover's state folder (2.2), and the row keeps `owner_note_set: true`. The operation's argument hash (core-ipc 2.8) covers it as it covers a prompt.
 - `note_timeout_ms`: optional, 60,000 to 900,000, default 300,000.
 - `confirm`: optional boolean; absent means the setting `handover_confirm` (1.1): true for another client with `other_client`, always true with `always`, always false with `never`.
+- The target's account, when the relaunch names none: the source's account to continue a session of the same client; none for the same client in the sandbox, whose replay runs without an account, so the replacement launches as the replay does; otherwise the launch order of accounts.md 3.1.
 
 `adapter_relaunch_result` gains `handover` (`AdapterHandover`) when the request had one, and `move` (`AccountMove`) in case B (1.3). A relaunch that ends at `confirming` succeeds with `handover.phase: "confirming"` and the role's tab `exited`.
 

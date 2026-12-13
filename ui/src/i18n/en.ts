@@ -459,6 +459,7 @@ export const en = {
     estimate: "Estimate: built before the stop and without the note",
     stays: "The context stays in the session",
     loading: "Building…",
+    estimating: "Waiting for the core's estimate for this choice.",
     previewFailed:
       "The core did not build the pack in advance. The new agent gets what ADE builds after the stop.",
     show: "Show",

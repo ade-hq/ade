@@ -403,7 +403,18 @@ function handoverBridge({
   const requests: { op: string; args: unknown }[] = [];
   const packAsks: unknown[] = [];
   // The relaunch or confirmation that waits for the handover's next step.
-  let waiting: { id: number; roleId: string } | undefined;
+  let waiting:
+    | { id: number; roleId: string; refusal?: Record<string, unknown> }
+    | undefined;
+  // Estimates the test holds back, answered when it lets them through.
+  let holding = false;
+  const held: (() => void)[] = [];
+  const holdEstimates = (on: boolean) => {
+    holding = on;
+    if (!on) for (const answer of held.splice(0)) answer();
+  };
+  // The digest the core finds at the next start, after the owner's check.
+  let changedTo: string | undefined;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -486,11 +497,20 @@ function handoverBridge({
       });
     if (change.reply && waiting?.roleId === role) {
       const answered = terminalOf(role)!;
-      reply(waiting.id, {
-        role: roleOf(answered),
-        terminal: answered,
-        handover: state.handovers[role],
-      });
+      if (waiting.refusal)
+        send({
+          t: "res",
+          id: waiting.id,
+          ev,
+          ok: false,
+          error: waiting.refusal,
+        });
+      else
+        reply(waiting.id, {
+          role: roleOf(answered),
+          terminal: answered,
+          handover: state.handovers[role],
+        });
       waiting = undefined;
     }
   };
@@ -542,6 +562,10 @@ function handoverBridge({
     ADE_HANDOVER_REQUESTS: () => requests,
     ADE_HANDOVER_PACK_ASKS: () => packAsks,
     ADE_HANDOVER_STEP: step,
+    ADE_HANDOVER_HOLD_ESTIMATES: holdEstimates,
+    ADE_HANDOVER_CHANGE_PACK: (next: string) => {
+      changedTo = next;
+    },
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = callbacks.size + 1;
@@ -710,13 +734,16 @@ function handoverBridge({
                   });
                   break;
                 }
-                reply(frame.id, {
-                  ...preview(
-                    role,
-                    frame.args.target as Record<string, unknown>,
-                  ),
-                  ...(frame.args.text ? { files } : {}),
-                });
+                const answer = () =>
+                  reply(frame.id, {
+                    ...preview(
+                      role,
+                      frame.args.target as Record<string, unknown>,
+                    ),
+                    ...(frame.args.text ? { files } : {}),
+                  });
+                if (holding) held.push(answer);
+                else answer();
                 break;
               }
               case "agent.relaunch": {
@@ -815,7 +842,29 @@ function handoverBridge({
                   phase_started_at: new Date().toISOString(),
                 };
                 save();
-                waiting = { id: frame.id, roleId: role };
+                // The pack's files changed after the check: the core builds it
+                // again, returns to `confirming` with the new digest and refuses
+                // this start (handover.md 3.2 `starting`, 4.3); the test steps.
+                const rebuilt = changedTo;
+                changedTo = undefined;
+                waiting = {
+                  id: frame.id,
+                  roleId: role,
+                  ...(rebuilt
+                    ? {
+                        refusal: {
+                          code: "conflict",
+                          message: "conflict",
+                          retryable: false,
+                          admitted: true,
+                          details: {
+                            reason: "pack_changed",
+                            pack_sha256: rebuilt,
+                          },
+                        },
+                      }
+                    : {}),
+                };
                 break;
               }
               default:
@@ -848,6 +897,18 @@ async function stepTo(page: Page, role: string, change: Step) {
         ) => void
       )(role, change),
     [role, change] as const,
+  );
+}
+
+async function holdEstimates(page: Page, on: boolean) {
+  await page.evaluate(
+    (on) =>
+      (
+        Reflect.get(window, "ADE_HANDOVER_HOLD_ESTIMATES") as (
+          on: boolean,
+        ) => void
+      )(on),
+    on,
   );
 }
 
@@ -921,8 +982,32 @@ async function fitsWidth(page: Page, width: number) {
   ).toBeLessThanOrEqual(width);
 }
 
+/**
+ * From 44rem only the project's body scrolls, inside a window-high page, so
+ * an element shot ends where the window does (review B5). For a desktop shot
+ * the window grows to the element's bottom and gets its size back after.
+ */
 async function capture(target: Locator | Page, path: string) {
-  await shot(target, { path, animations: "disabled" });
+  const size = "page" in target ? target.page().viewportSize() : null;
+  if (!("page" in target) || !size || size.width < 704) {
+    await shot(target, { path, animations: "disabled" });
+    return;
+  }
+  const page = target.page();
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const bottom = await target.evaluate((element) => {
+        element.scrollIntoView({ block: "start" });
+        return Math.ceil(element.getBoundingClientRect().bottom);
+      });
+      const height = page.viewportSize()?.height ?? size.height;
+      if (bottom <= height) break;
+      await page.setViewportSize({ width: size.width, height: bottom + 16 });
+    }
+    await shot(target, { path, animations: "disabled" });
+  } finally {
+    await page.setViewportSize(size);
+  }
 }
 
 for (const width of [390, 1440]) {
@@ -1305,7 +1390,12 @@ for (const width of [390, 1440]) {
         ended_at: later(0),
       },
       terminal: { state: "running", exit: null, generation: 2 },
-      agent: { client: "codex", state: "running" },
+      agent: {
+        client: "codex",
+        model: "gpt-5.5-codex",
+        effort: null,
+        state: "running",
+      },
       reply: true,
     });
     const result = header.locator(".handover-result");
@@ -1323,6 +1413,128 @@ for (const width of [390, 1440]) {
     await expect(passed).toBeFocused();
     await result.getByRole("button", { name: "Скрыть итог передачи" }).click();
     await expect(result).toHaveCount(0);
+  });
+
+  test(`«Заменить» waits for the estimate of the chosen target at ${width}px`, async ({
+    page,
+  }) => {
+    await start(page, width, { terminals: [idle, sandboxTerminal] });
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+    await expect(resume).toBeChecked();
+    await expect(submit).toBeEnabled();
+
+    // Review B1: while the estimate for the second account is on its way the
+    // panel does not know whether the session can move, so it sends nothing.
+    await holdEstimates(page, true);
+    await choose(form, "Аккаунт", /^Вторая подписка/);
+    await expect(submit).toBeDisabled();
+    await expect(submit).toHaveAccessibleDescription(
+      "Ждём оценки ядра для этого выбора.",
+    );
+    expect(await requests(page)).toEqual([]);
+
+    await holdEstimates(page, false);
+    await expect(submit).toBeEnabled();
+    await expect(resume).toBeChecked();
+    await expect(
+      form.getByText("Сеанс переедет на другой аккаунт, как при переносе"),
+    ).toBeVisible();
+    await submit.click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({
+        op: "agent.relaunch",
+        args: {
+          role_id: roleId,
+          expect_generation: 1,
+          session: "resume",
+          account_id: secondAccountId,
+          wait_ms: 600_000,
+        },
+      });
+  });
+
+  test(`a pack changed at the start opens its check again at ${width}px`, async ({
+    page,
+  }) => {
+    const rebuilt = "c".repeat(64);
+    await start(page, width, {
+      terminals: [exited, sandboxTerminal],
+      handovers: { [roleId]: handover("confirming") },
+    });
+    const header = await singleAgent(page);
+    await header.getByRole("button", { name: "Проверить и запустить" }).click();
+    const pack = page.getByRole("region", { name: "Пакет для Codex" });
+    const launch = pack.getByRole("button", { name: "Запустить Codex" });
+    await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
+    await expect(launch).toBeEnabled();
+
+    // Review B4: a file changed after the check. The core builds the pack
+    // again, returns to `confirming` and refuses the start with
+    // `pack_changed`; the check opens again on the new pack, with a notice.
+    await page.evaluate(
+      (next) =>
+        (
+          Reflect.get(window, "ADE_HANDOVER_CHANGE_PACK") as (
+            sha: string,
+          ) => void
+        )(next),
+      rebuilt,
+    );
+    await launch.click();
+    const line = header.locator(".handover-step").getByRole("status");
+    await expect(line).toHaveText("Запускаем Codex…");
+    await expect(pack).toHaveCount(0);
+    await stepTo(page, roleId, {
+      handover: { phase: "building", phase_started_at: later(1) },
+    });
+    await expect(line).toHaveText("Собираем контекст…");
+    await expect(pack).toHaveCount(0);
+    await stepTo(page, roleId, {
+      handover: {
+        phase: "confirming",
+        phase_started_at: later(2),
+        pack_sha256: rebuilt,
+      },
+      reply: true,
+    });
+    await expect(
+      pack.getByText(
+        "Пакет изменился, ADE собрал его заново. Проверьте ещё раз.",
+      ),
+    ).toBeVisible();
+    await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
+    await expect(launch).toBeEnabled();
+    await expect(
+      header.getByRole("button", { name: "Проверить и запустить" }),
+    ).toHaveAttribute("aria-expanded", "true");
+
+    await launch.click();
+    await expect
+      .poll(() => requests(page))
+      .toEqual([
+        {
+          op: "agent.handover_confirm",
+          args: {
+            role_id: roleId,
+            handover_id: handoverId,
+            action: "start",
+            pack_sha256: sha,
+          },
+        },
+        {
+          op: "agent.handover_confirm",
+          args: {
+            role_id: roleId,
+            handover_id: handoverId,
+            action: "start",
+            pack_sha256: rebuilt,
+          },
+        },
+      ]);
   });
 
   test(`a failed handover says where it stopped and offers to continue at ${width}px`, async ({
@@ -1424,3 +1636,65 @@ for (const width of [390, 1440]) {
     await expect(more).toBeFocused();
   });
 }
+
+// Review B3: on a phone the pack covers the page, so Tab and Shift+Tab go
+// round inside it and never reach the panel under it.
+test("the estimated pack keeps the keyboard inside it on a phone", async ({
+  page,
+}) => {
+  await start(page, 390, { terminals: [idle, sandboxTerminal] });
+  const header = await singleAgent(page);
+  const form = await openPanel(header);
+  const show = form
+    .getByRole("region", { name: "Что получит новый агент" })
+    .getByRole("button", { name: "Показать" });
+  await expect(show).toBeEnabled();
+  await show.focus();
+  await page.keyboard.press("Enter");
+  const pack = page.getByRole("region", { name: "Пакет для нового агента" });
+  const back = pack.getByRole("button", { name: "Назад" });
+  const body = pack.getByRole("group", { name: "Пакет для нового агента" });
+  await expect(pack.getByText("Экран замены агента: панель")).toBeVisible();
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(body).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(body).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(pack).toHaveCount(0);
+  await expect(show).toBeFocused();
+});
+
+test("the pack's check keeps the keyboard inside it on a phone", async ({
+  page,
+}) => {
+  await start(page, 390, {
+    terminals: [exited, sandboxTerminal],
+    handovers: { [roleId]: handover("confirming") },
+  });
+  const header = await singleAgent(page);
+  const review = header.getByRole("button", { name: "Проверить и запустить" });
+  await review.focus();
+  await page.keyboard.press("Enter");
+  const pack = page.getByRole("region", { name: "Пакет для Codex" });
+  const back = pack.getByRole("button", { name: "Назад" });
+  const cancel = pack.getByRole("button", { name: "Отменить передачу" });
+  await expect(
+    pack.getByRole("button", { name: "Запустить Codex" }),
+  ).toBeEnabled();
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(pack).toHaveCount(0);
+  await expect(review).toBeFocused();
+  expect(await requests(page)).toEqual([]);
+});

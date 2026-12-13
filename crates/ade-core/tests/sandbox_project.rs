@@ -19,6 +19,8 @@ use tokio::{
 use uuid::Uuid;
 
 const BOUND: Duration = Duration::from_secs(15);
+/// A handover stops the replay, builds its pack and starts the next one in one reply.
+const HANDOVER_BOUND: Duration = Duration::from_secs(90);
 const CHECKOUT: &str = "ade-sandbox";
 const SIBLINGS: &str = ".worktrees/ade-sandbox";
 
@@ -110,10 +112,14 @@ impl SandboxCore {
     }
 
     fn exchange(&mut self, frame: Value) -> Value {
+        self.exchange_within(frame, BOUND)
+    }
+
+    fn exchange_within(&mut self, frame: Value, bound: Duration) -> Value {
         let body = serde_json::to_vec(&frame).unwrap();
         let size = u32::try_from(body.len() + 1).unwrap();
         self.runtime.block_on(async {
-            timeout(BOUND, async {
+            timeout(bound, async {
                 let stream = &mut self.stream;
                 stream.write_u32(size).await.unwrap();
                 stream.write_u8(0).await.unwrap();
@@ -418,6 +424,75 @@ fn refuses_worktree_create_for_the_sandbox() {
         "{response}"
     );
     assert!(!core.projects.join(SIBLINGS).join("extra").exists());
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
+/// S3-H5 review B2: with a default Claude Code account in the registry, a
+/// same-client handover in the sandbox still starts its replacement without an
+/// account, as the replay launch does, instead of failing at the spawn fence.
+#[test]
+fn a_sandbox_handover_starts_its_replacement_without_the_default_account() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let account = core.mutate(
+        "account.create",
+        json!({"client": "claude_code", "kind": "subscription", "overage": "none", "label": "Default"}),
+    );
+    assert_eq!(account["ok"], true, "{account}");
+    assert_eq!(
+        account["result"]["account"]["is_default"], true,
+        "{account}"
+    );
+    let project = core.create();
+    let args = json!({"project_id": project["id"]});
+    let mut tab = Value::Null;
+    core.until("a verified replay tab", |core| {
+        let response = core.call("terminal.list", args.clone(), None);
+        let found = response["result"]["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| {
+                row["state"] == "running" && row["agent"]["session"]["verification"] == "verified"
+            })
+            .cloned();
+        found.map(|row| tab = row).is_some()
+    });
+    let role_id = tab["agent"]["role_id"].clone();
+    let generation = tab["generation"].as_u64().unwrap();
+
+    let preview = core.call(
+        "agent.handover_pack",
+        json!({"role_id": role_id, "target": {"session": "new"}}),
+        None,
+    );
+    assert_eq!(preview["ok"], true, "{preview}");
+
+    let reply = core.exchange_within(
+        json!({
+            "t": "req", "id": 1, "op": "agent.relaunch", "op_id": Uuid::now_v7(),
+            "args": {
+                "role_id": role_id, "expect_generation": generation, "session": "new",
+                "wait_ms": 0, "handover": {"note": "skip", "confirm": false}
+            }
+        }),
+        HANDOVER_BOUND,
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let result = &reply["result"];
+    assert_eq!(result["handover"]["phase"], "done", "{reply}");
+    assert_eq!(result["handover"]["to"]["client"], "claude_code", "{reply}");
+    assert_eq!(
+        result["handover"]["to"]["account_id"],
+        Value::Null,
+        "{reply}"
+    );
+    assert_eq!(result["terminal"]["id"], tab["id"], "{reply}");
+    assert_eq!(result["terminal"]["generation"], generation + 1, "{reply}");
+    assert!(result["terminal"].get("accounts").is_none(), "{reply}");
+
     let removed = core.remove(&project);
     assert_eq!(removed["ok"], true, "{removed}");
 }

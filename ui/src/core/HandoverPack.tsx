@@ -22,12 +22,42 @@ export function PackView(props: {
 }) {
   const heading = createUniqueId();
   let back: HTMLButtonElement | undefined;
+  let screen: HTMLElement | undefined;
   onSettled(() => back?.focus());
+  // Review B3: on a phone the pack covers the page, so Tab and Shift+Tab go
+  // round inside it rather than to the controls hidden under it.
+  const keepFocus = (event: KeyboardEvent) => {
+    if (!screen || getComputedStyle(screen).position !== "fixed") return;
+    const stops = Array.from(
+      screen.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((element) => element.getClientRects().length > 0);
+    const first = stops[0];
+    const last = stops.at(-1);
+    if (!first || !last) return;
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !screen.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (
+      !event.shiftKey &&
+      (active === last || !screen.contains(active))
+    ) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
   return (
     <section
       class="handover-pack"
+      ref={(element) => (screen = element)}
       aria-labelledby={heading}
       onKeyDown={(event) => {
+        if (event.key === "Tab") {
+          keepFocus(event);
+          return;
+        }
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
         props.onBack();

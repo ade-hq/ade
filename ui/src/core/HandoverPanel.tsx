@@ -384,11 +384,21 @@ export function HandoverPanel(props: {
   const rows = () =>
     packRows(preview()?.parts ?? [], {
       requested: noteOn(),
-      reason: noteOn() ? undefined : noteWhy(),
+      // Turned off by the owner: the row says so, not the core's reason.
+      reason: noteOn()
+        ? undefined
+        : noteAvailable()
+          ? text.noteReasons.not_requested
+          : noteWhy(),
     });
   const thin = () => fresh() && packIsThin(preview()?.parts ?? [], noteOn());
 
-  const submitWhy = () => props.blocked();
+  // Review B1: every choice the panel sends (continue or not, the note, the
+  // check) follows the core's estimate for this target, so «Заменить» waits
+  // for it; a refused estimate counts as an answer.
+  const submitWhy = () =>
+    props.blocked() ??
+    (previewed().state === "loading" ? text.estimating : undefined);
   const send = () => {
     if (submitWhy()) return;
     const wait = running()

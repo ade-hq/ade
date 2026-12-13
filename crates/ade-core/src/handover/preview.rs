@@ -26,6 +26,7 @@ use crate::{
             HandoverPreviewArgs, HandoverPreviewResult,
         },
         common::{Error, ErrorCode},
+        projects::ProjectOrigin,
     },
 };
 
@@ -274,7 +275,8 @@ impl Snapshot {
         let (from, to) = if let Some(row) = fixed {
             (row.request.from.clone(), row.request.to.clone())
         } else {
-            let to = target(store, &role, &from, requested);
+            let sandbox = project.origin == ProjectOrigin::Sandbox;
+            let to = target(store, &role, &from, requested, sandbox);
             (from, to)
         };
         let (from_account, to_account) = (account_row(store, &from)?, account_row(store, &to)?);
@@ -520,10 +522,16 @@ fn target(
     role: &AdapterRole,
     from: &HandoverSide,
     target: &AdapterHandoverTarget,
+    sandbox: bool,
 ) -> HandoverSide {
     let client = target.client.unwrap_or(from.client);
     let same = client == from.client;
     let account_id = target.account_id.clone().or_else(|| {
+        // The sandbox's replay runs without an account, and so does its
+        // replacement: a default account here would never match the launch.
+        if same && sandbox && from.account_id.is_none() {
+            return None;
+        }
         if same && target.session == AdapterSessionMode::Resume && from.account_id.is_some() {
             return from.account_id.clone();
         }
