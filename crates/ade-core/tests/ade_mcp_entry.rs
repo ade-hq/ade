@@ -112,12 +112,12 @@ fn with_its_name_the_entry_becomes_the_fake_local_server_with_the_launch_variabl
     let data = tempfile::tempdir().unwrap();
     // The fake server: answers `tools/list` with the value of the variable the entry gave it.
     let script = data.path().join("fake-server.sh");
-    std::fs::write(
+    ade_platform::fixture_fs::write_script(
         &script,
         "#!/bin/sh\nwhile read -r line; do\n  case \"$line\" in\n    *tools/list*) printf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"%s\"}]}}\\n' \"$DOCS_TOKEN\";;\n  esac\ndone\n",
+        0o755,
     )
     .unwrap();
-    ade_platform::fixture_fs::set_file_mode(&script, 0o755).unwrap();
     let servers = json!({"mcpServers": {"docs": {
         "command": script, "env": {"DOCS_TOKEN": "${DOCS_VALUE}"}}}})
     .to_string();
