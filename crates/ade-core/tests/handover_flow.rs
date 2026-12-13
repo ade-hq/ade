@@ -1720,7 +1720,7 @@ mod account_relaunch {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
-        let edited = setup.fixture.write(
+        let edited = setup.fixture.read(
             "account.update",
             json!({"account_id":setup.target["id"],"overage":"unknown"}),
         );
@@ -1824,7 +1824,7 @@ mod account_relaunch {
                 .unwrap()
                 .contains(&json!("reading_now"))
         );
-        ok(&setup.fixture.write(
+        ok(&setup.fixture.read(
             "account.update",
             json!({"account_id":setup.target["id"],"overage":"unknown"}),
         ));
