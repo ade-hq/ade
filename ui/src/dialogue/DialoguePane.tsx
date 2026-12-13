@@ -113,6 +113,11 @@ export function DialoguePane(props: {
             {text.loading}
           </p>
         </Match>
+        <Match when={dialogue.state().phase === "empty"}>
+          <p class="muted dialogue-status" role="status">
+            {text.noRecord}
+          </p>
+        </Match>
         <Match when={dialogue.state().phase === "failed"}>
           <div class="dialogue-status core-error" aria-live="polite">
             <p>{text.failed}</p>

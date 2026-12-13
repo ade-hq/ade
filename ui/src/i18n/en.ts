@@ -621,6 +621,7 @@ export const en = {
       dialogueView: "Dialogue",
       readOnly: "Read only. Talk to the agent in the terminal.",
       loading: "Reading the dialogue…",
+      noRecord: "There is no session record yet.",
       empty: "The session's record has no messages yet.",
       failed: "The dialogue could not be read.",
       retry: "Try again",

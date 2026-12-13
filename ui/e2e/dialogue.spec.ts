@@ -21,6 +21,7 @@ import {
 } from "./support/core-build";
 import type {
   Common_DialogueItem,
+  Common_Error,
   Common_Project,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -61,7 +62,9 @@ const project: Common_Project = {
   added_at: at,
 };
 
-function roleTab(verification: "verified" | "unverified"): Common_Terminal {
+function roleTab(
+  verification: "verified" | "unverified" | "pending",
+): Common_Terminal {
   return {
     id: terminalId,
     project_id: projectId,
@@ -100,8 +103,8 @@ function roleTab(verification: "verified" | "unverified"): Common_Terminal {
       state_since: at,
       session: {
         client: "claude_code",
-        id: sessionId,
-        bound_by: "launch",
+        id: verification === "pending" ? null : sessionId,
+        bound_by: verification === "pending" ? null : "launch",
         verification,
         resumable: false,
       },
@@ -109,7 +112,7 @@ function roleTab(verification: "verified" | "unverified"): Common_Terminal {
       idle_confirmed_at: null,
       limit: null,
       usage: null,
-      notes: verification === "verified" ? [] : ["session_unverified"],
+      notes: verification === "unverified" ? ["session_unverified"] : [],
     },
   };
 }
@@ -224,6 +227,7 @@ function coreBridge({
   lines,
   sessionId,
   reason,
+  readError,
   build,
   desktop,
 }: FixtureBuild & {
@@ -234,6 +238,7 @@ function coreBridge({
   lines: Line[];
   sessionId: string;
   reason: string | null;
+  readError?: Common_Error;
 }) {
   const core = {
     version: "0.1.0",
@@ -431,6 +436,16 @@ function coreBridge({
                 break;
               case "dialogue.read": {
                 requests.push(frame.args);
+                if (readError) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: readError,
+                  });
+                  break;
+                }
                 const started = performance.now();
                 const stamped = window as unknown as {
                   ADE_FIRST_READ?: number;
@@ -473,8 +488,9 @@ async function open(
     width: number;
     height?: number;
     lines: Line[];
-    verification?: "verified" | "unverified";
+    verification?: "verified" | "unverified" | "pending";
     reason?: string;
+    readError?: Common_Error;
   },
 ) {
   await page.setViewportSize({
@@ -489,6 +505,7 @@ async function open(
     lines: options.lines,
     sessionId,
     reason: options.reason ?? null,
+    readError: options.readError,
   });
   await page.goto(
     `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
@@ -740,6 +757,54 @@ for (const width of [390, 1440]) {
       `unverified-${width}`,
     );
   });
+}
+
+for (const width of [390, 1440]) {
+  for (const state of ["no-record", "read-error"] as const) {
+    test(`dialogue shows ${state} at ${width}px`, async ({ page }, info) => {
+      const noRecord = state === "no-record";
+      await open(page, {
+        width,
+        height: width === 390 ? 844 : 900,
+        lines: [],
+        verification: noRecord ? "pending" : "verified",
+        readError: {
+          code: noRecord ? "not_found" : "internal",
+          message: noRecord
+            ? "No such entity"
+            : "The operation could not be completed",
+          retryable: false,
+          admitted: false,
+          details: noRecord
+            ? { kind: "role_tab", id: terminalId }
+            : { incident: epoch },
+        },
+      });
+      if (width === 390) {
+        await page
+          .getByRole("group", { name: "Что показать у роли" })
+          .getByRole("button", { name: "Диалог" })
+          .click();
+      }
+      const dialogue = page.getByRole("region", { name: "Диалог" });
+      const error = dialogue.locator(".core-error");
+      const retry = dialogue.getByRole("button", { name: "Повторить" });
+      if (noRecord) {
+        const status = dialogue.getByRole("status");
+        await expect(status).toHaveText("Записи сеанса пока нет.");
+        await expect(status).toHaveClass(/\bmuted\b/);
+        await expect(status).toBeInViewport();
+        await expect(error).toHaveCount(0);
+        await expect(retry).toHaveCount(0);
+      } else {
+        await expect(
+          error.getByText("Не удалось прочитать диалог."),
+        ).toBeInViewport();
+        await expect(retry).toBeInViewport();
+      }
+      await shot(page, info, `dialogue-${state}-${width}`);
+    });
+  }
 }
 
 test("measure: 5,000 lines, first render and one append", async ({

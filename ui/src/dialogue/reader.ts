@@ -15,6 +15,7 @@ export const HELD_LIMIT = 600;
 export type DialogueState =
   | { phase: "loading" }
   | { phase: "unavailable"; reason: Common_DialogueUnavailable }
+  | { phase: "empty" }
   | { phase: "failed" }
   | { phase: "ready" };
 
@@ -104,8 +105,18 @@ export function createDialogue(input: {
       feed.reset(result.items ?? []);
       showState({ phase: "ready" });
       if (result.more) void follow();
-    } catch {
-      if (token === epoch) showState({ phase: "failed" });
+    } catch (problem) {
+      if (token !== epoch) return;
+      // The terminal exists, but the core has no adapter record for its generation.
+      if (
+        problem instanceof CoreError &&
+        problem.code === "not_found" &&
+        problem.payload.details.kind === "role_tab"
+      ) {
+        showState({ phase: "empty" });
+      } else {
+        showState({ phase: "failed" });
+      }
     }
   }
 
