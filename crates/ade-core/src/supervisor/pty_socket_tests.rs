@@ -503,19 +503,20 @@ fn native_terminal_size_marks_precede_output_drawn_at_the_new_size() {
 printf 'waiting\n'
 while :; do sleep 0.1; done"#
         ]),
-        |core, socket, _, id| {
-            let (stream, snap, seq, screen) = attach(core, socket, 3, id, CREDIT);
+        |core, _, _, id| {
+            let mut socket = ready(core);
+            let (stream, snap, seq, screen) = attach(core, &mut *socket, 3, id, CREDIT);
             let mut transcript = Transcript {
                 stream,
                 snap,
                 seq,
                 bytes: screen,
             };
-            transcript.until(core, socket, "waiting\r\n");
+            transcript.until(core, &mut *socket, "waiting\r\n");
             let cut = transcript.seq;
             crate::pty::tests_hook::wait_for_resize_redraw(147, cut);
             core.write(
-                socket,
+                &mut *socket,
                 &request(
                     4,
                     "terminal.resize",
@@ -525,7 +526,7 @@ while :; do sleep 0.1; done"#
             let mut mark = None;
             let mut resized = false;
             for _ in 0..128 {
-                let packet = read(core, socket);
+                let packet = read(core, &mut *socket);
                 match &packet {
                     Frame::Text(event) if event["name"] == "stream.resized" => {
                         assert_eq!(event["data"]["cols"], 147);
