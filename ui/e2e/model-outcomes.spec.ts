@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { modelName } from "../src/clients/model-name";
 import { shot } from "./support/core-build";
 
 for (const dataset of ["demo", "worst"]) {
@@ -91,19 +92,22 @@ for (const dataset of ["demo", "worst"]) {
         expect(stacked).toBe(true);
       }
       if (dataset === "demo") {
-        const names: [string, string][] = [
-          ["claude_code:claude-opus-5-5", "Claude Opus 5.5"],
-          ["claude_code:claude-sonnet-5-5", "Claude Sonnet 5.5"],
-          ["qwen_code:qwen3-coder-plus", "Qwen3 Coder Plus"],
+        const models: [client: string, id: string][] = [
+          ["claude_code", "claude-opus-5-5"],
+          ["claude_code", "claude-sonnet-5-5"],
+          ["qwen_code", "qwen3-coder-plus"],
         ];
         if (viewport.width === 1440)
-          names.push(["claude_code:opus", "Claude Opus"]);
-        for (const [id, label] of names) {
-          const name = page.locator(`[data-model="${id}"] .usage-name`);
+          models.push(["claude_code", "opus"], ["antigravity", "gemini-3-pro"]);
+        for (const [client, id] of models) {
+          const label = modelName(id);
+          const name = page.locator(
+            `[data-model="${client}:${id}"] .usage-name`,
+          );
           await expect(name).toHaveText(label);
           await expect(name).toHaveAttribute(
             "title",
-            `${label}\n${id.split(":")[1]}`,
+            label === id ? id : `${label}\n${id}`,
           );
         }
       }

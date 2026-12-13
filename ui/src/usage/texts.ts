@@ -1,7 +1,6 @@
 // What the views say about a result of the core (docs/contracts/usage.md
 // section 1, 2.2 to 2.5, 3.4, 3.6, 6.5). An unknown value is named, never
 // drawn as a number: a function that has no number to give returns null.
-import { modelName as vendorModelName } from "../clients/model-name";
 import type {
   Common_UsageCoverage,
   Common_UsageLimitShare,
@@ -30,24 +29,10 @@ export function clientName(client: LimitsAccount["client"]): string {
   return strings.accounts.clients[client];
 }
 
-type ModelIdentity = Pick<ModelRow, "client" | "model">;
+type ModelIdentity = Pick<ModelRow, "model">;
 
-const claudeAliasNames = new Map([
-  ["opus", "Claude Opus"],
-  ["sonnet", "Claude Sonnet"],
-  ["haiku", "Claude Haiku"],
-  ["fable", "Claude Fable"],
-]);
-
-export function modelLabel({ client, model }: ModelIdentity): string {
-  if (model === null) return strings.usage.models.unknown;
-  if (client === "claude_code")
-    return claudeAliasNames.get(model) ?? vendorModelName(model);
-  if (client === "qwen_code" && model === "qwen3-coder-plus")
-    return "Qwen3 Coder Plus";
-  if (client === "antigravity" && model === "gemini-3-pro")
-    return "Gemini 3 Pro";
-  return vendorModelName(model);
+export function modelLabel({ model }: ModelIdentity): string {
+  return model === null ? strings.usage.models.unknown : modelName(model);
 }
 
 export function modelLabelTitle(model: ModelIdentity): string {
