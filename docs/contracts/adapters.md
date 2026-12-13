@@ -654,7 +654,9 @@ Result `dialogue_read_result`:
 - A verified new Claude launch with a matching startup-reported path and no recorded usage returns an empty `available` page while the file is missing, before the first prompt and for 10 seconds after the stored first submit. The empty page has `start`, `end` and `size` set to zero and both paging flags false. A read uses the file as soon as it exists.
 - `state: "unavailable"`: `reason` (`DialogueUnavailable`) says why, and the result carries nothing from the file: `session_pending` (no id is bound yet, or the generation's first report has not confirmed it), `session_unverified` (the binding is not verified, 5.1; the tab's note `session_unverified` says the same), `unsupported_client` (reserved for a client without a reader), `file_missing`, `file_unreadable`.
 
-Errors: `not_found` for a terminal that does not exist or is not a role tab; `invalid_argument` as above; `cursor_expired` when `before` or `after` is beyond the file's length now, which means the file was replaced or shortened: the client reads again without offsets. A file that changes between two reads is not an error: offsets name lines of an append-only file, and a client that sees a different `session_id` (the role rebound by `/clear`, 5.2) discards what it holds.
+Errors: `not_found` with `details.kind` set to `"terminal"` for a missing or closed terminal. An existing terminal whose current generation has no adapter record returns `not_found` with `details.kind` set to `"role_tab"`. The Dialogue panel shows a neutral empty state when a role tab receives that response.
+
+Other errors are `invalid_argument` as above and `cursor_expired` when `before` or `after` is beyond the file's length now, which means the file was replaced or shortened: the client reads again without offsets. A file that changes between two reads is not an error: offsets name lines of an append-only file, and a client that sees a different `session_id` (the role rebound by `/clear`, 5.2) discards what it holds.
 
 ### 13.3 What an adapter supplies
 
