@@ -1,6 +1,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -122,13 +123,18 @@ export function createProjectTerminals(
       });
   }
 
-  function create(input: Args<"terminal.create">, agent?: AgentProgram) {
+  function create(
+    input: Args<"terminal.create">,
+    agent?: AgentProgram,
+    onCreated?: (id: string) => void,
+  ) {
     if (busy()) return;
     setAttemptedAgent(agent);
     setActivity(agent ? "launching" : "creating");
     void action.run(async (track) => {
       const created = await core.createTerminal(input, track);
       setChosen(created.id);
+      onCreated?.(created.id);
     });
   }
 
@@ -208,8 +214,12 @@ export function createProjectTerminals(
     dialogueSnapshots: core.dialogueSnapshots,
     close,
     respawn,
-    createShell: () =>
-      create({ cwd: { kind: "project", project_id: projectId() } }),
+    createShell: (onCreated: (id: string) => void) =>
+      create(
+        { cwd: { kind: "project", project_id: projectId() } },
+        undefined,
+        onCreated,
+      ),
     // Review B1: a plain agent CLI tab; the project's role starts only from
     // «Обзор» or «Агенты».
     launch: (program: AgentProgram) =>
@@ -240,6 +250,13 @@ export function ProjectTerminals(props: {
   const tabId = (terminalId: string) => `${panelId}-${terminalId}`;
   // The project keeps the user's choices while the terminal stream is closed.
   const detachedTerminals = new Set<string>();
+  const [shellToFocus, setShellToFocus] = createSignal<string>();
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (!open) setShellToFocus(undefined);
+    },
+  );
   const { action, busy, terminal, terminals, client } = props.controls;
   // What a new tab gets per client; a client whose program is missing cannot
   // be started by its button (accounts.md 3.3).
@@ -373,7 +390,11 @@ export function ProjectTerminals(props: {
             type="button"
             class="quiet terminal-new"
             disabled={busy()}
-            onClick={props.controls.createShell}
+            onClick={() =>
+              props.controls.createShell((id) => {
+                if (props.open) setShellToFocus(id);
+              })
+            }
           >
             <PlusIcon />
             {text.create}
@@ -646,6 +667,8 @@ export function ProjectTerminals(props: {
                       generation={current().generation}
                       agent={current().agent}
                       label={text.screen}
+                      focusRequested={shellToFocus() === current().id}
+                      onFocusHandled={() => setShellToFocus(undefined)}
                       ended={
                         Boolean(endedAgent()) ||
                         terminal()?.state === "lost" ||

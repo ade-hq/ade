@@ -44,6 +44,8 @@ export function TerminalView(props: {
   agent?: AgentProgram;
   client: CoreClient;
   label: string;
+  focusRequested?: boolean;
+  onFocusHandled?: () => void;
   ended?: boolean;
   initiallyDetached?: boolean;
   onDetachChange?: (detached: boolean) => void;
@@ -149,11 +151,11 @@ export function TerminalView(props: {
       async (onContextLoss) => {
         const { WebglAddon } = await import("@xterm/addon-webgl");
         if (disposed) return;
-        // WebKitGTK can leave the last frame unpresented on its non-DMABUF path.
-        // Keep the drawing buffer for the idle frame of a newly attached terminal.
+        // Keep the idle frame in desktop WebKit. WebKitGTK can leave the last
+        // frame unpresented on the non-DMABUF path.
         // https://bugs.webkit.org/show_bug.cgi?id=324549
         const preserveDrawingBuffer =
-          isTauri() && navigator.userAgent.includes("Linux");
+          isTauri() && /Linux|Macintosh/.test(navigator.userAgent);
         const gl = new WebglAddon(preserveDrawingBuffer);
         try {
           gl.onContextLoss(() => {
@@ -386,6 +388,14 @@ export function TerminalView(props: {
     const emulator = mounted();
     if (emulator) emulator.terminal.options.screenReaderMode = enabled;
   });
+  createEffect(
+    () => [mounted(), props.focusRequested] as const,
+    ([emulator, requested]) => {
+      if (!emulator || !requested) return;
+      props.onFocusHandled?.();
+      if (!ended()) emulator.terminal.focus();
+    },
+  );
 
   onSettled(() => {
     let cancelled = false;
