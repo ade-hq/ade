@@ -145,6 +145,12 @@ impl Host {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Process `stat` files read on this thread, so a test can bound one snapshot's reads (ADE-41).
+    pub(super) static STAT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone)]
 pub(super) struct ProcStat {
     pub(super) pid: u32,
@@ -164,6 +170,8 @@ impl ProcStat {
     }
 
     pub(super) fn read_at(proc_root: &Path, pid: u32) -> io::Result<Self> {
+        #[cfg(test)]
+        STAT_READS.with(|reads| reads.set(reads.get() + 1));
         let bytes = fs::read(proc_root.join(pid.to_string()).join("stat"))?;
         Self::parse(pid, &bytes)
     }
