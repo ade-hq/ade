@@ -1211,6 +1211,97 @@ mod tests {
     }
 
     #[test]
+    fn task_usage_follows_record_time_through_return_reassignment_and_replay() {
+        let mut fixture = fixture();
+        let state = generation();
+        let at = 1_797_001_200_000; // All records share an hour in the usage ledger.
+        fixture.store.connection.execute(
+            "INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor, started_at, ended_at)
+             VALUES ('a','first',?1,'work',1,'{}',?2,?3),
+                    ('b','second',?1,'review',1,'{}',?4,NULL)",
+            params![ROLE, at + 10, at + 20, at + 30],
+        ).unwrap();
+        let path = fixture.root.path().join(format!("{SESSION}.jsonl"));
+        let transcript = Transcript {
+            path: path.clone(),
+            session_id: SESSION.into(),
+        };
+        let record = |id, delta, tokens| {
+            serde_json::json!({
+                "type": "assistant", "timestamp": timestamp(at + delta),
+                "message": {"id": id, "model": "model", "usage": {"input_tokens": tokens, "output_tokens": 0}}
+            })
+        };
+        let mut file = std::fs::File::create(&path).unwrap();
+        for (id, delta, tokens) in [
+            ("before", 9, 1),
+            ("start", 10, 2),
+            ("after-return", 25, 4),
+            ("next", 30, 8),
+        ] {
+            writeln!(file, "{}", record(id, delta, tokens)).unwrap();
+        }
+        add_cursor(&fixture.store.connection, TERMINAL, 1, &path, 0).unwrap();
+        let totals = |store: &Store| {
+            let task = |id: &str| {
+                store
+                    .connection
+                    .query_row(
+                        "SELECT input_tokens FROM task_usage WHERE assignment_id = ?1",
+                        [id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap()
+            };
+            let ledger: i64 = store
+                .connection
+                .query_row("SELECT sum(input_tokens) FROM usage_buckets", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            (task("a"), task("b"), ledger)
+        };
+        let end = std::fs::metadata(&path).unwrap().len();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, true, end)
+            .unwrap();
+        assert_eq!(totals(&fixture.store), (6, 8, 15));
+        fixture
+            .store
+            .connection
+            .execute("UPDATE adapter_cursors SET read_bytes = 0", [])
+            .unwrap();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, true, end)
+            .unwrap();
+        assert_eq!(totals(&fixture.store), (6, 8, 15));
+
+        for (seat, standing, id) in [
+            ("pm", None, "pm"),
+            ("lead", None, "lead"),
+            ("worker", Some("{}"), "standing"),
+        ] {
+            fixture
+                .store
+                .connection
+                .execute(
+                    "UPDATE roles SET seat = ?1, standing = ?2 WHERE id = ?3",
+                    params![seat, standing, ROLE],
+                )
+                .unwrap();
+            writeln!(file, "{}", record(id, 40, 1)).unwrap();
+            let end = file.metadata().unwrap().len();
+            fixture
+                .store
+                .drain_claude(TERMINAL, &state, &transcript, true, end)
+                .unwrap();
+        }
+        assert_eq!(totals(&fixture.store), (6, 8, 18));
+    }
+
+    #[test]
     fn a_pending_span_lost_in_a_crash_is_replayed_without_counting_twice() {
         let mut fixture = fixture();
         let state = generation();

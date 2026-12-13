@@ -8,6 +8,7 @@ use super::{
     agents::AdapterTokens,
     common::{Timestamp, Uuid7},
     present_nullable,
+    tasks::TaskKind,
 };
 
 pub const FEATURE: &str = "usage";
@@ -114,6 +115,12 @@ wire_enum!(UsageChargesState { Unavailable });
 wire_enum!(UsageChargesReason { NoSupportedRead });
 wire_enum!(UsageOutcomesState { Unavailable });
 wire_enum!(UsageOutcomesReason { NoTaskJournal });
+wire_enum!(UsageOutcomesAvailableState { Available });
+wire_enum!(UsageTaskRating {
+    Shown,
+    TooFew,
+    LowCoverage
+});
 wire_enum!(UsageKindSource { RoleKey });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,12 +414,52 @@ pub struct UsageModelRow {
     #[serde(flatten)]
     pub measures: UsageModelMeasures,
     pub kinds: Vec<UsageModelKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<UsageTaskMeasures>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_kinds: Option<Vec<UsageTaskKindMeasures>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageOutcomes {
     pub state: UsageOutcomesState,
     pub reason: UsageOutcomesReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageTaskMeasures {
+    pub closed: u64,
+    pub known_first_review: u64,
+    pub passed_first_review: u64,
+    pub sent_back: u64,
+    pub reopened: u64,
+    pub regressions: u64,
+    pub counted_tokens_per_task: Option<u64>,
+    pub rating: UsageTaskRating,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageTaskKindMeasures {
+    pub kind: TaskKind,
+    #[serde(flatten)]
+    pub measures: UsageTaskMeasures,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageOutcomesAvailable {
+    pub state: UsageOutcomesAvailableState,
+    pub closed: u64,
+    pub mixed: u64,
+    pub unattributed: u64,
+    pub min_tasks: u64,
+    pub min_coverage_percent: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UsageModelOutcomes {
+    Unavailable(UsageOutcomes),
+    Available(UsageOutcomesAvailable),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,14 +477,14 @@ pub struct UsageModelsArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UsageModelsResult {
+pub struct UsageModelsResult<O = UsageOutcomes> {
     pub as_of: Timestamp,
     pub period: UsagePeriod,
     pub from: Timestamp,
     pub to: Timestamp,
     pub models: Vec<UsageModelRow>,
     pub coverage: UsageCoverage,
-    pub outcomes: UsageOutcomes,
+    pub outcomes: O,
     pub rates: Vec<UsageRate>,
 }
 
@@ -451,4 +498,4 @@ pub struct UsageChangedData {
 
 pub type UsageLimitsResponse = super::envelope::Success<UsageLimitsResult>;
 pub type UsageSpendResponse = super::envelope::Success<UsageSpendResult>;
-pub type UsageModelsResponse = super::envelope::Success<UsageModelsResult>;
+pub type UsageModelsResponse = super::envelope::Success<UsageModelsResult<UsageModelOutcomes>>;

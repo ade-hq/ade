@@ -109,7 +109,7 @@ function problemOf(error: unknown): UsageProblem {
 interface Plan<A, T> {
   args: Accessor<A | null>;
   minMs: number;
-  subscribe: (args: A) => Subscribe;
+  subscribe: (args: A, client: CoreClient) => Subscribe;
   ask: (client: CoreClient, args: A) => Promise<T>;
   rule: () => EventRule<T>;
   /** When the answer changes by the clock alone. */
@@ -203,7 +203,7 @@ export function createCoreUsageSource(
         due = pacer.poke;
         // Subscribed first, so no change falls between the answer and the
         // events that follow it.
-        const feed = follow(client, plan.subscribe(args), {
+        const feed = follow(client, plan.subscribe(args, client), {
           terminals: rule.seed,
           event: (event) => {
             if (rule.matters(event, last)) pacer.poke();
@@ -346,9 +346,24 @@ export function createCoreUsageSource(
       watch<ModelsArgs, ModelsResult>({
         args,
         minMs: LEDGER_MS,
-        subscribe: ({ filter }) => ledgerTopics(filter?.project_id),
+        subscribe: ({ filter }, client) => {
+          const scope = ledgerTopics(filter?.project_id);
+          if (client.welcome.features.includes("tasks"))
+            scope.topics.push("tasks");
+          return scope;
+        },
         ask: (client, asked) => client.request("usage.models", asked),
-        rule: createLedgerRule,
+        rule: () => {
+          const ledger = createLedgerRule();
+          return {
+            ...ledger,
+            matters: (event, result) =>
+              event.name === "task.updated" ||
+              (event.name === "usage.changed" &&
+                result?.outcomes.state === "available") ||
+              ledger.matters(event, result),
+          };
+        },
         next: (result) => delayUntil(result.as_of, result.to),
       }),
   };

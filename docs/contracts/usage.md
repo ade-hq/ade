@@ -297,33 +297,25 @@ The breakdown is exhaustive. Every bucket has a role (core-ipc 13.4), so a model
 
 ### 4.3 Sample size and coverage
 
-Sample size is `sessions`, per model and per kind. Evidence coverage has two parts:
+`sessions` is the usage sample size per model and role key. `coverage` describes usage collection (3.6) with the models filter (`project_id` only).
 
-- usage: `coverage` as in 3.6, with the models filter (`project_id` only);
-- outcomes: `outcomes` is `{"state": "unavailable", "reason": "no_task_journal"}` for the whole result, since no outcome is recorded for any session.
+A connection with both `usage` and `tasks` gets `outcomes.state: available`, with the count of merged tasks and the subsets with mixed or unattributed credit. Each model row carries `tasks` and an exhaustive `task_kinds` breakdown for the kinds credited to that model. A model credited by launch evidence alone can appear with zero usage. The role-key breakdown and the usage order in 4.1 still apply to the usage list.
 
-The view opens with «Рейтинга пока нет: adehq ещё не ведёт задачи и не знает, какие из них закрыла модель», then the models with their sample sizes.
+A connection without `tasks` gets `{"state": "unavailable", "reason": "no_task_journal"}` and the original model rows. Its view opens with «Рейтинга пока нет: adehq ещё не ведёт задачи и не знает, какие из них закрыла модель».
 
-### 4.4 What waits for the task journal (S3)
+### 4.4 Task outcomes and rating
 
-| Measure | Source | Today |
-| --- | --- | --- |
-| Sessions, hours with usage, tokens and equivalent per model | `usage_buckets` | yes |
-| The same per role key | `usage_buckets.role_id` → `roles.key` | yes, as the stand-in for kind |
-| Task kind | S3 task journal | no |
-| Tasks closed per model and kind | S3 outcomes | no |
-| Passed at first review, sent back | S3 review receipts | no |
-| Tokens and equivalent per closed task | S3 attribution of usage to tasks | no |
-| Rating | all of the above, above S3's minimum sample and coverage | no |
-| Why a model was picked | the decision log of ADE's own model pick, a later card | no |
+The sample includes merged tasks whose last close falls in the period, within the requested project when scoped. Each credited model and task kind carries merged, known first review, approved at first review, sent back, reopened and regression counts. First-review measures use independent review receipts from the last opening. Lead fix verifications do not change the result of that review.
 
-### 4.5 What S3 must record for this view
+`counted_tokens_per_task` averages all work-assignment counted tokens across the credited tasks with usage, rounded down to a whole token. With no recorded usage, the measure is null. Token counts use the same definition as 3.1.
 
-1. A kind for each task.
-2. Which task each usage record served. Hourly buckets cannot split an hour between two tasks of one generation, the same boundary problem as accounts 4.4 step 3, so attributing by time spans would err. The clean way is a `task_id` in the bucket key, set from the role's current task at each record's timestamp (adapters 7 rule 6); that is a change to `usage_buckets` that belongs to S3's migration.
-3. Outcomes: closed, the result of its first review, reopened.
-4. A rule for a task several models worked on (a handover, a relaunch on another model): credit each model by its share of the task's `counted_tokens`, or show such tasks apart. S3's contract decides.
-5. The minimum sample and outcome coverage below which no rating is shown. S3's contract sets them; this view then shows a rating only above both, and otherwise the counts.
+The rating is `passed_first_review / known_first_review`, shown from 10 merged tasks and 80% first-review coverage. Below those thresholds the view displays the counts and the applicable reason. The view orders eligible models by their rating within each task kind.
+
+### 4.5 Task attribution
+
+The usage transaction attributes each new record using its exact timestamp. It adds the tokens to `task_usage` under the role's newest `work` or `review` assignment started by that time (tasks.md 8.1). Records after return belong to that assignment until another starts. PMs, leads and standing roles are excluded. The task totals follow the task's retention, including when hourly usage buckets expire.
+
+A model earns task credit with at least 90% of the counted tokens of the task's work assignments. With no usage records, all work generations must agree on a known launch model. Mixed and unattributed tasks contribute to the outcome totals separately (tasks.md 8.2).
 
 ## 5. Wire
 

@@ -2,6 +2,7 @@
 // fixtures summed by the rules of docs/contracts/usage.md (2.4, 3.1 to 3.6,
 // 4.1, 4.2), so a row, its detail and the totals agree.
 import { createMemo, createSignal } from "solid-js";
+import { demoModelOutcomes } from "./demo-model-outcomes";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import type {
   LimitsAccount,
@@ -85,7 +86,10 @@ function codePoints(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-export function createDemoUsageSource(dataset: DemoDataset): UsageSource {
+export function createDemoUsageSource(
+  dataset: DemoDataset,
+  showModelOutcomes = false,
+): UsageSource {
   // Built on first use: most pages of the stand never open these views.
   let built: DemoLedger | undefined;
   const ledger = () => (built ??= demoLedgerOf(dataset));
@@ -383,9 +387,13 @@ export function createDemoUsageSource(dataset: DemoDataset): UsageSource {
     const named = new Set(rows.flatMap((item) => item.rate_ids));
     return {
       ...times(period),
-      models: rows,
+      ...(showModelOutcomes
+        ? demoModelOutcomes(rows, dataset === "worst")
+        : {
+            models: rows,
+            outcomes: { state: "unavailable", reason: "no_task_journal" },
+          }),
       coverage: coverage(filter ?? {}),
-      outcomes: { state: "unavailable", reason: "no_task_journal" },
       rates: ledger().rates.filter((rate) => named.has(rate.id)),
     };
   }

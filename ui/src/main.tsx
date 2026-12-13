@@ -66,6 +66,9 @@ function coreSourceFor(): CoreSource | null {
 const coreSource = coreSourceFor();
 const dataset = choice === "core" ? "demo" : choice;
 const source = coreSource ?? createDemoSource(dataset);
+const showDemoModelOutcomes = new URLSearchParams(location.search).has(
+  "model_outcomes",
+);
 
 const root = document.getElementById("app");
 if (!root) throw new Error("Missing application root");
@@ -97,7 +100,9 @@ function showApp() {
         </ProjectsSourceContext>
       ) : (
         <ProjectsSourceContext value={source}>
-          <UsageSourceContext value={createDemoUsageSource(dataset)}>
+          <UsageSourceContext
+            value={createDemoUsageSource(dataset, showDemoModelOutcomes)}
+          >
             <App demo={choice} showDemoSwitch />
           </UsageSourceContext>
         </ProjectsSourceContext>

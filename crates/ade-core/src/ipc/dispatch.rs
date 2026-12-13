@@ -928,7 +928,7 @@ impl Service {
             }
             Request::UsageLimits(call) => object(self.usage_limits(&call.args)?),
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
-            Request::UsageModels(call) => object(self.usage_models(&call.args)?),
+            Request::UsageModels(call) => self.usage_models(&call.args, tasks)?,
             Request::TerminalList(request) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let mut list = self.pty.list(self, &store, &request.args)?;

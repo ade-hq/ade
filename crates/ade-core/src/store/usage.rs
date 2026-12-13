@@ -554,3 +554,101 @@ pub(super) fn count_task_usage(
     )?;
     Ok(())
 }
+
+pub(crate) struct ClosedUsageTask {
+    pub id: String,
+    pub kind: crate::wire::tasks::TaskKind,
+    pub first_approved: Option<bool>,
+    pub reopened: bool,
+    pub regression: bool,
+}
+
+pub(crate) struct TaskModelEvidence {
+    pub task_id: String,
+    pub client: Option<AccountClient>,
+    pub model: Option<String>,
+    /// None for a launch; Some(0) when a record has only cache reads.
+    pub counted_tokens: Option<u128>,
+}
+
+const CLOSED_USAGE_TASKS: &str = "
+    SELECT id, kind, opened_at, closed_at FROM tasks
+    WHERE closed_at >= ?1 AND closed_at < ?2 AND state = 'closed'
+      AND json_extract(close, '$.outcome') = 'merged'
+      AND (?3 IS NULL OR project_id = ?3)";
+
+impl Store {
+    pub(crate) fn closed_usage_tasks(
+        &self,
+        from: Millis,
+        to: Millis,
+        project: Option<&str>,
+    ) -> Result<Vec<ClosedUsageTask>, StoreError> {
+        read_many(
+            &self.connection,
+            &format!(
+                "WITH sample AS ({CLOSED_USAGE_TASKS})
+                 SELECT t.id, t.kind,
+                   (SELECT verdict = 'approve' FROM review_receipts
+                    WHERE task_id = t.id AND at >= t.opened_at AND at <= t.closed_at
+                    ORDER BY round LIMIT 1) AS first_approved,
+                   EXISTS(SELECT 1 FROM task_events WHERE task_id = t.id AND kind = 'reopened') AS reopened,
+                   EXISTS(SELECT 1 FROM task_events WHERE task_id = t.id AND kind = 'regression') AS regression
+                 FROM sample t"
+            ),
+            params![from, to, project],
+            |row| {
+                Ok(ClosedUsageTask {
+                    id: row.get("id")?,
+                    kind: from_text(row, "kind")?,
+                    first_approved: row.get("first_approved")?,
+                    reopened: row.get("reopened")?,
+                    regression: row.get("regression")?,
+                })
+            },
+        )
+    }
+
+    pub(crate) fn task_model_evidence(
+        &self,
+        from: Millis,
+        to: Millis,
+        project: Option<&str>,
+    ) -> Result<Vec<TaskModelEvidence>, StoreError> {
+        read_many(
+            &self.connection,
+            &format!(
+                "WITH sample AS ({CLOSED_USAGE_TASKS}),
+                 work AS (
+                   SELECT a.id, a.task_id FROM sample t JOIN task_assignments a ON a.task_id = t.id
+                   WHERE a.purpose = 'work'
+                 )
+                 SELECT w.task_id, coalesce(u.client, g.client) AS client, u.model,
+                        u.input_tokens, u.cache_write_tokens, u.output_tokens
+                 FROM work w JOIN task_usage u ON u.assignment_id = w.id
+                 LEFT JOIN assignment_generations g ON g.assignment_id = w.id
+                   AND g.terminal_id = u.terminal_id AND g.generation = u.generation
+                 UNION ALL
+                 SELECT w.task_id, g.client, g.model, NULL, NULL, NULL
+                 FROM work w JOIN assignment_generations g ON g.assignment_id = w.id"
+            ),
+            params![from, to, project],
+            |row| {
+                let input: Option<i64> = row.get("input_tokens")?;
+                let counted_tokens = input
+                    .map(|input| -> Result<_, StoreError> {
+                        Ok(u128::from(unsigned(input)?)
+                            + u128::from(unsigned(row.get("cache_write_tokens")?)?)
+                            + u128::from(unsigned(row.get("output_tokens")?)?))
+                    })
+                    .transpose()?;
+                Ok(TaskModelEvidence {
+                    task_id: row.get("task_id")?,
+                    client: super::entities::optional_text(row, "client")?,
+                    model: row.get("model")?,
+                    counted_tokens,
+                })
+            },
+        )
+    }
+}

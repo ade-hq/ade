@@ -22,7 +22,7 @@ use crate::{
 };
 
 const HOUR_MS: i64 = 3_600_000;
-const MAX_SAFE: u64 = 9_007_199_254_740_991;
+pub(super) const MAX_SAFE: u64 = 9_007_199_254_740_991;
 const DEFAULT_LIMIT: u32 = 1000;
 
 /// Sums of the buckets of one row (usage.md 3.1, 3.4, 4.1).
@@ -508,7 +508,7 @@ pub(super) fn spend(
     })
 }
 
-fn measures(acc: &Acc) -> UsageModelMeasures {
+pub(super) fn measures(acc: &Acc) -> UsageModelMeasures {
     UsageModelMeasures {
         sessions: acc.sessions.len() as u64,
         usage_hours: acc.hours.len() as u64,
@@ -575,6 +575,8 @@ pub(super) fn models(
                 client,
                 model: (!model.is_empty()).then_some(model),
                 measures: measures(&acc),
+                tasks: None,
+                task_kinds: None,
                 kinds: kinds
                     .into_iter()
                     .map(|(key, acc)| UsageModelKind {
@@ -588,16 +590,7 @@ pub(super) fn models(
             }
         })
         .collect();
-    // By sample size, then counted tokens, then model id; a row without a model comes last.
-    models.sort_by(|a, b| {
-        a.model
-            .is_none()
-            .cmp(&b.model.is_none())
-            .then_with(|| b.measures.sessions.cmp(&a.measures.sessions))
-            .then_with(|| b.measures.counted_tokens.cmp(&a.measures.counted_tokens))
-            .then_with(|| a.model.cmp(&b.model))
-            .then_with(|| client_rank(a.client).cmp(&client_rank(b.client)))
-    });
+    sort_models(&mut models);
     Ok(UsageModelsResult {
         as_of: timestamp(as_of),
         period: args.period,
@@ -611,6 +604,19 @@ pub(super) fn models(
         },
         rates: table.entries_for(&named),
     })
+}
+
+pub(super) fn sort_models(models: &mut [UsageModelRow]) {
+    // By sample size, then counted tokens, then model id; a row without a model comes last.
+    models.sort_by(|a, b| {
+        a.model
+            .is_none()
+            .cmp(&b.model.is_none())
+            .then_with(|| b.measures.sessions.cmp(&a.measures.sessions))
+            .then_with(|| b.measures.counted_tokens.cmp(&a.measures.counted_tokens))
+            .then_with(|| a.model.cmp(&b.model))
+            .then_with(|| client_rank(a.client).cmp(&client_rank(b.client)))
+    });
 }
 
 #[cfg(test)]

@@ -3112,12 +3112,16 @@ export type Common_UsageModelRow = {
   client: Common_AccountClient;
   model: string | null;
   kinds: Common_UsageModelKind[];
+  tasks?: Common_UsageTaskMeasures;
+  task_kinds?: Common_UsageTaskKindMeasures[];
 } & Common_UsageModelMeasures;
 
-export type Common_UsageOutcomes = {
-  state: "unavailable";
-  reason: "no_task_journal";
-};
+export type Common_UsageOutcomes =
+  | {
+      state: "unavailable";
+      reason: "no_task_journal";
+    }
+  | Common_UsageOutcomesAvailable;
 
 export type Common_Principal = {
   set?: Common_ControlSet;
@@ -4414,6 +4418,21 @@ export type Common_UsageModelKind = {
   kind: Common_UsageKind;
 } & Common_UsageModelMeasures;
 
+export type Common_UsageTaskMeasures = {
+  closed: number;
+  known_first_review: number;
+  passed_first_review: number;
+  sent_back: number;
+  reopened: number;
+  regressions: number;
+  counted_tokens_per_task: number | null;
+  rating: "shown" | "too_few" | "low_coverage";
+};
+
+export type Common_UsageTaskKindMeasures = {
+  kind: Common_TaskKind;
+} & Common_UsageTaskMeasures;
+
 export type Common_UsageModelMeasures = {
   sessions: number;
   usage_hours: number;
@@ -4423,6 +4442,15 @@ export type Common_UsageModelMeasures = {
   counted_tokens: number;
   equivalent: Common_UsageEquivalent;
   rate_ids: Common_UsageRateIds;
+};
+
+export type Common_UsageOutcomesAvailable = {
+  state: "available";
+  closed: number;
+  mixed: number;
+  unattributed: number;
+  min_tasks: 10;
+  min_coverage_percent: 80;
 };
 
 export type Common_ControlRequester =

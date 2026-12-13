@@ -1,7 +1,3 @@
-// «Модели»: how much each model was used and by which roles
-// (docs/contracts/usage.md 4 and 6.3). The order is by sessions and says
-// nothing about quality, so no place is numbered and the first line says why
-// there is no rating.
 import { For, Show, createSignal, onSettled, useContext } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { strings } from "../strings";
@@ -21,6 +17,7 @@ import {
   firstRows,
   focusRow,
 } from "./parts";
+import { ModelOutcomes, OutcomeCounts } from "./ModelOutcomes";
 import { clientName, priceText } from "./texts";
 import { UsageSourceContext, type ModelRow, type Rate } from "./usage-source";
 
@@ -123,6 +120,9 @@ function ModelDetail(props: { model: ModelRow; rates: readonly Rate[] }) {
       </p>
       <TokenKinds tokens={props.model.tokens} />
       <Price row={props.model} rates={props.rates} />
+      <Show when={props.model.tasks}>
+        {(tasks) => <OutcomeCounts measures={tasks()} />}
+      </Show>
       <Kinds kinds={props.model.kinds} rates={props.rates} />
     </div>
   );
@@ -341,9 +341,12 @@ export function ModelsView(props: {
     setOpened(open() === id ? null : { question: question(), model: id });
   return (
     <>
-      <NoRating wide={props.wide} />
       <Answer watch={watch} narrow>
         {(result) => {
+          const outcomes = () => {
+            const data = result().outcomes;
+            return data.state === "available" ? data : null;
+          };
           const rows = (): ModelsProps => ({
             models: result().models,
             rates: result().rates,
@@ -352,6 +355,14 @@ export function ModelsView(props: {
           });
           return (
             <>
+              <Show when={outcomes()} fallback={<NoRating wide={props.wide} />}>
+                {(outcome) => (
+                  <ModelOutcomes
+                    outcomes={outcome()}
+                    models={result().models}
+                  />
+                )}
+              </Show>
               <Show
                 when={result().models.length > 0}
                 fallback={

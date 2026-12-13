@@ -568,3 +568,33 @@ fn a_result_above_the_frame_limit_is_response_too_large_and_never_a_shorter_list
     assert_eq!(small["rows"].as_array().unwrap().len(), 3);
     assert_eq!(small["rows"][2]["key"]["rows"], 998);
 }
+
+#[test]
+fn models_preserves_legacy_bytes_and_reports_outcomes_only_with_tasks() {
+    let fx = Fixture::new();
+    let mut features = WELCOME_ALL.to_vec();
+    features.push("tasks");
+    let (mut negotiated, granted) = connect_with(&fx, &features);
+    assert!(granted.iter().any(|feature| feature == "tasks"));
+    let (mut legacy, _) = connect_with(&fx, &WELCOME_ALL);
+    let args = json!({"period":"24h"});
+    let previous = ok(fx
+        .core
+        .request(&mut *legacy, 2, "usage.models", args.clone()));
+    let expected = json!({
+        "as_of": previous["as_of"], "from": previous["from"], "to": previous["to"],
+        "period":"24h","models":[],"rates":[],
+        "coverage":{"clients":[],"model_filter_ignored":false},
+        "outcomes":{"state":"unavailable","reason":"no_task_journal"}
+    });
+    assert_eq!(
+        serde_json::to_vec(&previous).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    let with_tasks = ok(fx.core.request(&mut *negotiated, 2, "usage.models", args));
+    assert_eq!(
+        with_tasks["outcomes"],
+        json!({"state":"available","closed":0,"mixed":0,"unattributed":0,
+               "min_tasks":10,"min_coverage_percent":80})
+    );
+}

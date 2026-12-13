@@ -207,3 +207,81 @@ fn constraint(result: rusqlite::Result<usize>, expected: &str) {
     );
     assert!(error.to_string().contains(expected), "{error}");
 }
+
+#[test]
+fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let paths = platform.paths.as_ref();
+    paths.ensure_private_dir(&paths.dirs().state).unwrap();
+    let database = paths.dirs().state.join("ade.sqlite3");
+    let before = Connection::open(&database).unwrap();
+    task_store::legacy_schema(&before, 9);
+    before
+        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
+        .unwrap();
+    before
+        .execute_batch(include_str!("../src/store/schema-v10.sql"))
+        .unwrap();
+    before
+        .execute_batch(include_str!("../src/store/schema-v11.sql"))
+        .unwrap();
+    before.execute_batch(
+        "PRAGMA user_version = 11;
+         UPDATE window_close SET behavior='stop' WHERE singleton=1;
+         INSERT INTO window_restore_limits (terminal_id,generation,resets_at)
+         VALUES ('t',1,'2026-12-13T07:00:00.000Z');
+         INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,created_by,created_at,opened_at,updated_at)
+         VALUES ('task','p','SHOP-1','Keep history','implementation','open','worker','{}',3,3,4);
+         INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
+         VALUES ('assignment','task','worker','work',1,'{}',3);
+         INSERT INTO assignment_generations VALUES ('assignment','t',1,'codex','model','[]',3,NULL);
+         INSERT INTO task_events (task_id,project_id,kind,by_actor,at)
+         VALUES ('task','p','created','{}',3);
+         INSERT INTO task_usage VALUES ('assignment','t',1,'model',1,2,3,4);",
+    ).unwrap();
+    let tables = rows(
+        &before,
+        "SELECT name FROM sqlite_schema WHERE type = 'table'
+        AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    let snapshots: Vec<_> = tables
+        .into_iter()
+        .map(|row| {
+            let Value::Text(table) = &row[0] else {
+                panic!("expected table name")
+            };
+            let mut statement = before
+                .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+                .unwrap();
+            let columns = statement
+                .query_map([table], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|column| format!("\"{}\"", column.unwrap()))
+                .collect::<Vec<_>>()
+                .join(",");
+            let query = format!("SELECT {columns} FROM \"{table}\" ORDER BY rowid");
+            let snapshot = rows(&before, &query);
+            (table.clone(), query, snapshot)
+        })
+        .collect();
+    drop(before);
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let store = Store::open(paths, &guard).unwrap();
+    let status = store.status().unwrap();
+    assert_eq!(status.schema_version, Some(12));
+    let backup = Connection::open(status.last_backup.unwrap()).unwrap();
+    let after = Connection::open(database).unwrap();
+    for (table, query, expected) in snapshots {
+        assert_eq!(rows(&backup, &query), expected, "{table} in the v11 backup");
+        if table != "backups" {
+            assert_eq!(rows(&after, &query), expected, "{table} after v12");
+        }
+    }
+    assert_eq!(
+        rows(&after, "SELECT from_version,to_version FROM backups"),
+        vec![vec![Value::Integer(11), Value::Integer(12)]]
+    );
+    assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());
+}

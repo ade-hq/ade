@@ -1,6 +1,5 @@
 // «Модели»: the project's most used models over seven days, as a row naming
-// the first three; opened, their sessions and tokens and why there is no
-// rating (docs/contracts/usage.md 6.4). No places: the order is by sessions.
+// the first three; opened, their sessions and tokens (usage.md 6.4).
 import { For, Show, createSignal, useContext } from "solid-js";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { ChevronRight, SparkIcon } from "../shell/icons";
@@ -87,7 +86,9 @@ export function ModelsCard(props: { projectId: string; open: boolean }) {
             </ul>
           )}
         </ListPreview>
-        <p class="muted ov-model-note">{usage.models.noRating}</p>
+        <Show when={watch.result()?.outcomes.state === "unavailable"}>
+          <p class="muted ov-model-note">{usage.models.noRating}</p>
+        </Show>
       </Show>
     </RowBlock>
   );

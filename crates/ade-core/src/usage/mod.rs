@@ -4,16 +4,16 @@
 use std::sync::{Arc, Weak};
 
 use crate::{
-    ipc::{internal, not_found},
+    ipc::{internal, not_found, object},
     store::{Store, StoreError, UsageCommit},
     supervisor::{Service, now},
     wire::{
+        JsonObject,
         accounts::AccountClient,
         common::{Error, ErrorCode},
         events::SubscriptionData,
         usage::{
-            UsageLimitsArgs, UsageLimitsResult, UsageModelsArgs, UsageModelsResult, UsageSpendArgs,
-            UsageSpendResult,
+            UsageLimitsArgs, UsageLimitsResult, UsageModelsArgs, UsageSpendArgs, UsageSpendResult,
         },
     },
 };
@@ -22,6 +22,7 @@ pub(crate) mod events;
 #[cfg(test)]
 mod fixture;
 mod limits;
+mod outcomes;
 pub(crate) mod rates;
 mod spend;
 
@@ -113,12 +114,20 @@ impl Service {
     pub(crate) fn usage_models(
         &self,
         args: &UsageModelsArgs,
-    ) -> Result<UsageModelsResult, Error<ErrorCode>> {
+        tasks: bool,
+    ) -> Result<JsonObject, Error<ErrorCode>> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let store = handle.lock().expect("store poisoned");
         let as_of = now();
         store
-            .read_snapshot(|store: &Store| spend::models(store, &self.usage.rates, args, as_of))
+            .read_snapshot(|store: &Store| {
+                let result = spend::models(store, &self.usage.rates, args, as_of)?;
+                if tasks {
+                    outcomes::add_outcomes(store, args, as_of, result).map(object)
+                } else {
+                    Ok(object(result))
+                }
+            })
             .map_err(Fail::into_error)
     }
 
