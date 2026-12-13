@@ -4,7 +4,9 @@ use std::{collections::VecDeque, num::NonZeroU16};
 
 use crate::wire::common::Size;
 
-const HISTORY: usize = 10_000;
+/// Lines of terminal history: what the emulator keeps, the most a snapshot
+/// carries and what a view keeps (core-ipc 5.1, ADE-39).
+pub(crate) const HISTORY: usize = 1_000;
 
 #[derive(Default)]
 struct Callbacks {
@@ -39,7 +41,7 @@ impl vt100::Callbacks for Callbacks {
     }
 }
 
-pub(super) struct Screen {
+pub(crate) struct Screen {
     parser: vt100::Parser<Callbacks>,
     scan: u64,
     cut: u64,

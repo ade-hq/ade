@@ -10,6 +10,9 @@ mod output;
 mod read;
 mod rest;
 mod screen;
+pub(crate) use screen::HISTORY;
+#[cfg(test)]
+pub(crate) use screen::Screen;
 mod typed;
 mod wait;
 pub(crate) use typed::Submission;
