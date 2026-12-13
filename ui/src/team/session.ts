@@ -803,5 +803,8 @@ function apply(draft: SessionState, change: TeamChange) {
       draft.names = change.names;
       if (change.roles !== undefined) draft.roles = change.roles;
       return;
+    case "ready":
+      draft.ready = change.ready;
+      return;
   }
 }

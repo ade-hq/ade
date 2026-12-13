@@ -5,6 +5,7 @@
 import type {
   Common_TaskActor,
   Common_TaskCiReceipt,
+  Common_TaskCiRequirement,
   Common_TaskClose,
   Common_TaskDetail,
   Common_TaskEvent,
@@ -453,54 +454,98 @@ const ciHeader: Record<
 };
 
 /**
+ * Whether the core counts a receipt for the policy's required jobs, as its
+ * deciding evidence does (tasks.md 5.3): only a job the policy names, and a
+ * pull-request run only where its requirement lists that event. Null rules
+ * are policy `all`, where every receipt counts.
+ */
+function counted(
+  rules: readonly Common_TaskCiRequirement[] | null,
+  receipt: Common_TaskCiReceipt,
+): boolean {
+  if (!rules) return true;
+  const rule = rules.find((item) => item.check === receipt.check);
+  if (!rule) return false;
+  return (
+    receipt.run?.event !== "pull_request" ||
+    (rule.events?.includes("pull_request") ?? false)
+  );
+}
+
+function runDetail(receipt: Common_TaskCiReceipt): string {
+  return receipt.run ? `${receipt.run.workflow} · ${receipt.run.event}` : "";
+}
+
+/**
  * The checks of the head as the core judges them (tasks.md 5.3). The header
- * is the core's own state, so a required job without a result keeps it
- * `missing`. `required` names the policy's jobs: each is listed, a job
- * without a receipt as `missing`; null lists the jobs that have receipts
- * (policy `all`). Each job keeps its own attempts, the newest first.
+ * is the core's own state. With policy `required`, `required` lists each of
+ * its jobs by the receipt the core decides by, the newest one it counts, or
+ * as `missing` without one. `items` is the history apart from that: every
+ * job with a receipt on the head, each with every attempt, the newest first.
  */
 export function checksOf(
   detail: Common_TaskDetail,
-  required: readonly string[] | null = null,
+  rules: readonly Common_TaskCiRequirement[] | null = null,
 ): Checks | null {
   const head = detail.head;
   if (!head || detail.ci === "none") return null;
-  const ofHead = detail.checks.filter((receipt) => receipt.head === head);
-  const names = required
-    ? [...new Set(required)]
-    : [...new Set(ofHead.map((receipt) => receipt.check))];
-  if (names.length === 0) return null;
-  const items: CheckItem[] = names.map((name) => {
-    const attempts = ofHead
-      .filter((receipt) => receipt.check === name)
-      .sort(
-        (a, b) => b.check_id - a.check_id || b.read_at.localeCompare(a.read_at),
-      );
-    const deciding = attempts[0];
-    if (!deciding) return { name, status: "missing", detail: "" };
-    const list: CheckAttempt[] = attempts.map((receipt) => ({
-      run: runName(receipt),
-      attempt: receipt.run?.attempt ?? 1,
-      url: receipt.run?.url ?? null,
-      status: attemptStatus(receipt),
-      refused: receipt.refused,
-      superseded: receipt.superseded_by !== null,
-    }));
-    return {
+  const ofHead = detail.checks
+    .filter((receipt) => receipt.head === head)
+    .sort(
+      (a, b) => b.check_id - a.check_id || b.read_at.localeCompare(a.read_at),
+    );
+  const required = rules && rules.length > 0 ? rules : null;
+  const items: CheckItem[] = [];
+  for (const name of new Set(ofHead.map((receipt) => receipt.check))) {
+    const attempts = ofHead.filter((receipt) => receipt.check === name);
+    const newest = attempts[0];
+    if (!newest) continue;
+    items.push({
       name,
-      status: attemptStatus(deciding),
-      detail: deciding.run
-        ? `${deciding.run.workflow} · ${deciding.run.event}`
-        : "",
-      attempts: list,
-    };
-  });
-  const listed = ofHead.filter((receipt) => names.includes(receipt.check));
-  const deciding = [...listed].sort((a, b) => b.check_id - a.check_id)[0];
+      status: attemptStatus(newest),
+      detail: runDetail(newest),
+      attempts: attempts.map((receipt): CheckAttempt => ({
+        run: runName(receipt),
+        attempt: receipt.run?.attempt ?? 1,
+        url: receipt.run?.url ?? null,
+        status: attemptStatus(receipt),
+        refused: receipt.refused,
+        superseded: receipt.superseded_by !== null,
+        // A required job's pull-request run the rules do not count.
+        ...(required?.some((rule) => rule.check === name) &&
+        !counted(required, receipt)
+          ? { pullRequest: true }
+          : {}),
+      })),
+    });
+  }
+  const deciding = required?.map((rule) => ({
+    rule,
+    receipt: ofHead.find(
+      (receipt) => receipt.check === rule.check && counted(required, receipt),
+    ),
+  }));
+  const rows = deciding?.map(({ rule, receipt }): CheckItem =>
+    receipt
+      ? {
+          name: rule.check,
+          status: attemptStatus(receipt),
+          detail: runDetail(receipt),
+        }
+      : { name: rule.check, status: "missing", detail: "" },
+  );
+  if (items.length === 0 && !rows) return null;
+  // The run named in the header: the newest the core decides by.
+  const run = deciding
+    ? deciding
+        .flatMap(({ receipt }) => (receipt ? [receipt] : []))
+        .sort((a, b) => b.check_id - a.check_id)[0]
+    : ofHead[0];
   return {
-    run: deciding ? runName(deciding) : "",
+    run: run ? runName(run) : "",
     head: shortCommit(head),
     status: ciHeader[detail.ci],
+    ...(rows ? { required: rows } : {}),
     items,
   };
 }
@@ -626,7 +671,7 @@ export function detailTask(
     mail: readonly Common_TaskMail[];
     check: Common_TaskMergeCheck | null;
     /** The policy's required jobs; null when every job counts (`all`). */
-    required?: readonly string[] | null;
+    required?: readonly Common_TaskCiRequirement[] | null;
   },
   keys: TaskKeys,
   now: number = Date.now(),

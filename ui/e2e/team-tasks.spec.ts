@@ -522,7 +522,8 @@ for (const { width, height } of [
         ),
       ).toHaveText("нет результата");
       await openPart(task, "Проверки");
-      const jobs = checks.getByRole("list", { name: "Проверки" });
+      // Each required job by the result the core decides by.
+      const jobs = checks.getByRole("list", { name: "Нужные проверки" });
       await expect(jobs.locator(":scope > li.check")).toHaveCount(2);
       await expect(
         jobs.locator('li.check[data-status="passed"]'),
@@ -530,6 +531,15 @@ for (const { width, height } of [
       await expect(
         jobs.locator('li.check[data-status="missing"]'),
       ).toContainText("e2e");
+      // Every run stays in its own list: e2e's pull-request run is there,
+      // and it says the rules do not count it.
+      const history = checks.getByRole("list", {
+        name: "Все прогоны этого коммита",
+      });
+      await expect(history.locator(":scope > li.check")).toHaveCount(2);
+      await expect(history.locator(".check-attempt").last()).toContainText(
+        "не считается: прогон pull request, а правила его не считают",
+      );
       expect(await horizontalOverflow(page), "missing job").toEqual([]);
       await capture(page, info, "checks-missing", checks);
     });

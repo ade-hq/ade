@@ -366,6 +366,10 @@
       await until("one open task in the team row", () =>
         text(row).includes("1 задача"),
       );
+      // In the wide run the project has the PM, the lead and the worker; in
+      // the phone run the first run's roles may still be there.
+      if (width >= 600 && !text(row).includes("3 агента"))
+        throw new Error(`the team row does not count 3 agents: ${text(row)}`);
       if (text(row).includes("0 агентов"))
         throw new Error(`the team row counts no agents: ${text(row)}`);
     });

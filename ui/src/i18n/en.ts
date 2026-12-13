@@ -935,6 +935,8 @@ export const en = {
         sent: (holder: string) => `Message to ${holder} saved.`,
         offline:
           "No connection to the core, or the task is still being read again: nothing was sent. The text stays in the field; send it again once the task is updated.",
+        waiting:
+          "The tasks are being read again after reconnecting. You can send once they are updated; the text stays in the field.",
       },
       rounds: "Review rounds",
       roundOf: (round: number) => `Round ${numbers.format(round)}`,
@@ -992,6 +994,7 @@ export const en = {
       attempt: (run: string, attempt: number) =>
         `run ${run}, attempt ${numbers.format(attempt)}`,
       superseded: "superseded by a rerun",
+      pullRequest: "a pull request run, which the rules do not count",
       doesNotCount: (why: string) => `does not count: ${why}`,
       refused: {
         conclusion: "did not pass",
@@ -1188,6 +1191,8 @@ export const en = {
         minor: "minor",
       } satisfies Record<FindingSeverity, string>,
       checks: "Checks",
+      requiredChecks: "Required checks",
+      checksHistory: "All runs on this commit",
       checksNone: "Checks have not run yet.",
       checksRun: (run: string, head: string) => `run ${run}, commit ${head}`,
       checkStatus: {

@@ -7,6 +7,7 @@ import { CoreClient, CoreError, prepareOperation } from "../ipc/client";
 import { createCoreStore, offersControl } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
+  Common_AdapterRole,
   Common_ControlAvailability,
   Common_Project,
   Common_Worktree,
@@ -114,6 +115,11 @@ export interface CoreSourceOptions {
 export interface CoreSource extends ProjectsSource {
   readonly core: CoreActions;
   currentClient(): CoreClient | undefined;
+  /**
+   * A project's roles as the `roles` topic keeps them, the removed ones left
+   * out; null while this connection does not follow that topic.
+   */
+  liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
   projectCi(projectId: string): Promise<Result<"project.ci">>;
   projectCiUpdates(): ReadonlyMap<string, Projects_ci_status>;
   /** Connects; the window calls it after it reported ready. */
@@ -799,6 +805,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     core,
     control: controlState,
     currentClient: core.terminalClient,
+    liveRoles: (projectId) =>
+      connection().state === "live" && store.controlLive()
+        ? store.roles().filter((role) => role.project_id === projectId)
+        : null,
     projectCi: async (projectId) =>
       live().request("project.ci", { project_id: projectId }),
     projectCiUpdates: store.projectCiUpdates,

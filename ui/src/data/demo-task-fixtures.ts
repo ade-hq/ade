@@ -687,10 +687,15 @@ export const granitTasks: Task[] = [
     // (tasks.md 5.3). Its thread is empty, so the owner writes first.
     ci: "missing",
     handoffs: path("F-97", "merge"),
+    // e2e ran only for a pull request, which its rule does not count.
     checks: {
       run: "#541",
       head: "c90e7d2",
       status: "missing",
+      required: [
+        { name: "gate", status: "passed", detail: "все задания прошли" },
+        { name: "e2e", status: "missing", detail: "" },
+      ],
       items: [
         {
           name: "gate",
@@ -698,7 +703,12 @@ export const granitTasks: Task[] = [
           detail: "все задания прошли",
           attempts: [attempt("#541", 1, "passed")],
         },
-        { name: "e2e", status: "missing", detail: "" },
+        {
+          name: "e2e",
+          status: "passed",
+          detail: "e2e · pull_request",
+          attempts: [attempt("#540", 1, "passed", { pullRequest: true })],
+        },
       ],
     },
     merge: stack,

@@ -242,6 +242,8 @@ export interface CheckAttempt {
   refused: CheckRefusal | null;
   /** A newer attempt replaced this one. */
   superseded: boolean;
+  /** A pull-request run of a required job whose rules do not count it. */
+  pullRequest?: boolean;
 }
 
 export interface CheckItem {
@@ -258,6 +260,12 @@ export interface Checks {
   /** Short commit the run checked. */
   head: string;
   status: TaskCheckStatus;
+  /**
+   * With a policy that names its jobs: each of them by the result the core
+   * decides by, `missing` without one; the history stays in `items`.
+   */
+  required?: CheckItem[];
+  /** Every job with a result on the commit, each with its attempts. */
   items: CheckItem[];
 }
 
@@ -538,13 +546,19 @@ export interface Team {
   live?: boolean;
   /** The core's roles on the project, the removed ones left out. */
   roles?: number;
+  /**
+   * A team from the core: whether this connection's reads are done. Until
+   * then the owner's notes wait, as the holder shown may be an older one.
+   */
+  ready?: boolean;
 }
 
 /** A change the core reports for a team on screen. */
 export type TeamChange =
   | { kind: "task"; task: Task }
   | { kind: "questions"; questions: OwnerQuestion[] }
-  | { kind: "names"; names: Record<Party, string>; roles?: number };
+  | { kind: "names"; names: Record<Party, string>; roles?: number }
+  | { kind: "ready"; ready: boolean };
 
 /**
  * What the owner does to a live team (tasks.md 9.2): each resolves once

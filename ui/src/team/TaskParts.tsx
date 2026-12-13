@@ -339,9 +339,12 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let field: HTMLTextAreaElement | undefined;
   const holder = () => props.session.partyName(props.task.holder);
+  // A team from the core re-reads its tasks after a reconnect: until it has,
+  // the holder shown may be an older one, so the note waits in its field.
+  const waiting = () => props.session.team.ready === false;
   const send = async () => {
     const body = field?.value.trim() ?? "";
-    if (!body || busy()) return;
+    if (!body || busy() || waiting()) return;
     setBusy(true);
     setError(null);
     try {
@@ -377,10 +380,15 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
             }
           }}
         />
-        <button type="submit" disabled={busy()}>
+        <button type="submit" disabled={busy() || waiting()}>
           {detail.write.send}
         </button>
       </div>
+      <Show when={waiting()}>
+        <p class="muted" role="status">
+          {detail.write.waiting}
+        </p>
+      </Show>
       <Show when={error()}>
         {(failure) => (
           <Show
@@ -712,9 +720,11 @@ function AttemptItem(props: { attempt: CheckAttempt }) {
   const why = () =>
     props.attempt.superseded
       ? detail.superseded
-      : props.attempt.refused && props.attempt.refused !== "conclusion"
-        ? detail.refused[props.attempt.refused]
-        : null;
+      : props.attempt.pullRequest
+        ? detail.pullRequest
+        : props.attempt.refused && props.attempt.refused !== "conclusion"
+          ? detail.refused[props.attempt.refused]
+          : null;
   return (
     <li
       class="check-attempt"

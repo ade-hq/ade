@@ -930,6 +930,8 @@ export const ru = {
         sent: (holder: string) => `Сообщение для ${holder} сохранено.`,
         offline:
           "Связи с ядром нет или задача ещё перечитывается: сообщение не отправлено. Текст остался в поле; отправьте его снова, когда задача обновится.",
+        waiting:
+          "Задачи перечитываются после переподключения. Отправить можно, когда они обновятся; текст останется в поле.",
       },
       rounds: "Круги ревью",
       roundOf: (round: number) => `Круг ${numbers.format(round)}`,
@@ -988,6 +990,7 @@ export const ru = {
       attempt: (run: string, attempt: number) =>
         `прогон ${run}, попытка ${numbers.format(attempt)}`,
       superseded: "заменена перезапуском",
+      pullRequest: "прогон pull request, а правила его не считают",
       doesNotCount: (why: string) => `не считается: ${why}`,
       refused: {
         conclusion: "не прошла",
@@ -1184,6 +1187,8 @@ export const ru = {
         minor: "мелкое",
       } satisfies Record<FindingSeverity, string>,
       checks: "Проверки",
+      requiredChecks: "Нужные проверки",
+      checksHistory: "Все прогоны этого коммита",
       checksNone: "Проверки ещё не запускались.",
       checksRun: (run: string, head: string) => `прогон ${run}, коммит ${head}`,
       checkStatus: {

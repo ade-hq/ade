@@ -34,6 +34,7 @@ import {
   outcomeLabel,
 } from "./TaskParts";
 import type {
+  CheckItem,
   Checks,
   Handoff,
   Party,
@@ -195,6 +196,29 @@ function LegacyReview(props: {
   );
 }
 
+function CheckList(props: { label: string; items: CheckItem[] }) {
+  return (
+    <ul class="checks" aria-label={props.label}>
+      <For each={props.items}>
+        {(item) => (
+          <li class="check" data-status={item.status}>
+            <span class="check-name" translate="no">
+              {item.name}
+            </span>
+            <Badge tone={checkTone[item.status]}>
+              {detail.checkItem[item.status]}
+            </Badge>
+            <span class="check-detail">{item.detail}</span>
+            <Show when={item.attempts}>
+              {(attempts) => <AttemptList attempts={attempts()} />}
+            </Show>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
+
 function ChecksBody(props: { task: Task; checks: Checks | null }) {
   return (
     <Show
@@ -212,24 +236,27 @@ function ChecksBody(props: { task: Task; checks: Checks | null }) {
               ? detail.checksRun(checks().run, checks().head)
               : detail.checksHead(checks().head)}
           </p>
-          <ul class="checks" aria-label={detail.checks}>
-            <For each={checks().items}>
-              {(item) => (
-                <li class="check" data-status={item.status}>
-                  <span class="check-name" translate="no">
-                    {item.name}
-                  </span>
-                  <Badge tone={checkTone[item.status]}>
-                    {detail.checkItem[item.status]}
-                  </Badge>
-                  <span class="check-detail">{item.detail}</span>
-                  <Show when={item.attempts}>
-                    {(attempts) => <AttemptList attempts={attempts()} />}
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
+          <Show
+            when={checks().required}
+            fallback={
+              <CheckList label={detail.checks} items={checks().items} />
+            }
+          >
+            {(required) => (
+              <>
+                {/* What the core decides by, apart from every run it has. */}
+                <h5 class="team-subhead">{detail.requiredChecks}</h5>
+                <CheckList label={detail.requiredChecks} items={required()} />
+                <Show when={checks().items.length > 0}>
+                  <h5 class="team-subhead">{detail.checksHistory}</h5>
+                  <CheckList
+                    label={detail.checksHistory}
+                    items={checks().items}
+                  />
+                </Show>
+              </>
+            )}
+          </Show>
         </>
       )}
     </Show>

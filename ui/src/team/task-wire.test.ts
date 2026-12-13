@@ -1,17 +1,24 @@
 import { describe, expect, test } from "vitest";
 import type {
   Common_TaskCiReceipt,
+  Common_TaskCiRequirement,
   Common_TaskDetail,
 } from "../ipc/wire.generated";
 import { checksOf } from "./task-wire";
 
-// ADE-171 review B2: «Проверки» says what the core says of the head. A
-// required job without a receipt keeps the head `missing`, and is listed.
+// ADE-171 review B2 (rounds 1 and 2): «Проверки» says what the core says of
+// the head. Each required job is listed by the receipt the core decides by,
+// so a pull-request run never fills a push requirement, and a job without
+// one is `missing`. Every receipt stays in the history apart from that.
 
 const at = "2026-12-13T00:00:00.000Z";
 const head = "c90e7d2a51b4f0e3c2d1a0b9f8e7d6c5b4a39281";
 
-function receipt(check: string, id: number): Common_TaskCiReceipt {
+function receipt(
+  check: string,
+  id: number,
+  event = "push",
+): Common_TaskCiReceipt {
   return {
     id: `01a254bc-f780-7001-8001-00000000c${String(id).padStart(3, "0")}`,
     project_id: "01a254bc-f780-7001-8001-0000000000a1",
@@ -27,7 +34,7 @@ function receipt(check: string, id: number): Common_TaskCiReceipt {
       head,
       repository: "example/granit",
       workflow: "gate",
-      event: "push",
+      event,
       ref: "refs/heads/full/granit",
       url: "https://github.com/example/granit/actions/runs/541/attempts/1",
     },
@@ -80,35 +87,104 @@ function detail(
   };
 }
 
+const rules = (
+  ...items: (string | Common_TaskCiRequirement)[]
+): Common_TaskCiRequirement[] =>
+  items.map((item) => (typeof item === "string" ? { check: item } : item));
+
 describe("checksOf", () => {
   test("a required job without a result keeps the head missing and is listed", () => {
-    const checks = checksOf(detail("missing", [receipt("gate", 1)]), [
-      "gate",
-      "e2e",
-    ]);
+    const checks = checksOf(
+      detail("missing", [receipt("gate", 1)]),
+      rules("gate", "e2e"),
+    );
     expect(checks?.status).toBe("missing");
-    expect(checks?.items.map((item) => [item.name, item.status])).toEqual([
+    expect(checks?.required?.map((item) => [item.name, item.status])).toEqual([
       ["gate", "passed"],
       ["e2e", "missing"],
     ]);
-    // The attempts stay with their job; the missing one has none.
+    // The history has the job that ran, with its attempt.
+    expect(checks?.items.map((item) => item.name)).toEqual(["gate"]);
     expect(checks?.items[0]?.attempts).toHaveLength(1);
-    expect(checks?.items[1]?.attempts).toBeUndefined();
+  });
+
+  test("a pull-request run does not fill a required job", () => {
+    const checks = checksOf(
+      detail("missing", [
+        receipt("gate", 1),
+        receipt("e2e", 2, "pull_request"),
+      ]),
+      rules("gate", "e2e"),
+    );
+    expect(checks?.required?.map((item) => [item.name, item.status])).toEqual([
+      ["gate", "passed"],
+      ["e2e", "missing"],
+    ]);
+    // The run is in the history, marked as one the rules do not count.
+    const e2e = checks?.items.find((item) => item.name === "e2e");
+    expect(e2e?.attempts?.[0]?.pullRequest).toBe(true);
+    expect(checks?.run).toBe("#541");
+  });
+
+  test("a push-only requirement is not filled by a newer pull-request run", () => {
+    const checks = checksOf(
+      detail("failed", [
+        receipt("e2e", 1, "push"),
+        { ...receipt("e2e", 2, "pull_request"), accepted: false },
+      ]),
+      rules({ check: "e2e", events: ["push"] }),
+    );
+    // The core decides by the push run, not by the newer pull-request one.
+    expect(checks?.required?.[0]?.status).toBe("passed");
+    expect(checks?.items[0]?.attempts?.map((item) => item.pullRequest)).toEqual(
+      [true, undefined],
+    );
+  });
+
+  test("a requirement that lists pull_request counts that run", () => {
+    const checks = checksOf(
+      detail("passed", [receipt("e2e", 2, "pull_request")]),
+      rules({ check: "e2e", events: ["push", "pull_request"] }),
+    );
+    expect(checks?.required?.[0]?.status).toBe("passed");
+    expect(checks?.items[0]?.attempts?.[0]?.pullRequest).toBeUndefined();
+  });
+
+  test("a job the policy no longer names keeps its history", () => {
+    const checks = checksOf(
+      detail("passed", [receipt("gate", 2), receipt("lint", 1)]),
+      rules("gate"),
+    );
+    expect(checks?.required?.map((item) => item.name)).toEqual(["gate"]);
+    expect(checks?.items.map((item) => item.name)).toEqual(["gate", "lint"]);
+    expect(checks?.items[1]?.attempts).toHaveLength(1);
   });
 
   test("with no receipt at all the required jobs still show", () => {
-    const checks = checksOf(detail("missing", []), ["gate"]);
+    const checks = checksOf(detail("missing", []), rules("gate"));
     expect(checks?.status).toBe("missing");
     expect(checks?.run).toBe("");
-    expect(checks?.items.map((item) => item.status)).toEqual(["missing"]);
+    expect(checks?.required?.map((item) => item.status)).toEqual(["missing"]);
+    expect(checks?.items).toEqual([]);
   });
 
-  test("the header follows the core even when every listed job passed", () => {
-    const checks = checksOf(detail("running", [receipt("gate", 1)]), null);
+  test("policy all lists every job that ran, with no required list", () => {
+    const checks = checksOf(
+      detail("running", [
+        receipt("gate", 1),
+        receipt("e2e", 2, "pull_request"),
+      ]),
+      null,
+    );
+    // The header follows the core even when every listed job passed.
     expect(checks?.status).toBe("running");
+    expect(checks?.required).toBeUndefined();
+    expect(checks?.items.map((item) => item.name)).toEqual(["e2e", "gate"]);
   });
 
   test("a project that needs no checks has no checks part", () => {
-    expect(checksOf(detail("none", [receipt("gate", 1)]), ["gate"])).toBe(null);
+    expect(checksOf(detail("none", [receipt("gate", 1)]), rules("gate"))).toBe(
+      null,
+    );
   });
 });

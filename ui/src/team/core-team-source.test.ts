@@ -5,18 +5,23 @@ import type { CoreClient } from "../ipc/client";
 import { CoreHarness, type Request } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
 import type {
+  Common_AdapterRole,
   Common_TaskDetail,
   Common_TaskEvent,
+  Common_TaskMail,
   Common_TaskSummary,
 } from "../ipc/wire.generated";
 import type { ServerFrame } from "../ipc/wire";
 import { createCoreTeamSource } from "./core-team-source";
 import type { Task, TeamChange } from "./team-source";
 
-// ADE-171 review B1, B5, B6: the core-backed team on a fake core. A read
-// that started before a newer change never replaces it; a note is not sent
-// on a later connection; a stack's lower task re-reads the open upper one;
-// a change of status alone re-reads the holder's stop.
+// ADE-171 reviews 1 and 2: the core-backed team on a fake core. A read that
+// started before a newer change never replaces it; a note is not sent on a
+// later connection, nor before that connection's rows are read; mail never
+// stands in for a task's summary; a stack's lower task re-reads the open
+// upper one; a change of status alone re-reads the holder's stop; the
+// team's size follows the roles topic; a question keeps its task after a
+// reconnect.
 
 const projectId = "01a254bc-f780-7001-8001-0000000000a1";
 const at = "2026-12-13T00:00:00.000Z";
@@ -111,23 +116,84 @@ function work(task: Common_TaskSummary, ended: string | null) {
   });
 }
 
-/** A core that answers each read from its tables and can hold `task.get`. */
+/** Mail of the project, to the owner unless `to` says otherwise. */
+function mail(
+  id: string,
+  taskId: string | null,
+  more: Partial<Common_TaskMail> = {},
+): Common_TaskMail {
+  return {
+    id,
+    project_id: projectId,
+    task_id: taskId,
+    origin: { installation_id: "01a254bc-f780-7001-8001-0000000000c1" },
+    from: {
+      kind: "role",
+      role_id: "pm",
+      terminal_id: "01a254bc-f780-7001-8001-0000000000d1",
+      generation: 1,
+    },
+    to: { kind: "owner" },
+    kind: "question",
+    notice: null,
+    text: "Пустой список значит любой адрес?",
+    reply_to: null,
+    sent_at: at,
+    delivery: {
+      state: "delivered",
+      reach: "owner",
+      deliveries: 1,
+      delivered_at: at,
+      acked_at: null,
+      nudge: null,
+      failed: null,
+    },
+    ...more,
+  };
+}
+
+/** A role of the project as the `roles` topic keeps it. */
+function role(id: string, title: string): Common_AdapterRole {
+  return {
+    id,
+    project_id: projectId,
+    title,
+  } as unknown as Common_AdapterRole;
+}
+
+/**
+ * A core that answers each read from its tables. `task.get`, and the ops in
+ * `holding`, wait in `held` until the test answers them.
+ */
 class FakeCore {
   readonly harness = new CoreHarness();
   readonly held: Request[] = [];
   tasks: Common_TaskSummary[] = [];
+  questions: Common_TaskMail[] = [];
   readonly details = new Map<string, Common_TaskDetail>();
   holdReads = false;
+  readonly holding = new Set<string>();
   private ev = 1;
 
   constructor() {
     this.harness.onRequest = (request) => {
-      if (request.op === "task.get" && this.holdReads) {
+      if (
+        (request.op === "task.get" && this.holdReads) ||
+        this.holding.has(request.op)
+      ) {
         this.held.push(request);
         return;
       }
       this.harness.reply(request, this.answer(request));
     };
+  }
+
+  /** Answers the held requests of `op` with what the tables say now. */
+  answerHeld(op: string) {
+    for (const request of this.held.filter((item) => item.op === op)) {
+      this.held.splice(this.held.indexOf(request), 1);
+      this.harness.reply(request, this.answer(request));
+    }
   }
 
   answer(request: Request): object {
@@ -137,7 +203,11 @@ class FakeCore {
       case "task.list":
         return { tasks: this.tasks, next: null };
       case "mail.list":
-        return { messages: [] };
+        return {
+          messages: (request.args as { to_owner?: boolean }).to_owner
+            ? this.questions
+            : [],
+        };
       case "role.list":
         return { roles: [] };
       case "task.policy.get":
@@ -173,6 +243,16 @@ class FakeCore {
     } as unknown as ServerFrame);
   }
 
+  mailUpdated(message: Common_TaskMail) {
+    this.harness.frame({
+      t: "evt",
+      sub: 7,
+      ev: ++this.ev,
+      name: "mail.updated",
+      data: { message },
+    } as unknown as ServerFrame);
+  }
+
   reads(id: string) {
     return this.harness.requests.filter(
       (request) =>
@@ -192,10 +272,11 @@ afterEach(() => {
 });
 
 /** The source on `core`, watched; the changes it gave in order. */
-async function follow(core: FakeCore) {
+async function follow(core: FakeCore, more: Partial<CoreSource> = {}) {
   const [current, setCurrent] = createSignal<CoreClient | undefined>(undefined);
   const source = createCoreTeamSource({
     currentClient: current,
+    ...more,
   } as unknown as CoreSource);
   const link = source.link?.(projectId);
   if (!link) throw new Error("the core-backed source has no link");
@@ -210,6 +291,19 @@ async function follow(core: FakeCore) {
     await tick();
   };
   return { link, changes, connect };
+}
+
+/** The last change of `kind` the source gave. */
+function lastOf<K extends TeamChange["kind"]>(
+  changes: TeamChange[],
+  kind: K,
+): Extract<TeamChange, { kind: K }> | undefined {
+  return changes
+    .filter(
+      (change): change is Extract<TeamChange, { kind: K }> =>
+        change.kind === kind,
+    )
+    .at(-1);
 }
 
 /** The last task the source gave for `key`. */
@@ -330,5 +424,88 @@ describe("the core-backed team source", () => {
     await tick();
     await tick();
     expect(last(changes, "ALPHA-1")?.holderEnded).toBeNull();
+  });
+  test("mail during a reconnect's reads never keeps the older holder (B1, round 2)", async () => {
+    const first = new FakeCore();
+    first.tasks = [summary("t1", "ALPHA-1")];
+    const { link, changes, connect } = await follow(first);
+    await connect(null);
+    expect(lastOf(changes, "ready")?.ready).toBe(false);
+
+    // The lead handed the task to another role while the window was away.
+    const second = new FakeCore();
+    const handed = summary("t1", "ALPHA-1", {
+      holder: {
+        holder: { kind: "role", role_id: "w2" },
+        assignment_id: "assignment-t1-2",
+        purpose: "lead",
+      },
+    });
+    second.tasks = [handed];
+    second.holding.add("task.list");
+    await connect(second);
+    // A delivery of the task's mail comes while the list is read.
+    second.mailUpdated(
+      mail("m1", "t1", {
+        kind: "note",
+        from: { kind: "owner" },
+        to: { kind: "role", role_id: "w1" },
+      }),
+    );
+    await tick();
+    expect(lastOf(changes, "ready")?.ready).toBe(false);
+    second.answerHeld("task.list");
+    await tick();
+
+    // The listed summary is the row, and only then may the owner write.
+    expect(last(changes, "ALPHA-1")?.holder).toBe("w2");
+    expect(lastOf(changes, "ready")?.ready).toBe(true);
+    await link.write("ALPHA-1", "Пустой список значит любой адрес");
+    const [note] = second.sent("mail.send");
+    expect(note?.args).toMatchObject({ to: { kind: "role", role_id: "w2" } });
+  });
+
+  test("the team's size follows the roles topic (B3, round 2)", async () => {
+    const core = new FakeCore();
+    core.tasks = [summary("t1", "ALPHA-1")];
+    const [roles, setRoles] = createSignal<readonly Common_AdapterRole[]>([
+      role("lead", "Лид"),
+    ]);
+    const { changes } = await follow(core, {
+      liveRoles: (id: string) =>
+        roles().filter((item) => item.project_id === id),
+    });
+    expect(lastOf(changes, "names")?.roles).toBe(1);
+
+    // A role added on «Агенты» counts at once, with its name.
+    setRoles([role("lead", "Лид"), role("w1", "Воркер 1")]);
+    flush();
+    await tick();
+    expect(lastOf(changes, "names")?.roles).toBe(2);
+    expect(lastOf(changes, "names")?.names["w1"]).toBe("Воркер 1");
+
+    // A role removed leaves the count.
+    setRoles([role("lead", "Лид")]);
+    flush();
+    await tick();
+    expect(lastOf(changes, "names")?.roles).toBe(1);
+  });
+
+  test("a question about a task created while away keeps its task (B4, round 2)", async () => {
+    const first = new FakeCore();
+    first.tasks = [summary("t1", "ALPHA-1")];
+    const { changes, connect } = await follow(first);
+    await connect(null);
+
+    // The PM created ALPHA-2 and asked the owner about it meanwhile.
+    const second = new FakeCore();
+    second.tasks = [summary("t1", "ALPHA-1"), summary("t2", "ALPHA-2")];
+    second.questions = [mail("q1", "t2")];
+    await connect(second);
+
+    const questions = lastOf(changes, "questions")?.questions;
+    expect(questions?.map((item) => [item.id, item.taskId])).toEqual([
+      ["q1", "ALPHA-2"],
+    ]);
   });
 });
