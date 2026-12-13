@@ -419,7 +419,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
         "properties": {
           "state": { "const": "empty" },
           "source": { "$ref": "#/$defs/AccountLimitSource" },
-          "read_at": { "$ref": "#/$defs/Timestamp" }
+          "read_at": { "$ref": "#/$defs/Timestamp" },
+          "why": { "$ref": "common.schema.json#/$defs/UsageNoneWhy" }
         }
       },
       {
@@ -469,7 +470,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "sign_in": { "enum": ["signed_in", "signed_out", "expired", "configured", "unknown"] },
       "place": { "description": "Present exactly when the request named a project (usage.md 2.4).", "enum": ["allowed", "bound", "saved", "used", "other"] },
       "reading": { "$ref": "#/$defs/UsageLimitsReading" },
-      "qwen_console_why": { "description": "Why the console has no monthly reading when the row shows the stored CLI quota error.", "enum": ["qwen_console_closed", "qwen_console_loading", "qwen_console_sign_in", "qwen_console_unavailable"] },
+      "qwen_console_why": { "description": "Why the console has no monthly reading when the row shows the stored CLI quota error.", "$ref": "common.schema.json#/$defs/UsageNoneWhy" },
       "ceiling": { "$ref": "#/$defs/UsageLimitShare" },
       "projects": { "description": "Every live related project; no cap (usage.md 5.9).", "type": "array", "items": { "$ref": "#/$defs/UsageLimitsProject" } }
     }

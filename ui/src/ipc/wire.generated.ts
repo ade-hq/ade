@@ -3046,11 +3046,7 @@ export type Common_UsageLimitsAccount = {
   sign_in: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
   place?: "allowed" | "bound" | "saved" | "used" | "other";
   reading: Common_UsageLimitsReading;
-  qwen_console_why?:
-    | "qwen_console_closed"
-    | "qwen_console_loading"
-    | "qwen_console_sign_in"
-    | "qwen_console_unavailable";
+  qwen_console_why?: Common_UsageNoneWhy;
   ceiling?: Common_UsageLimitShare;
   projects: Common_UsageLimitsProject[];
 };
@@ -4323,6 +4319,28 @@ export type Common_UsageLimitsReading =
       windows: Common_UsageLimitWindow[];
     };
 
+export type Common_UsageNoneWhy =
+  | "signed_out"
+  | "quota_only"
+  | "probe_blocked"
+  | "probe_not_eligible"
+  | "claude_platform_unsupported"
+  | "claude_client_missing"
+  | "claude_version_unsupported"
+  | "claude_auth_unverified"
+  | "claude_plan_unsupported"
+  | "claude_output_unrecognised"
+  | "claude_probe_failed"
+  | "claude_model_call"
+  | "claude_capture_incomplete"
+  | "codex_no_windows"
+  | "agy_no_windows"
+  | "no_reading"
+  | "qwen_console_closed"
+  | "qwen_console_loading"
+  | "qwen_console_sign_in"
+  | "qwen_console_unavailable";
+
 export type Common_UsageLimitShare = {
   limit_percent: number | null;
   gate: Common_AccountLimitGate;
@@ -4988,28 +5006,6 @@ export type Common_AccountPausedTarget = {
   refused: string[];
   take_changes: boolean;
 };
-
-export type Common_UsageNoneWhy =
-  | "signed_out"
-  | "quota_only"
-  | "probe_blocked"
-  | "probe_not_eligible"
-  | "claude_platform_unsupported"
-  | "claude_client_missing"
-  | "claude_version_unsupported"
-  | "claude_auth_unverified"
-  | "claude_plan_unsupported"
-  | "claude_output_unrecognised"
-  | "claude_probe_failed"
-  | "claude_model_call"
-  | "claude_capture_incomplete"
-  | "codex_no_windows"
-  | "agy_no_windows"
-  | "no_reading"
-  | "qwen_console_closed"
-  | "qwen_console_loading"
-  | "qwen_console_sign_in"
-  | "qwen_console_unavailable";
 
 export type Common_UsageLimitWindow = {
   name: string;

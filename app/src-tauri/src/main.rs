@@ -119,7 +119,9 @@ fn main() {
                 api.prevent_close();
             }
             #[cfg(feature = "e2e")]
-            WindowEvent::CloseRequested { api, .. } => e2e::close_requested(api),
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                e2e::close_requested(api);
+            }
             _ => {}
         })
         .run(tauri::generate_context!())
