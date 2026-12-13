@@ -371,7 +371,7 @@ fn blocked_git_leaves_other_projects_free_on_the_same_socket() {
     let armed = fixture.scratch.path().join("armed");
     let entered = fixture.scratch.path().join("entered");
     let release = fixture.scratch.path().join("release");
-    fs::write(
+    ade_platform::fixture_fs::write_script(
         &git,
         r#"#!/bin/sh
 if [ "$PWD" = "$ADE_DISPATCH_REPO" ] && [ -e "$ADE_DISPATCH_ARMED" ]; then
@@ -388,6 +388,7 @@ if [ "$PWD" = "$ADE_DISPATCH_REPO" ] && [ -e "$ADE_DISPATCH_ARMED" ]; then
 fi
 exec /usr/bin/git "$@"
 "#,
+        0o700,
     )
     .unwrap();
     assert!(

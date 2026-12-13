@@ -334,9 +334,9 @@ impl Core {
         fs::create_dir_all(&bin).unwrap();
         let client = bin.join("claude");
         let state = self.base.join("claude-state");
-        fs::write(
+        ade_platform::fixture_fs::write_script(
             &client,
-            format!(
+            &format!(
                 "#!/bin/sh\n\
                  state='{state}'\n\
                  if [ \"$1\" = --version ]; then echo '2.1.341 (Claude Code)'; exit 0; fi\n\
@@ -353,6 +353,7 @@ impl Core {
                  exec sleep 600\n",
                 state = state.display()
             ),
+            0o755,
         )
         .unwrap();
         assert!(
@@ -1282,7 +1283,12 @@ impl Owner {
             "prepare-commit-msg",
         ] {
             let hook = hooks.join(name);
-            fs::write(&hook, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
+            ade_platform::fixture_fs::write_script(
+                &hook,
+                &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+                0o755,
+            )
+            .unwrap();
             Command::new("chmod")
                 .arg("755")
                 .arg(&hook)

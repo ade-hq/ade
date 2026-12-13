@@ -1729,12 +1729,13 @@ fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
     fs::create_dir_all(&bin).unwrap();
     let marker = bin.join("ran");
     let client = bin.join("claude");
-    fs::write(
+    ade_platform::fixture_fs::write_script(
         &client,
-        format!(
+        &format!(
             "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' '{home}'\n  exit 0\nfi\n: > '{}'\nexit 1\n",
             marker.display()
         ),
+        0o755,
     )
     .unwrap();
     let chmod = Command::new("chmod")

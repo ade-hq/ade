@@ -447,7 +447,7 @@ fn replacing_a_checkout_before_admission_leaves_no_project_or_receipt() {
     assert!(wrapper.starts_with(&scratch));
     // Git performs every read. The wrapper replaces the scratch checkout
     // directory once Git has returned the unborn branch for registration.
-    fs::write(
+    ade_platform::fixture_fs::write_script(
         &wrapper,
         r#"#!/bin/sh
 case " $*" in
@@ -459,6 +459,7 @@ case " $*" in
 esac
 exec /usr/bin/git "$@"
 "#,
+        0o700,
     )
     .unwrap();
     f.make_executable(&wrapper);
