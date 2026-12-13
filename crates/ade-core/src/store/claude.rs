@@ -1214,7 +1214,7 @@ mod tests {
     fn task_usage_follows_record_time_through_return_reassignment_and_replay() {
         let mut fixture = fixture();
         let state = generation();
-        let at = 1_797_001_200_000; // All records share an hour in the usage ledger.
+        let at: i64 = 1_797_001_200_000; // All records share an hour in the usage ledger.
         fixture.store.connection.execute(
             "INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor, started_at, ended_at)
              VALUES ('a','first',?1,'work',1,'{}',?2,?3),
@@ -1226,7 +1226,7 @@ mod tests {
             path: path.clone(),
             session_id: SESSION.into(),
         };
-        let record = |id, delta, tokens| {
+        let record = |id: &str, delta: i64, tokens: u64| {
             serde_json::json!({
                 "type": "assistant", "timestamp": timestamp(at + delta),
                 "message": {"id": id, "model": "model", "usage": {"input_tokens": tokens, "output_tokens": 0}}
