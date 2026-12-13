@@ -309,14 +309,28 @@
       await taskStep(width, 2);
       await until("the lead as holder", () => rowMeta(key).includes("Лид"));
     });
-    await check(`the lead starts a worker on ${key}`, async () => {
-      await taskStep(width, 3);
-      await until("the worker as holder", () =>
-        rowMeta(key).includes("Разработчик"),
-      );
-      if (taskRow(key).dataset.status !== "working")
-        throw new Error(`the row is ${taskRow(key).dataset.status}`);
-    });
+    await check(
+      `the lead starts a worker on ${key}, and the row settles on waiting`,
+      async () => {
+        await taskStep(width, 3);
+        await until("the worker as holder", () =>
+          rowMeta(key).includes("Разработчик"),
+        );
+        // The fake ends its launch turn at once (UserPromptSubmit, then Stop).
+        // The assignment's event may show «working» for up to a second; the
+        // core's coalesced status-only update then brings «waiting», the
+        // worker's steady state, so this proves that update reaches the row.
+        let seen = taskRow(key)?.dataset.status;
+        try {
+          await until("the row to settle on waiting", () => {
+            seen = taskRow(key)?.dataset.status;
+            return seen === "waiting";
+          });
+        } catch {
+          throw new Error(`the row is ${seen ?? "gone"}, not waiting`);
+        }
+      },
+    );
     await shot(`tasks-${width}-board`);
     await check(`the path of ${key} names each holder`, async () => {
       await openTaskRow(key, title);
