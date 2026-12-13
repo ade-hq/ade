@@ -27,6 +27,14 @@ import type {
   TaskStep,
 } from "../team/team-source";
 import type {
+  Common_AccountClient,
+  Common_AdapterHandoverInstructionFile,
+  Common_AdapterHandoverNoteReason,
+  Common_AdapterHandoverPhase,
+  Common_AdapterHandoverResumeReason,
+  Common_AdapterHandoverTaskSource,
+  Common_AdapterHandoverUnavailable,
+  Common_AdapterHandoverWorktreeDetail,
   Common_AccountLimitSource,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
@@ -410,6 +418,308 @@ export const ru = {
     unexpected: "Неожиданная ошибка",
   },
 
+  handover: {
+    menu: "Заменить агента…",
+    title: "Заменить агента",
+    busy: "Идёт передача агента. Дождитесь её конца или остановите агента.",
+    asking: "Ответьте на вопрос ниже.",
+    inputHeld: "Идёт передача: ввод временно закрыт",
+    client: "Клиент",
+    now: "сейчас",
+    clientReasons: {
+      notInstalled: "не установлен",
+      none: "нет аккаунта",
+      unusable: (label: string) => `аккаунт «${label}» недоступен`,
+      unknown: "не удалось проверить",
+    },
+    account: "Аккаунт",
+    defaultAccount: (label: string | null) =>
+      label ? `По умолчанию · ${label}` : "По умолчанию",
+    limitLine: (value: string) => `Лимит: ${value}`,
+    context: "Контекст",
+    resume: "Продолжить этот сеанс",
+    fresh: "Новый сеанс с передачей контекста",
+    when: "Когда",
+    wait: "Дождаться паузы",
+    waitLimit: "до 10 минут",
+    stopNow: "Остановить и применить сейчас",
+    note: "Записка агента",
+    askNote: "Попросить агента написать записку перед остановкой",
+    noteWaiting: "Ждём ответа ядра.",
+    confirmFirst: "Показать пакет перед запуском",
+    ownerNote: "Что передать дополнительно",
+    ownerCount: (count: number, max: number) =>
+      `${numbers.format(count)} из ${numbers.format(max)}`,
+    receives: "Что получит новый агент",
+    estimate: "Примерно: собрано до остановки и без записки",
+    stays: "Контекст остаётся в сеансе",
+    loading: "Собираем…",
+    previewFailed:
+      "Ядро не собрало пакет заранее. Новый агент получит то, что ADE соберёт после остановки.",
+    show: "Показать",
+    back: "Назад",
+    packTitle: "Пакет для нового агента",
+    packUnreadable: "Не удалось прочитать пакет.",
+    packGone: "Пакет уже удалён: ADE хранит три последние передачи роли.",
+    submit: "Заменить",
+    lines: {
+      cache: "Первый ответ на новой модели перечитает весь разговор без кэша",
+      unchecked: (client: string) =>
+        `Смена модели при продолжении сеанса для ${client} не проверена`,
+      move: "Сеанс переедет на другой аккаунт, как при переносе",
+      moveChecked:
+        "Аккаунт проверен по сохранённым данным, проверка повторится перед переносом",
+      interrupts: "Текущий шаг агента прервётся",
+      noteCost: "Займёт один ответ агента на текущем аккаунте, до 5 минут",
+      noteOff: "Без записки новый агент получит конец разговора.",
+      thin: "Новый агент получит только ветку и инструкции: задачи и истории разговора нет. Опишите задачу в поле ниже.",
+    },
+    resumeReasons: {
+      pending: "Агент ещё не подтвердил сеанс.",
+      unverified: "Сеанс не подтверждён.",
+      missing: "Файл сеанса недоступен.",
+      lease_held:
+        "Сеанс занят: ядро не подтвердило завершение предыдущего процесса.",
+      other_client:
+        "Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+      not_found: "Аккаунт не найден.",
+      client_mismatch: "Это аккаунт другого клиента.",
+      same_account: "Это тот же аккаунт.",
+      plain_home:
+        "Сеансы этого аккаунта лежат в его собственной папке: перенести сеанс нельзя.",
+      client_not_yet: "Перенос сеанса Codex на другой аккаунт пока недоступен.",
+      move_in_progress: "Уже идёт перенос этого сеанса.",
+      history_conflict:
+        "В выбранном аккаунте уже есть сеанс с тем же идентификатором.",
+      one_account: "У Antigravity один аккаунт.",
+      home: "Папка выбранного аккаунта недоступна.",
+      signed_out: "В выбранном аккаунте не выполнен вход.",
+      left_on_limit:
+        "Роль уже ушла с этого аккаунта на лимите, и окно лимита ещё не сбросилось.",
+      metered: "У выбранного аккаунта возможна доплата за превышение лимита.",
+      reading_full: "У выбранного аккаунта нет запаса по лимиту.",
+      ceiling_reached: "Выбранный аккаунт дошёл до своего потолка.",
+      share_reached: "Проект израсходовал свою долю лимита этого аккаунта.",
+      unknown: "Продолжить сеанс сейчас нельзя.",
+    } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
+    noteReasons: {
+      not_requested: "вы её не просили",
+      not_running: "агент не запущен",
+      unverified: "сеанс не подтверждён",
+      client_cannot_confirm_idle: "этот клиент не сообщает, что агент на паузе",
+      not_idle: "агент сейчас работает",
+      draft_possible: "в терминале может быть недописанный ответ",
+      not_submitted: "запрос не дошёл до агента",
+      tool_requested: "агент запросил действие",
+      error: "агент ответил ошибкой",
+      exited: "агент завершился",
+      no_marker: "ответ пришёл без метки записки",
+      too_long: "записка слишком длинная",
+      empty: "записка пустая",
+      timeout: "агент не прислал её за 5 минут",
+      not_kept: "записку не удалось сохранить",
+      unknown: "ядро ещё не ответило",
+    } satisfies Record<Common_AdapterHandoverNoteReason | "unknown", string>,
+    unavailable: {
+      session_pending: "сеанс ещё не подтверждён",
+      session_unverified: "сеанс не подтверждён",
+      unsupported_client: "этот клиент пока не читается",
+      file_missing: "файла сеанса нет",
+      file_unreadable: "файл сеанса не читается",
+      no_mailbox: "почты ролей пока нет",
+      git_failed: "Git не ответил",
+      timeout: "не успели прочитать",
+      unreadable: "не читается",
+      unknown: "нет данных",
+    } satisfies Record<Common_AdapterHandoverUnavailable | "unknown", string>,
+    rows: {
+      task: "Задача",
+      taskSource: {
+        task_record: "из задачи роли",
+        role_brief: "из описания роли",
+        previous_pack: "из прошлой передачи",
+        first_message: "из первого сообщения сеанса",
+      } satisfies Record<Common_AdapterHandoverTaskSource, string>,
+      taskMissing: "не найдена: новый агент спросит вас",
+      cut: "обрезана",
+      worktree: "Состояние ветки",
+      branch: (detail: Common_AdapterHandoverWorktreeDetail) => {
+        const operations = {
+          merge: "слияние",
+          rebase: "rebase",
+          cherry_pick: "cherry-pick",
+        };
+        const changes = [
+          detail.staged ? `в индексе ${numbers.format(detail.staged)}` : "",
+          detail.unstaged ? `изменено ${numbers.format(detail.unstaged)}` : "",
+          detail.conflicted
+            ? `конфликтов ${numbers.format(detail.conflicted)}`
+            : "",
+          detail.untracked ? `новых ${numbers.format(detail.untracked)}` : "",
+        ].filter(Boolean);
+        return [
+          detail.branch ?? "ветка не определена",
+          detail.ahead_of_default
+            ? `${counted(detail.ahead_of_default, {
+                one: "коммит",
+                few: "коммита",
+                many: "коммитов",
+                other: "коммита",
+              })} впереди ${detail.default_branch}`
+            : `нет коммитов впереди ${detail.default_branch}`,
+          changes.length ? changes.join(", ") : "без незакоммиченных изменений",
+          detail.operation ? `идёт ${operations[detail.operation]}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      },
+      unavailable: (reason: string) => `недоступно: ${reason}`,
+      note: "Записка агента",
+      noteRequested: "будет запрошена",
+      noNote: (reason: string) => `не будет: ${reason}.`,
+      excerpt: (turns: number) =>
+        `Конец разговора: ${counted(turns, {
+          one: "ход",
+          few: "хода",
+          many: "ходов",
+          other: "хода",
+        })}`,
+      noExcerpt: (reason: string) => `Конца разговора нет: ${reason}.`,
+      emptyExcerpt: "разговор пуст",
+      instructions: "Инструкции проекта",
+      files: (count: number) =>
+        counted(count, {
+          one: "файл",
+          few: "файла",
+          many: "файлов",
+          other: "файла",
+        }),
+      none: "нет",
+      fileState: {
+        copied: "копируется",
+        cut: "копируется с обрезкой",
+      },
+      listed: {
+        personal: "личный файл, не передаётся",
+        untracked: "не в Git",
+        ignored: "Git его игнорирует",
+        link: "ссылка",
+        outside_repository: "вне репозитория",
+        subfolder: "во вложенной папке, только упомянут",
+        over_limit: "не поместился, только упомянут",
+        unknown: "только упомянут",
+      } satisfies Record<
+        | NonNullable<Common_AdapterHandoverInstructionFile["reason"]>
+        | "unknown",
+        string
+      >,
+      messages: "Сообщения роли",
+      noMailbox: "почты ролей пока нет",
+      messageCount: (count: number) =>
+        count
+          ? counted(count, {
+              one: "сообщение",
+              few: "сообщения",
+              many: "сообщений",
+              other: "сообщения",
+            })
+          : "нет",
+      sessions: "Прежние сеансы",
+    },
+    step: {
+      waiting: "Ждём паузы агента…",
+      left: (time: string) => `осталось ${time}`,
+      note: "Агент пишет записку…",
+      of: (elapsed: string, total: string) => `${elapsed} из ${total}`,
+      stopping: "Останавливаем агента…",
+      building: "Собираем контекст…",
+      starting: (client: string) => `Запускаем ${client}…`,
+    },
+    phases: {
+      waiting_idle: "ожидание паузы",
+      requesting_note: "записка агента",
+      stopping: "остановка агента",
+      building: "сборка контекста",
+      confirming: "проверка пакета",
+      starting: "запуск нового агента",
+      done: "готово",
+      failed: "ошибка",
+      cancelled: "отмена",
+    } satisfies Record<Common_AdapterHandoverPhase, string>,
+    confirm: {
+      ready: (size: string, client: string) =>
+        `Пакет готов: ${size}. Проверьте его перед запуском ${client}.`,
+      review: "Проверить и запустить",
+      title: (client: string) => `Пакет для ${client}`,
+      goesTo: (vendor: string) =>
+        `Уйдёт в ${vendor} вместе с первым сообщением нового агента`,
+      start: (client: string) => `Запустить ${client}`,
+      cancel: "Отменить передачу",
+      rebuild: "Собрать заново",
+      changed:
+        "Пакет изменился после сборки. Соберите его заново и проверьте ещё раз.",
+      rebuilt: "Пакет изменился, ADE собрал его заново. Проверьте ещё раз.",
+    },
+    result: {
+      done: (parts: number, size: string) =>
+        `Передано: ${counted(parts, {
+          one: "часть",
+          few: "части",
+          many: "частей",
+          other: "части",
+        })}, ${size}`,
+      accepted: "Новый агент принял передачу",
+      noNote: (reason: string, excerpt: boolean) =>
+        excerpt
+          ? `Записки нет: ${reason}, передан конец разговора`
+          : `Записки нет: ${reason}`,
+      passed: "Что передано",
+      dismiss: "Скрыть итог передачи",
+      notIdle:
+        "Агент не освободился за 10 минут и продолжает работать. Ничего не изменено.",
+      failed: (phase: string, reason: string) =>
+        `Передача не удалась на шаге «${phase}»: ${reason}.`,
+      failedUnknown: "Передача не удалась.",
+      stoppedNone: "Агент остановлен, новый не запущен",
+      outgoingRuns: "Прежний агент продолжает работать.",
+      incomingRuns: "Новый агент работает.",
+      cancelled: "Передача отменена: агент остановлен, новый не запущен",
+    },
+    failure: {
+      stopTimeout: "агент не остановился вовремя",
+      buildTimeout: "контекст не собрался вовремя",
+      timeout: "время вышло",
+      codes: {
+        interrupted: "передачу прервали",
+        not_idle: "агент не освободился вовремя",
+        internal: "внутренняя ошибка ядра",
+        conflict: "состояние роли изменилось",
+        client_not_installed: "клиент не установлен",
+        no_account: "у клиента нет аккаунта",
+        account_unusable: "аккаунт нельзя использовать",
+        spawn_failed: "новый агент не запустился",
+      } as Partial<Record<string, string>>,
+    },
+    vendors: {
+      claude_code: "Anthropic",
+      codex: "OpenAI",
+      qwen_code: "Alibaba Cloud",
+      antigravity: "Google",
+    } satisfies Record<Common_AccountClient, string>,
+    errors: {
+      handingOver: "Идёт передача агента: дождитесь её конца.",
+      notIgnored:
+        "Git этого репозитория не игнорирует папку .adehq, и пакет мог бы попасть в коммит. Передача не начата.",
+      notConfirming: "Передача уже не ждёт проверки.",
+    },
+    size: (bytes: number) =>
+      bytes < 1024
+        ? `${numbers.format(bytes)} Б`
+        : bytes < 1024 ** 2
+          ? `${gigabytes.format(bytes / 1024)} КБ`
+          : `${gigabytes.format(bytes / 1024 ** 2)} МБ`,
+  },
+
   modelPicker: {
     model: "Модель",
     effort: "Усилие",
@@ -452,10 +762,7 @@ export const ru = {
         `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
       limitStartRefused:
         "Запустить на этом аккаунте сейчас не получится: смените аккаунт.",
-      restart: "Параметры перезапуска",
       closeOptions: "Закрыть параметры",
-      applyRestart: "Перезапустить",
-      replace: "Заменить агент",
       stop: "Остановить",
       remove: "Удалить роль",
       more: "Ещё действия",
@@ -470,7 +777,6 @@ export const ru = {
       unknown: "Нет данных",
       dash: "—",
       default: "По умолчанию",
-      keepAccount: "По настройкам роли",
       limitReached: "Достигнут",
       lost: "Прерван",
       starting: "Агент запускается.",
@@ -485,7 +791,6 @@ export const ru = {
         "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
       leaseHeld:
         "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",
-      replaceUnavailable: "Адаптеры для других клиентов пока недоступны.",
       removeConfirm:
         "Удалить роль и закрыть её вкладку? История сеансов сохранится у клиента.",
       confirmRunning: "Прервать работу агента?",

@@ -1,0 +1,762 @@
+// S3-H5: the «Заменить агента» panel (handover.md 5.1, 5.2). It opens under
+// the role tab's header, as the move form does, and asks the core what a
+// target gets before the owner starts (`agent.handover_pack`, 4.2).
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+} from "solid-js";
+import { createStarts, type Start } from "../accounts/StartAccounts";
+import { ClientMark } from "../clients/ClientMark";
+import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
+import type { Args } from "../ipc/wire";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AdapterHandoverFile,
+  Common_AdapterHandoverPackPreview,
+  Common_AdapterHandoverTarget,
+  Common_Terminal,
+} from "../ipc/wire.generated";
+import { Dropdown, type DropdownOption } from "../shell/Dropdown";
+import { strings } from "../strings";
+import {
+  OWNER_NOTE_MAX,
+  WAIT_MS,
+  noteReason,
+  packIsThin,
+  packRows,
+  resumeReasons,
+} from "./handover";
+import { PackView } from "./HandoverPack";
+import type { ProjectTerminalActions } from "./ProjectTerminals";
+import "./handover.css";
+
+const text = strings.handover;
+const clients: readonly Common_AccountClient[] = [
+  "claude_code",
+  "codex",
+  "qwen_code",
+  "antigravity",
+];
+
+/** What the panel asks the header to send, after its own question if any. */
+export type HandoverSubmit = {
+  args: Omit<Args<"agent.relaunch">, "role_id" | "expect_generation">;
+  /** A new session with the pack, rather than the session continued. */
+  pack: boolean;
+  /** «Остановить и применить сейчас» on a working agent: ask first. */
+  interrupts: boolean;
+};
+
+type Preview = Common_AdapterHandoverPackPreview;
+type Previewed =
+  | { state: "loading" }
+  | { state: "ready"; preview: Preview }
+  | { state: "failed" };
+
+function isPreview(value: unknown): value is Preview {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "estimate" in value &&
+    value.estimate === true
+  );
+}
+
+/** «Лимит: 40%» for an account, from its last reading (accounts.md 4.1). */
+function limitLine(account: Common_Account, now: number): string | undefined {
+  const windows = (account.limits?.windows ?? []).filter(
+    (window) => !window.resets_at || Date.parse(window.resets_at) > now,
+  );
+  if (windows.some((window) => window.reached))
+    return text.limitLine(strings.terminal.role.limitReached);
+  const used = windows.flatMap((window) => window.used_percent ?? []);
+  return used.length
+    ? text.limitLine(strings.overview.percent(Math.max(...used)))
+    : undefined;
+}
+
+/** Why a client cannot take the role, from what a new tab of it would get. */
+function clientReason(start: Start | undefined): string | undefined {
+  switch (start?.kind) {
+    case "account":
+      return undefined;
+    case "notInstalled":
+      return text.clientReasons.notInstalled;
+    case "none":
+      return text.clientReasons.none;
+    case "unusable":
+      return text.clientReasons.unusable(start.label);
+    default:
+      return text.clientReasons.unknown;
+  }
+}
+
+export function HandoverPanel(props: {
+  terminal: Common_Terminal;
+  controls: ProjectTerminalActions;
+  sandbox?: true;
+  /** Why no operation of the role may start now, if one may not. */
+  blocked: () => string | undefined;
+  /** The header's own check of Resume, while the core's answer is missing. */
+  resumeReason: () => string | undefined;
+  currentAccount: () => string | undefined;
+  /** The «Аккаунт» field's id, for «Сменить аккаунт» to focus it. */
+  accountFieldId?: string;
+  onClose: () => void;
+  onSubmit: (request: HandoverSubmit) => void;
+  ref?: (form: HTMLFormElement) => void;
+}) {
+  const ids = {
+    title: createUniqueId(),
+    client: createUniqueId(),
+    account: props.accountFieldId ?? createUniqueId(),
+    resumeWhy: createUniqueId(),
+    noteWhy: createUniqueId(),
+    owner: createUniqueId(),
+    ownerCount: createUniqueId(),
+    receives: createUniqueId(),
+    submitWhy: createUniqueId(),
+  };
+  const agent = () => props.terminal.agent!;
+  const current = () => agent().client;
+  const running = () => props.terminal.state === "running";
+  const [client, setClient] = createSignal<Common_AccountClient>(current());
+  const sameClient = () => client() === current();
+  /** The account chosen; empty leaves the choice to the role and the order. */
+  const [account, setAccount] = createSignal(
+    props.sandbox ? "" : (props.currentAccount() ?? ""),
+  );
+  const [model, setModel] = createSignal(agent().model ?? "");
+  const [effort, setEffort] = createSignal(agent().effort ?? "");
+  const [context, setContext] = createSignal<"resume" | "new">();
+  const [when, setWhen] = createSignal<"wait" | "now">();
+  const [note, setNote] = createSignal<boolean>();
+  const [confirm, setConfirm] = createSignal<boolean>();
+  const [ownerNote, setOwnerNote] = createSignal("");
+  const [showing, setShowing] = createSignal(false);
+  let showButton: HTMLButtonElement | undefined;
+
+  const chooseClient = (next: Common_AccountClient) => {
+    if (next === client()) return;
+    setClient(next);
+    const back = next === current();
+    setAccount(back ? (props.currentAccount() ?? "") : "");
+    setModel(back ? (agent().model ?? "") : "");
+    setEffort(back ? (agent().effort ?? "") : "");
+    setShowing(false);
+  };
+
+  // Which clients can take the role: installed, with an account to use.
+  const starts = createStarts(
+    props.controls.accounts,
+    props.controls.projectId,
+    clients,
+    () => !props.sandbox,
+  );
+  const clientOptions = (): DropdownOption<Common_AccountClient>[] => {
+    if (props.sandbox)
+      return [
+        {
+          value: current(),
+          label: strings.core.sandbox.client,
+          hint: text.now,
+          icon: () => <ClientMark client={current()} />,
+        },
+      ];
+    return clients.map((each) => {
+      const reason =
+        each === current()
+          ? undefined
+          : clientReason(
+              starts.starts()?.find((entry) => entry.client === each)?.start,
+            );
+      return {
+        value: each,
+        label: strings.accounts.clients[each],
+        hint: each === current() ? text.now : reason,
+        disabled: Boolean(reason),
+        icon: () => <ClientMark client={each} />,
+      };
+    });
+  };
+
+  const accounts = () =>
+    props.sandbox
+      ? []
+      : (props.controls.accounts()?.list() ?? []).filter(
+          (each) => each.client === client(),
+        );
+  // For another client, the account the role would get: its own, else the
+  // launch order (accounts.md 3.1).
+  const [defaultAccount, setDefaultAccount] = createSignal<string | null>(null);
+  createEffect(
+    () => ({
+      actions: props.sandbox ? null : props.controls.accounts(),
+      chosen: client(),
+      own: sameClient(),
+    }),
+    ({ actions, chosen, own }) => {
+      setDefaultAccount(null);
+      if (!actions || own) return;
+      let live = true;
+      actions
+        .resolve({
+          client: chosen,
+          role_id: agent().role_id,
+          project_id: props.controls.projectId(),
+        })
+        .then(
+          (result) => {
+            if (live) setDefaultAccount(result.account.label);
+          },
+          () => undefined,
+        );
+      return () => {
+        live = false;
+      };
+    },
+  );
+  const accountOptions = (): DropdownOption<string>[] => {
+    const now = Date.now();
+    const listed = accounts().map((each) => ({
+      value: each.id,
+      label: each.label,
+      hint:
+        sameClient() && each.id === props.currentAccount()
+          ? [text.now, limitLine(each, now)].filter(Boolean).join(" · ")
+          : limitLine(each, now),
+    }));
+    const keepsOwn =
+      sameClient() &&
+      listed.some((option) => option.value === props.currentAccount());
+    return keepsOwn
+      ? listed
+      : [
+          { value: "", label: text.defaultAccount(defaultAccount()) },
+          ...listed,
+        ];
+  };
+
+  const modelOptions = createModelOptions(props.controls.accounts, () =>
+    props.sandbox
+      ? undefined
+      : {
+          client: client(),
+          account_id: account() || undefined,
+          project_id: props.controls.projectId(),
+          role_id: agent().role_id,
+        },
+  );
+
+  // The core's estimate for the target, asked when it changes, at most once
+  // per 500 ms (handover.md 4.2).
+  const target = createMemo(
+    (): Common_AdapterHandoverTarget => ({
+      session: "new",
+      client: client(),
+      ...(account() ? { account_id: account() } : {}),
+      ...(!props.sandbox && model() ? { model: model() } : {}),
+      ...(!props.sandbox && effort() ? { effort: effort() } : {}),
+    }),
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  const [previewed, setPreviewed] = createSignal<Previewed>({
+    state: "loading",
+  });
+  let lastAsked = 0;
+  let asked = 0;
+  createEffect(
+    () => ({
+      target: target(),
+      client: props.controls.client(),
+      // The note's chances change with the agent's state (handover.md 2.5).
+      state: `${props.terminal.generation}:${props.terminal.state}:${agent().state}:${agent().idle_confirmed_at}`,
+    }),
+    ({ target, client: connected }) => {
+      const turn = ++asked;
+      if (!connected) {
+        setPreviewed({ state: "failed" });
+        return;
+      }
+      setPreviewed({ state: "loading" });
+      const wait = Math.max(0, lastAsked + 500 - Date.now());
+      const timer = setTimeout(() => {
+        lastAsked = Date.now();
+        connected
+          .request("agent.handover_pack", {
+            role_id: agent().role_id,
+            target,
+          })
+          .then((result) => {
+            if (turn !== asked) return;
+            setPreviewed(
+              isPreview(result)
+                ? { state: "ready", preview: result }
+                : { state: "failed" },
+            );
+          })
+          .catch(() => {
+            if (turn === asked) setPreviewed({ state: "failed" });
+          });
+      }, wait);
+      return () => clearTimeout(timer);
+    },
+  );
+  const preview = () => {
+    const shown = previewed();
+    return shown.state === "ready" ? shown.preview : undefined;
+  };
+
+  // «Продолжить этот сеанс»: what the core says, or the header's own check
+  // while the core has not answered.
+  const resumeAvailable = () => {
+    const answer = preview();
+    if (answer) return answer.resume.available;
+    return (
+      sameClient() &&
+      (!account() || account() === props.currentAccount()) &&
+      !props.resumeReason()
+    );
+  };
+  const resumeWhy = () => {
+    const answer = preview();
+    if (answer && answer.resume.reasons.length)
+      return resumeReasons(answer.resume.reasons);
+    if (!sameClient()) return text.resumeReasons.other_client;
+    return props.resumeReason() ?? text.resumeReasons.unknown;
+  };
+  // Continuing is the default whenever it is available (handover.md 5.1).
+  const chosenContext = (): "resume" | "new" =>
+    context() === "new" || !resumeAvailable() ? "new" : "resume";
+  const fresh = () => chosenContext() === "new";
+  const accountMoves = () =>
+    sameClient() &&
+    Boolean(account()) &&
+    Boolean(props.currentAccount()) &&
+    account() !== props.currentAccount();
+  const modelChanged = () => sameClient() && model() !== (agent().model ?? "");
+  const contextLines = (): string[] => {
+    if (fresh()) return [];
+    const lines: string[] = [];
+    if (modelChanged()) {
+      if (client() === "claude_code") lines.push(text.lines.cache);
+      else if (client() === "qwen_code" || client() === "antigravity")
+        lines.push(text.lines.unchecked(strings.accounts.clients[client()]));
+    }
+    if (accountMoves()) lines.push(text.lines.move, text.lines.moveChecked);
+    return lines;
+  };
+
+  // «Когда»: the wait needs a client that reports a pause (Claude Code).
+  const canWait = () => current() === "claude_code";
+  const chosenWhen = (): "wait" | "now" =>
+    canWait() ? (when() ?? "wait") : "now";
+
+  // «Записка агента», only with a new session.
+  const noteAvailable = () => {
+    const answer = preview()?.note;
+    if (!answer) return false;
+    return running() && chosenWhen() === "wait"
+      ? answer.possible_after_wait
+      : answer.eligible_now;
+  };
+  const noteWhy = () => {
+    const answer = preview()?.note;
+    if (!answer) return text.noteWaiting;
+    return noteReason(
+      running() && chosenWhen() === "wait"
+        ? answer.reason
+        : (answer.reason_now ?? answer.reason),
+    );
+  };
+  const noteOn = () => noteAvailable() && (note() ?? true);
+  const confirmOn = () =>
+    confirm() ?? preview()?.confirm_default ?? !sameClient();
+
+  const rows = () =>
+    packRows(preview()?.parts ?? [], {
+      requested: noteOn(),
+      reason: noteOn() ? undefined : noteWhy(),
+    });
+  const thin = () => fresh() && packIsThin(preview()?.parts ?? [], noteOn());
+
+  const submitWhy = () => props.blocked();
+  const send = () => {
+    if (submitWhy()) return;
+    const wait = running()
+      ? { wait_ms: chosenWhen() === "wait" ? WAIT_MS : 0 }
+      : {};
+    const choice = props.sandbox
+      ? {}
+      : {
+          model: model().trim() || null,
+          effort: effort() || null,
+        };
+    const owner = ownerNote().trim();
+    const args: HandoverSubmit["args"] = fresh()
+      ? {
+          session: "new",
+          ...(sameClient() ? {} : { client: client() }),
+          ...(account() ? { account_id: account() } : {}),
+          ...choice,
+          ...wait,
+          handover: {
+            note: noteOn() ? "request" : "skip",
+            ...(owner ? { owner_note: owner } : {}),
+            confirm: confirmOn(),
+          },
+        }
+      : {
+          session: "resume",
+          ...(accountMoves() ? { account_id: account() } : {}),
+          ...choice,
+          ...wait,
+        };
+    props.onSubmit({
+      args,
+      pack: fresh(),
+      interrupts: running() && chosenWhen() === "now",
+    });
+  };
+
+  // The estimate's own text, read only when the owner opens it.
+  const [pack, setPack] = createSignal<{
+    state: "loading" | "ready" | "failed";
+    files?: readonly Common_AdapterHandoverFile[];
+  }>({ state: "loading" });
+  createEffect(
+    () =>
+      showing()
+        ? { target: target(), connected: props.controls.client() }
+        : null,
+    (asking) => {
+      if (!asking) return;
+      const { connected } = asking;
+      if (!connected) {
+        setPack({ state: "failed" });
+        return;
+      }
+      let live = true;
+      setPack({ state: "loading" });
+      connected
+        .request("agent.handover_pack", {
+          role_id: agent().role_id,
+          target: asking.target,
+          text: true,
+        })
+        .then((result) => {
+          if (!live) return;
+          setPack(
+            isPreview(result) && result.files
+              ? { state: "ready", files: result.files }
+              : { state: "failed" },
+          );
+        })
+        .catch(() => {
+          if (live) setPack({ state: "failed" });
+        });
+      return () => {
+        live = false;
+      };
+    },
+  );
+  const hidePack = () => {
+    setShowing(false);
+    showButton?.focus();
+  };
+
+  // The clock for the accounts' limit lines.
+  const [, setTick] = createSignal(0);
+  const timer = setInterval(() => setTick((count) => count + 1), 60_000);
+  onCleanup(() => clearInterval(timer));
+
+  return (
+    <form
+      class="core-form role-tab-settings handover-panel"
+      aria-labelledby={ids.title}
+      ref={(element) => props.ref?.(element)}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        if (showing()) hidePack();
+        else props.onClose();
+      }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        send();
+      }}
+    >
+      <div class="single-agent-start-head">
+        <h5>
+          <button
+            type="button"
+            id={ids.title}
+            class="role-options-title"
+            aria-expanded="true"
+            onClick={props.onClose}
+          >
+            {text.title}
+          </button>
+        </h5>
+        <button
+          type="button"
+          class="icon-button quiet"
+          aria-label={strings.terminal.role.closeOptions}
+          onClick={props.onClose}
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <div class="handover-columns">
+        <div class="handover-fields">
+          <div class="single-agent-field">
+            <label for={ids.client}>{text.client}</label>
+            <div class="client-select">
+              <Dropdown
+                id={ids.client}
+                label={text.client}
+                value={client()}
+                options={clientOptions()}
+                onChange={chooseClient}
+              />
+            </div>
+          </div>
+          <Show when={!props.sandbox && props.controls.accounts()}>
+            <div class="single-agent-field">
+              <label for={ids.account}>{text.account}</label>
+              <Dropdown
+                id={ids.account}
+                class="handover-account"
+                label={text.account}
+                value={account()}
+                options={accountOptions()}
+                onChange={setAccount}
+              />
+            </div>
+          </Show>
+          <Show when={!props.sandbox}>
+            <div class="handover-model">
+              <ModelPicker
+                options={modelOptions()}
+                model={model()}
+                effort={effort()}
+                popupAside
+                onModel={(value) => {
+                  setModel(value);
+                  setEffort("");
+                }}
+                onEffort={setEffort}
+              />
+            </div>
+          </Show>
+          <fieldset class="handover-choice">
+            <legend>{text.context}</legend>
+            <label>
+              <input
+                type="radio"
+                name={`${ids.title}-context`}
+                value="resume"
+                checked={!fresh()}
+                disabled={!resumeAvailable()}
+                aria-describedby={resumeAvailable() ? undefined : ids.resumeWhy}
+                onChange={() => setContext("resume")}
+              />
+              <span>{text.resume}</span>
+            </label>
+            <Show when={!resumeAvailable()}>
+              <small id={ids.resumeWhy} class="handover-why">
+                {resumeWhy()}
+              </small>
+            </Show>
+            <label>
+              <input
+                type="radio"
+                name={`${ids.title}-context`}
+                value="new"
+                checked={fresh()}
+                onChange={() => setContext("new")}
+              />
+              <span>{text.fresh}</span>
+            </label>
+            <For each={contextLines()}>
+              {(line) => <p class="handover-line">{line}</p>}
+            </For>
+            <Show when={thin()}>
+              <p class="handover-line" data-tone="warn">
+                {text.lines.thin}
+              </p>
+            </Show>
+          </fieldset>
+          <Show when={running()}>
+            <fieldset class="handover-choice">
+              <legend>{text.when}</legend>
+              <Show when={canWait()}>
+                <label>
+                  <input
+                    type="radio"
+                    name={`${ids.title}-when`}
+                    value="wait"
+                    checked={chosenWhen() === "wait"}
+                    onChange={() => setWhen("wait")}
+                  />
+                  <span>
+                    {text.wait}
+                    <span class="muted"> · {text.waitLimit}</span>
+                  </span>
+                </label>
+              </Show>
+              <label>
+                <input
+                  type="radio"
+                  name={`${ids.title}-when`}
+                  value="now"
+                  checked={chosenWhen() === "now"}
+                  onChange={() => setWhen("now")}
+                />
+                <span>{text.stopNow}</span>
+              </label>
+              <Show when={chosenWhen() === "now"}>
+                <p class="handover-line" data-tone="warn">
+                  {text.lines.interrupts}
+                </p>
+              </Show>
+            </fieldset>
+          </Show>
+          <Show when={fresh()}>
+            <fieldset class="handover-choice">
+              <legend>{text.note}</legend>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={noteOn()}
+                  disabled={!noteAvailable()}
+                  aria-describedby={ids.noteWhy}
+                  onChange={(event) => setNote(event.currentTarget.checked)}
+                />
+                <span>{text.askNote}</span>
+              </label>
+              <small id={ids.noteWhy} class="handover-why">
+                {noteAvailable()
+                  ? noteOn()
+                    ? text.lines.noteCost
+                    : text.lines.noteOff
+                  : noteWhy()}
+              </small>
+            </fieldset>
+            <label class="handover-check">
+              <input
+                type="checkbox"
+                checked={confirmOn()}
+                onChange={(event) => setConfirm(event.currentTarget.checked)}
+              />
+              <span>{text.confirmFirst}</span>
+            </label>
+            <div class="single-agent-field handover-owner">
+              <label for={ids.owner}>{text.ownerNote}</label>
+              <textarea
+                id={ids.owner}
+                rows={3}
+                maxlength={OWNER_NOTE_MAX}
+                aria-describedby={ids.ownerCount}
+                value={ownerNote()}
+                onInput={(event) => setOwnerNote(event.currentTarget.value)}
+              />
+              <small id={ids.ownerCount} class="handover-why">
+                {text.ownerCount(ownerNote().length, OWNER_NOTE_MAX)}
+              </small>
+            </div>
+          </Show>
+        </div>
+        <section class="handover-receives" aria-labelledby={ids.receives}>
+          <h6 id={ids.receives}>{text.receives}</h6>
+          <Show
+            when={fresh()}
+            fallback={<p class="handover-stays">{text.stays}</p>}
+          >
+            <p class="handover-why">{text.estimate}</p>
+            <Switch>
+              <Match when={previewed().state === "loading"}>
+                <p class="handover-why" role="status">
+                  {text.loading}
+                </p>
+              </Match>
+              <Match when={previewed().state === "failed"}>
+                <p class="handover-line" data-tone="warn">
+                  {text.previewFailed}
+                </p>
+              </Match>
+              <Match when={previewed().state === "ready"}>
+                <dl class="handover-rows">
+                  <For each={rows()}>
+                    {(row) => (
+                      <div data-part={row.key}>
+                        <dt>{row.label}</dt>
+                        <dd>
+                          {row.value}
+                          <Show when={row.items?.length}>
+                            <ul>
+                              <For each={row.items}>
+                                {(item) => <li translate="no">{item}</li>}
+                              </For>
+                            </ul>
+                          </Show>
+                        </dd>
+                      </div>
+                    )}
+                  </For>
+                </dl>
+              </Match>
+            </Switch>
+            <button
+              type="button"
+              class="quiet handover-show"
+              aria-expanded={showing() ? "true" : "false"}
+              ref={(element) => (showButton = element)}
+              disabled={previewed().state === "failed"}
+              onClick={() => (showing() ? hidePack() : setShowing(true))}
+            >
+              {text.show}
+            </button>
+            <Show when={showing()}>
+              <PackView
+                title={text.packTitle}
+                state={pack().state}
+                files={pack().files}
+                lines={[text.estimate]}
+                onBack={hidePack}
+              />
+            </Show>
+          </Show>
+        </section>
+      </div>
+      <div class="core-form-actions handover-actions">
+        <button
+          type="submit"
+          class="primary"
+          disabled={Boolean(submitWhy())}
+          aria-describedby={submitWhy() ? ids.submitWhy : undefined}
+        >
+          {text.submit}
+        </button>
+        <button type="button" class="quiet" onClick={props.onClose}>
+          {strings.terminal.role.cancel}
+        </button>
+        <Show when={submitWhy()}>
+          {(why) => (
+            <small id={ids.submitWhy} class="handover-why">
+              {why()}
+            </small>
+          )}
+        </Show>
+      </div>
+    </form>
+  );
+}

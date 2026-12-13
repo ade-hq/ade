@@ -656,8 +656,8 @@ for (const width of [390, 1440]) {
     ).toBeVisible();
     await expect(header.getByText("12 500", { exact: true })).toBeVisible();
     await expect(
-      header.getByRole("button", { name: "Заменить агент" }),
-    ).toBeDisabled();
+      header.getByRole("button", { name: "Заменить агента…" }),
+    ).toBeEnabled();
     await expect(
       header.getByRole("button", { name: "Остановить" }),
     ).toBeDisabled();
@@ -747,8 +747,8 @@ test.describe("role menu during a state change", () => {
       outcome: "confirm",
     },
     {
-      name: "opens restart settings while Resume becomes available",
-      action: "Параметры перезапуска",
+      name: "opens the replace panel while Resume becomes available",
+      action: "Заменить агента…",
       before: working,
       after: resumable,
       outcome: "settings",
@@ -794,7 +794,7 @@ test.describe("role menu during a state change", () => {
           name: "Прервать работу агента?",
         });
         const settings = header.getByRole("button", {
-          name: "Перезапустить",
+          name: "Заменить",
           exact: true,
         });
         const requests = () =>
@@ -1342,9 +1342,9 @@ test.describe("account move", () => {
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
       await header
-        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .getByRole("button", { name: "Заменить агента…", exact: true })
         .click();
-      const form = header.getByRole("form", { name: "Параметры перезапуска" });
+      const form = header.getByRole("form", { name: "Заменить агента" });
       const effort = form.getByRole("combobox", { name: "Усилие" });
       await expect(effort).toHaveText("По умолчанию");
       await effort.click();
@@ -1371,7 +1371,7 @@ test.describe("account move", () => {
       await expect(effort).toHaveText("Высокое");
     });
 
-    test(`restart sends the effort shown and restores focus on refusal at ${width}px`, async ({
+    test(`replace sends the effort shown and restores focus on refusal at ${width}px`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1391,22 +1391,32 @@ test.describe("account move", () => {
       await page.goto(`/?project=${projectId}`);
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const more = header.getByRole("button", { name: "Ещё действия" });
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      // S3-H5: the session continues by default; «сейчас» asks first.
+      const replaceNow = async () => {
+        await form
+          .getByRole("radio", { name: "Остановить и применить сейчас" })
+          .check();
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await header.getByRole("button", { name: "Да, заменить" }).click();
+      };
       await more.click();
       await header
-        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .getByRole("button", { name: "Заменить агента…", exact: true })
         .click();
-      const form = header.getByRole("form", { name: "Параметры перезапуска" });
       await expect(form.getByRole("combobox", { name: "Усилие" })).toHaveText(
         "Максимальное",
       );
-      await form
-        .getByRole("button", { name: "Перезапустить", exact: true })
-        .click();
-      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await expect(
+        form.getByRole("radio", { name: "Продолжить этот сеанс" }),
+      ).toBeChecked();
+      await replaceNow();
       await expect(page.getByRole("alert")).toBeVisible();
       await expect(form).toBeVisible();
       await expect(
-        form.getByRole("combobox", { name: "Модель" }),
+        form.getByRole("combobox", { name: "Клиент" }),
       ).toBeFocused();
       expect(
         await page.evaluate(
@@ -1416,9 +1426,10 @@ test.describe("account move", () => {
         {
           role_id: roleId,
           expect_generation: 1,
-          session: "new",
+          session: "resume",
           model: "claude-opus-5-5",
           effort: "max",
+          wait_ms: 0,
         },
       ]);
       await page.keyboard.press("Escape");
@@ -1426,29 +1437,23 @@ test.describe("account move", () => {
       await expect(more).toBeFocused();
       await more.click();
       await header
-        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .getByRole("button", { name: "Заменить агента…", exact: true })
         .click();
-      await form
-        .getByRole("button", { name: "Перезапустить", exact: true })
-        .click();
-      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await replaceNow();
       await expect(form).toHaveCount(0);
       await expect(
         header.getByText("Максимальное", { exact: true }),
       ).toBeVisible();
       await more.click();
       await header
-        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .getByRole("button", { name: "Заменить агента…", exact: true })
         .click();
       await form.getByRole("combobox", { name: "Модель" }).click();
       await form.getByRole("option", { name: /^Claude Sonnet 5\.5/ }).click();
       await expect(form.getByRole("combobox", { name: "Усилие" })).toHaveCount(
         0,
       );
-      await form
-        .getByRole("button", { name: "Перезапустить", exact: true })
-        .click();
-      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await replaceNow();
       await expect(form).toHaveCount(0);
       expect(
         await page.evaluate(() =>
@@ -1457,13 +1462,14 @@ test.describe("account move", () => {
       ).toEqual({
         role_id: roleId,
         expect_generation: 2,
-        session: "new",
+        session: "resume",
         model: "claude-sonnet-5-5",
         effort: null,
+        wait_ms: 0,
       });
     });
 
-    test(`switching role tabs closes restart and move options at ${width}px`, async ({
+    test(`switching role tabs closes replace and move options at ${width}px`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1490,12 +1496,12 @@ test.describe("account move", () => {
       const header = page
         .getByRole("tabpanel")
         .getByRole("region", { name: "Агент", exact: true });
-      for (const name of [
-        "Параметры перезапуска",
-        "Перенести на другой аккаунт",
+      for (const [action, name] of [
+        ["Заменить агента…", "Заменить агента"],
+        ["Перенести на другой аккаунт", "Перенести на другой аккаунт"],
       ]) {
         await header.getByRole("button", { name: "Ещё действия" }).click();
-        await header.getByRole("button", { name, exact: true }).click();
+        await header.getByRole("button", { name: action, exact: true }).click();
         const form = header.getByRole("form", { name, exact: true });
         await expect(form).toBeVisible();
         await page.getByRole("tab", { name: /Другая роль/ }).click();
@@ -1507,7 +1513,7 @@ test.describe("account move", () => {
       }
     });
 
-    test(`restart and move panels can be dismissed at ${width}px`, async ({
+    test(`replace and move panels can be dismissed at ${width}px`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1522,9 +1528,9 @@ test.describe("account move", () => {
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const more = header.getByRole("button", { name: "Ещё действия" });
       const menu = header.getByRole("group", { name: "Ещё действия" });
-      for (const name of [
-        "Параметры перезапуска",
-        "Перенести на другой аккаунт",
+      for (const [action, name] of [
+        ["Заменить агента…", "Заменить агента"],
+        ["Перенести на другой аккаунт", "Перенести на другой аккаунт"],
       ]) {
         const form = header.getByRole("form", { name, exact: true });
         const dismiss = [
@@ -1536,7 +1542,7 @@ test.describe("account move", () => {
         ];
         for (const close of dismiss) {
           await more.click();
-          await menu.getByRole("button", { name, exact: true }).click();
+          await menu.getByRole("button", { name: action, exact: true }).click();
           await expect(form).toBeVisible();
           await expect(form.getByRole("combobox").first()).toBeFocused();
           await close();
@@ -1546,9 +1552,9 @@ test.describe("account move", () => {
       }
 
       await more.click();
-      await menu.getByRole("button", { name: "Параметры перезапуска" }).click();
+      await menu.getByRole("button", { name: "Заменить агента…" }).click();
       const restart = header.getByRole("form", {
-        name: "Параметры перезапуска",
+        name: "Заменить агента",
       });
       await restart.getByRole("combobox", { name: "Модель" }).click();
       await restart
@@ -1557,10 +1563,13 @@ test.describe("account move", () => {
       await restart.getByRole("combobox", { name: "Усилие" }).click();
       await restart.getByRole("option", { name: "По умолчанию" }).click();
       await restart
-        .getByRole("button", { name: "Перезапустить", exact: true })
+        .getByRole("radio", { name: "Остановить и применить сейчас" })
+        .check();
+      await restart
+        .getByRole("button", { name: "Заменить", exact: true })
         .click();
       await expect(restart).toBeVisible();
-      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await header.getByRole("button", { name: "Да, заменить" }).click();
       await expect(restart).toHaveCount(0);
       expect(
         await page.evaluate(
@@ -1570,9 +1579,10 @@ test.describe("account move", () => {
         {
           role_id: roleId,
           expect_generation: 1,
-          session: "new",
+          session: "resume",
           model: null,
           effort: null,
+          wait_ms: 0,
         },
       ]);
     });

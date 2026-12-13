@@ -1,0 +1,1414 @@
+// S3-H5: the «Заменить агента» panel and the handover in the role tab's
+// header (handover.md 5.1 to 5.4). The fake core answers the preview from the
+// target the page asks about, records the relaunch and confirmation requests,
+// and keeps the handover in `sessionStorage`, so a reload reads the same step.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import type {
+  Common_Account,
+  Common_AdapterHandover,
+  Common_AdapterHandoverFile,
+  Common_AdapterHandoverPart,
+  Common_Project,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+
+const projectId = "01a254bc-f780-7001-8001-5eed00000101";
+const sandboxId = "01a254bc-f780-7001-8001-5eed00000102";
+const terminalId = "01a254bc-f780-7002-8002-5eed00000101";
+const sandboxTerminalId = "01a254bc-f780-7002-8002-5eed00000102";
+const roleId = "01a254bc-f780-7003-8003-5eed00000101";
+const sandboxRoleId = "01a254bc-f780-7003-8003-5eed00000102";
+const accountId = "01a254bc-f780-7004-8004-5eed00000101";
+const secondAccountId = "01a254bc-f780-7004-8004-5eed00000102";
+const codexAccountId = "01a254bc-f780-7004-8004-5eed00000103";
+const handoverId = "01a254bc-f780-7010-8010-5eed00000101";
+const epoch = "01a254bc-f780-7000-8000-5eed00000100";
+const at = "2026-12-10T04:00:00.000Z";
+// The page's clock: the step's time is read from it (handover.md 5.3).
+const now = new Date("2026-12-10T10:00:00.000Z");
+const later = (seconds: number) =>
+  new Date(now.getTime() + seconds * 1000).toISOString();
+const sha = "a".repeat(64);
+
+const project: Common_Project = {
+  id: projectId,
+  key: "fixture",
+  name: "Рабочий проект",
+  path: "/projects/fixture",
+  canonical_path: "/projects/fixture",
+  common_dir: "/projects/fixture/.git",
+  default_branch: "main",
+  state: "ok",
+  summary: {
+    worktrees: {
+      total: 0,
+      sibling: 0,
+      external: 0,
+      missing: 0,
+      possible_survivors: 0,
+    },
+    terminals: { running: 1 },
+  },
+  added_at: at,
+};
+const sandbox: Common_Project = {
+  ...project,
+  id: sandboxId,
+  key: "sandbox",
+  name: "Песочница",
+  path: "/projects/sandbox",
+  canonical_path: "/projects/sandbox",
+  common_dir: "/projects/sandbox/.git",
+  sandbox: true,
+};
+
+/** A Claude Code agent in the middle of a turn. */
+const working: Common_Terminal = {
+  id: terminalId,
+  project_id: projectId,
+  worktree_id: null,
+  cwd: project.path,
+  shell: { program: "/usr/bin/claude", args: [] },
+  title: "Агент",
+  title_user: "Агент",
+  title_program: null,
+  size: { cols: 80, rows: 24 },
+  state: "running",
+  generation: 1,
+  process: null,
+  exit: null,
+  survivors: "none",
+  output_epoch: epoch,
+  seq_head: 0,
+  attached: 0,
+  position: 0,
+  created_at: at,
+  accounts: [
+    { client: "claude_code", account_id: accountId, resolved_by: "role" },
+  ],
+  agent: {
+    role_id: roleId,
+    client: "claude_code",
+    session_mode: "new",
+    model: "claude-opus-5-5",
+    effort: "high",
+    state: "running",
+    state_since: at,
+    session: {
+      client: "claude_code",
+      id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+      bound_by: "launch",
+      verification: "verified",
+      resumable: true,
+    },
+    last_error: null,
+    idle_confirmed_at: null,
+    limit: null,
+    usage: {
+      input_tokens: 11200,
+      output_tokens: 1300,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      reasoning_tokens: null,
+    },
+    notes: [],
+  },
+};
+/** The same agent waiting for the owner. */
+const idle: Common_Terminal = {
+  ...working,
+  agent: { ...working.agent!, state: "waiting_input", idle_confirmed_at: at },
+};
+/** The tab after the old agent stopped for the pack's check. */
+const exited: Common_Terminal = {
+  ...working,
+  state: "exited",
+  exit: {
+    reason: "closed",
+    status: { kind: "unix_code", code: 0 },
+    forced: false,
+    at,
+  },
+  agent: { ...working.agent!, state: "ended" },
+};
+/** The sandbox's stand-in, waiting for the owner. */
+const sandboxTerminal: Common_Terminal = {
+  ...idle,
+  id: sandboxTerminalId,
+  project_id: sandboxId,
+  cwd: sandbox.path,
+  title: "Агент песочницы",
+  title_user: "Агент песочницы",
+  accounts: [],
+  agent: {
+    ...idle.agent!,
+    role_id: sandboxRoleId,
+    model: "ade-replay",
+    effort: null,
+  },
+};
+
+const account: Common_Account = {
+  id: accountId,
+  client: "claude_code",
+  label: "Рабочий аккаунт",
+  kind: "subscription",
+  overage: "none",
+  limit_ceiling_percent: 90,
+  home: {
+    path: "/accounts/first",
+    canonical_path: "/accounts/first",
+    location: "ade",
+    origin: "created",
+    state: "ok",
+  },
+  is_default: true,
+  sign_in: {
+    state: "signed_in",
+    source: "vendor_status",
+    method: "claude.ai",
+    checked_at: at,
+    identity: null,
+    plan: null,
+    expires_at: null,
+  },
+  limits: null,
+  projection: "none",
+  created_at: at,
+  updated_at: at,
+};
+const accounts: Common_Account[] = [
+  account,
+  {
+    ...account,
+    id: secondAccountId,
+    label: "Вторая подписка",
+    is_default: false,
+    home: {
+      ...account.home,
+      path: "/accounts/second",
+      canonical_path: "/accounts/second",
+    },
+  },
+  {
+    ...account,
+    id: codexAccountId,
+    client: "codex",
+    label: "Codex рабочий",
+    home: {
+      ...account.home,
+      path: "/accounts/codex",
+      canonical_path: "/accounts/codex",
+    },
+    sign_in: { ...account.sign_in, method: "chatgpt" },
+  },
+];
+
+const parts: Common_AdapterHandoverPart[] = [
+  { kind: "header", state: "included", file: "README.md", bytes: 640 },
+  {
+    kind: "task",
+    state: "included",
+    file: "task.md",
+    bytes: 1800,
+    source: "task_record",
+    detail: { title: "Экран замены агента" },
+  },
+  {
+    kind: "worktree",
+    state: "included",
+    file: "worktree.md",
+    bytes: 2400,
+    detail: {
+      branch: "dev/handover-panel",
+      default_branch: "main",
+      ahead_of_default: 3,
+      behind_default: 0,
+      commits_listed: 3,
+      commits_more: 0,
+      staged: 1,
+      unstaged: 2,
+      conflicted: 0,
+      untracked: 1,
+      diff: { files: 4, insertions: 120, deletions: 8 },
+    },
+  },
+  {
+    kind: "transcript",
+    state: "included",
+    file: "excerpt.md",
+    bytes: 9200,
+    detail: { turns: 12, items: 40, tool_results_left_out: 18 },
+  },
+  {
+    kind: "instructions",
+    state: "included",
+    file: "instructions/AGENTS.md",
+    bytes: 3100,
+    detail: {
+      files: [
+        { path: "CLAUDE.md", state: "copied", bytes: 3100 },
+        { path: "CLAUDE.local.md", state: "listed", reason: "personal" },
+      ],
+    },
+  },
+  {
+    kind: "messages",
+    state: "unavailable",
+    file: "messages.md",
+    bytes: 0,
+    reason: "no_mailbox",
+  },
+  {
+    kind: "sessions",
+    state: "included",
+    file: "sessions.md",
+    bytes: 320,
+    detail: { earlier: 2, transcript_path: false },
+  },
+];
+const files: Common_AdapterHandoverFile[] = [
+  {
+    name: "README.md",
+    text: "# Передача роли «Агент»\n\nПрочитайте файлы по порядку: задача, состояние ветки, конец разговора, инструкции проекта.\n",
+  },
+  {
+    name: "task.md",
+    text: "## Задача\n\nЭкран замены агента: панель, пакет, ход передачи и итог.\n",
+  },
+  {
+    name: "worktree.md",
+    text: "Ветка dev/handover-panel, 3 коммита впереди main.\nВ индексе 1 файл, изменено 2, новых 1.\n",
+  },
+  {
+    name: "excerpt.md",
+    text: "### Ход 11\nВладелец: проверь вёрстку панели на телефоне.\n\n### Ход 12\nАгент: панель собрана, осталась кнопка «Показать».\n",
+  },
+];
+
+/** A handover of the working agent, to Codex, in the step given. */
+function handover(
+  phase: Common_AdapterHandover["phase"],
+  patch: Partial<Common_AdapterHandover> = {},
+): Common_AdapterHandover {
+  return {
+    id: handoverId,
+    kind: "other_client",
+    phase,
+    phase_started_at: later(-42),
+    deadline_at: null,
+    input_held: false,
+    confirm: true,
+    from: {
+      generation: 1,
+      client: "claude_code",
+      model: "claude-opus-5-5",
+      effort: "high",
+      account_id: accountId,
+      session_id: working.agent!.session.id,
+    },
+    to: {
+      generation: null,
+      client: "codex",
+      model: null,
+      effort: null,
+      account_id: null,
+    },
+    note: { state: "received", reason: null, bytes: 2100 },
+    parts,
+    pack_sha256: sha,
+    pack_bytes: 18_432,
+    pack_kept: true,
+    failure: null,
+    running: "none",
+    created_at: later(-120),
+    ended_at: null,
+    ...patch,
+  };
+}
+
+type Setup = FixtureBuild & {
+  projects: Common_Project[];
+  terminals: Common_Terminal[];
+  accounts: Common_Account[];
+  epoch: string;
+  at: string;
+  parts: Common_AdapterHandoverPart[];
+  files: Common_AdapterHandoverFile[];
+  handovers: Record<string, Common_AdapterHandover>;
+  handoverId: string;
+};
+
+function handoverBridge({
+  projects,
+  terminals: initialTerminals,
+  accounts,
+  epoch,
+  at,
+  parts,
+  files,
+  handovers: initialHandovers,
+  handoverId,
+  build,
+  desktop,
+}: Setup) {
+  const key = "ade-e2e-handover";
+  const saved = sessionStorage.getItem(key);
+  const state = saved
+    ? (JSON.parse(saved) as {
+        terminals: Common_Terminal[];
+        handovers: Record<string, Common_AdapterHandover>;
+      })
+    : { terminals: initialTerminals, handovers: initialHandovers };
+  const save = () => sessionStorage.setItem(key, JSON.stringify(state));
+  save();
+  const core = {
+    version: "0.1.0",
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+    build,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const requests: { op: string; args: unknown }[] = [];
+  const packAsks: unknown[] = [];
+  // The relaunch or confirmation that waits for the handover's next step.
+  let waiting: { id: number; roleId: string } | undefined;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const refuse = (id: number, code: string, details: object = {}) =>
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code,
+        message: code,
+        retryable: false,
+        admitted: false,
+        details,
+      },
+    });
+  const terminalOf = (role: string) =>
+    state.terminals.find((each) => each.agent?.role_id === role);
+  const roleOf = (terminal: Common_Terminal) => ({
+    id: terminal.agent!.role_id,
+    project_id: terminal.project_id,
+    key: "agent",
+    title: terminal.title,
+    client: terminal.agent!.client,
+    model: terminal.agent!.model,
+    effort: terminal.agent!.effort,
+    worktree_id: null,
+    terminal_id: terminal.id,
+    session: terminal.agent!.session,
+    history: [],
+    state: terminal.agent!.state,
+    created_at: at,
+    updated_at: at,
+    removed_at: null,
+    ...(state.handovers[terminal.agent!.role_id]
+      ? { handover: state.handovers[terminal.agent!.role_id] }
+      : {}),
+  });
+  const updateTerminal = (next: Common_Terminal) => {
+    state.terminals = state.terminals.map((each) =>
+      each.id === next.id ? next : each,
+    );
+    save();
+    send({
+      t: "evt",
+      sub: 1,
+      ev: ++ev,
+      name: "terminal.updated",
+      data: { terminal: next },
+    });
+  };
+  /** The next step of a role's handover, as the test drives it. */
+  const step = (
+    role: string,
+    change: {
+      handover?: Partial<Common_AdapterHandover>;
+      terminal?: Partial<Common_Terminal>;
+      agent?: Partial<NonNullable<Common_Terminal["agent"]>>;
+      reply?: boolean;
+    },
+  ) => {
+    const current = state.handovers[role];
+    if (current && change.handover)
+      state.handovers[role] = { ...current, ...change.handover };
+    save();
+    const terminal = terminalOf(role);
+    if (terminal && (change.terminal || change.agent))
+      updateTerminal({
+        ...terminal,
+        ...change.terminal,
+        agent: { ...terminal.agent!, ...change.agent },
+      });
+    if (change.reply && waiting?.roleId === role) {
+      const answered = terminalOf(role)!;
+      reply(waiting.id, {
+        role: roleOf(answered),
+        terminal: answered,
+        handover: state.handovers[role],
+      });
+      waiting = undefined;
+    }
+  };
+  /** What `agent.handover_pack` says about a target (handover.md 4.2). */
+  const preview = (role: string, target: Record<string, unknown>) => {
+    const terminal = terminalOf(role)!;
+    const agent = terminal.agent!;
+    const current = terminal.accounts?.find(
+      (binding) => binding.client === agent.client,
+    )?.account_id;
+    const client = (target.client as string | undefined) ?? agent.client;
+    const chosen = target.account_id as string | undefined;
+    const resume =
+      client !== agent.client
+        ? { available: false, via: null, reasons: ["other_client"] }
+        : chosen && current && chosen !== current
+          ? {
+              available: true,
+              via: "move",
+              reasons: [],
+              checked: ["target", "home", "sign_in", "reading", "gates"],
+            }
+          : agent.session.resumable
+            ? { available: true, via: "relaunch", reasons: [] }
+            : { available: false, via: null, reasons: ["unverified"] };
+    const running = terminal.state === "running";
+    const turn = agent.state === "running";
+    return {
+      estimate: true,
+      resume: { checked: [], deferred: [], ...resume },
+      note: running
+        ? {
+            possible_after_wait: true,
+            eligible_now: !turn,
+            ...(turn ? { reason_now: "not_idle" } : {}),
+          }
+        : {
+            possible_after_wait: false,
+            eligible_now: false,
+            reason: "not_running",
+          },
+      confirm_default: client !== agent.client,
+      parts,
+    };
+  };
+
+  Object.assign(window, {
+    isTauri: true,
+    ADE_HANDOVER_REQUESTS: () => requests,
+    ADE_HANDOVER_PACK_ASKS: () => packAsks,
+    ADE_HANDOVER_STEP: step,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return desktop;
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const body = args as Uint8Array;
+            const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+              t: string;
+              id: number;
+              op: string;
+              args: Record<string, unknown>;
+            };
+            if (frame.t === "hello") {
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: ["agents", "accounts"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            }
+            if (frame.t !== "req") return null;
+            const project = frame.args?.project_id as string | undefined;
+            switch (frame.op) {
+              case "core.status":
+                reply(frame.id, { ...status, limits });
+                break;
+              case "events.subscribe":
+                reply(frame.id, {
+                  sub: 1,
+                  cursor: { epoch, ev },
+                  snapshot: {
+                    core: status,
+                    projects,
+                    terminals: state.terminals,
+                    operations: [],
+                    worktrees: [],
+                    accounts,
+                  },
+                });
+                break;
+              case "terminal.list":
+                reply(frame.id, {
+                  terminals: state.terminals.filter(
+                    (each) => !project || each.project_id === project,
+                  ),
+                });
+                break;
+              case "worktree.list":
+                reply(frame.id, { worktrees: [] });
+                break;
+              case "role.list":
+                reply(frame.id, {
+                  roles: state.terminals
+                    .filter(
+                      (each) =>
+                        each.agent && (!project || each.project_id === project),
+                    )
+                    .map(roleOf),
+                });
+                break;
+              case "account.list":
+                reply(frame.id, { accounts });
+                break;
+              case "account.resolve": {
+                const client = frame.args.client as string;
+                if (client === "qwen_code") {
+                  refuse(frame.id, "account_unusable", {
+                    reason: "client_not_installed",
+                  });
+                  break;
+                }
+                const own = accounts.find((each) => each.client === client);
+                if (!own) {
+                  refuse(frame.id, "no_account");
+                  break;
+                }
+                reply(frame.id, {
+                  binding: {
+                    client,
+                    account_id: own.id,
+                    resolved_by: "client_default",
+                  },
+                  account: own,
+                });
+                break;
+              }
+              case "account.project.get":
+                reply(frame.id, {
+                  settings: {
+                    project_id: project,
+                    auto_move: false,
+                    allowed: [],
+                  },
+                });
+                break;
+              case "account.model_options": {
+                const codex = frame.args.client === "codex";
+                reply(frame.id, {
+                  default_model: codex ? "gpt-5.5-codex" : "claude-opus-5-5",
+                  models: codex
+                    ? [
+                        {
+                          id: "gpt-5.5-codex",
+                          output_micros_per_mtok: 10_000_000,
+                          efforts: null,
+                        },
+                      ]
+                    : [
+                        {
+                          id: "claude-opus-5-5",
+                          output_micros_per_mtok: 25_000_000,
+                          efforts: null,
+                        },
+                        {
+                          id: "claude-sonnet-5-5",
+                          output_micros_per_mtok: 15_000_000,
+                          efforts: null,
+                        },
+                      ],
+                  efforts: ["low", "medium", "high", "xhigh", "max"],
+                });
+                break;
+              }
+              case "agent.handover_pack": {
+                packAsks.push(frame.args);
+                const role = frame.args.role_id as string;
+                if (frame.args.handover_id) {
+                  const current = state.handovers[role];
+                  if (!current?.pack_kept) {
+                    reply(frame.id, {
+                      handover_id: frame.args.handover_id,
+                      pack_sha256: null,
+                      changed: false,
+                      pack_kept: false,
+                      parts,
+                    });
+                    break;
+                  }
+                  reply(frame.id, {
+                    handover_id: current.id,
+                    pack_sha256: current.pack_sha256,
+                    changed: false,
+                    pack_kept: true,
+                    parts: current.parts,
+                    ...(frame.args.text ? { files } : {}),
+                  });
+                  break;
+                }
+                reply(frame.id, {
+                  ...preview(
+                    role,
+                    frame.args.target as Record<string, unknown>,
+                  ),
+                  ...(frame.args.text ? { files } : {}),
+                });
+                break;
+              }
+              case "agent.relaunch": {
+                requests.push({ op: frame.op, args: frame.args });
+                const role = frame.args.role_id as string;
+                const terminal = terminalOf(role)!;
+                const asked = frame.args.handover as
+                  { note: string; confirm: boolean } | undefined;
+                if (!asked) {
+                  updateTerminal({
+                    ...terminal,
+                    generation: terminal.generation + 1,
+                  });
+                  reply(frame.id, {
+                    role: roleOf(terminalOf(role)!),
+                    terminal: terminalOf(role),
+                  });
+                  break;
+                }
+                const agent = terminal.agent!;
+                const client = (frame.args.client as string) ?? agent.client;
+                const wait = (frame.args.wait_ms as number | undefined) ?? 0;
+                const started = new Date().toISOString();
+                state.handovers[role] = {
+                  id: handoverId,
+                  kind:
+                    client === agent.client ? "fresh_session" : "other_client",
+                  phase: wait > 0 ? "waiting_idle" : "stopping",
+                  phase_started_at: started,
+                  deadline_at:
+                    wait > 0 ? new Date(Date.now() + wait).toISOString() : null,
+                  input_held: false,
+                  confirm: asked.confirm,
+                  from: {
+                    generation: terminal.generation,
+                    client: agent.client,
+                    model: agent.model,
+                    effort: agent.effort,
+                    account_id:
+                      terminal.accounts?.find(
+                        (binding) => binding.client === agent.client,
+                      )?.account_id ?? null,
+                    session_id: agent.session.id,
+                  },
+                  to: {
+                    generation: null,
+                    client: client as Common_AdapterHandover["to"]["client"],
+                    model: (frame.args.model as string | null) ?? null,
+                    effort: (frame.args.effort as string | null) ?? null,
+                    account_id: (frame.args.account_id as string) ?? null,
+                  },
+                  note:
+                    asked.note === "request"
+                      ? { state: "pending", reason: null, bytes: null }
+                      : {
+                          state: "skipped",
+                          reason: "not_requested",
+                          bytes: null,
+                        },
+                  parts: [],
+                  pack_sha256: null,
+                  pack_bytes: null,
+                  pack_kept: false,
+                  failure: null,
+                  running: "outgoing",
+                  created_at: started,
+                  ended_at: null,
+                };
+                save();
+                waiting = { id: frame.id, roleId: role };
+                break;
+              }
+              case "agent.handover_confirm": {
+                requests.push({ op: frame.op, args: frame.args });
+                const role = frame.args.role_id as string;
+                const current = state.handovers[role]!;
+                const action = frame.args.action as string;
+                if (action === "cancel") {
+                  state.handovers[role] = {
+                    ...current,
+                    phase: "cancelled",
+                    phase_started_at: new Date().toISOString(),
+                    pack_kept: false,
+                    ended_at: new Date().toISOString(),
+                  };
+                  save();
+                  reply(frame.id, {
+                    role: roleOf(terminalOf(role)!),
+                    handover: state.handovers[role],
+                  });
+                  break;
+                }
+                state.handovers[role] = {
+                  ...current,
+                  phase: "starting",
+                  phase_started_at: new Date().toISOString(),
+                };
+                save();
+                waiting = { id: frame.id, roleId: role };
+                break;
+              }
+              default:
+                refuse(frame.id, "unsupported");
+            }
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+type Step = {
+  handover?: Partial<Common_AdapterHandover>;
+  terminal?: Partial<Common_Terminal>;
+  agent?: Partial<NonNullable<Common_Terminal["agent"]>>;
+  reply?: boolean;
+};
+
+async function stepTo(page: Page, role: string, change: Step) {
+  await page.evaluate(
+    ([role, change]) =>
+      (
+        Reflect.get(window, "ADE_HANDOVER_STEP") as (
+          role: string,
+          change: Step,
+        ) => void
+      )(role, change),
+    [role, change] as const,
+  );
+}
+
+async function requests(page: Page) {
+  return page.evaluate(() =>
+    (
+      Reflect.get(window, "ADE_HANDOVER_REQUESTS") as () => {
+        op: string;
+        args: unknown;
+      }[]
+    )(),
+  );
+}
+
+async function start(
+  page: Page,
+  width: number,
+  options: {
+    terminals?: Common_Terminal[];
+    handovers?: Record<string, Common_AdapterHandover>;
+  } = {},
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await page.clock.setFixedTime(now);
+  await addCoreBridge(page, handoverBridge, {
+    projects: [project, sandbox],
+    terminals: options.terminals ?? [working, sandboxTerminal],
+    accounts,
+    epoch,
+    at,
+    parts,
+    files,
+    handovers: options.handovers ?? {},
+    handoverId,
+  });
+}
+
+/** The role's header on the single-agent page (adapters.md 9). */
+async function singleAgent(page: Page) {
+  await page.goto(`/?project=${projectId}`);
+  const header = page
+    .getByRole("region", { name: "Агент проекта" })
+    .getByRole("region", { name: "Агент", exact: true });
+  await expect(header).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  return header;
+}
+
+async function openPanel(header: Locator) {
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  await header
+    .getByRole("button", { name: "Заменить агента…", exact: true })
+    .click();
+  const form = header.getByRole("form", { name: "Заменить агента" });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+async function choose(form: Locator, field: string, option: RegExp) {
+  await form.getByRole("combobox", { name: field }).click();
+  await form
+    .getByRole("listbox", { name: field })
+    .getByRole("option", { name: option })
+    .click();
+  await expect(form.getByRole("listbox", { name: field })).toHaveCount(0);
+}
+
+async function fitsWidth(page: Page, width: number) {
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(width);
+}
+
+async function capture(target: Locator | Page, path: string) {
+  await shot(target, { path, animations: "disabled" });
+}
+
+for (const width of [390, 1440]) {
+  test(`the panel shows cases A, B, C and D and the pack at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, { terminals: [idle, sandboxTerminal] });
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+    const fresh = form.getByRole("radio", {
+      name: "Новый сеанс с передачей контекста",
+    });
+    const receives = form.getByRole("region", {
+      name: "Что получит новый агент",
+    });
+
+    // Case A: the session continues on another model.
+    await expect(resume).toBeChecked();
+    await choose(form, "Модель", /^Claude Sonnet 5\.5/);
+    await expect(
+      form.getByText(
+        "Первый ответ на новой модели перечитает весь разговор без кэша",
+      ),
+    ).toBeVisible();
+    await expect(receives).toContainText("Контекст остаётся в сеансе");
+    await fitsWidth(page, width);
+    await capture(header, info.outputPath(`handover-case-a-${width}.png`));
+
+    // Case B: the session moves to another account of the same client.
+    await choose(form, "Модель", /^Claude Opus 5\.5/);
+    await choose(form, "Аккаунт", /^Вторая подписка/);
+    await expect(resume).toBeChecked();
+    await expect(
+      form.getByText("Сеанс переедет на другой аккаунт, как при переносе"),
+    ).toBeVisible();
+    await expect(
+      form.getByText(
+        "Аккаунт проверен по сохранённым данным, проверка повторится перед переносом",
+      ),
+    ).toBeVisible();
+    await capture(header, info.outputPath(`handover-case-b-${width}.png`));
+
+    // Case C: another client gets the context as a file.
+    await choose(form, "Клиент", /^Codex/);
+    await expect(resume).toBeDisabled();
+    await expect(resume).toHaveAccessibleDescription(
+      "Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+    );
+    await expect(fresh).toBeChecked();
+    await expect(
+      form.getByRole("checkbox", { name: "Показать пакет перед запуском" }),
+    ).toBeChecked();
+    await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+      "По умолчанию · Codex рабочий",
+    );
+    await expect(receives).toContainText("Экран замены агента");
+    await expect(receives).toContainText("CLAUDE.local.md");
+    await expect(receives).toContainText("почты ролей пока нет");
+    await fitsWidth(page, width);
+    await capture(header, info.outputPath(`handover-case-c-${width}.png`));
+
+    // «Показать»: the estimated pack's text, read-only.
+    const show = receives.getByRole("button", { name: "Показать" });
+    await show.click();
+    await expect(show).toHaveAttribute("aria-expanded", "true");
+    const pack = page.getByRole("region", { name: "Пакет для нового агента" });
+    await expect(pack.getByText("Экран замены агента: панель")).toBeVisible();
+    await expect(pack.getByRole("button", { name: "Назад" })).toBeFocused();
+    await capture(
+      width === 390 ? page : header,
+      info.outputPath(`handover-pack-preview-${width}.png`),
+    );
+    await page.keyboard.press("Escape");
+    await expect(pack).toHaveCount(0);
+    await expect(show).toBeFocused();
+    await expect(form).toBeVisible();
+
+    // Case D: the same client in a new session with the pack.
+    await choose(form, "Клиент", /^Claude Code/);
+    await expect(resume).toBeEnabled();
+    await fresh.check();
+    await expect(fresh).toBeChecked();
+    await expect(
+      form.getByRole("checkbox", { name: "Показать пакет перед запуском" }),
+    ).not.toBeChecked();
+    await expect(
+      form.getByRole("checkbox", {
+        name: "Попросить агента написать записку перед остановкой",
+      }),
+    ).toBeChecked();
+    await capture(header, info.outputPath(`handover-case-d-${width}.png`));
+    expect(await requests(page)).toEqual([]);
+  });
+
+  test(`a replacement during a turn waits for a pause and is sent on the sandbox at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width);
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const note = form.getByRole("checkbox", {
+      name: "Попросить агента написать записку перед остановкой",
+    });
+    const wait = form.getByRole("radio", { name: /^Дождаться паузы/ });
+    const stopNow = form.getByRole("radio", {
+      name: "Остановить и применить сейчас",
+    });
+    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+
+    await form
+      .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+      .check();
+    await expect(wait).toBeChecked();
+    // Stopping at once while the agent works leaves no room for its note.
+    await stopNow.check();
+    await expect(note).toBeDisabled();
+    await expect(note).toHaveAccessibleDescription("агент сейчас работает");
+    await expect(form.getByText("Текущий шаг агента прервётся")).toBeVisible();
+    // Waiting for a pause makes the note possible again.
+    await wait.check();
+    await expect(note).toBeEnabled();
+    await expect(note).toBeChecked();
+    await expect(note).toHaveAccessibleDescription(
+      "Займёт один ответ агента на текущем аккаунте, до 5 минут",
+    );
+    // Another client: continuing becomes unavailable, with its reason.
+    await expect(resume).toBeEnabled();
+    await choose(form, "Клиент", /^Codex/);
+    await expect(resume).toBeDisabled();
+    await expect(resume).toHaveAccessibleDescription(
+      "Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+    );
+    await capture(header, info.outputPath(`handover-turn-${width}.png`));
+    expect(await requests(page)).toEqual([]);
+
+    // The sandbox: its stand-in, no account or model to choose.
+    await page.goto(`/?project=${sandboxId}&tab=terminals`);
+    const stand = page.getByRole("region", {
+      name: "Агент песочницы",
+      exact: true,
+    });
+    await expect(stand).toBeVisible();
+    const sandboxForm = await openPanel(stand);
+    await expect(
+      sandboxForm.getByRole("combobox", { name: "Аккаунт" }),
+    ).toHaveCount(0);
+    await expect(
+      sandboxForm.getByRole("combobox", { name: "Модель" }),
+    ).toHaveCount(0);
+    await sandboxForm
+      .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+      .check();
+    await expect(
+      sandboxForm.getByRole("checkbox", {
+        name: "Попросить агента написать записку перед остановкой",
+      }),
+    ).toBeChecked();
+    await sandboxForm
+      .getByRole("textbox", { name: "Что передать дополнительно" })
+      .fill("Проверь кнопку «Показать» на телефоне.");
+    await capture(stand, info.outputPath(`handover-sandbox-${width}.png`));
+    await sandboxForm
+      .getByRole("button", { name: "Заменить", exact: true })
+      .click();
+    await expect(sandboxForm).toHaveCount(0);
+    await expect
+      .poll(() => requests(page))
+      .toEqual([
+        {
+          op: "agent.relaunch",
+          args: {
+            role_id: sandboxRoleId,
+            expect_generation: 1,
+            session: "new",
+            wait_ms: 600_000,
+            handover: {
+              note: "request",
+              owner_note: "Проверь кнопку «Показать» на телефоне.",
+              confirm: false,
+            },
+          },
+        },
+      ]);
+    await expect(stand.getByText("Ждём паузы агента…")).toBeVisible();
+    await expect(stand.getByText("осталось 10:00")).toBeVisible();
+  });
+
+  test(`each step of a handover reads the same after a reload at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width);
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    await choose(form, "Клиент", /^Codex/);
+    // The core's estimate has arrived: the note and the check are on.
+    await expect(
+      form.getByRole("checkbox", {
+        name: "Попросить агента написать записку перед остановкой",
+      }),
+    ).toBeChecked();
+    await expect(
+      form.getByRole("checkbox", { name: "Показать пакет перед запуском" }),
+    ).toBeChecked();
+    await form.getByRole("button", { name: "Заменить", exact: true }).click();
+    await expect(form).toHaveCount(0);
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toEqual({
+        op: "agent.relaunch",
+        args: {
+          role_id: roleId,
+          expect_generation: 1,
+          session: "new",
+          client: "codex",
+          model: null,
+          effort: null,
+          wait_ms: 600_000,
+          handover: { note: "request", confirm: true },
+        },
+      });
+
+    const stop = header.getByRole("button", { name: "Остановить" });
+    const more = header.getByRole("button", { name: "Ещё действия" });
+    const expectStep = async (label: string, time?: string) => {
+      const line = header.locator(".handover-step");
+      await expect(line.getByRole("status")).toHaveText(label);
+      if (time) await expect(line.locator(".handover-time")).toHaveText(time);
+      else await expect(line.locator(".handover-time")).toHaveCount(0);
+    };
+
+    await expectStep("Ждём паузы агента…", "осталось 10:00");
+    await expect(stop).toBeEnabled();
+    await capture(header, info.outputPath(`handover-step-wait-${width}.png`));
+
+    // The note: 0:42 of 5:00, input held.
+    await stepTo(page, roleId, {
+      handover: {
+        phase: "requesting_note",
+        phase_started_at: later(-42),
+        deadline_at: later(258),
+        input_held: true,
+      },
+      agent: { state: "waiting_input", idle_confirmed_at: later(-43) },
+    });
+    await expectStep("Агент пишет записку…", "0:42 из 5:00");
+    await expect(stop).toBeEnabled();
+    await capture(header, info.outputPath(`handover-step-note-${width}.png`));
+    await page.reload();
+    await expectStep("Агент пишет записку…", "0:42 из 5:00");
+    await expect(stop).toBeEnabled();
+    await more.click();
+    await expect(
+      header.getByRole("button", { name: "Заменить агента…", exact: true }),
+    ).toHaveAccessibleDescription(
+      "Идёт передача агента. Дождитесь её конца или остановите агента.",
+    );
+    await more.click();
+
+    for (const [phase, label, name] of [
+      ["stopping", "Останавливаем агента…", "stop"],
+      ["building", "Собираем контекст…", "build"],
+    ] as const) {
+      await stepTo(page, roleId, {
+        handover: {
+          phase,
+          phase_started_at: later(-1),
+          deadline_at: null,
+          input_held: true,
+        },
+      });
+      await expectStep(label);
+      await capture(
+        header,
+        info.outputPath(`handover-step-${name}-${width}.png`),
+      );
+    }
+
+    // `confirming`: the old agent stopped, the pack waits for the owner.
+    await stepTo(page, roleId, {
+      handover: {
+        phase: "confirming",
+        phase_started_at: later(-2),
+        input_held: false,
+        note: { state: "received", reason: null, bytes: 2100 },
+        parts,
+        pack_sha256: "b".repeat(64),
+        pack_bytes: 18_432,
+        pack_kept: true,
+        running: "none",
+      },
+      terminal: { state: "exited", exit: exited.exit },
+      agent: { state: "ended" },
+      reply: true,
+    });
+    const ready = header.getByText(
+      "Пакет готов: 18 КБ. Проверьте его перед запуском Codex.",
+    );
+    const review = header.getByRole("button", {
+      name: "Проверить и запустить",
+    });
+    await expect(ready).toBeVisible();
+    await expect(review).toBeVisible();
+    await page.reload();
+    await expect(ready).toBeVisible();
+    await expect(review).toBeVisible();
+    await expect(review).toHaveAttribute("aria-expanded", "false");
+    await capture(header, info.outputPath(`handover-confirming-${width}.png`));
+
+    // «Запустить Codex»: the incoming agent starts.
+    await review.click();
+    const pack = page.getByRole("region", { name: "Пакет для Codex" });
+    await expect(
+      pack.getByText("Уйдёт в OpenAI вместе с первым сообщением нового агента"),
+    ).toBeVisible();
+    await pack.getByRole("button", { name: "Запустить Codex" }).click();
+    await expectStep("Запускаем Codex…");
+    await capture(
+      header,
+      info.outputPath(`handover-step-starting-${width}.png`),
+    );
+    expect((await requests(page)).at(-1)).toEqual({
+      op: "agent.handover_confirm",
+      args: {
+        role_id: roleId,
+        handover_id: handoverId,
+        action: "start",
+        pack_sha256: "b".repeat(64),
+      },
+    });
+  });
+
+  test(`the confirmation and the result at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, {
+      terminals: [exited, sandboxTerminal],
+      handovers: { [roleId]: handover("confirming") },
+    });
+    const header = await singleAgent(page);
+    const review = header.getByRole("button", {
+      name: "Проверить и запустить",
+    });
+    await review.click();
+    await expect(review).toHaveAttribute("aria-expanded", "true");
+    const pack = page.getByRole("region", { name: "Пакет для Codex" });
+    await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
+    await expect(
+      pack.getByRole("button", { name: "Запустить Codex" }),
+    ).toBeEnabled();
+    await expect(
+      pack.getByRole("button", { name: "Отменить передачу" }),
+    ).toBeEnabled();
+    await capture(
+      width === 390 ? page : header,
+      info.outputPath(`handover-confirm-${width}.png`),
+    );
+    await pack.getByRole("button", { name: "Запустить Codex" }).click();
+    await expect(pack).toHaveCount(0);
+
+    // `done`: the new Codex agent runs in the same tab.
+    await stepTo(page, roleId, {
+      handover: {
+        phase: "done",
+        phase_started_at: later(0),
+        to: {
+          generation: 2,
+          client: "codex",
+          model: null,
+          effort: null,
+          account_id: codexAccountId,
+        },
+        running: "incoming",
+        ended_at: later(0),
+      },
+      terminal: { state: "running", exit: null, generation: 2 },
+      agent: { client: "codex", state: "running" },
+      reply: true,
+    });
+    const result = header.locator(".handover-result");
+    await expect(result).toContainText("Передано: 6 частей, 18 КБ");
+    const passed = result.getByRole("button", { name: "Что передано" });
+    await expect(passed).toBeVisible();
+    await capture(header, info.outputPath(`handover-done-${width}.png`));
+    await passed.click();
+    await expect(
+      page
+        .getByRole("region", { name: "Что передано" })
+        .getByRole("heading", { name: "README.md" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(passed).toBeFocused();
+    await result.getByRole("button", { name: "Скрыть итог передачи" }).click();
+    await expect(result).toHaveCount(0);
+  });
+
+  test(`a failed handover says where it stopped and offers to continue at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, {
+      terminals: [exited, sandboxTerminal],
+      handovers: {
+        [roleId]: handover("failed", {
+          failure: { code: "spawn_failed", phase: "starting" },
+          running: "none",
+          ended_at: later(-5),
+        }),
+      },
+    });
+    const header = await singleAgent(page);
+    const result = header.locator(".handover-result");
+    await expect(result).toContainText(
+      "Передача не удалась на шаге «запуск нового агента»: новый агент не запустился.",
+    );
+    await expect(result).toContainText("Агент остановлен, новый не запущен");
+    await expect(
+      result.getByRole("button", { name: "Продолжить" }),
+    ).toBeVisible();
+    await capture(header, info.outputPath(`handover-failed-${width}.png`));
+  });
+
+  test(`the panel is reachable by keyboard with visible focus at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, { terminals: [idle, sandboxTerminal] });
+    const header = await singleAgent(page);
+    const more = header.getByRole("button", { name: "Ещё действия" });
+    await more.focus();
+    await page.keyboard.press("Enter");
+    const item = header.getByRole("button", {
+      name: "Заменить агента…",
+      exact: true,
+    });
+    await item.focus();
+    await page.keyboard.press("Enter");
+    const form = header.getByRole("form", { name: "Заменить агента" });
+    await expect(form.getByRole("combobox", { name: "Клиент" })).toBeFocused();
+    await form
+      .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+      .focus();
+    await page.keyboard.press("Space");
+    await expect(
+      form.getByRole("radio", { name: "Новый сеанс с передачей контекста" }),
+    ).toBeChecked();
+
+    // Tab walks every control of the panel up to «Заменить».
+    const reached: string[] = [];
+    for (let count = 0; count < 40; count++) {
+      await page.keyboard.press("Tab");
+      const focused = await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement | null;
+        if (!element) return null;
+        const style = getComputedStyle(element);
+        return {
+          name:
+            element.getAttribute("aria-label") ??
+            element.closest("label")?.textContent?.trim() ??
+            element.textContent?.trim() ??
+            "",
+          tag: element.tagName,
+          visible:
+            element.matches(":focus-visible") &&
+            style.outlineStyle !== "none" &&
+            style.outlineWidth !== "0px",
+          inside: Boolean(element.closest("form")),
+        };
+      });
+      if (!focused?.inside) break;
+      reached.push(focused.name);
+      expect(focused.visible, `focus visible on ${focused.name}`).toBe(true);
+      if (focused.name === "Заменить") break;
+    }
+    expect(reached).toEqual(
+      expect.arrayContaining([
+        "Попросить агента написать записку перед остановкой",
+        "Показать пакет перед запуском",
+        "Показать",
+        "Заменить",
+      ]),
+    );
+    await expect(
+      form.getByRole("button", { name: "Заменить", exact: true }),
+    ).toBeFocused();
+    await capture(header, info.outputPath(`handover-focus-${width}.png`));
+    await page.keyboard.press("Escape");
+    await expect(form).toHaveCount(0);
+    await expect(more).toBeFocused();
+  });
+}

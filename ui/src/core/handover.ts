@@ -1,0 +1,328 @@
+// S3-H5: what the «Заменить агента» panel and the role tab header show about a
+// handover (handover.md 5). Every line comes from the structured fields of
+// handover.md 4; nothing here parses prose.
+import type {
+  Common_AccountClient,
+  Common_AdapterHandover,
+  Common_AdapterHandoverNoteReason,
+  Common_AdapterHandoverPart,
+  Common_AdapterHandoverResumeReason,
+  Common_AdapterHandoverUnavailable,
+} from "../ipc/wire.generated";
+import type { ErrorTexts } from "./errors";
+import { moveErrorText } from "./moves";
+import { strings } from "../strings";
+
+const text = strings.handover;
+
+/** How long «Дождаться паузы» waits for the agent (handover.md 5.1). */
+export const WAIT_MS = 600_000;
+/** The owner's own words for the incoming agent (handover.md 4.1). */
+export const OWNER_NOTE_MAX = 4000;
+
+export function unfinished(handover: Common_AdapterHandover): boolean {
+  return (
+    handover.phase !== "done" &&
+    handover.phase !== "failed" &&
+    handover.phase !== "cancelled"
+  );
+}
+
+/**
+ * The newer of two records of a role's handover: a later handover, or a later
+ * step of the same one. The live roles, `role.list` and an operation's answer
+ * can each arrive first.
+ */
+export function newerHandover(
+  a: Common_AdapterHandover | undefined,
+  b: Common_AdapterHandover | undefined,
+): Common_AdapterHandover | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.id !== b.id) return a.created_at >= b.created_at ? a : b;
+  if (!unfinished(a) && unfinished(b)) return a;
+  if (!unfinished(b) && unfinished(a)) return b;
+  return a.phase_started_at >= b.phase_started_at ? a : b;
+}
+
+/** «7:12» for a span in milliseconds, rounded down to whole seconds. */
+export function clock(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/**
+ * The step a running handover is in, for the tab header (handover.md 5.3):
+ * the step, and its time apart, so only the step is announced.
+ */
+export function stepLine(
+  handover: Common_AdapterHandover,
+  now: number,
+): { label: string; time?: string } | undefined {
+  const started = Date.parse(handover.phase_started_at);
+  const deadline = handover.deadline_at
+    ? Date.parse(handover.deadline_at)
+    : null;
+  switch (handover.phase) {
+    case "waiting_idle":
+      return {
+        label: text.step.waiting,
+        time:
+          deadline === null ? undefined : text.step.left(clock(deadline - now)),
+      };
+    case "requesting_note":
+      return {
+        label: text.step.note,
+        time:
+          deadline === null
+            ? clock(now - started)
+            : text.step.of(
+                clock(Math.min(now, deadline) - started),
+                clock(deadline - started),
+              ),
+      };
+    case "stopping":
+      return { label: text.step.stopping };
+    case "building":
+      return { label: text.step.building };
+    case "starting":
+      return {
+        label: text.step.starting(strings.accounts.clients[handover.to.client]),
+      };
+    default:
+      return undefined;
+  }
+}
+
+/** Why the owner cannot continue the session, in words (handover.md 4.2). */
+export function resumeReasons(
+  reasons: readonly Common_AdapterHandoverResumeReason[],
+): string {
+  return reasons.map((reason) => text.resumeReasons[reason]).join(" ");
+}
+
+export function noteReason(
+  reason: Common_AdapterHandoverNoteReason | undefined | null,
+): string {
+  return reason ? text.noteReasons[reason] : text.noteReasons.unknown;
+}
+
+function unavailable(reason: Common_AdapterHandoverUnavailable | undefined) {
+  return reason ? text.unavailable[reason] : text.unavailable.unknown;
+}
+
+const carried = (part: Common_AdapterHandoverPart | undefined) =>
+  part?.state === "included" || part?.state === "cut";
+
+/** One row of «Что получит новый агент» (handover.md 5.2). */
+export type PackRow = {
+  key: string;
+  label: string;
+  value: string;
+  items?: string[];
+};
+
+/**
+ * The rows of the pack list, from each part's state, source and detail. `note`
+ * says whether the note will be asked for and, if not, why.
+ */
+export function packRows(
+  parts: readonly Common_AdapterHandoverPart[],
+  note: { requested: boolean; reason?: string },
+): PackRow[] {
+  const rows: PackRow[] = [];
+  const find = <K extends Common_AdapterHandoverPart["kind"]>(kind: K) =>
+    parts.find(
+      (part): part is Extract<Common_AdapterHandoverPart, { kind: K }> =>
+        part.kind === kind,
+    );
+  const task = find("task");
+  if (task) {
+    const source = task.source ? text.rows.taskSource[task.source] : undefined;
+    const title = task.detail?.title;
+    rows.push({
+      key: "task",
+      label: text.rows.task,
+      value: carried(task)
+        ? [
+            source,
+            title ? `«${title}»` : undefined,
+            task.state === "cut" ? text.rows.cut : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : text.rows.taskMissing,
+    });
+  }
+  const worktree = find("worktree");
+  if (worktree) {
+    const detail = worktree.detail;
+    rows.push({
+      key: "worktree",
+      label: text.rows.worktree,
+      value:
+        worktree.state === "unavailable" || !detail
+          ? text.rows.unavailable(unavailable(worktree.reason))
+          : text.rows.branch(detail),
+    });
+  }
+  const transcript = find("transcript");
+  const excerpt = !transcript
+    ? undefined
+    : carried(transcript)
+      ? text.rows.excerpt(transcript.detail?.turns ?? 0)
+      : transcript.state === "unavailable"
+        ? text.rows.noExcerpt(unavailable(transcript.reason))
+        : text.rows.noExcerpt(text.rows.emptyExcerpt);
+  rows.push({
+    key: "note",
+    label: text.rows.note,
+    value: note.requested
+      ? text.rows.noteRequested
+      : [text.rows.noNote(note.reason ?? text.noteReasons.unknown), excerpt]
+          .filter(Boolean)
+          .join(" "),
+  });
+  const instructions = find("instructions");
+  if (instructions) {
+    const files = instructions.detail?.files ?? [];
+    rows.push({
+      key: "instructions",
+      label: text.rows.instructions,
+      value:
+        instructions.state === "unavailable"
+          ? text.rows.unavailable(unavailable(instructions.reason))
+          : files.length
+            ? text.rows.files(files.length)
+            : text.rows.none,
+      items: files.map(
+        (file) =>
+          `${file.path}: ${
+            file.state === "listed"
+              ? text.rows.listed[file.reason ?? "unknown"]
+              : text.rows.fileState[file.state]
+          }`,
+      ),
+    });
+  }
+  const messages = find("messages");
+  if (messages) {
+    rows.push({
+      key: "messages",
+      label: text.rows.messages,
+      value:
+        messages.state === "unavailable"
+          ? messages.reason === "no_mailbox"
+            ? text.rows.noMailbox
+            : text.rows.unavailable(unavailable(messages.reason))
+          : text.rows.messageCount(messages.detail?.included ?? 0),
+    });
+  }
+  const sessions = find("sessions");
+  if (sessions) {
+    rows.push({
+      key: "sessions",
+      label: text.rows.sessions,
+      value: strings.number(sessions.detail?.earlier ?? 0),
+    });
+  }
+  return rows;
+}
+
+/**
+ * The pack would carry neither a task nor a note nor an excerpt (handover.md
+ * 2.1): the owner is asked to write the task.
+ */
+export function packIsThin(
+  parts: readonly Common_AdapterHandoverPart[],
+  noteRequested: boolean,
+): boolean {
+  if (noteRequested || parts.length === 0) return false;
+  const task = parts.find((part) => part.kind === "task");
+  const transcript = parts.find((part) => part.kind === "transcript");
+  return !carried(task) && !carried(transcript);
+}
+
+/** Parts that went into the pack, as «Передано: <n> частей» counts them. */
+export function carriedParts(handover: Common_AdapterHandover): number {
+  return handover.parts.filter(carried).length;
+}
+
+/** Why a done handover passed no note, or nothing when it passed one. */
+export function missingNoteLine(
+  handover: Common_AdapterHandover,
+): string | undefined {
+  if (handover.note.state !== "skipped" && handover.note.state !== "failed")
+    return undefined;
+  const excerpt = carried(
+    handover.parts.find((part) => part.kind === "transcript"),
+  );
+  return text.result.noNote(noteReason(handover.note.reason), excerpt);
+}
+
+/** «Передача не удалась на шаге …» and what runs now (handover.md 5.3). */
+export function failureLines(handover: Common_AdapterHandover): string[] {
+  const failure = handover.failure;
+  if (!failure) return [text.result.failedUnknown];
+  if (failure.code === "not_idle" && handover.running === "outgoing")
+    return [text.result.notIdle];
+  const reason =
+    failure.code === "timeout"
+      ? failure.what === "stop"
+        ? text.failure.stopTimeout
+        : failure.what === "build"
+          ? text.failure.buildTimeout
+          : text.failure.timeout
+      : (text.failure.codes[failure.code] ??
+        strings.core.errors[failure.code] ??
+        strings.core.unknownError(failure.code));
+  const lines = [text.result.failed(text.phases[failure.phase], reason)];
+  if (handover.running === "none") lines.push(text.result.stoppedNone);
+  else if (handover.running === "outgoing")
+    lines.push(text.result.outgoingRuns);
+  else lines.push(text.result.incomingRuns);
+  return lines;
+}
+
+/** The company a client's pack goes to, for the confirmation's line. */
+export function vendor(client: Common_AccountClient): string {
+  return text.vendors[client];
+}
+
+/** The core's refusals of a handover's operations, in the panel's words. */
+export const handoverErrorText: ErrorTexts = (code, details) => {
+  if (code === "conflict") {
+    if (details.state === "handing_over") return text.errors.handingOver;
+    if (details.reason === "pack_not_ignored") return text.errors.notIgnored;
+    if (details.reason === "not_confirming") return text.errors.notConfirming;
+    if (details.reason === "pack_changed") return text.confirm.rebuilt;
+  }
+  if (code === "not_idle") return text.result.notIdle;
+  return moveErrorText(code, details);
+};
+
+/** Handovers whose result the owner dismissed, kept across reloads. */
+const dismissedKey = "ade.ui.handover.dismissed.v1";
+
+export function dismissedHandovers(): string[] {
+  try {
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(dismissedKey) ?? "[]",
+    );
+    return Array.isArray(saved)
+      ? saved.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function dismissHandover(id: string): void {
+  try {
+    const kept = [...dismissedHandovers().filter((item) => item !== id), id];
+    localStorage.setItem(dismissedKey, JSON.stringify(kept.slice(-50)));
+  } catch {
+    // Storage can be unavailable; the result then stays hidden in this view.
+  }
+}

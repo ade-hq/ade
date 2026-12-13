@@ -9,11 +9,12 @@ import {
   onSettled,
 } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
-import type { Args } from "../ipc/wire";
+import type { Args, Result } from "../ipc/wire";
 import { prepareOperation } from "../ipc/client";
 import type {
   Common_AccountClient,
   Common_AccountMove,
+  Common_AdapterHandover,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { ClientMark } from "../clients/ClientMark";
@@ -40,6 +41,7 @@ import { DialoguePane } from "../dialogue/DialoguePane";
 import { createWide } from "../dialogue/wide";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
+import { newerHandover, unfinished } from "./handover";
 import { RoleTabHeader } from "./RoleTabHeader";
 
 const TerminalView = lazy(async () => ({
@@ -105,7 +107,12 @@ export function createProjectTerminals(
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
-  >(op: K, args: Args<K>, onSuccess?: () => void, onFailure?: () => void) {
+  >(
+    op: K,
+    args: Args<K>,
+    onSuccess?: (result: Result<K>) => void,
+    onFailure?: () => void,
+  ) {
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
@@ -116,7 +123,7 @@ export function createProjectTerminals(
         track(operation.opId);
         const result = await operation.attempt(connected);
         if ("terminal" in result) setChosen(result.terminal.id);
-        onSuccess?.();
+        onSuccess?.(result);
       })
       .then((ok) => {
         if (!ok) onFailure?.();
@@ -143,6 +150,123 @@ export function createProjectTerminals(
   const moved = (roleId: string) => moves()[roleId];
   const setMoved = (move: Common_AccountMove) =>
     setMoves((held) => withMove(held, move));
+
+  // S3-H5: the newest handover of each role (handover.md 4.4), from the
+  // roles the core publishes when the connection carries them, else from
+  // `role.list`, and from the answers of the handover's own operations.
+  const liveRoles = () => core.liveRoles?.(projectId()) ?? null;
+  const [heldHandovers, setHeldHandovers] = createSignal<
+    ReadonlyMap<string, Common_AdapterHandover>
+  >(new Map());
+  const rememberHandover = (
+    roleId: string,
+    handover: Common_AdapterHandover | undefined,
+  ) => {
+    if (!handover) return;
+    setHeldHandovers((held) => {
+      const known = held.get(roleId);
+      if (known && newerHandover(known, handover) === known) return held;
+      return new Map(held).set(roleId, handover);
+    });
+  };
+  const handover = (roleId: string) =>
+    newerHandover(
+      liveRoles()?.find((role) => role.id === roleId)?.handover,
+      heldHandovers().get(roleId),
+    );
+  // Without the roles topic, `role.list` is read when a role tab changes and
+  // each second while a handover is unfinished.
+  const [handoverTick, setHandoverTick] = createSignal(0);
+  createEffect(
+    () => {
+      if (liveRoles() !== null) return null;
+      const connected = client();
+      if (!connected || !roleAvailable()) return null;
+      const tabs = terminals()
+        .filter((item) => item.agent)
+        .map((item) => `${item.id}:${item.generation}:${item.state}`)
+        .join(",");
+      return `${connected.welcome.core.instance_id}|${projectId()}|${tabs}|${handoverTick()}`;
+    },
+    (source) => {
+      const connected = client();
+      if (source === null || !connected) return;
+      let live = true;
+      connected
+        .request("role.list", { project_id: projectId() })
+        .then(({ roles }) => {
+          if (!live) return;
+          for (const role of roles) rememberHandover(role.id, role.handover);
+        })
+        .catch(() => undefined);
+      return () => {
+        live = false;
+      };
+    },
+  );
+  // A handover's operations run outside the project's action: a wait for the
+  // agent's pause or its note takes minutes, and «Остановить» stays available
+  // meanwhile (handover.md 3.1).
+  const [handoverWork, setHandoverWork] = createSignal<
+    ReadonlyMap<string, { running: boolean; error?: unknown }>
+  >(new Map());
+  const setWork = (
+    roleId: string,
+    work: { running: boolean; error?: unknown } | undefined,
+  ) =>
+    setHandoverWork((held) => {
+      const next = new Map(held);
+      if (work) next.set(roleId, work);
+      else next.delete(roleId);
+      return next;
+    });
+  const workRunning = () =>
+    [...handoverWork().values()].some((work) => work.running);
+  createEffect(
+    () =>
+      liveRoles() === null &&
+      ([...heldHandovers().values()].some(unfinished) || workRunning()),
+    (polling) => {
+      if (!polling) return;
+      const timer = setInterval(
+        () => setHandoverTick((count) => count + 1),
+        1000,
+      );
+      return () => clearInterval(timer);
+    },
+  );
+  function runHandover<K extends "agent.relaunch" | "agent.handover_confirm">(
+    roleId: string,
+    op: K,
+    args: Args<K>,
+    handlers: {
+      onDone?: (result: Result<K>) => void;
+      /** Takes the failure; without it the header shows the error. */
+      onFailure?: (error: unknown) => void;
+    } = {},
+  ) {
+    const connected = client();
+    if (!connected || handoverWork().get(roleId)?.running) return;
+    setWork(roleId, { running: true });
+    const operation = prepareOperation(op, args);
+    void operation.attempt(connected).then(
+      (result) => {
+        rememberHandover(roleId, result.handover);
+        if ("move" in result && result.move) setMoved(result.move);
+        setWork(roleId, undefined);
+        setHandoverTick((count) => count + 1);
+        handlers.onDone?.(result);
+      },
+      (error: unknown) => {
+        setWork(
+          roleId,
+          handlers.onFailure ? undefined : { running: false, error },
+        );
+        setHandoverTick((count) => count + 1);
+        handlers.onFailure?.(error);
+      },
+    );
+  }
 
   function moveAccount(
     args: Args<"account.move">,
@@ -199,6 +323,15 @@ export function createProjectTerminals(
     moveAccount,
     moved,
     setMoved,
+    /** The role's newest handover, when it had one (handover.md 4.4). */
+    handover,
+    runHandover,
+    /** One of the role's handover operations is waiting for the core. */
+    handoverRunning: (roleId: string) =>
+      Boolean(handoverWork().get(roleId)?.running),
+    /** The last handover operation of the role that the core refused. */
+    handoverError: (roleId: string) => handoverWork().get(roleId)?.error,
+    clearHandoverError: (roleId: string) => setWork(roleId, undefined),
     restoredRoles: core.restoredRoles,
     worktrees,
     worktreeId,
@@ -654,6 +787,16 @@ export function ProjectTerminals(props: {
             class="role-view-terminal"
             ref={(element) => (screenRegion = element)}
           >
+            <Show
+              when={(() => {
+                const roleId = terminal()?.agent?.role_id;
+                return roleId && props.controls.handover(roleId)?.input_held;
+              })()}
+            >
+              <p class="handover-held" role="status">
+                {strings.handover.inputHeld}
+              </p>
+            </Show>
             <Show
               when={props.open && terminalShown() ? client() : undefined}
               keyed

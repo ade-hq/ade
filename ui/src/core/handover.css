@@ -1,0 +1,372 @@
+/* S3-H5: «Заменить агента» (handover.md 5.4). Under the role tab's header,
+   at most 64rem wide: one column on a phone, the fields on the left and
+   «Что получит новый агент» on the right where the pane has room. */
+.handover-panel {
+  max-inline-size: 64rem;
+  gap: var(--space-3);
+}
+
+.handover-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3) var(--space-6);
+  align-items: start;
+}
+
+@container (min-width: 44rem) {
+  .handover-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.handover-fields {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.handover-model {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+
+.handover-choice {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.handover-choice legend {
+  margin-block-end: var(--space-1);
+  padding: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.handover-panel .handover-choice label,
+.handover-panel label.handover-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--touch-target);
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.handover-panel input[type="radio"],
+.handover-panel input[type="checkbox"]:not([role="switch"]) {
+  flex-shrink: 0;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-primary);
+}
+
+.handover-panel input:disabled + span {
+  color: var(--text-muted);
+}
+
+.handover-panel input:disabled,
+.handover-panel input:disabled + span {
+  cursor: not-allowed;
+}
+
+.handover-why {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.handover-choice > .handover-why {
+  padding-inline-start: calc(1.25rem + var(--space-2));
+}
+
+.handover-line {
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.handover-line[data-tone="warn"] {
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 3px solid var(--warn);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+
+.handover-owner textarea {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 5rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  resize: vertical;
+}
+
+/* «Что получит новый агент» */
+.handover-receives {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+}
+
+.handover-receives h6,
+.handover-pack h6 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.handover-receives > p {
+  margin: 0;
+}
+
+.handover-stays {
+  font-size: var(--text-sm);
+}
+
+.handover-rows {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.handover-rows > div {
+  display: grid;
+  gap: 0.125rem;
+  min-inline-size: 0;
+}
+
+.handover-rows dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.handover-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.handover-rows ul {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+}
+
+.handover-show {
+  justify-self: start;
+}
+
+/* The pack's files. In place on a desktop, at most half the window high. */
+.handover-pack {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.handover-pack-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.handover-pack-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.handover-pack-body {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  max-block-size: 50vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+}
+
+.handover-file {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.handover-file h6 {
+  color: var(--accent-text);
+  font-family: var(--font-terminal);
+  overflow-wrap: anywhere;
+}
+
+.handover-file pre {
+  margin: 0;
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.handover-pack-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.handover-pack-actions > .core-error {
+  flex: 1 1 100%;
+}
+
+/* The handover in the tab header (handover.md 5.3). */
+.handover-status {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.handover-step {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.handover-time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.handover-ready,
+.handover-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0.375rem;
+  background: var(--surface);
+}
+
+.handover-result[data-phase="failed"] {
+  border-inline-start-color: var(--danger);
+}
+
+.handover-result[data-phase="cancelled"] {
+  border-inline-start-color: var(--warn);
+}
+
+.handover-ready > p,
+.handover-result-lines {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.handover-result-lines p {
+  margin: 0;
+}
+
+.handover-result-lines .muted {
+  color: var(--text-muted);
+}
+
+.handover-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.handover-result-actions .icon-button {
+  font-size: var(--text-lg);
+}
+
+/* «Идёт передача: ввод временно закрыт» above the terminal. */
+.handover-held {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 3px solid var(--warn);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  font-size: var(--text-sm);
+}
+
+/* A phone: «Заменить» and «Отмена» in a bar at the panel's bottom, and the
+   pack as its own screen with «Назад» and its buttons in a bar at its foot. */
+@media (max-width: 43.99rem) {
+  .handover-actions {
+    position: sticky;
+    z-index: 5;
+    inset-block-end: 0;
+    margin-inline: calc(-1 * var(--space-2));
+    padding: var(--space-2) var(--space-2)
+      calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
+    border-block-start: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .handover-pack {
+    position: fixed;
+    z-index: 30;
+    inset: 0;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: 0;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
+      env(safe-area-inset-left, 0px);
+    background: var(--canvas);
+  }
+
+  .handover-pack-head {
+    padding: var(--space-2) var(--space-3);
+    border-block-end: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .handover-pack-body {
+    max-block-size: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .handover-pack-actions {
+    padding: var(--space-2) var(--space-3)
+      calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
+    border-block-start: 1px solid var(--border);
+    background: var(--surface);
+  }
+}

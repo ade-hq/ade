@@ -27,6 +27,14 @@ import type {
   TaskStep,
 } from "../team/team-source";
 import type {
+  Common_AccountClient,
+  Common_AdapterHandoverInstructionFile,
+  Common_AdapterHandoverNoteReason,
+  Common_AdapterHandoverPhase,
+  Common_AdapterHandoverResumeReason,
+  Common_AdapterHandoverTaskSource,
+  Common_AdapterHandoverUnavailable,
+  Common_AdapterHandoverWorktreeDetail,
   Common_AccountLimitSource,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
@@ -415,6 +423,312 @@ export const en = {
     unexpected: "Unexpected error",
   },
 
+  handover: {
+    menu: "Replace agent…",
+    title: "Replace agent",
+    busy: "A handover is running. Wait for it to end or stop the agent.",
+    asking: "Answer the question below.",
+    inputHeld: "Handover in progress: input is closed for now",
+    client: "Client",
+    now: "now",
+    clientReasons: {
+      notInstalled: "not installed",
+      none: "no account",
+      unusable: (label: string) => `account “${label}” is unavailable`,
+      unknown: "could not check",
+    },
+    account: "Account",
+    defaultAccount: (label: string | null) =>
+      label ? `Default · ${label}` : "Default",
+    limitLine: (value: string) => `Limit: ${value}`,
+    context: "Context",
+    resume: "Continue this session",
+    fresh: "New session with the context handed over",
+    when: "When",
+    wait: "Wait for a pause",
+    waitLimit: "up to 10 minutes",
+    stopNow: "Stop and apply now",
+    note: "Agent's note",
+    askNote: "Ask the agent to write a note before it stops",
+    noteWaiting: "Waiting for the core.",
+    confirmFirst: "Show the pack before the start",
+    ownerNote: "Anything else to pass on",
+    ownerCount: (count: number, max: number) =>
+      `${numbers.format(count)} of ${numbers.format(max)}`,
+    receives: "What the new agent gets",
+    estimate: "Estimate: built before the stop and without the note",
+    stays: "The context stays in the session",
+    loading: "Building…",
+    previewFailed:
+      "The core did not build the pack in advance. The new agent gets what ADE builds after the stop.",
+    show: "Show",
+    back: "Back",
+    packTitle: "Pack for the new agent",
+    packUnreadable: "The pack could not be read.",
+    packGone: "The pack is gone: ADE keeps a role's last three handovers.",
+    submit: "Replace",
+    lines: {
+      cache:
+        "The first answer on the new model rereads the whole conversation without the cache",
+      unchecked: (client: string) =>
+        `A model change on a continued session is not verified for ${client}`,
+      move: "The session moves to the other account, as a move does",
+      moveChecked:
+        "The account was checked against stored data; the check repeats before the move",
+      interrupts: "The agent's current step will be interrupted",
+      noteCost:
+        "Takes one answer of the agent on the current account, up to 5 minutes",
+      noteOff: "Without a note the new agent gets the end of the conversation.",
+      thin: "The new agent gets only the branch and the instructions: there is no task and no conversation. Describe the task in the field below.",
+    },
+    resumeReasons: {
+      pending: "The agent has not confirmed its session yet.",
+      unverified: "The session is not confirmed.",
+      missing: "The session file is unavailable.",
+      lease_held:
+        "The session is busy: the core has not confirmed the previous process ended.",
+      other_client:
+        "Another client's session cannot be continued: the new agent gets the context as a file.",
+      not_found: "The account was not found.",
+      client_mismatch: "This account belongs to another client.",
+      same_account: "This is the same account.",
+      plain_home:
+        "This account keeps its sessions in its own folder: the session cannot move.",
+      client_not_yet:
+        "Moving a Codex session to another account is not available yet.",
+      move_in_progress: "This session is already moving.",
+      history_conflict:
+        "The chosen account already has a session with the same id.",
+      one_account: "Antigravity has one account.",
+      home: "The chosen account's folder is unavailable.",
+      signed_out: "The chosen account is signed out.",
+      left_on_limit:
+        "The role already left this account at its limit, and the limit window has not reset yet.",
+      metered: "The chosen account may charge for usage over its limit.",
+      reading_full: "The chosen account has no limit left.",
+      ceiling_reached: "The chosen account reached its ceiling.",
+      share_reached: "The project used up its share of this account's limit.",
+      unknown: "The session cannot be continued now.",
+    } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
+    noteReasons: {
+      not_requested: "you did not ask for it",
+      not_running: "the agent is not running",
+      unverified: "the session is not confirmed",
+      client_cannot_confirm_idle: "this client does not report a pause",
+      not_idle: "the agent is working now",
+      draft_possible: "the terminal may hold an unfinished reply",
+      not_submitted: "the request did not reach the agent",
+      tool_requested: "the agent asked for an action",
+      error: "the agent answered with an error",
+      exited: "the agent exited",
+      no_marker: "the reply came without the note marker",
+      too_long: "the note is too long",
+      empty: "the note is empty",
+      timeout: "the agent did not send it within 5 minutes",
+      not_kept: "the note could not be kept",
+      unknown: "the core has not answered yet",
+    } satisfies Record<Common_AdapterHandoverNoteReason | "unknown", string>,
+    unavailable: {
+      session_pending: "the session is not confirmed yet",
+      session_unverified: "the session is not confirmed",
+      unsupported_client: "this client cannot be read yet",
+      file_missing: "the session file is missing",
+      file_unreadable: "the session file cannot be read",
+      no_mailbox: "there is no role mail yet",
+      git_failed: "Git did not answer",
+      timeout: "reading took too long",
+      unreadable: "cannot be read",
+      unknown: "no data",
+    } satisfies Record<Common_AdapterHandoverUnavailable | "unknown", string>,
+    rows: {
+      task: "Task",
+      taskSource: {
+        task_record: "from the role's task",
+        role_brief: "from the role's brief",
+        previous_pack: "from the previous handover",
+        first_message: "from the session's first message",
+      } satisfies Record<Common_AdapterHandoverTaskSource, string>,
+      taskMissing: "not found: the new agent will ask you",
+      cut: "cut",
+      worktree: "Branch state",
+      branch: (detail: Common_AdapterHandoverWorktreeDetail) => {
+        const operations = {
+          merge: "merge",
+          rebase: "rebase",
+          cherry_pick: "cherry-pick",
+        };
+        const changes = [
+          detail.staged ? `${numbers.format(detail.staged)} staged` : "",
+          detail.unstaged ? `${numbers.format(detail.unstaged)} changed` : "",
+          detail.conflicted
+            ? `${numbers.format(detail.conflicted)} conflicted`
+            : "",
+          detail.untracked ? `${numbers.format(detail.untracked)} new` : "",
+        ].filter(Boolean);
+        return [
+          detail.branch ?? "branch unknown",
+          detail.ahead_of_default
+            ? `${counted(detail.ahead_of_default, {
+                one: "commit",
+                few: "commits",
+                many: "commits",
+                other: "commits",
+              })} ahead of ${detail.default_branch}`
+            : `no commits ahead of ${detail.default_branch}`,
+          changes.length ? changes.join(", ") : "no uncommitted changes",
+          detail.operation ? `${operations[detail.operation]} in progress` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      },
+      unavailable: (reason: string) => `unavailable: ${reason}`,
+      note: "Agent's note",
+      noteRequested: "will be asked for",
+      noNote: (reason: string) => `none: ${reason}.`,
+      excerpt: (turns: number) =>
+        `End of the conversation: ${counted(turns, {
+          one: "turn",
+          few: "turns",
+          many: "turns",
+          other: "turns",
+        })}`,
+      noExcerpt: (reason: string) => `No end of the conversation: ${reason}.`,
+      emptyExcerpt: "the conversation is empty",
+      instructions: "Project instructions",
+      files: (count: number) =>
+        counted(count, {
+          one: "file",
+          few: "files",
+          many: "files",
+          other: "files",
+        }),
+      none: "none",
+      fileState: {
+        copied: "copied",
+        cut: "copied, cut",
+      },
+      listed: {
+        personal: "personal file, not passed on",
+        untracked: "not in Git",
+        ignored: "ignored by Git",
+        link: "a link",
+        outside_repository: "outside the repository",
+        subfolder: "in a subfolder, only named",
+        over_limit: "did not fit, only named",
+        unknown: "only named",
+      } satisfies Record<
+        | NonNullable<Common_AdapterHandoverInstructionFile["reason"]>
+        | "unknown",
+        string
+      >,
+      messages: "Role messages",
+      noMailbox: "there is no role mail yet",
+      messageCount: (count: number) =>
+        count
+          ? counted(count, {
+              one: "message",
+              few: "messages",
+              many: "messages",
+              other: "messages",
+            })
+          : "none",
+      sessions: "Earlier sessions",
+    },
+    step: {
+      waiting: "Waiting for the agent to pause…",
+      left: (time: string) => `${time} left`,
+      note: "The agent is writing its note…",
+      of: (elapsed: string, total: string) => `${elapsed} of ${total}`,
+      stopping: "Stopping the agent…",
+      building: "Building the context…",
+      starting: (client: string) => `Starting ${client}…`,
+    },
+    phases: {
+      waiting_idle: "waiting for a pause",
+      requesting_note: "the agent's note",
+      stopping: "stopping the agent",
+      building: "building the context",
+      confirming: "checking the pack",
+      starting: "starting the new agent",
+      done: "done",
+      failed: "failure",
+      cancelled: "cancelled",
+    } satisfies Record<Common_AdapterHandoverPhase, string>,
+    confirm: {
+      ready: (size: string, client: string) =>
+        `The pack is ready: ${size}. Check it before ${client} starts.`,
+      review: "Check and start",
+      title: (client: string) => `Pack for ${client}`,
+      goesTo: (vendor: string) =>
+        `It goes to ${vendor} with the new agent's first message`,
+      start: (client: string) => `Start ${client}`,
+      cancel: "Cancel the handover",
+      rebuild: "Build again",
+      changed:
+        "The pack changed after it was built. Build it again and check it once more.",
+      rebuilt: "The pack changed, and ADE built it again. Check it once more.",
+    },
+    result: {
+      done: (parts: number, size: string) =>
+        `Handed over: ${counted(parts, {
+          one: "part",
+          few: "parts",
+          many: "parts",
+          other: "parts",
+        })}, ${size}`,
+      accepted: "The new agent took over",
+      noNote: (reason: string, excerpt: boolean) =>
+        excerpt
+          ? `No note: ${reason}; the end of the conversation was passed on`
+          : `No note: ${reason}`,
+      passed: "What was handed over",
+      dismiss: "Hide the handover result",
+      notIdle:
+        "The agent did not pause within 10 minutes and keeps working. Nothing changed.",
+      failed: (phase: string, reason: string) =>
+        `The handover failed at “${phase}”: ${reason}.`,
+      failedUnknown: "The handover failed.",
+      stoppedNone: "The agent is stopped, and no new one started",
+      outgoingRuns: "The previous agent keeps working.",
+      incomingRuns: "The new agent is working.",
+      cancelled:
+        "Handover cancelled: the agent is stopped, and no new one started",
+    },
+    failure: {
+      stopTimeout: "the agent did not stop in time",
+      buildTimeout: "the context was not built in time",
+      timeout: "time ran out",
+      codes: {
+        interrupted: "the handover was interrupted",
+        not_idle: "the agent did not pause in time",
+        internal: "an internal error of the core",
+        conflict: "the role changed meanwhile",
+        client_not_installed: "the client is not installed",
+        no_account: "the client has no account",
+        account_unusable: "the account cannot be used",
+        spawn_failed: "the new agent did not start",
+      } as Partial<Record<string, string>>,
+    },
+    vendors: {
+      claude_code: "Anthropic",
+      codex: "OpenAI",
+      qwen_code: "Alibaba Cloud",
+      antigravity: "Google",
+    } satisfies Record<Common_AccountClient, string>,
+    errors: {
+      handingOver: "A handover is running: wait for it to end.",
+      notIgnored:
+        "Git in this repository does not ignore the .adehq folder, so the pack could end up in a commit. The handover did not start.",
+      notConfirming: "The handover no longer waits for a check.",
+    },
+    size: (bytes: number) =>
+      bytes < 1024
+        ? `${numbers.format(bytes)} B`
+        : bytes < 1024 ** 2
+          ? `${gigabytes.format(bytes / 1024)} KB`
+          : `${gigabytes.format(bytes / 1024 ** 2)} MB`,
+  },
+
   modelPicker: {
     model: "Model",
     effort: "Effort",
@@ -457,10 +771,7 @@ export const en = {
         `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
-      restart: "Restart options",
       closeOptions: "Close options",
-      applyRestart: "Restart",
-      replace: "Replace agent",
       stop: "Stop",
       remove: "Remove role",
       more: "More actions",
@@ -475,7 +786,6 @@ export const en = {
       unknown: "No data",
       dash: "—",
       default: "Default",
-      keepAccount: "Use role settings",
       limitReached: "Reached",
       lost: "Interrupted",
       starting: "The agent is starting.",
@@ -490,7 +800,6 @@ export const en = {
         "The session is not saved yet: Claude Code writes it after the first message.",
       leaseHeld:
         "The session is held. The core could not confirm the previous process exited.",
-      replaceUnavailable: "Adapters for other clients are unavailable.",
       removeConfirm:
         "Remove the role and close its tab? The client keeps the session history.",
       confirmRunning: "Interrupt the working agent?",

@@ -378,12 +378,9 @@ test("a question asked before a restart from another connection sends nothing", 
   const agent = await workingAgent(page, request);
   const header = roleHeader(agent);
   await openMore(agent);
-  await header.getByRole("button", { name: "Параметры перезапуска" }).click();
-  await header
-    .getByRole("button", { name: "Перезапустить", exact: true })
-    .click();
+  await header.getByRole("button", { name: "Новый сеанс" }).click();
   const yes = question(agent).getByRole("button", {
-    name: "Да, перезапустить",
+    name: "Да, новый сеанс",
   });
   await expect(yes).toBeFocused();
 

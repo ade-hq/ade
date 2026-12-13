@@ -10,12 +10,9 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
-import {
-  ModelPicker,
-  createModelOptions,
-  effortLabel,
-} from "../clients/ModelPicker";
+import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
@@ -37,6 +34,10 @@ import {
 import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { keepsFollowing, moveStepText } from "./moves";
+import { handoverErrorText, unfinished } from "./handover";
+import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
+import { HandoverStatus } from "./HandoverStatus";
+import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.terminal.role;
@@ -91,11 +92,10 @@ export function RoleTabHeader(props: {
   const control = useRoleControl(() => props.terminal.agent?.role_id);
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
-  const [panel, setPanel] = createSignal<"restart" | "move">();
-  const settings = () => panel() === "restart";
+  // S3-H5: «Заменить агента…» (handover.md 5.1) and the move form.
+  const [panel, setPanel] = createSignal<"replace" | "move">();
+  const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
-  const [model, setModel] = createSignal("");
-  const [effort, setEffort] = createSignal("");
   let optionsForm: HTMLFormElement | undefined;
   const restored = () =>
     props.controls
@@ -111,9 +111,6 @@ export function RoleTabHeader(props: {
               entry.generation + 1 === props.terminal.generation)),
       );
   const restoreLimit = () => props.terminal.restore_limit;
-  /** The account «Перезапустить» asks for; empty keeps the role's own. */
-  const [restartTo, setRestartTo] = createSignal("");
-  const restartToId = createUniqueId();
   const [removing, setRemoving] = createSignal(false);
   /** The account the move dialog names; empty names its first target. */
   const [moveTo, setMoveTo] = createSignal("");
@@ -192,35 +189,6 @@ export function RoleTabHeader(props: {
       ? moveTo()
       : (targets[0]?.id ?? "");
   };
-  const modelOptions = createModelOptions(props.controls.accounts, () =>
-    settings()
-      ? {
-          client: agent().client,
-          account_id: restartTo() || undefined,
-          project_id: props.terminal.project_id ?? undefined,
-          role_id: agent().role_id,
-        }
-      : undefined,
-  );
-  const restartAccount = createMemo(async () => {
-    const client = props.controls.client();
-    if (
-      !settings() ||
-      props.sandbox ||
-      !client?.welcome.features.includes("accounts")
-    )
-      return null;
-    const result = await client
-      .request("account.resolve", {
-        client: agent().client,
-        role_id: agent().role_id,
-        ...(props.terminal.project_id
-          ? { project_id: props.terminal.project_id }
-          : {}),
-      })
-      .catch(() => null);
-    return result?.account.label ?? null;
-  });
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -343,14 +311,33 @@ export function RoleTabHeader(props: {
       restoreResetTime(reset),
     );
   };
+  // The role's handover (handover.md 4.4); while it is unfinished the core
+  // refuses the role's other starts and moves (3.1).
+  const roleHandover = () => props.controls.handover(agent().role_id);
+  const handingOver = () => {
+    const current = roleHandover();
+    return (
+      props.controls.handoverRunning(agent().role_id) ||
+      (current !== undefined && unfinished(current))
+    );
+  };
+  const handoverError = () => {
+    const error = props.controls.handoverError(agent().role_id);
+    // An admitted failure is on the handover's own record, shown below.
+    return error instanceof CoreError && error.payload.admitted
+      ? undefined
+      : error;
+  };
   const busyReason = () =>
     !props.controls.client()
       ? text.disconnected
       : props.controls.busy()
         ? text.busy
-        : props.terminal.state === "starting"
-          ? text.starting
-          : undefined;
+        : handingOver()
+          ? strings.handover.busy
+          : props.terminal.state === "starting"
+            ? text.starting
+            : undefined;
   // ADE-58 N4: Claude Code writes the session file with the first message.
   const sessionFileReason = () =>
     agent().session.resumable
@@ -370,8 +357,11 @@ export function RoleTabHeader(props: {
     if (session.verification === "unverified") return text.unverified;
     return sessionFileReason();
   };
+  // A stop during a handover ends it, as the core says (handover.md 3.1).
   const stopReason = () =>
-    busyReason() ??
+    (handingOver() && props.controls.client() && !props.controls.busy()
+      ? undefined
+      : busyReason()) ??
     (props.terminal.state === "running" ? undefined : text.stopped);
   // Why the session cannot be moved yet (accounts.md 5.2): a move needs the
   // session idle at the limit. Claude Code may wait for the limit to reset;
@@ -501,11 +491,12 @@ export function RoleTabHeader(props: {
   };
   /**
    * «Сменить аккаунт» opens the move when the session can move now (it keeps
-   * the session, accounts.md 5.2); otherwise the restart options, whose
+   * the session, accounts.md 5.2); otherwise «Заменить агента», whose
    * account field it focuses.
    */
-  const accountPanel = (): "move" | "restart" =>
-    moveReason() ? "restart" : "move";
+  const accountPanel = (): "move" | "replace" =>
+    moveReason() ? "replace" : "move";
+  const replaceAccountId = createUniqueId();
   const [menu, setMenu] = createSignal<{
     lead: ReturnType<typeof lead>;
     busyReason?: string;
@@ -534,20 +525,42 @@ export function RoleTabHeader(props: {
       )?.focus(),
     );
   };
-  const toggleOptions = (kind: "restart" | "move", field?: string) => {
+  const toggleOptions = (kind: "replace" | "move", field?: string) => {
     if (panel() === kind) {
       closeOptions();
       return;
     }
-    if (kind === "restart") {
-      setRestartTo("");
-      setModel(agent().model ?? "");
-      setEffort(agent().effort ?? "");
-    } else {
-      setMoveTo("");
-    }
+    if (kind === "move") setMoveTo("");
+    props.controls.clearHandoverError(agent().role_id);
     setPanel(kind);
     focusOptions(field);
+  };
+  /** «Заменить»: the session continued, or a new one with the pack. */
+  const replace = (request: HandoverSubmit) => {
+    const send = (at: RoleTarget) => {
+      if (request.pack) {
+        props.controls.runHandover(agent().role_id, "agent.relaunch", {
+          ...request.args,
+          ...at,
+        });
+        if (replacing()) closeOptions();
+        return;
+      }
+      props.controls.mutateRole(
+        "agent.relaunch",
+        { ...request.args, ...at },
+        (result) => {
+          if (result.move) props.controls.setMoved(result.move);
+          if (replacing()) closeOptions();
+        },
+        () => {
+          if (replacing()) focusOptions();
+        },
+      );
+    };
+    setRestarted(false);
+    if (request.interrupts) guarded(strings.handover.submit, send)();
+    else send(target());
   };
   const toggleMenu = () => {
     if (panel()) {
@@ -630,7 +643,7 @@ export function RoleTabHeader(props: {
   const changeAccount = closeThen(() =>
     toggleOptions(
       accountPanel(),
-      accountPanel() === "restart" ? restartToId : undefined,
+      accountPanel() === "replace" ? replaceAccountId : undefined,
     ),
   );
   const stopAction = (place: Place) => (
@@ -787,19 +800,14 @@ export function RoleTabHeader(props: {
             {/* ADE-23b N8: Resume is not promised for the sandbox. */}
             <Show when={!props.sandbox}>{resumeAction()}</Show>
             {newAction()}
+            <RoleAction
+              label={strings.handover.menu}
+              reason={busyReason()}
+              openingReason={menu()?.busyReason}
+              run={closeThen(() => toggleOptions("replace"))}
+              expanded={replacing()}
+            />
             <Show when={!props.sandbox}>
-              <RoleAction
-                label={text.restart}
-                reason={busyReason()}
-                openingReason={menu()?.busyReason}
-                run={closeThen(() => toggleOptions("restart"))}
-                expanded={settings()}
-              />
-              <RoleAction
-                label={text.replace}
-                reason={text.replaceUnavailable}
-                openingReason={text.replaceUnavailable}
-              />
               <RoleAction
                 label={text.moveAction}
                 reason={moveReason()}
@@ -865,10 +873,26 @@ export function RoleTabHeader(props: {
           />
         )}
       </Show>
-      <Show when={panel()}>
+      <Show when={replacing()}>
+        <HandoverPanel
+          terminal={props.terminal}
+          controls={props.controls}
+          sandbox={props.sandbox}
+          blocked={() =>
+            busyReason() ?? (pending() ? strings.handover.asking : undefined)
+          }
+          resumeReason={resumeReason}
+          currentAccount={currentAccount}
+          accountFieldId={replaceAccountId}
+          onClose={closeOptions}
+          onSubmit={replace}
+          ref={(element) => (optionsForm = element)}
+        />
+      </Show>
+      <Show when={moving()}>
         <form
           class="core-form role-tab-settings"
-          aria-label={settings() ? text.restart : text.moveAction}
+          aria-label={text.moveAction}
           ref={(element) => (optionsForm = element)}
           onKeyDown={(event) => {
             if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -877,45 +901,24 @@ export function RoleTabHeader(props: {
           }}
           onSubmit={(event) => {
             event.preventDefault();
-            if (settings()) {
-              const args = {
-                session: "new" as const,
-                account_id: restartTo() || undefined,
-                model: model().trim() || null,
-                effort: effort() || null,
-              };
-              guarded(text.applyRestart, (at) =>
-                props.controls.mutateRole(
-                  "agent.relaunch",
-                  { ...args, ...at },
-                  () => {
-                    if (settings()) closeOptions();
-                  },
-                  () => {
-                    if (settings()) focusOptions();
-                  },
-                ),
-              )();
-            } else {
-              const to = moveChoice();
-              if (!to) return;
-              setFailedReads(0);
-              guarded(text.moveApply, (at) =>
-                props.controls.moveAccount(
-                  {
-                    terminal_id: props.terminal.id,
-                    expect_generation: at.expect_generation,
-                    to_account_id: to,
-                  },
-                  () => {
-                    if (moving()) closeOptions();
-                  },
-                  () => {
-                    if (moving()) focusOptions();
-                  },
-                ),
-              )();
-            }
+            const to = moveChoice();
+            if (!to) return;
+            setFailedReads(0);
+            guarded(text.moveApply, (at) =>
+              props.controls.moveAccount(
+                {
+                  terminal_id: props.terminal.id,
+                  expect_generation: at.expect_generation,
+                  to_account_id: to,
+                },
+                () => {
+                  if (moving()) closeOptions();
+                },
+                () => {
+                  if (moving()) focusOptions();
+                },
+              ),
+            )();
           }}
         >
           <div class="single-agent-start-head">
@@ -926,7 +929,7 @@ export function RoleTabHeader(props: {
                 aria-expanded="true"
                 onClick={closeOptions}
               >
-                {settings() ? text.restart : text.moveAction}
+                {text.moveAction}
               </button>
             </h5>
             <button
@@ -939,70 +942,28 @@ export function RoleTabHeader(props: {
             </button>
           </div>
           <div class="single-agent-fields">
-            <Show
-              when={settings()}
-              fallback={
-                <div class="single-agent-field">
-                  <label for={moveToId}>{text.moveTo}</label>
-                  <Dropdown
-                    id={moveToId}
-                    label={text.moveTo}
-                    value={moveChoice()}
-                    options={moveTargets().map((account) => ({
-                      value: account.id,
-                      label: account.label,
-                    }))}
-                    disabled={props.controls.busy()}
-                    onChange={setMoveTo}
-                  />
-                </div>
-              }
-            >
-              <ModelPicker
-                options={modelOptions()}
-                model={model()}
-                effort={effort()}
-                popupAside
-                onModel={(value) => {
-                  setModel(value);
-                  setEffort("");
-                }}
-                onEffort={setEffort}
+            <div class="single-agent-field">
+              <label for={moveToId}>{text.moveTo}</label>
+              <Dropdown
+                id={moveToId}
+                label={text.moveTo}
+                value={moveChoice()}
+                options={moveTargets().map((account) => ({
+                  value: account.id,
+                  label: account.label,
+                }))}
                 disabled={props.controls.busy()}
+                onChange={setMoveTo}
               />
-              <div class="single-agent-field">
-                <label for={restartToId}>{text.account}</label>
-                <Dropdown
-                  id={restartToId}
-                  label={text.account}
-                  value={restartTo()}
-                  disabled={props.controls.busy()}
-                  options={[
-                    {
-                      value: "",
-                      label: restartAccount()
-                        ? `${text.keepAccount} · ${restartAccount()}`
-                        : text.keepAccount,
-                    },
-                    ...accounts().map((account) => ({
-                      value: account.id,
-                      label: account.label,
-                    })),
-                  ]}
-                  onChange={setRestartTo}
-                />
-              </div>
-            </Show>
+            </div>
           </div>
           <div class="core-form-actions">
             <button
               type="submit"
               class="primary"
-              disabled={Boolean(
-                pending() || (settings() ? busyReason() : moveReason()),
-              )}
+              disabled={Boolean(pending() || moveReason())}
             >
-              {settings() ? text.applyRestart : text.moveApply}
+              {text.moveApply}
             </button>
             <button type="button" class="quiet" onClick={closeOptions}>
               {text.cancel}
@@ -1016,6 +977,20 @@ export function RoleTabHeader(props: {
             {line()}
           </p>
         )}
+      </Show>
+      <Show when={roleHandover()}>
+        {(current) => (
+          <HandoverStatus
+            handover={current()}
+            terminal={props.terminal}
+            controls={props.controls}
+            resumeReason={resumeReason}
+            onResume={guarded(text.resume, (at) => relaunch(at, "resume"))}
+          />
+        )}
+      </Show>
+      <Show when={handoverError()}>
+        {(error) => <ErrorMessage error={error()} texts={handoverErrorText} />}
       </Show>
       <Show when={pending()}>
         {(action) => (
