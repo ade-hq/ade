@@ -343,7 +343,7 @@ A state is never guessed from screen text. Event this avoids: parsing localized 
 
 ### 6.2 Claude Code: from hooks
 
-The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Stop`, `StopFailure`, `Notification` and `SessionEnd`, each with the forwarder command, its event name as the argument, and no matcher. Reports count only under the rules of section 3 and 5.2.
+The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Stop`, `StopFailure`, `Notification` and `SessionEnd`, each with the forwarder command and its event name as the argument. Only `SessionEnd` uses a matcher, `clear|resume|fork|background`, for in-process session switches. Reports count only under the rules of section 3 and 5.2.
 
 | Report [cc-hooks] | Effect |
 | --- | --- |
@@ -365,7 +365,7 @@ The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `Permissi
 | `Notification` `quota_auto_resume_stale`, `quota_auto_resume_disabled` | stays `at_limit` (display) |
 | `claude_statusline` report, any other payload | ADE-14's limit readings and the reported `effort.level` (4.1); clears confirmed idle only when `prompt_id` or `cost.total_api_duration_ms` changed (6.1) |
 | any other hook report | clears confirmed idle |
-| Process exit | `ended` |
+| PTY child exit | `ended`. The core records the generation's exit even when Claude sends no hook. |
 
 That a claude.ai usage limit ends the turn as `StopFailure` with `rate_limit` is my inference from the `error` list and the `quota_auto_resume_*` types [cc-hooks `StopFailure`, `Notification`; cc-interactive "Wait for a usage limit to reset"]. The same error also covers a short API rate limit (the hook's own example carries `"error_details": "429 Too Many Requests"`), so the kind becomes `usage_limit` only with the status line evidence, as ADE-14 5.2 requires for a move. While Claude Code waits for a reset by itself it continues on its own, and "the wait doesn't restart when you resume the session" [cc-interactive]; ADE presses nothing during that wait. `autoContinueAtUsageLimit` is read only "from user settings, `--settings`, and managed settings" [cc-settings-reference `autoContinueAtUsageLimit`]. ADE treats it as the owner's preference and never as evidence of an idle session. S2-2 checks these rows with recorded reports from a real limit on the owner's machine.
 

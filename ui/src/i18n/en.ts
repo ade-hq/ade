@@ -1523,7 +1523,7 @@ export const en = {
         developer: "Developer",
       },
       sectionText: {
-        general: "Language and screen reader",
+        general: "Language, screen reader and folder trust",
         accounts: "Agent clients and their accounts",
         catalogue: "Skills, rules, MCP and memory",
         notifications: "Where agents' questions arrive",
@@ -1534,9 +1534,9 @@ export const en = {
       needsCore:
         "These settings are in the desktop app while it is connected to its core.",
       developerMode: "Developer section",
-      skipFolderTrust: "Skip folder trust prompts for ADE projects",
+      skipFolderTrust: "Skip folder trust prompts for adehq projects",
       skipFolderTrustHint:
-        "Applies when ADE starts agents in projects and worktrees. Clients keep any trust they already saved.",
+        "Applies when adehq starts agents in projects and worktrees. Clients keep any trust they already saved.",
       developerModeHint: "Shows demo data and the demo terminal in Settings.",
     },
     language: { label: "Language", names: { ru: "Русский", en: "English" } },
