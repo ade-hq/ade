@@ -1367,6 +1367,12 @@ for (const width of [390, 1440]) {
     await expect(
       form.getByRole("radio", { name: "Новый сеанс с передачей контекста" }),
     ).toBeChecked();
+    // The note's checkbox takes focus once the core's estimate has arrived.
+    await expect(
+      form.getByRole("checkbox", {
+        name: "Попросить агента написать записку перед остановкой",
+      }),
+    ).toBeEnabled();
 
     // Tab walks every control of the panel up to «Заменить».
     const reached: string[] = [];
