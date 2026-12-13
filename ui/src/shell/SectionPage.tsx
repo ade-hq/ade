@@ -1,5 +1,5 @@
-// The rail's pages: «Лимиты» and «Ресурсы», «Настройки» in sections, and an
-// empty state for the sections that have no data yet.
+// The rail's pages: «Агенты» with every project's roles (ADE-182), «Лимиты»
+// and «Ресурсы», «Настройки» in sections, and «Обзор» with what waits.
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useControlActions } from "../core/ApprovalRows";
@@ -7,6 +7,7 @@ import { ApprovalsOverview } from "../core/ApprovalsOverview";
 import { CurrentRestoreSummary } from "../core/RestoreSummary";
 import { useCore } from "../core/parts";
 import { strings } from "../strings";
+import { GlobalRoster } from "../team/GlobalRoster";
 import { UsagePage } from "../usage/UsagePages";
 import type { RailEntry } from "./section-list";
 import { SettingsPage } from "./Settings";
@@ -40,13 +41,11 @@ export function SectionPage(props: {
     const { id } = props.entry;
     return id === "limits" || id === "resources" ? id : null;
   };
-  /** What a section without data yet will show. */
-  const later = () => {
-    const { id } = props.entry;
-    return id === "agents" || (id === "overview" && !waiting() && !hasRestore())
-      ? text.sectionText[id]
+  /** What «Обзор» shows without role control and a restore. */
+  const later = () =>
+    props.entry.id === "overview" && !waiting() && !hasRestore()
+      ? text.sectionText.overview
       : null;
-  };
   return (
     <section
       class="section-page"
@@ -64,6 +63,9 @@ export function SectionPage(props: {
           </h2>
           <Show when={hasRestore()}>
             <CurrentRestoreSummary />
+          </Show>
+          <Show when={props.entry.id === "agents"}>
+            <GlobalRoster />
           </Show>
           <Show when={props.entry.id === "settings"}>
             <SettingsPage

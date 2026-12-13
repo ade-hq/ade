@@ -1,0 +1,95 @@
+// ADE-182: a row of the global «Агенты» opens its project's «Агенты» tab on
+// that role. The address carries the role beside the project and the tab
+// (`?project=<id>&tab=agents&role=<id>`), so the row is a plain link that
+// also opens in a new tab. The project page takes the role once, when it
+// mounts, and drops it from the address: a reload or a later tab change
+// leaves the role alone.
+import { createEffect, onSettled } from "solid-js";
+import type { CoreProjectRoster } from "../core/CoreRoster";
+import { isRendered } from "../format";
+import { dropUsageParams } from "../usage/address";
+import { withoutWizard } from "../wizard/wizard-nav";
+import type { TeamTarget } from "./TeamWork";
+
+const roleParam = "role";
+
+/**
+ * The project's «Агенты» on `roleId`; a project in single-agent mode has no
+ * such tab, so its link opens «Обзор», where its one agent is.
+ */
+export function rosterTargetHref(
+  projectId: string,
+  roleId: string,
+  single: boolean,
+): string {
+  const url = withoutWizard(new URL(location.href));
+  for (const name of ["section", "settings", "terminal", "tab", roleParam])
+    url.searchParams.delete(name);
+  dropUsageParams(url);
+  url.searchParams.set("project", projectId);
+  if (!single) {
+    url.searchParams.set("tab", "agents");
+    url.searchParams.set(roleParam, roleId);
+  }
+  url.hash = "";
+  return url.pathname + url.search;
+}
+
+/** The role the address names for this project's «Агенты»; read once. */
+export function takeRosterTarget(projectId: string): string | null {
+  const url = new URL(location.href);
+  const params = url.searchParams;
+  const role = params.get(roleParam);
+  if (!role) return null;
+  params.delete(roleParam);
+  history.replaceState(history.state, "", url);
+  return params.get("project") === projectId && params.get("tab") === "agents"
+    ? role
+    : null;
+}
+
+/**
+ * Shows the role the address named on the project's «Агенты». With a core
+ * the tab is the core's roster: focus goes to the role's row once it is on
+ * screen (a role that has not started yet: to its «Запустить»). The demo's
+ * roster opens the agent's own view, as the overview's links do.
+ */
+export function showRosterTarget(
+  projectId: string,
+  roster: CoreProjectRoster | undefined,
+  openTeam: () => ((target: TeamTarget) => void) | undefined,
+) {
+  const roleId = takeRosterTarget(projectId);
+  if (!roleId) return;
+  if (!roster) {
+    onSettled(() => openTeam()?.({ kind: "agent", id: roleId }));
+    return;
+  }
+  let shown = false;
+  // The core's roles can come a moment after the page: the row is looked
+  // for whenever they change, until it has been shown once.
+  createEffect(
+    () => {
+      const tab = roster
+        .terminals()
+        .find((terminal) => terminal.agent?.role_id === roleId);
+      if (tab) return `[data-opener="roster:${CSS.escape(tab.id)}"]`;
+      const waiting = roster.waiting().find((role) => role.id === roleId);
+      return waiting
+        ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
+        : null;
+    },
+    (found) => {
+      if (!found || shown) return;
+      // After the frame's other effects, the page's title focus among them.
+      const frame = requestAnimationFrame(() => {
+        const row = document.querySelector<HTMLElement>(found);
+        if (!row || !isRendered(row)) return;
+        shown = true;
+        row.scrollIntoView({ block: "center" });
+        row.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+  );
+}

@@ -1,0 +1,520 @@
+// ADE-182: «Агенты» in the rail, the roles of every project in one roster,
+// grouped by project (ADE-1b, «Команды»). Each group reads its project
+// through the pieces the project's own «Агенты» reads: the team session for
+// the demo's agents and for every role's task (`project-team.ts`), and with
+// a core the role tabs and the roles that wait for their first start
+// (`CoreRoster.tsx`). A row opens the project's «Агенты» on its role
+// (`roster-target.ts`). Projects without roles follow in one list, a line
+// each; a project whose roles cannot be read says why in its own place, and
+// the others still show.
+import {
+  Errored,
+  For,
+  Loading,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  useContext,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { ClientName } from "../clients/ClientMark";
+import { teamClientIcon, type ClientIconId } from "../clients/marks";
+import { modelIdAttributes } from "../clients/model-name";
+import {
+  createCoreRoster,
+  createRoleAccount,
+  rosterModel,
+  rosterTone,
+  type RoleTask,
+} from "../core/CoreRoster";
+import { describeError } from "../core/errors";
+import {
+  createProjectTerminals,
+  type ProjectTerminalActions,
+} from "../core/ProjectTerminals";
+import { roleStateLabel } from "../core/RoleTabHeader";
+import {
+  ProjectsSourceContext,
+  singleAgentMode,
+  type CoreActions,
+  type Project,
+} from "../data/projects-source";
+import type {
+  Common_AdapterRole,
+  Common_Terminal,
+} from "../ipc/wire.generated";
+import { followInApp } from "../shell/section-list";
+import { strings } from "../strings";
+import { ChevronRight } from "./icons";
+import { agentShort, agentStateText, agentTone, type Tone } from "./parts";
+import { createProjectTeam, roleTask, type ProjectTeam } from "./project-team";
+import { rosterTargetHref } from "./roster-target";
+import { clientModel, type TeamSession } from "./session";
+import type { Agent } from "./team-source";
+import "./team.css";
+import "./global-roster.css";
+
+const text = strings.team;
+const global = text.global;
+const columns = text.roster.columns;
+
+/** Roles a group reported; null for one that could not read them. */
+type Counts = ReadonlyMap<string, number | null>;
+type Report = (projectId: string, count: number | null | undefined) => void;
+
+/** One role's line: the roster's row, as a link to its project's «Агенты». */
+function RosterRow(props: {
+  href: string;
+  /** The group's title, read with the role's name. */
+  projectTitle: string;
+  roleId: string;
+  name: string;
+  tone: Tone;
+  client: ClientIconId;
+  model: string;
+  modelId: string | null;
+  account: string;
+  accountMissing: boolean;
+  state: string;
+  task: RoleTask | null;
+  /** What the agent does without a task: the demo's activity. */
+  activity: string;
+}) {
+  const nameId = createUniqueId();
+  const detailsId = createUniqueId();
+  const modelId = createUniqueId();
+  const more = () =>
+    props.task && props.task.more > 0
+      ? text.roster.moreTasks(props.task.more)
+      : "";
+  const taskText = () =>
+    props.task
+      ? [props.task.key, props.task.title, more()].filter(Boolean).join(" ")
+      : props.activity;
+  return (
+    <a
+      class="agent-row"
+      href={props.href}
+      data-role={props.roleId}
+      aria-labelledby={`${nameId} ${props.projectTitle}`}
+      aria-describedby={props.modelId ? `${detailsId} ${modelId}` : detailsId}
+      onClick={(event) => followInApp(event, props.href)}
+    >
+      <span class="agent-mark" data-tone={props.tone} aria-hidden="true">
+        {agentShort(props.name)}
+      </span>
+      <span id={nameId} class="agent-row-name" title={props.name}>
+        {props.name}
+      </span>
+      <span id={detailsId} class="agent-row-details">
+        <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
+          <ClientName client={props.client}>{props.model}</ClientName>
+        </span>
+        <span
+          class="agent-row-account"
+          data-missing={props.accountMissing ? "" : undefined}
+          translate="no"
+          title={props.account}
+        >
+          {props.account}
+        </span>
+        <span class="agent-row-state" title={props.state}>
+          <span class="agent-state" data-tone={props.tone}>
+            <span class="state-dot" aria-hidden="true" />
+            <span>{props.state}</span>
+          </span>
+        </span>
+        <span class="agent-row-task" title={taskText() || undefined}>
+          <Show when={props.task} fallback={props.activity}>
+            {(task) => (
+              <>
+                <span class="task-id" translate="no">
+                  {task().key}
+                </span>{" "}
+                {task().title}
+                <Show when={more()}>
+                  <span class="muted"> {more()}</span>
+                </Show>
+              </>
+            )}
+          </Show>
+        </span>
+      </span>
+      <span class="agent-row-open">
+        <ChevronRight />
+      </span>
+      <Show when={props.modelId}>
+        {(model) => (
+          <span id={modelId} hidden>
+            {model()}
+          </span>
+        )}
+      </Show>
+    </a>
+  );
+}
+
+/** A project's heading and the table its rows go in. */
+function Group(props: {
+  project: Project;
+  titleId: string;
+  count: number;
+  children: JSX.Element;
+}) {
+  return (
+    <section
+      class="team-section global-roster-group"
+      aria-labelledby={props.titleId}
+      data-project={props.project.key}
+    >
+      <div class="team-section-head">
+        <h3 id={props.titleId} title={props.project.name}>
+          {props.project.name}
+        </h3>
+        <span class="count">{strings.number(props.count)}</span>
+      </div>
+      <div class="roster-table">
+        <div class="roster-columns" aria-hidden="true">
+          <span class="roster-column-name">{columns.agent}</span>
+          <span>{columns.model}</span>
+          <span>{columns.account}</span>
+          <span>{columns.state}</span>
+          <span>{columns.task}</span>
+        </div>
+        <ul class="roster" aria-labelledby={props.titleId}>
+          {props.children}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+/** The task the demo's agent works on, as its project's roster shows it. */
+function demoTask(session: TeamSession | null, agent: Agent): RoleTask | null {
+  const task = session?.task(agent.taskId);
+  return task
+    ? { key: task.id, title: task.title, ended: null, more: 0 }
+    : null;
+}
+
+/** The demo's team: its agents, as the project's own «Агенты» lists them. */
+function DemoGroup(props: {
+  project: Project;
+  session: TeamSession | null;
+  href: (roleId: string) => string;
+  report: Report;
+}) {
+  const titleId = createUniqueId();
+  const agents = (): readonly Agent[] => props.session?.team.agents ?? [];
+  createEffect(
+    () => agents().length,
+    (count) => props.report(props.project.id, count),
+  );
+  return (
+    <Show when={agents().length > 0}>
+      <Group project={props.project} titleId={titleId} count={agents().length}>
+        <For each={agents()}>
+          {(agent) => {
+            return (
+              <li class="roster-item">
+                <RosterRow
+                  href={props.href(agent.id)}
+                  projectTitle={titleId}
+                  roleId={agent.id}
+                  name={agent.name}
+                  tone={agentTone[agent.state]}
+                  client={teamClientIcon[agent.client]}
+                  model={clientModel(agent)}
+                  modelId={agent.model || null}
+                  account={agent.account ?? text.noAccount}
+                  accountMissing={agent.account === null}
+                  state={agentStateText(agent)}
+                  task={demoTask(props.session, agent)}
+                  activity={agent.activity}
+                />
+              </li>
+            );
+          }}
+        </For>
+      </Group>
+    </Show>
+  );
+}
+
+/** A role tab of the core: its account, state and task as the roster has them. */
+function CoreTabRow(props: {
+  controls: ProjectTerminalActions;
+  terminal: Common_Terminal;
+  task: RoleTask | null;
+  href: (roleId: string) => string;
+  projectTitle: string;
+}) {
+  const agent = () => props.terminal.agent!;
+  const { bound, account } = createRoleAccount(
+    props.controls,
+    () => props.terminal,
+  );
+  return (
+    <RosterRow
+      href={props.href(agent().role_id)}
+      projectTitle={props.projectTitle}
+      roleId={agent().role_id}
+      name={props.terminal.title}
+      tone={rosterTone(props.terminal)}
+      client={agent().client}
+      model={rosterModel(agent())}
+      modelId={agent().model ?? null}
+      account={account() ?? text.noAccount}
+      accountMissing={!bound()}
+      state={roleStateLabel(props.terminal)}
+      task={props.task}
+      activity=""
+    />
+  );
+}
+
+/** A role of the core that waits for its first start. */
+function CoreWaitingRow(props: {
+  role: Common_AdapterRole;
+  task: RoleTask | null;
+  href: (roleId: string) => string;
+  projectTitle: string;
+}) {
+  const live = text.roster.live;
+  return (
+    <RosterRow
+      href={props.href(props.role.id)}
+      projectTitle={props.projectTitle}
+      roleId={props.role.id}
+      name={props.role.title}
+      tone="muted"
+      client={props.role.client}
+      model={rosterModel(props.role)}
+      modelId={props.role.model ?? null}
+      account={live.accountAtLaunch}
+      accountMissing={false}
+      state={live.waiting}
+      task={props.task}
+      activity=""
+    />
+  );
+}
+
+/** The core's roles of a project: its role tabs, then the roles not started. */
+function CoreGroup(props: {
+  core: CoreActions;
+  project: Project;
+  team: ProjectTeam;
+  href: (roleId: string) => string;
+  report: Report;
+}) {
+  const titleId = createUniqueId();
+  const projectId = props.project.id;
+  const controls = createProjectTerminals(props.core, () => projectId);
+  const roster = createCoreRoster(
+    controls,
+    () => props.core.liveRoles?.(projectId) ?? null,
+  );
+  const taskOf = (roleId: string) => roleTask(props.team.settled(), roleId);
+  createEffect(
+    () => (roster.failed() ? null : roster.count()),
+    (count) => props.report(projectId, count),
+  );
+  return (
+    <Show
+      when={!roster.failed()}
+      fallback={
+        <Failed project={props.project} reason={text.roster.live.failed} />
+      }
+    >
+      <Show when={roster.count() > 0}>
+        <Group project={props.project} titleId={titleId} count={roster.count()}>
+          <For each={roster.terminals()} keyed={(item) => item.id}>
+            {(item) => (
+              <li class="roster-item">
+                <CoreTabRow
+                  controls={controls}
+                  terminal={item()}
+                  task={taskOf(item().agent?.role_id ?? "")}
+                  href={props.href}
+                  projectTitle={titleId}
+                />
+              </li>
+            )}
+          </For>
+          <For each={roster.waiting()} keyed={(item) => item.id}>
+            {(item) => (
+              <li class="roster-item">
+                <CoreWaitingRow
+                  role={item()}
+                  task={taskOf(item().id)}
+                  href={props.href}
+                  projectTitle={titleId}
+                />
+              </li>
+            )}
+          </For>
+        </Group>
+      </Show>
+    </Show>
+  );
+}
+
+/** A project whose roles could not be read: one line with the reason. */
+function Failed(props: {
+  project: Project;
+  reason: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <p
+      class="global-roster-failed"
+      role="status"
+      data-project={props.project.key}
+    >
+      <span class="global-roster-failed-name" title={props.project.name}>
+        {props.project.name}
+      </span>
+      <span class="global-roster-failed-reason">
+        {global.failed}: {props.reason}
+      </span>
+      <Show when={props.onRetry}>
+        {(retry) => (
+          <button type="button" class="ov-button" onClick={() => retry()()}>
+            {global.retry}
+          </button>
+        )}
+      </Show>
+    </p>
+  );
+}
+
+/** One project's roles, read as its own page reads them. */
+function ProjectGroup(props: { project: Project; report: Report }) {
+  const core = useContext(ProjectsSourceContext).core;
+  const project = props.project;
+  // A live session this page starts ends with the page (project-team.ts).
+  const team = createProjectTeam(() => project.id, true);
+  const single = singleAgentMode(project, Boolean(core));
+  const href = (roleId: string) => rosterTargetHref(project.id, roleId, single);
+  // Gone from the list: it no longer counts.
+  onCleanup(() => props.report(project.id, undefined));
+  if (core)
+    return (
+      <CoreGroup
+        core={core}
+        project={project}
+        team={team}
+        href={href}
+        report={props.report}
+      />
+    );
+  return (
+    <Loading fallback={null}>
+      <DemoGroup
+        project={project}
+        session={team.session()}
+        href={href}
+        report={props.report}
+      />
+    </Loading>
+  );
+}
+
+export function GlobalRoster() {
+  const source = useContext(ProjectsSourceContext);
+  const projects = createMemo(() => source.listProjects());
+  const [counts, setCounts] = createSignal<Counts>(new Map());
+  const report: Report = (projectId, count) =>
+    setCounts((known) => {
+      if (known.get(projectId) === count && known.has(projectId)) return known;
+      const next = new Map(known);
+      if (count === undefined) next.delete(projectId);
+      else next.set(projectId, count);
+      return next;
+    });
+  const known = (project: Project) => counts().get(project.id);
+  const teamless = () => projects().filter((project) => known(project) === 0);
+  const total = () =>
+    projects().reduce((sum, project) => sum + (known(project) ?? 0), 0);
+  const withRoles = () =>
+    projects().filter((project) => (known(project) ?? 0) > 0).length;
+  // No project has a role: every one of them said so.
+  const empty = () => projects().every((project) => known(project) === 0);
+
+  return (
+    <div class="global-roster">
+      <Loading
+        fallback={
+          <p class="muted" role="status">
+            {global.loading}
+          </p>
+        }
+      >
+        <Show
+          when={!empty()}
+          fallback={
+            <div class="region-empty global-roster-empty">
+              <p class="empty-title">{global.empty}</p>
+              <p class="muted">{global.emptyText}</p>
+            </div>
+          }
+        >
+          <Show when={total() > 0}>
+            <p class="muted global-roster-summary">
+              {global.summary(total(), withRoles())}
+            </p>
+          </Show>
+        </Show>
+        <div class="global-roster-groups" hidden={empty()}>
+          <For each={projects()} keyed={(project) => project.id}>
+            {(project) => (
+              // A group that fails leaves the counts as it unmounts: it is
+              // neither empty nor in the list without roles.
+              <Errored
+                fallback={(error, reset) => (
+                  <Failed
+                    project={project()}
+                    reason={describeError(error()).text}
+                    onRetry={reset}
+                  />
+                )}
+              >
+                <ProjectGroup project={project()} report={report} />
+              </Errored>
+            )}
+          </For>
+        </div>
+        <Show when={!empty() && teamless().length > 0}>
+          <section
+            class="team-section global-roster-teamless"
+            aria-labelledby="global-roster-teamless"
+          >
+            <div class="team-section-head">
+              <h3 id="global-roster-teamless">{global.teamless}</h3>
+              <span class="count">{strings.number(teamless().length)}</span>
+            </div>
+            <ul class="global-roster-teamless-list">
+              <For each={teamless()} keyed={(project) => project.id}>
+                {(project) => (
+                  <li data-project={project().key}>
+                    <span
+                      class="global-roster-teamless-name"
+                      title={project().name}
+                    >
+                      {project().name}
+                    </span>
+                    <span class="muted">{global.noRoles}</span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </section>
+        </Show>
+      </Loading>
+    </div>
+  );
+}

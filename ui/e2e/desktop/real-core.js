@@ -427,6 +427,110 @@
         document.querySelector('.workspace[data-view="list"]') &&
         railNames().includes("Overview team"),
     );
+    await globalRoster(width);
+  }
+
+  /**
+   * ADE-182: «Агенты» in the rail lists the roles of both projects of the
+   * task core, alpha and Overview team, and a role's row opens its project's
+   * «Агенты» on that role. Starts and ends on the Projects list.
+   */
+  async function globalRoster(width) {
+    await open("agents");
+    const roster = await until("the roster of every project", () => {
+      const found = document.querySelector(
+        '.section-page[data-section="agents"] .global-roster',
+      );
+      return shown(found) ? found : null;
+    });
+    const nameOf = (row) => text(row.querySelector(".agent-row-name"));
+    const rowsOf = (name) => {
+      const group = all(".global-roster-group", roster).find(
+        (item) => shown(item) && text(item.querySelector("h3")) === name,
+      );
+      return group ? all("a.agent-row", group).filter(shown) : [];
+    };
+    await check(
+      `«Агенты» lists both projects' roles at ${width}px`,
+      async () => {
+        const team = await until("Overview team's three roles", () => {
+          const found = rowsOf("Overview team");
+          return found.length === 3 ? found : null;
+        });
+        const alpha = await until("alpha's PM and lead", () => {
+          const found = rowsOf("alpha");
+          const names = found.map(nameOf);
+          return names.includes("ПМ") && names.includes("Лид") ? found : null;
+        });
+        for (const [name, model, id] of [
+          ["ПМ", "Claude Opus 4.8", "claude-opus-4-8"],
+          ["Разработка", "Codex · GPT-6.2 Sol", "gpt-6.2-sol"],
+          ["Дизайн", "Qwen3-Coder-Plus", "qwen3-coder-plus"],
+        ]) {
+          const cell = team
+            .find((row) => nameOf(row) === name)
+            ?.querySelector(".agent-row-model");
+          if (!shown(cell) || text(cell) !== model || cell.title !== id)
+            throw new Error(
+              `${name} shows ${text(cell)} (${cell?.title}), not ${model} (${id})`,
+            );
+        }
+        const design = team.find((row) => nameOf(row) === "Дизайн");
+        if (
+          text(design.querySelector(".agent-row-state")) !== "Ждёт запуска" ||
+          text(design.querySelector(".agent-row-account")) !==
+            "Выберем при запуске"
+        )
+          throw new Error("Дизайн does not wait for its first start");
+        if (width >= 1440) {
+          await document.fonts.ready;
+          for (const row of [...team, ...alpha]) {
+            const tops = all(
+              ".agent-row-name, .agent-row-model, .agent-row-account, .agent-row-state, .agent-row-task",
+              row,
+            ).map((cell) => cell.getBoundingClientRect().top);
+            if (tops.length !== 5 || Math.max(...tops) - Math.min(...tops) > 6)
+              throw new Error(`the row of ${nameOf(row)} is not one line`);
+          }
+        }
+      },
+    );
+    await shot(`ade-182-agents-${width}`);
+    await check(
+      `a role's row opens its project's «Агенты» at ${width}px`,
+      async () => {
+        rowsOf("Overview team")
+          .find((row) => nameOf(row) === "Дизайн")
+          .click();
+        await until("Дизайн's «Запустить» in focus", () => {
+          const active = document.activeElement;
+          return (
+            active?.tagName === "BUTTON" &&
+            active.closest('[data-role-key="design"]') &&
+            shown(active)
+          );
+        });
+        const tab = all(".project-tab").find(
+          (item) => shown(item) && text(item) === "Агенты",
+        );
+        if (tab?.getAttribute("aria-selected") !== "true")
+          throw new Error("the project's «Агенты» tab is not selected");
+        if (new URLSearchParams(location.search).has("role"))
+          throw new Error("the address still names the role");
+      },
+    );
+    await shot(`ade-182-agents-role-${width}`);
+    history.back();
+    await until("«Агенты» after the role's page", () =>
+      shown(document.querySelector('.section-page[data-section="agents"]')),
+    );
+    history.back();
+    await until(
+      "the Projects list after «Агенты»",
+      () =>
+        document.querySelector('.workspace[data-view="list"]') &&
+        railNames().includes("Overview team"),
+    );
   }
 
   const taskView = () => {

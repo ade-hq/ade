@@ -1150,12 +1150,20 @@ test.describe("Navigation at 1440px", () => {
     const settings = await box("Настройки");
     expect(settings.y - (resources.y + resources.height)).toBeLessThan(24);
 
-    // Each page without data yet says what will be there, once.
+    // Each page without data yet says what will be there, once. ADE-182:
+    // «Агенты» lists the roles of every project instead.
     for (const name of ["Агенты", "Обзор"]) {
       await rail.getByRole("link", { name, exact: true }).click();
       const title = page.getByRole("heading", { level: 2, name });
       await expect(title).toBeFocused();
       const section = page.locator(".section-page");
+      if (name === "Агенты") {
+        await expect(section.locator(".global-roster-group")).not.toHaveCount(
+          0,
+        );
+        await expect(section.locator(".section-empty")).toHaveCount(0);
+        continue;
+      }
       await expect(section.locator(".section-empty")).toHaveCount(1);
       await expect(section.locator(".section-empty")).toContainText(
         "Пока нет данных",

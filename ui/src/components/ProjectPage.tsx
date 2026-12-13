@@ -26,6 +26,7 @@ import { ProjectHeader } from "../shell/ProjectHeader";
 import { strings } from "../strings";
 import { createProjectTeam, roleTask } from "../team/project-team";
 import { ProjectTabBar, createProjectTabs } from "../team/ProjectTabs";
+import { showRosterTarget } from "../team/roster-target";
 import { TeamPanels, type TeamTarget } from "../team/TeamWork";
 import { ChevronLeft } from "./icons";
 
@@ -72,6 +73,8 @@ export function ProjectPage(props: {
   const roster =
     terminals &&
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
+  // ADE-182: a row of the global «Агенты» names its role in the address.
+  showRosterTarget(projectId, roster || undefined, () => openTeam);
   const openTerminal = (id: string, view?: "terminal" | "dialogue") => {
     if (!terminals) return;
     terminals.setChosen(id);

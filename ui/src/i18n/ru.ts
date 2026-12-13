@@ -1288,6 +1288,29 @@ export const ru = {
       removed: "Убранные роли",
       removedAt: (time: string) => `убрана в ${time}`,
     },
+    /** ADE-182: «Агенты» in the rail, the roles of every project. */
+    global: {
+      loading: "Читаем роли проектов…",
+      summary: (roles: number, projects: number) =>
+        `${counted(roles, {
+          one: "роль",
+          few: "роли",
+          many: "ролей",
+          other: "роли",
+        })} в ${counted(projects, {
+          one: "проекте",
+          few: "проектах",
+          many: "проектах",
+          other: "проекта",
+        })}`,
+      empty: "Ролей пока нет",
+      emptyText:
+        "Роли появятся здесь, когда вы добавите их в проект на вкладке «Агенты».",
+      teamless: "Проекты без ролей",
+      noRoles: "нет ролей",
+      failed: "Роли не прочитаны",
+      retry: "Повторить",
+    },
     roles: {
       pm: "ПМ",
       lead: "Лид",
@@ -1863,8 +1886,6 @@ export const ru = {
       settings: "Настройки",
     },
     sectionText: {
-      agents:
-        "Агенты всех проектов: кто чем занят, их клиенты и аккаунты, участники команд.",
       overview:
         "Всё, что ждёт вашего решения, по всем проектам одним списком: планы, вопросы, ревью, разрешения.",
       settings: "Язык интерфейса на этом устройстве.",

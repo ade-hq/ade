@@ -1,0 +1,883 @@
+// ADE-182: «Агенты» in the rail lists every project's roles, grouped by
+// project, with each role's client and model, account, state and task; a
+// row opens its project's «Агенты» on that role. It runs on the demo data
+// and on a fake core in the page (the core's wire; no real core, client or
+// account is involved). One project has Claude, Codex and Qwen roles and
+// another has none; the worst case has long names, more than 20 roles and
+// a project whose roles cannot be read. Each view is captured at 390, 1440
+// and 2300 px in both browsers.
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import type {
+  Common_Account,
+  Common_AdapterRole,
+  Common_AdapterState,
+  Common_Project,
+  Common_TaskSummary,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+
+const epoch = "01a254bc-f780-7000-8000-182000000000";
+const at = "2026-12-13T10:00:00.000Z";
+const uuid = (group: number, serial: number) =>
+  `01a254bc-f780-700${group}-800${group}-${String(serial).padStart(12, "0")}`;
+
+// ------------------------------------------------------------ The fake core
+
+function project(
+  serial: number,
+  key: string,
+  name: string,
+  running: number,
+): Common_Project {
+  return {
+    id: uuid(1, serial),
+    key,
+    name,
+    path: `/projects/${key}`,
+    canonical_path: `/projects/${key}`,
+    common_dir: `/projects/${key}/.git`,
+    default_branch: "main",
+    state: "ok",
+    agent_mode: "team",
+    summary: {
+      worktrees: {
+        total: 1,
+        sibling: 0,
+        external: 0,
+        missing: 0,
+        possible_survivors: 0,
+      },
+      terminals: { running },
+    },
+    added_at: at,
+  };
+}
+
+function account(
+  serial: number,
+  client: Common_Account["client"],
+  label: string,
+): Common_Account {
+  return {
+    id: uuid(4, serial),
+    client,
+    label,
+    kind: "subscription",
+    overage: "none",
+    home: {
+      path: `/accounts/${serial}`,
+      canonical_path: `/accounts/${serial}`,
+      location: "ade",
+      origin: "created",
+      state: "ok",
+    },
+    is_default: true,
+    sign_in: {
+      state: "signed_in",
+      source: "vendor_status",
+      method: null,
+      checked_at: at,
+      identity: null,
+      plan: null,
+      expires_at: null,
+    },
+    limits: null,
+    projection: "none",
+    created_at: at,
+    updated_at: at,
+  };
+}
+
+const claudeAccount = account(1, "claude_code", "Claude, основной");
+const codexAccount = account(2, "codex", "Codex, рабочий");
+const qwenAccount = account(3, "qwen_code", "Qwen, рабочий");
+const longAccount = account(
+  4,
+  "claude_code",
+  "Claude, аккаунт отдела интеграций фермерских хозяйств Ленинградской области",
+);
+
+interface RoleSpec {
+  serial: number;
+  project: Common_Project;
+  key: string;
+  title: string;
+  client: Common_Account["client"];
+  model: string;
+  /** A role tab's agent state; none for a role that never started. */
+  state?: Common_AdapterState;
+  account?: Common_Account;
+  position?: number;
+}
+
+function roleOf(spec: RoleSpec): Common_AdapterRole {
+  return {
+    id: uuid(3, spec.serial),
+    project_id: spec.project.id,
+    key: spec.key,
+    title: spec.title,
+    client: spec.client,
+    model: spec.model,
+    effort: null,
+    worktree_id: null,
+    terminal_id: spec.state ? uuid(2, spec.serial) : null,
+    session: null,
+    history: [],
+    state: spec.state ?? "never_started",
+    created_at: at,
+    updated_at: at,
+    removed_at: null,
+  };
+}
+
+function terminalOf(spec: RoleSpec): Common_Terminal | null {
+  if (!spec.state) return null;
+  const ended = spec.state === "ended";
+  return {
+    id: uuid(2, spec.serial),
+    project_id: spec.project.id,
+    worktree_id: null,
+    cwd: `/projects/${spec.project.key}`,
+    shell: { program: `/usr/bin/${spec.client}`, args: [] },
+    title: spec.title,
+    title_user: spec.title,
+    title_program: null,
+    size: { cols: 80, rows: 24 },
+    state: ended ? "exited" : "running",
+    generation: 1,
+    process: null,
+    exit: ended
+      ? {
+          reason: "exited",
+          status: { kind: "unix_code", code: 0 },
+          forced: false,
+          at,
+        }
+      : null,
+    survivors: "none",
+    output_epoch: epoch,
+    seq_head: 0,
+    attached: 0,
+    position: spec.position ?? spec.serial,
+    created_at: at,
+    accounts: spec.account
+      ? [
+          {
+            client: spec.client,
+            account_id: spec.account.id,
+            resolved_by: "role",
+          },
+        ]
+      : [],
+    agent: {
+      role_id: uuid(3, spec.serial),
+      client: spec.client,
+      session_mode: "new",
+      model: spec.model,
+      effort: null,
+      state: spec.state,
+      state_since: at,
+      session: {
+        client: spec.client,
+        id: null,
+        bound_by: "launch",
+        verification: "unverified",
+        resumable: false,
+      },
+      last_error: null,
+      idle_confirmed_at: null,
+      limit: null,
+      usage: null,
+      notes: [],
+    },
+  };
+}
+
+function task(
+  serial: number,
+  owner: Common_Project,
+  key: string,
+  title: string,
+  holder: number,
+): Common_TaskSummary {
+  return {
+    id: uuid(5, serial),
+    project_id: owner.id,
+    key,
+    title,
+    kind: "implementation",
+    state: "open",
+    step: "pm",
+    status: "working",
+    // A plan holds no work or review: the window reads no record for it.
+    holder: {
+      holder: { kind: "role", role_id: uuid(3, holder) },
+      assignment_id: uuid(6, serial),
+      purpose: "plan",
+    },
+    parent_id: null,
+    worktree_id: null,
+    branch: null,
+    head: null,
+    report_id: null,
+    stacked_on: null,
+    review: null,
+    ci: "none",
+    outcome: null,
+    created_at: at,
+    updated_at: at,
+  };
+}
+
+/** Claude, Codex and Qwen roles, started and not, with a task. */
+const payments = project(1, "payments", "Платёжный шлюз", 2);
+/** A project with no roles at all. */
+const quiet = project(2, "quiet", "Пустой проект", 0);
+const paymentRoles: RoleSpec[] = [
+  {
+    serial: 1,
+    project: payments,
+    key: "pm",
+    title: "ПМ",
+    client: "claude_code",
+    model: "claude-opus-5-5",
+    state: "running",
+    account: claudeAccount,
+  },
+  {
+    serial: 2,
+    project: payments,
+    key: "dev",
+    title: "Разработчик",
+    client: "codex",
+    model: "gpt-6.2-sol",
+    state: "waiting_input",
+    account: codexAccount,
+  },
+  {
+    serial: 3,
+    project: payments,
+    key: "review",
+    title: "Ревьюер",
+    client: "qwen_code",
+    model: "qwen3-coder-plus",
+    state: "ended",
+    account: qwenAccount,
+  },
+  {
+    serial: 4,
+    project: payments,
+    key: "design",
+    title: "Дизайн",
+    client: "qwen_code",
+    model: "qwen3-coder-plus",
+  },
+];
+const paymentTask = task(1, payments, "PAY-31", "Экран оплаты картой", 1);
+
+/** The worst case: long names and 22 roles in one project. */
+const longProject = project(
+  3,
+  "integratsiya-platezhnogo-shlyuza-fermerskikh-khozyaystv",
+  "Интеграция платёжного шлюза для маркетплейса фермерских хозяйств Ленинградской области",
+  10,
+);
+/** Its roles cannot be read: `role.list` fails. */
+const unreadable = project(4, "sklad", "Склад", 0);
+const longRoleName =
+  "Воркер по отчётности для бухгалтерии фермерских хозяйств по регионам и валютам";
+const clients = ["claude_code", "codex", "qwen_code", "antigravity"] as const;
+const models = {
+  claude_code: "claude-opus-5-5-20261115-extended-thinking",
+  codex: "gpt-6.2-sol",
+  qwen_code: "qwen3-coder-plus",
+  antigravity: "gemini-3-pro",
+};
+const longRoles: RoleSpec[] = Array.from({ length: 22 }, (_, index) => {
+  const client = clients[index % clients.length] ?? "claude_code";
+  const started = index < 10;
+  return {
+    serial: 100 + index,
+    project: longProject,
+    key: `role-${String(index + 1)}`,
+    title: `${longRoleName} ${String(index + 1)}`,
+    client,
+    model: models[client],
+    ...(started
+      ? {
+          state: (["running", "waiting_input", "at_limit", "ended"] as const)[
+            index % 4
+          ],
+          account: client === "claude_code" ? longAccount : undefined,
+        }
+      : {}),
+  };
+});
+const longTask = task(
+  2,
+  longProject,
+  "PAY-2207",
+  "Отчёт о возвратах для бухгалтерии по регионам и валютам с учётом НДС и комиссий банков-партнёров",
+  100,
+);
+
+type Setup = FixtureBuild & {
+  epoch: string;
+  at: string;
+  projects: Common_Project[];
+  terminals: Common_Terminal[];
+  roles: Common_AdapterRole[];
+  accounts: Common_Account[];
+  tasks: Common_TaskSummary[];
+  /** Projects whose `role.list` fails. */
+  unreadable: string[];
+};
+
+/** Runs in the page: everything it needs comes in `setup`. */
+function coreBridge(setup: Setup) {
+  const core = {
+    version: "0.1.0",
+    instance_id: setup.epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: setup.at,
+    build: setup.build,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: setup.at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  const ev = 1;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const refuse = (id: number, code: string, details: object) =>
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code,
+        message: `fixture: ${code}`,
+        retryable: false,
+        admitted: false,
+        details,
+      },
+    });
+  const ofProject = <T extends { project_id: string }>(
+    items: readonly T[],
+    projectId: unknown,
+  ) => items.filter((item) => !projectId || item.project_id === projectId);
+
+  function answer(id: number, op: string, args: Record<string, unknown>) {
+    switch (op) {
+      case "core.status":
+        return reply(id, { ...status, limits });
+      case "events.subscribe":
+        return reply(id, {
+          sub: 1,
+          cursor: { epoch: setup.epoch, ev },
+          snapshot: {
+            core: status,
+            projects: setup.projects,
+            terminals: setup.terminals,
+            operations: [],
+            worktrees: [],
+            accounts: setup.accounts,
+          },
+        });
+      case "events.unsubscribe":
+        return reply(id, {});
+      case "terminal.list":
+        return reply(id, { terminals: setup.terminals });
+      case "worktree.list":
+        return reply(id, { worktrees: [] });
+      case "account.list":
+        return reply(id, { accounts: setup.accounts });
+      case "role.list":
+        if (setup.unreadable.includes(String(args.project_id)))
+          return refuse(id, "internal", {});
+        return reply(id, { roles: ofProject(setup.roles, args.project_id) });
+      case "task.list":
+        return reply(id, {
+          tasks: ofProject(setup.tasks, args.project_id),
+          next: null,
+        });
+      case "mail.list":
+        return reply(id, { messages: [], next: null });
+      default:
+        return refuse(id, "unsupported", { what: op });
+    }
+  }
+
+  Object.assign(window, {
+    isTauri: true,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return setup.desktop;
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const body = args as Uint8Array;
+            const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+              t: string;
+              id: number;
+              op: string;
+              args: Record<string, unknown>;
+            };
+            if (frame.t === "hello")
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                // No role control: each project's roles come from its own
+                // `role.list`, which can fail for one of them.
+                features: ["agents", "accounts", "tasks"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            if (frame.t === "req") answer(frame.id, frame.op, frame.args);
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function addCore(
+  page: Page,
+  roles: RoleSpec[],
+  options: {
+    projects: Common_Project[];
+    tasks?: Common_TaskSummary[];
+    unreadable?: Common_Project[];
+  },
+) {
+  await addCoreBridge<Setup>(page, coreBridge, {
+    epoch,
+    at,
+    projects: options.projects,
+    terminals: roles
+      .map(terminalOf)
+      .filter((item): item is Common_Terminal => item !== null),
+    roles: roles.map(roleOf),
+    accounts: [claudeAccount, codexAccount, qwenAccount, longAccount],
+    tasks: options.tasks ?? [],
+    unreadable: (options.unreadable ?? []).map((item) => item.id),
+  });
+}
+
+// ------------------------------------------------------------------ Helpers
+
+/** The document and every scroll container wider than its box. */
+function horizontalOverflow(page: Page): Promise<string[]> {
+  const width = page.viewportSize()?.width ?? 0;
+  return page.evaluate((viewport) => {
+    const found: string[] = [];
+    const root = document.documentElement;
+    const widest = Math.max(root.scrollWidth, window.innerWidth);
+    if (widest > viewport) found.push(`document ${widest} > ${viewport}`);
+    for (const element of document.querySelectorAll<HTMLElement>("body *")) {
+      const { overflowX } = getComputedStyle(element);
+      if (overflowX !== "auto" && overflowX !== "scroll") continue;
+      if (element.scrollWidth > element.clientWidth + 1)
+        found.push(
+          `${element.tagName.toLowerCase()}.${element.className} ${element.scrollWidth} > ${element.clientWidth}`,
+        );
+    }
+    return found;
+  }, width);
+}
+
+async function capture(page: Page, info: TestInfo, name: string) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    window.scrollTo(0, 0);
+  });
+  const width = page.viewportSize()?.width ?? 0;
+  await shot(page, {
+    path: info.outputPath(`${info.project.name}-${width}-agents-${name}.png`),
+    animations: "disabled",
+    fullPage: true,
+  });
+}
+
+function heading(page: Page) {
+  return page.getByRole("heading", { level: 2, name: "Агенты", exact: true });
+}
+
+/** A project's group: a region named by the project. */
+function group(page: Page, name: string) {
+  return page
+    .locator(".global-roster")
+    .getByRole("region", { name, exact: true });
+}
+
+/** A role's row: a link named by the role and its project. */
+function row(page: Page, role: string, projectName: string) {
+  return group(page, projectName).getByRole("link", {
+    name: `${role} ${projectName}`,
+    exact: true,
+  });
+}
+
+function teamless(page: Page) {
+  return group(page, "Проекты без ролей");
+}
+
+/** The cells of each row: on one line, or off it. */
+function rowLines(rows: Locator) {
+  return rows.evaluateAll((elements) =>
+    elements.map((element) => {
+      const cells = [
+        ...element.querySelectorAll<HTMLElement>(
+          ".agent-row-name, .agent-row-model, .agent-row-account, .agent-row-state, .agent-row-task",
+        ),
+      ].map((cell) => cell.getBoundingClientRect());
+      const tops = cells.map((cell) => cell.top);
+      return {
+        cells: cells.length,
+        spread: Math.max(...tops) - Math.min(...tops),
+        tallest: Math.max(...cells.map((cell) => cell.height)),
+      };
+    }),
+  );
+}
+
+async function expectOneLinePerRole(page: Page) {
+  const lines = await rowLines(page.locator(".global-roster a.agent-row"));
+  expect(lines.length).toBeGreaterThan(0);
+  for (const line of lines) {
+    expect(line.cells).toBe(5);
+    expect(line.spread).toBeLessThan(6);
+    expect(line.tallest).toBeLessThan(30);
+  }
+}
+
+async function openAgents(page: Page, url: string) {
+  await page.goto(url);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await expect(heading(page)).toBeVisible();
+}
+
+// -------------------------------------------------------------------- Tests
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+  { width: 2300, height: 1000 },
+]) {
+  const phone = width < 704;
+  test.describe(`«Агенты» of every project at ${width}px`, () => {
+    test.use({
+      viewport: { width, height },
+      isMobile: phone,
+      hasTouch: phone,
+    });
+
+    test("demo: each project's agents, the worst case", async ({
+      page,
+    }, info) => {
+      await openAgents(page, "/?data=worst&section=agents");
+      const paymentsGroup = group(page, "payments-gateway");
+      await expect(paymentsGroup.getByRole("link")).toHaveCount(12);
+      await expect(paymentsGroup.locator(".count")).toHaveText("12");
+      // Claude, Codex and Qwen in one project, each with its product name.
+      await expect(
+        row(page, "ПМ", "payments-gateway").locator(".agent-row-model"),
+      ).toHaveText("Claude · Opus 5.5");
+      await expect(
+        row(page, "Воркер 1", "payments-gateway").locator(".agent-row-model"),
+      ).toHaveText("Codex · GPT-6.2");
+      const noAccount = row(page, "Воркер 5", "payments-gateway");
+      await expect(noAccount.locator(".agent-row-model")).toHaveText(
+        "Qwen · Qwen3 Coder",
+      );
+      await expect(noAccount.locator(".agent-row-account")).toHaveText(
+        "нет аккаунта",
+      );
+      await expect(noAccount.locator(".agent-row-account")).toHaveAttribute(
+        "data-missing",
+        "",
+      );
+      // The raw model id is on hover where the product name stands for it.
+      const longModel = page.locator(
+        ".global-roster .agent-row-model[title='claude-opus-5-5-20261115-extended-thinking']",
+      );
+      await expect(longModel).toHaveCount(1);
+      await expect(longModel).not.toHaveText(
+        "claude-opus-5-5-20261115-extended-thinking",
+      );
+      await expect(page.locator(".global-roster a.agent-row")).toHaveCount(19);
+      await expect(page.locator(".global-roster-summary")).toHaveText(
+        "19 ролей в 3 проектах",
+      );
+      // The projects without a team: one line each, after the teams.
+      await expect(teamless(page).getByRole("listitem")).toHaveCount(37);
+      await expect(
+        teamless(page).getByRole("listitem").filter({ hasText: "Склад" }),
+      ).toContainText("нет ролей");
+      expect(await horizontalOverflow(page)).toEqual([]);
+      if (!phone) await expectOneLinePerRole(page);
+      await capture(page, info, "demo-worst");
+    });
+
+    test("demo: no project has roles", async ({ page }, info) => {
+      await openAgents(page, "/?data=empty&section=agents");
+      await expect(page.locator(".global-roster-empty")).toContainText(
+        "Ролей пока нет",
+      );
+      await expect(page.locator(".global-roster a.agent-row")).toHaveCount(0);
+      expect(await horizontalOverflow(page)).toEqual([]);
+      await capture(page, info, "demo-empty");
+    });
+
+    test("core: Claude, Codex and Qwen roles beside a project without any", async ({
+      page,
+    }, info) => {
+      await addCore(page, paymentRoles, {
+        projects: [payments, quiet],
+        tasks: [paymentTask],
+      });
+      await openAgents(page, "/?section=agents");
+      const paymentsGroup = group(page, "Платёжный шлюз");
+      await expect(paymentsGroup.getByRole("link")).toHaveCount(4);
+      await expect(page.locator(".global-roster-summary")).toHaveText(
+        "4 роли в 1 проекте",
+      );
+
+      const pm = row(page, "ПМ", "Платёжный шлюз");
+      await expect(pm.locator(".agent-row-model")).toHaveText(
+        "Claude Opus 5.5",
+      );
+      await expect(pm.locator(".agent-row-model")).toHaveAttribute(
+        "title",
+        "claude-opus-5-5",
+      );
+      await expect(pm.locator(".agent-row-account")).toHaveText(
+        "Claude, основной",
+      );
+      await expect(pm.locator(".agent-row-state")).toHaveText("Работает");
+      // The task comes from the project's task journal.
+      await expect(pm.locator(".agent-row-task")).toHaveText(
+        "PAY-31 Экран оплаты картой",
+      );
+
+      const dev = row(page, "Разработчик", "Платёжный шлюз");
+      await expect(dev.locator(".agent-row-model")).toHaveText(
+        "Codex · GPT-6.2 Sol",
+      );
+      await expect(dev.locator(".agent-row-model")).toHaveAttribute(
+        "title",
+        "gpt-6.2-sol",
+      );
+      await expect(dev.locator(".agent-row-state")).toHaveText("Ждёт вас");
+
+      const review = row(page, "Ревьюер", "Платёжный шлюз");
+      await expect(review.locator(".agent-row-model")).toHaveText(
+        "Qwen3-Coder-Plus",
+      );
+      await expect(review.locator(".agent-row-account")).toHaveText(
+        "Qwen, рабочий",
+      );
+      await expect(review.locator(".agent-row-state")).toHaveText("Остановлен");
+
+      const design = row(page, "Дизайн", "Платёжный шлюз");
+      await expect(design.locator(".agent-row-account")).toHaveText(
+        "Выберем при запуске",
+      );
+      await expect(design.locator(".agent-row-state")).toHaveText(
+        "Ждёт запуска",
+      );
+
+      await expect(teamless(page).getByRole("listitem")).toHaveCount(1);
+      await expect(teamless(page).getByRole("listitem")).toContainText(
+        "Пустой проект",
+      );
+      expect(await horizontalOverflow(page)).toEqual([]);
+      if (!phone) await expectOneLinePerRole(page);
+      await capture(page, info, "core");
+    });
+
+    test("core: no project has roles", async ({ page }, info) => {
+      await addCore(page, [], { projects: [quiet] });
+      await openAgents(page, "/?section=agents");
+      await expect(page.locator(".global-roster-empty")).toContainText(
+        "Ролей пока нет",
+      );
+      await expect(teamless(page)).toHaveCount(0);
+      await capture(page, info, "core-empty");
+    });
+
+    test("core: the worst case, 26 roles and a project that cannot be read", async ({
+      page,
+    }, info) => {
+      await addCore(page, [...longRoles, ...paymentRoles], {
+        projects: [longProject, unreadable, payments, quiet],
+        tasks: [longTask, paymentTask],
+        unreadable: [unreadable],
+      });
+      await openAgents(page, "/?section=agents");
+      const longGroup = group(page, longProject.name);
+      await expect(longGroup.getByRole("link")).toHaveCount(22);
+      await expect(page.locator(".global-roster a.agent-row")).toHaveCount(26);
+      await expect(page.locator(".global-roster-summary")).toHaveText(
+        "26 ролей в 2 проектах",
+      );
+      // The project that cannot be read says why, in its own place.
+      const failed = page.locator(
+        '.global-roster-failed[data-project="sklad"]',
+      );
+      await expect(failed).toContainText("Склад");
+      await expect(failed).toContainText(
+        "Роли не прочитаны: Роли не загрузились.",
+      );
+      await expect(group(page, "Платёжный шлюз").getByRole("link")).toHaveCount(
+        4,
+      );
+      await expect(teamless(page).getByRole("listitem")).toHaveCount(1);
+
+      const first = row(page, `${longRoleName} 1`, longProject.name);
+      const name = first.locator(".agent-row-name");
+      await expect(name).toHaveAttribute("title", `${longRoleName} 1`);
+      await expect(first.locator(".agent-row-account")).toHaveAttribute(
+        "title",
+        longAccount.label,
+      );
+      await expect(first.locator(".agent-row-task")).toHaveAttribute(
+        "title",
+        `${longTask.key} ${longTask.title}`,
+      );
+      const cut = await name.evaluate(
+        (element) => element.scrollWidth > element.clientWidth + 1,
+      );
+      // Cut to its line on a wide screen, whole on a phone.
+      expect(cut).toBe(!phone);
+      expect(await horizontalOverflow(page)).toEqual([]);
+      if (!phone) await expectOneLinePerRole(page);
+      await capture(page, info, "core-worst");
+    });
+  });
+}
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+]) {
+  const phone = width < 704;
+  test.describe(`A role's row at ${width}px`, () => {
+    test.use({
+      viewport: { width, height },
+      isMobile: phone,
+      hasTouch: phone,
+    });
+
+    test("demo: opens the project's «Агенты» on that agent", async ({
+      page,
+    }) => {
+      await openAgents(page, "/?data=worst&section=agents");
+      await row(page, "Воркер 1", "payments-gateway").click();
+      await expect(page).toHaveURL(/[?&]project=worst-payments-gateway(?:&|$)/);
+      await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
+      await expect(page).not.toHaveURL(/[?&](section|role)=/);
+      const panel = page.getByRole("tabpanel", { name: "Агенты", exact: true });
+      await expect(
+        panel.getByRole("heading", { level: 3, name: "Воркер 1", exact: true }),
+      ).toBeVisible();
+      // Back returns to every project's agents.
+      await page.goBack();
+      await expect(heading(page)).toBeVisible();
+      await expect(group(page, "payments-gateway")).toBeVisible();
+    });
+
+    test("core: opens the project's «Агенты» with focus on that role", async ({
+      page,
+    }) => {
+      await addCore(page, paymentRoles, {
+        projects: [payments, quiet],
+        tasks: [paymentTask],
+      });
+      await openAgents(page, "/?section=agents");
+      await row(page, "Разработчик", "Платёжный шлюз").click();
+      await expect(page).toHaveURL(
+        new RegExp(`[?&]project=${payments.id}(?:&|$)`),
+      );
+      await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
+      await expect(page).not.toHaveURL(/[?&](section|role)=/);
+      await expect(
+        page.getByRole("tab", { name: "Агенты", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(
+        page.locator(`[data-opener="roster:${uuid(2, 2)}"]`),
+      ).toBeFocused();
+
+      // A role that never started: its «Запустить» takes the focus.
+      await page.goBack();
+      await row(page, "Дизайн", "Платёжный шлюз").click();
+      await expect(
+        page.locator('[data-role-key="design"]').getByRole("button", {
+          name: "Запустить «Дизайн»",
+        }),
+      ).toBeFocused();
+    });
+  });
+}

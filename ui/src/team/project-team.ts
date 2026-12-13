@@ -7,11 +7,16 @@
 // проект» takes its place, so a project switch or a cancelled wizard mounts
 // it again; it finds the session it left for as long as the source returns
 // the same team. The demo source does for the app's lifetime.
+//
+// ADE-182: the global «Агенты» reads the team of every project. A live
+// session it starts for a project no page has opened ends when that page
+// goes, so the project's task feed stops; a session made before stays.
 import {
   createEffect,
   createMemo,
   createRoot,
   createSignal,
+  onCleanup,
   refresh,
   runWithOwner,
   useContext,
@@ -52,6 +57,8 @@ function keptSession(
   source: TeamSource,
   projectId: string,
   team: Team,
+  /** Told of a session made here rather than found. */
+  made?: (entry: Kept) => void,
 ): TeamSession {
   let byProject = kept.get(source);
   if (!byProject) {
@@ -74,10 +81,26 @@ function keptSession(
     })),
   );
   byProject.set(projectId, next);
+  made?.(next);
   return next.session;
 }
 
-export function createProjectTeam(projectId: Accessor<string>): ProjectTeam {
+/** Ends a kept session, unless another has taken its place. */
+function release(source: TeamSource, projectId: string, entry: Kept) {
+  const byProject = kept.get(source);
+  if (byProject?.get(projectId) !== entry) return;
+  byProject.delete(projectId);
+  entry.dispose();
+}
+
+export function createProjectTeam(
+  projectId: Accessor<string>,
+  /**
+   * End with the caller the live sessions this call started (the global
+   * «Агенты»); the project's page keeps its session.
+   */
+  transient = false,
+): ProjectTeam {
   const source = useContext(TeamSourceContext);
   // With a core only its task journal is a team (S3-T6): the demo's teams
   // never show, and a source without a link has none. «Агенты» lists the
@@ -89,6 +112,12 @@ export function createProjectTeam(projectId: Accessor<string>): ProjectTeam {
       settled: () => null,
     };
   const loaded = createMemo(() => source.getTeam(projectId()));
+  const started: { projectId: string; entry: Kept }[] = [];
+  if (transient)
+    onCleanup(() => {
+      for (const item of started.splice(0))
+        release(source, item.projectId, item.entry);
+    });
   const session = createMemo(() => {
     const team = loaded();
     // A live team with no tasks yet still has its board and its empty text.
@@ -97,7 +126,15 @@ export function createProjectTeam(projectId: Accessor<string>): ProjectTeam {
       (!team.live && team.agents.length === 0 && team.tasks.length === 0)
     )
       return null;
-    return keptSession(source, projectId(), team);
+    const id = projectId();
+    return keptSession(
+      source,
+      id,
+      team,
+      transient && team.live
+        ? (entry) => started.push({ projectId: id, entry })
+        : undefined,
+    );
   });
   const [settled, setSettled] = createSignal<TeamSession | null>(null);
   createEffect(session, (value) => {

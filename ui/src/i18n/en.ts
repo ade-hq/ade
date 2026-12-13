@@ -1293,6 +1293,29 @@ export const en = {
       removed: "Removed roles",
       removedAt: (time: string) => `removed at ${time}`,
     },
+    /** ADE-182: «Агенты» in the rail, the roles of every project. */
+    global: {
+      loading: "Reading the projects' roles…",
+      summary: (roles: number, projects: number) =>
+        `${counted(roles, {
+          one: "role",
+          few: "roles",
+          many: "roles",
+          other: "roles",
+        })} in ${counted(projects, {
+          one: "project",
+          few: "projects",
+          many: "projects",
+          other: "projects",
+        })}`,
+      empty: "No roles yet",
+      emptyText:
+        "Roles appear here once you add them to a project on its Agents tab.",
+      teamless: "Projects without roles",
+      noRoles: "no roles",
+      failed: "The roles could not be read",
+      retry: "Try again",
+    },
     roles: {
       pm: "PM",
       lead: "Lead",
@@ -1863,8 +1886,6 @@ export const en = {
       settings: "Settings",
     },
     sectionText: {
-      agents:
-        "Agents of every project: what each is doing, their clients and accounts, and team members.",
       overview:
         "Plans, questions, reviews, and permissions waiting for you across all projects.",
       settings: "Change the language for this device.",

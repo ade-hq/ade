@@ -1,0 +1,134 @@
+/* ADE-182: «Агенты» in the rail. Each project's roles in the roster's own
+   table (team.css): cards on a phone, from 52rem one line per role with
+   long values cut and whole on hover. As wide as «Лимиты» and «Ресурсы». */
+
+.section-page[data-section="agents"] {
+  max-inline-size: 84rem;
+}
+
+.global-roster {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--space-6);
+  min-inline-size: 0;
+}
+
+.global-roster-groups {
+  display: grid;
+  gap: var(--space-6);
+  min-inline-size: 0;
+}
+
+.global-roster-groups[hidden] {
+  display: none;
+}
+
+.global-roster-group,
+.global-roster-teamless {
+  min-inline-size: 0;
+}
+
+.global-roster :is(.global-roster-group, .global-roster-teamless) h3 {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A row is a link to its project; it keeps the frame the roster's button
+   rows have. */
+.global-roster a.agent-row {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .global-roster a.agent-row:hover {
+    background: color-mix(in srgb, var(--text) 7%, var(--surface));
+  }
+}
+
+.global-roster-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.global-roster-failed-name {
+  min-inline-size: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.global-roster-failed-reason {
+  min-inline-size: 0;
+  color: var(--warn-text, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.global-roster-failed .ov-button {
+  margin-inline-start: auto;
+}
+
+.global-roster-teamless-list {
+  display: grid;
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.global-roster-teamless-list > li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.global-roster-teamless-list > li + li {
+  border-block-start: 1px solid var(--border);
+}
+
+.global-roster-teamless-name {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.global-roster-teamless-list .muted {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+/* The roster's table, with no «⋯» column: a row takes the whole line, and
+   a long name is cut to its line (whole in its title). */
+@container (min-width: 52rem) {
+  .global-roster :is(.global-roster-group h3, .global-roster-teamless-name) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
+  .global-roster .roster-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .global-roster .roster-columns {
+    margin-inline-end: 0;
+  }
+
+  .global-roster a.agent-row {
+    border-color: transparent;
+    background: transparent;
+  }
+}
