@@ -452,13 +452,14 @@ for (const width of widths) {
       .filter({ hasText: "Разработчик 2" });
     const line = worker.locator(".roster-launch");
     await expect(line).toHaveAttribute("data-launch", "unverified");
-    await expect(line.locator(".role-control")).toHaveAttribute(
+    const identity = worker.locator(".agent-row-identity");
+    await expect(identity.locator(".role-control")).toHaveAttribute(
       "data-set",
       "worker",
     );
-    await expect(line).toContainText("Исполнитель");
-    await expect(line).toContainText("Запустил «Лид»");
-    await expect(line).toContainText("Не убирать");
+    await expect(identity).toContainText("Исполнитель");
+    await expect(identity).toContainText("Запустил «Лид»");
+    await expect(identity).toContainText("Не убирать");
     await expect(line).toContainText("Запуск не подтверждён");
     // The lead never started: its row still names its set and starter.
     await expect(

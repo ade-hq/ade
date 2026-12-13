@@ -353,6 +353,7 @@ export interface CoreActions {
   creation(): CreationActions | null;
   /** The project's roles (adapters.md 8), the waiting ones included. */
   listRoles(projectId: string): Promise<readonly Common_AdapterRole[]>;
+  liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
 }
 
 /** The creation operations (projects.md 2), on a core with `create_project`. */

@@ -14,6 +14,8 @@ import {
 import type { JSX } from "@solidjs/web";
 import { pendingApprovals } from "../core/approvals";
 import { keptConsents, useControlActions } from "../core/ApprovalRows";
+import type { CoreProjectRoster } from "../core/CoreRoster";
+import type { ProjectTerminalActions } from "../core/ProjectTerminals";
 import type { Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -40,13 +42,19 @@ import {
   type ProjectOverview,
 } from "./overview-source";
 import { Card } from "./parts";
-import { PmCard } from "./PmCard";
+import { CorePmCard, PmCard } from "./PmCard";
 import { SpendCard } from "./SpendCard";
 import { WaitingCard } from "./WaitingCard";
 import { WorktreeCard } from "./WorktreeCard";
 import "./overview.css";
 
 const text = strings.overview;
+
+interface CoreOverviewTeam {
+  roster: CoreProjectRoster;
+  controls: ProjectTerminalActions;
+  openTerminal(id: string, view: "terminal" | "dialogue"): void;
+}
 
 /**
  * A block that reads the team: while the team loads or after it failed the
@@ -134,6 +142,7 @@ function Blocks(props: {
   overview: ProjectOverview;
   team: ProjectTeam;
   links: OverviewLinks;
+  coreTeam?: CoreOverviewTeam;
   ci?: ProjectCi;
   open: boolean;
   teamless?: boolean;
@@ -150,49 +159,68 @@ function Blocks(props: {
 
   /** Each block's content, by its id in the registry (blocks.ts). */
   const render: Record<BlockId, () => JSX.Element> = {
-    pm: () => (
-      <TeamBlock
-        team={props.team}
-        area="pm"
-        title={text.pm.title}
-        qualifier={text.pm.qualifier}
-      >
-        {(session) => (
-          <Show
-            when={session?.team.live}
-            fallback={
-              <PmCard
-                session={session}
-                teamHref={props.links.tabHref("agents")}
-                onTeam={() => props.links.onTab("agents")}
-                onDialog={(loaded) => props.links.onDialog(loaded.team)}
-              />
-            }
-          >
-            {/* A team from the core has its roles in «Агенты»: here its row
-                with the core's numbers (tasks.md 9.2, docs/product.md). */}
+    pm: () =>
+      props.coreTeam ? (
+        <>
+          <CorePmCard
+            roster={props.coreTeam.roster}
+            controls={props.coreTeam.controls}
+            onTerminal={props.coreTeam.openTerminal}
+            teamHref={props.links.tabHref("agents")}
+            onTeam={() => props.links.onTab("agents")}
+          />
+          <Show when={props.team.settled()?.team.live}>
             <TeamRow
               team={props.team}
+              agents={props.coreTeam.roster.count()}
               onOpen={() => props.links.onTab("tasks")}
             />
           </Show>
-        )}
-      </TeamBlock>
-    ),
-    waiting: () => (
-      <TeamBlock team={props.team} area="waiting" title={text.waiting.title}>
-        {(session) => (
-          <WaitingCard
-            projectId={props.project.id}
-            projectName={props.project.name}
-            session={session}
-            allHref={props.links.tabHref("tasks")}
-            onAll={() => props.links.onTab("tasks")}
-            onOpen={props.links.onTask}
-          />
-        )}
-      </TeamBlock>
-    ),
+        </>
+      ) : (
+        <TeamBlock
+          team={props.team}
+          area="pm"
+          title={text.pm.title}
+          qualifier={text.pm.qualifier}
+        >
+          {(session) => (
+            <PmCard
+              session={session}
+              teamHref={props.links.tabHref("agents")}
+              onTeam={() => props.links.onTab("agents")}
+              onDialog={(loaded) => props.links.onDialog(loaded.team)}
+            />
+          )}
+        </TeamBlock>
+      ),
+    waiting: () =>
+      props.coreTeam ? (
+        <WaitingCard
+          projectId={props.project.id}
+          projectName={props.project.name}
+          session={props.team.settled()}
+          hasRoster={props.coreTeam.roster.count() > 0}
+          pm={props.coreTeam.roster.pmTerminal()}
+          onTerminal={(id) => props.coreTeam?.openTerminal(id, "terminal")}
+          allHref={props.links.tabHref("tasks")}
+          onAll={() => props.links.onTab("tasks")}
+          onOpen={props.links.onTask}
+        />
+      ) : (
+        <TeamBlock team={props.team} area="waiting" title={text.waiting.title}>
+          {(session) => (
+            <WaitingCard
+              projectId={props.project.id}
+              projectName={props.project.name}
+              session={session}
+              allHref={props.links.tabHref("tasks")}
+              onAll={() => props.links.onTab("tasks")}
+              onOpen={props.links.onTask}
+            />
+          )}
+        </TeamBlock>
+      ),
     ci: () => (
       <CiCard
         run={latest()}
@@ -339,6 +367,7 @@ export function Overview(props: {
   project: Project;
   team: ProjectTeam;
   links: OverviewLinks;
+  coreTeam?: CoreOverviewTeam;
   ci?: ProjectCi;
   open: boolean;
   /**
@@ -381,6 +410,7 @@ export function Overview(props: {
           ci={props.ci}
           team={props.team}
           links={props.links}
+          coreTeam={props.coreTeam}
           open={props.open}
           teamless={props.single}
           agentLimits={props.agentLimits}

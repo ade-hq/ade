@@ -21,6 +21,7 @@ import {
   useControlActions,
 } from "../core/ApprovalRows";
 import { strings } from "../strings";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
 import type { OwnerQuestion } from "../team/team-source";
@@ -135,10 +136,22 @@ export function WaitingCard(props: {
   /** Shown on a question's row (tasks.md 9.2). */
   projectName?: string;
   session: TeamSession | null;
+  hasRoster?: boolean;
+  pm?: Common_Terminal;
+  onTerminal?: (id: string) => void;
   allHref: string;
   onAll: () => void;
   onOpen: (taskId: string) => void;
 }) {
+  const pmWait = () => {
+    const agent = props.pm?.agent;
+    if (props.pm?.state !== "running") return null;
+    if (agent?.state === "waiting_approval" || agent?.state === "at_limit")
+      return agent.state;
+    return agent?.state === "waiting_input" && !agent.idle_confirmed_at
+      ? agent.state
+      : null;
+  };
   const questions = () => props.session?.team.questions ?? [];
   // A task with an open question shows as that question.
   const items = () =>
@@ -157,19 +170,19 @@ export function WaitingCard(props: {
   });
   // A project without a team says «Пока пусто» until an approval of role
   // control waits in it or a consent is kept for it; then the card shows them.
+  const count = () =>
+    items().length +
+    approvals().length +
+    questions().length +
+    Number(pmWait() !== null);
+  const hasConsents = () => keptConsents(props.projectId).length > 0;
   const shown = () =>
-    Boolean(props.session) ||
-    approvals().length > 0 ||
-    keptConsents(props.projectId).length > 0;
+    Boolean(props.session) || props.hasRoster || count() > 0 || hasConsents();
   return (
     <Card
       area="waiting"
       title={text.title}
-      count={
-        shown()
-          ? items().length + approvals().length + questions().length
-          : undefined
-      }
+      count={shown() ? count() : undefined}
       head={
         <Show when={props.session}>
           <PlaceLink
@@ -190,15 +203,30 @@ export function WaitingCard(props: {
         }
       >
         <Show
-          when={
-            items().length +
-              approvals().length +
-              questions().length +
-              keptConsents(props.projectId).length >
-            0
-          }
+          when={count() > 0 || hasConsents()}
           fallback={<NoData title={text.empty} text={text.emptyText} />}
         >
+          <Show when={pmWait()}>
+            {(kind) => (
+              <ul class="ov-rows">
+                <li>
+                  <button
+                    type="button"
+                    class="ov-row ov-waiting-row ov-pm-wait"
+                    aria-label={`${text.pm[kind()]} ${text.openTerminal}`}
+                    onClick={() => {
+                      const terminal = props.pm;
+                      if (terminal) props.onTerminal?.(terminal.id);
+                    }}
+                  >
+                    <QuestionIcon />
+                    <span class="ov-row-main">{text.pm[kind()]}</span>
+                    <span class="ov-row-meta">{text.openTerminal}</span>
+                  </button>
+                </li>
+              </ul>
+            )}
+          </Show>
           <KeptConsents projectId={props.projectId} />
           <Show when={control()}>
             {(actions) => (

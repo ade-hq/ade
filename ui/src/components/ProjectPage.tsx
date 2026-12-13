@@ -4,7 +4,7 @@ import {
   createProjectTerminals,
   type TerminalCommands,
 } from "../core/ProjectTerminals";
-import { CoreRoster } from "../core/CoreRoster";
+import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
@@ -51,7 +51,7 @@ export function ProjectPage(props: {
   const core = useContext(ProjectsSourceContext).core;
   // Single-agent mode shows the one agent and nothing of a team (adapters.md 9).
   const single = () => singleAgentMode(props.project, Boolean(core));
-  // The overview's PM, «Ждёт вас» and limits, «Задачи» and «Агенты» read one team.
+  // The task journal supplies the team's tasks and questions.
   const team = createProjectTeam(() => projectId);
   const ci = useContext(OverviewSourceContext).watchCi?.(() =>
     props.active ? projectId : null,
@@ -69,6 +69,15 @@ export function ProjectPage(props: {
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   const terminals = core && createProjectTerminals(core, () => projectId);
+  const roster =
+    terminals &&
+    createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
+  const openTerminal = (id: string, view?: "terminal" | "dialogue") => {
+    if (!terminals) return;
+    terminals.setChosen(id);
+    if (view) terminals.setRoleView(view);
+    tabs.select("terminals");
+  };
   if (terminals) {
     const commands: TerminalCommands = {
       available: () =>
@@ -111,6 +120,11 @@ export function ProjectPage(props: {
           <Overview
             project={props.project}
             team={team}
+            coreTeam={
+              roster && terminals
+                ? { roster, controls: terminals, openTerminal }
+                : undefined
+            }
             links={links}
             ci={ci?.()}
             open={props.active && tabs.selected() === "overview"}
@@ -146,13 +160,11 @@ export function ProjectPage(props: {
             onTab={(tab) => tabs.select(tab)}
             onLink={(open) => (openTeam = open)}
             agentsLive={
-              terminals ? (
+              terminals && roster ? (
                 <CoreRoster
                   controls={terminals}
-                  onOpen={(terminalId) => {
-                    terminals.setChosen(terminalId);
-                    tabs.select("terminals");
-                  }}
+                  roster={roster}
+                  onOpen={openTerminal}
                   taskOf={(roleId) => roleTask(team.settled(), roleId)}
                 />
               ) : undefined

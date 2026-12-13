@@ -41,7 +41,7 @@ const teamClient = {
 
 type Tone = "ok" | "warn" | "danger" | "muted";
 
-function tone(terminal: Common_Terminal): Tone {
+export function rosterTone(terminal: Common_Terminal): Tone {
   if (terminal.state === "lost") return "danger";
   switch (terminal.agent?.state) {
     case "running":
@@ -55,6 +55,15 @@ function tone(terminal: Common_Terminal): Tone {
   }
 }
 
+export function rosterModel(
+  roleInfo: Pick<Common_AdapterRole, "client" | "model">,
+) {
+  return text.clientModel(
+    text.clients[teamClient[roleInfo.client]],
+    roleInfo.model ?? role.default,
+  );
+}
+
 function folder(path: string): string {
   return (
     path
@@ -64,17 +73,13 @@ function folder(path: string): string {
   );
 }
 
-function RoleRow(props: {
-  controls: ProjectTerminalActions;
-  terminal: Common_Terminal;
-  onOpen: (terminalId: string) => void;
-}) {
-  const nameId = createUniqueId();
-  const detailsId = createUniqueId();
-  const agent = () => props.terminal.agent!;
+export function createRoleAccount(
+  controls: ProjectTerminalActions,
+  terminal: () => Common_Terminal | undefined,
+) {
   const bound = () =>
-    props.terminal.accounts?.find(
-      (binding) => binding.client === agent().client,
+    terminal()?.accounts?.find(
+      (binding) => binding.client === terminal()?.agent?.client,
     )?.account_id;
   // The label the registry gives now. On a disconnect the accounts go away
   // for a moment while the terminal keeps its binding: the row then keeps the
@@ -84,13 +89,29 @@ function RoleRow(props: {
   const account = createMemo(() => {
     const id = bound();
     if (!id) return undefined;
-    const label = props.controls
+    const label = controls
       .accounts()
       ?.list()
       .find((item) => item.id === id)?.label;
     if (label) last = { id, label };
     return label ?? (last?.id === id ? last.label : role.unknown);
   });
+  return { bound, account };
+}
+
+function RoleRow(props: {
+  controls: ProjectTerminalActions;
+  terminal: Common_Terminal;
+  onOpen: (terminalId: string) => void;
+}) {
+  const nameId = createUniqueId();
+  const detailsId = createUniqueId();
+  const controlId = createUniqueId();
+  const agent = () => props.terminal.agent!;
+  const { bound, account } = createRoleAccount(
+    props.controls,
+    () => props.terminal,
+  );
   return (
     <button
       type="button"
@@ -98,26 +119,26 @@ function RoleRow(props: {
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
       aria-labelledby={nameId}
-      aria-describedby={detailsId}
+      aria-describedby={`${controlId} ${detailsId}`}
       onClick={() => props.onOpen(props.terminal.id)}
     >
       <span
         class="agent-mark"
-        data-tone={tone(props.terminal)}
+        data-tone={rosterTone(props.terminal)}
         aria-hidden="true"
       >
         {agentShort(props.terminal.title)}
       </span>
-      <span id={nameId} class="agent-row-name">
-        {props.terminal.title}
+      <span class="agent-row-identity">
+        <span id={nameId} class="agent-row-name">
+          {props.terminal.title}
+        </span>
+        <RosterRole roleId={agent().role_id} id={controlId} />
       </span>
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model">
           <ClientName client={agent().client}>
-            {text.clientModel(
-              text.clients[teamClient[agent().client]],
-              agent().model ?? role.default,
-            )}
+            {rosterModel(agent())}
           </ClientName>
         </span>
         <span
@@ -128,7 +149,7 @@ function RoleRow(props: {
           {account() ?? text.noAccount}
         </span>
         <span class="agent-row-state">
-          <span class="agent-state" data-tone={tone(props.terminal)}>
+          <span class="agent-state" data-tone={rosterTone(props.terminal)}>
             <span class="state-dot" aria-hidden="true" />
             <span>{roleStateLabel(props.terminal)}</span>
           </span>
@@ -145,44 +166,38 @@ function RoleRow(props: {
 }
 
 /**
- * control.md section 10: under a role's row, its set, who started it and an
- * active keep; a launch nothing confirmed says so, with «Открыть вкладку».
+ * control.md section 10: a role's set, who started it and an active keep.
  */
-function RosterControl(props: {
-  roleId: string;
-  terminal?: Common_Terminal;
-  onScreen?: (terminalId: string) => void;
-}) {
+function RosterRole(props: { roleId: string; id?: string }) {
   const control = useRoleControl(() => props.roleId);
-  const launch = () =>
-    props.terminal && unverifiedLaunch(control(), props.terminal.generation);
-  const words = strings.control.role;
   return (
     <Show when={control()}>
-      {(current) => (
-        <div
-          class="roster-launch"
-          data-launch={launch() ? "unverified" : undefined}
+      {(current) => <RoleControlLine control={current()} id={props.id} />}
+    </Show>
+  );
+}
+
+function RosterLaunch(props: {
+  roleId: string;
+  terminal: Common_Terminal;
+  onScreen: (terminalId: string) => void;
+}) {
+  const control = useRoleControl(() => props.roleId);
+  const words = strings.control.role;
+  return (
+    <Show when={unverifiedLaunch(control(), props.terminal.generation)}>
+      <div class="roster-launch" data-launch="unverified">
+        <span class="agent-row-launch" role="status">
+          {words.unverified}
+        </span>
+        <button
+          type="button"
+          aria-label={words.openTabLabel(props.terminal.title)}
+          onClick={() => props.onScreen(props.terminal.id)}
         >
-          <RoleControlLine control={current()} />
-          <Show when={launch() ? props.terminal : undefined}>
-            {(terminal) => (
-              <>
-                <span class="agent-row-launch" role="status">
-                  {words.unverified}
-                </span>
-                <button
-                  type="button"
-                  aria-label={words.openTabLabel(terminal().title)}
-                  onClick={() => props.onScreen?.(terminal().id)}
-                >
-                  {words.openTab}
-                </button>
-              </>
-            )}
-          </Show>
-        </div>
-      )}
+          {words.openTab}
+        </button>
+      </div>
     </Show>
   );
 }
@@ -216,19 +231,21 @@ function WaitingRow(props: {
       <span class="agent-mark" data-tone="muted" aria-hidden="true">
         {agentShort(props.role.title)}
       </span>
-      <span id={nameId} class="agent-row-name">
-        {props.role.title}
+      <span class="agent-row-identity">
+        <span id={nameId} class="agent-row-name">
+          {props.role.title}
+        </span>
+        <RosterRole roleId={props.role.id} />
       </span>
       <span class="agent-row-details">
         <span class="agent-row-model">
           <ClientName client={props.role.client}>
-            {text.clientModel(
-              text.clients[teamClient[props.role.client]],
-              props.role.model ?? role.default,
-            )}
+            {rosterModel(props.role)}
           </ClientName>
         </span>
-        <span class="agent-row-account">{live.launchOrder}</span>
+        <span class="agent-row-account" title={live.accountAtLaunch}>
+          {live.accountAtLaunch}
+        </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone="muted">
             <span class="state-dot" aria-hidden="true" />
@@ -268,47 +285,74 @@ function WaitingRow(props: {
  * The project's roles that wait for their first start, read again whenever a
  * role tab comes or goes and after each role action.
  */
-function createWaitingRoles(controls: ProjectTerminalActions) {
-  const [waiting, setWaiting] = createSignal<readonly Common_AdapterRole[]>([]);
+export function createCoreRoster(
+  controls: ProjectTerminalActions,
+  liveRoles: () => readonly Common_AdapterRole[] | null,
+) {
+  const [listed, setListed] = createSignal<readonly Common_AdapterRole[]>([]);
   const [failed, setFailed] = createSignal(false);
+  const terminals = createMemo(() =>
+    controls.terminals().filter((item) => item.agent),
+  );
+  const roles = () => liveRoles() ?? listed();
+  const waiting = createMemo(() => {
+    const started = new Set(terminals().map((item) => item.agent?.role_id));
+    return roles().filter(
+      (role) =>
+        role.state === "never_started" &&
+        !role.terminal_id &&
+        role.removed_at === null &&
+        !started.has(role.id),
+    );
+  });
   let asked = 0;
   createEffect(
     () => {
       const connected = controls.client();
       if (!connected || !controls.roleAvailable() || controls.action.running())
         return null;
-      const tabs = controls
-        .terminals()
-        .filter((item) => item.agent)
+      const tabs = terminals()
         .map((item) => item.id)
         .join(",");
       return `${connected.welcome.core.instance_id}|${controls.projectId()}|${tabs}`;
     },
     (key) => {
+      const turn = ++asked;
       const connected = controls.client();
       if (!key || !connected) return;
-      const turn = ++asked;
       connected
         .request("role.list", { project_id: controls.projectId() })
         .then(({ roles }) => {
           if (turn !== asked) return;
           setFailed(false);
-          setWaiting(
-            roles.filter(
-              (item) =>
-                item.state === "never_started" &&
-                !item.terminal_id &&
-                item.removed_at === null,
-            ),
-          );
+          setListed(roles);
         })
         .catch(() => {
           if (turn === asked) setFailed(true);
         });
     },
   );
-  return { waiting, failed };
+  const pm = () =>
+    roles().find(
+      (role) =>
+        role.removed_at === null && (role.control?.set ?? role.key) === "pm",
+    );
+  return {
+    terminals,
+    waiting,
+    failed: () => liveRoles() === null && failed(),
+    count: () => terminals().length + waiting().length,
+    pm,
+    pmTerminal: () => {
+      const id = pm()?.id;
+      return id
+        ? terminals().find((terminal) => terminal.agent?.role_id === id)
+        : undefined;
+    },
+  };
 }
+
+export type CoreProjectRoster = ReturnType<typeof createCoreRoster>;
 
 /** A role's task from the journal (tasks.md 9.2), for its line in «Агенты». */
 export interface RoleTask {
@@ -344,6 +388,7 @@ function RoleTaskLine(props: { task: RoleTask }) {
 
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
+  roster: CoreProjectRoster;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
   /** The task a role holds, from the task journal; none without it. */
@@ -351,9 +396,7 @@ export function CoreRoster(props: {
 }) {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
-  const roles = () => props.controls.terminals().filter((item) => item.agent);
-  const { waiting, failed } = createWaitingRoles(props.controls);
-  const count = () => roles().length + waiting().length;
+  const { terminals, waiting, failed, count } = props.roster;
   return (
     <section class="team-section" aria-labelledby={titleId}>
       <div class="team-section-head">
@@ -385,7 +428,7 @@ export function CoreRoster(props: {
             <span>{text.roster.live.folder}</span>
           </div>
           <ul class="roster" aria-label={text.roster.title}>
-            <For each={roles()} keyed={(item) => item.id}>
+            <For each={terminals()} keyed={(item) => item.id}>
               {(item) => (
                 <li class="roster-item">
                   <RoleRow
@@ -393,7 +436,7 @@ export function CoreRoster(props: {
                     terminal={item()}
                     onOpen={props.onOpen}
                   />
-                  <RosterControl
+                  <RosterLaunch
                     roleId={item().agent?.role_id ?? ""}
                     terminal={item()}
                     onScreen={(terminalId) => {
@@ -413,7 +456,6 @@ export function CoreRoster(props: {
               {(item) => (
                 <li class="roster-item">
                   <WaitingRow controls={props.controls} role={item()} />
-                  <RosterControl roleId={item().id} />
                 </li>
               )}
             </For>

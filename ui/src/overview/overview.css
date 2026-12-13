@@ -46,6 +46,10 @@
   flex: 1;
 }
 
+.ov-cell[data-block="pm"] {
+  gap: 0.5rem;
+}
+
 .ov-card {
   display: flex;
   flex-direction: column;
@@ -258,6 +262,15 @@
   min-inline-size: 0;
 }
 
+.ov-pm-model {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.ov-pm-model .client-name {
+  max-inline-size: 100%;
+}
+
 /* The model picker: the client and model as a button; the models open under it. */
 .ov-picker {
   position: relative;
@@ -282,9 +295,8 @@
 
 .ov-picker-value {
   min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 
 /* The button's gap already spaces the client's mark. */
@@ -423,10 +435,9 @@
   overflow-wrap: anywhere;
 }
 
-.ov-cell[data-narrow] .ov-picker-value {
+.ov-pm-wait :is(.ov-row-main, .ov-row-meta) {
   white-space: normal;
   overflow-wrap: anywhere;
-  text-align: start;
 }
 
 /* Ждёт вас */

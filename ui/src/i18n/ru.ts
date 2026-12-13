@@ -1252,7 +1252,7 @@ export const ru = {
         empty: "Работающих ролей нет",
         emptyText: "Запустите агента выше: его роль появится в этом списке.",
         waiting: "Ждёт запуска",
-        launchOrder: "по порядку запуска",
+        accountAtLaunch: "Выберем при запуске",
         start: (title: string) => `Запустить «${title}»`,
         startShort: "Запустить",
         remove: (title: string) => `Убрать роль «${title}»`,
@@ -2006,6 +2006,12 @@ export const ru = {
         permission: "Разрешить",
       } satisfies Record<WaitingKind, string>,
       questions: "Вопросы вам",
+      openTerminal: "Открыть терминал",
+      pm: {
+        waiting_input: "ПМ ждёт вашего ответа",
+        waiting_approval: "ПМ ждёт подтверждения",
+        at_limit: "ПМ упёрся в лимит",
+      },
       question: (from: string, question: string) =>
         `Вопрос от ${from}: ${question}`,
       openTask: (key: string) => `Открыть задачу ${key}`,

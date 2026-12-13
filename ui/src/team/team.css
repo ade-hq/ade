@@ -450,6 +450,17 @@
   overflow-wrap: anywhere;
 }
 
+.agent-row-identity {
+  display: grid;
+  grid-area: name;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.agent-row-identity .role-control {
+  overflow-wrap: anywhere;
+}
+
 .agent-row-details {
   grid-area: details;
   display: flex;
@@ -2192,6 +2203,15 @@ textarea.role-input {
     grid-template-columns:
       2.5rem minmax(7rem, 1fr) minmax(9rem, 1.2fr) minmax(9rem, 1.2fr)
       minmax(7rem, 0.8fr) minmax(5rem, 0.6fr) 1.25rem;
+  }
+
+  .roster-table[data-live] .agent-row-identity {
+    grid-area: auto;
+  }
+
+  .roster-table[data-live] .agent-row-account {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 

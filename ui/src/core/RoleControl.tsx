@@ -40,7 +40,10 @@ export function unverifiedLaunch(
 }
 
 /** «Лид · Запустили вы · Не убирать» for a header or a roster row. */
-export function RoleControlLine(props: { control: Common_ControlRole }) {
+export function RoleControlLine(props: {
+  control: Common_ControlRole;
+  id?: string;
+}) {
   const actions = useControlActions();
   const started = () => {
     const by = props.control.started_by;
@@ -50,7 +53,7 @@ export function RoleControlLine(props: { control: Common_ControlRole }) {
     return title ? text.startedBy.role(title) : text.startedBy.removed;
   };
   return (
-    <span class="role-control" data-set={props.control.set}>
+    <span id={props.id} class="role-control" data-set={props.control.set}>
       <span
         class="role-set"
         title={strings.control.setHints[props.control.set]}

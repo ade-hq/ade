@@ -1257,7 +1257,7 @@ export const en = {
         empty: "No roles are running",
         emptyText: "Start an agent above: its role will appear in this list.",
         waiting: "Waiting to start",
-        launchOrder: "by launch order",
+        accountAtLaunch: "Chosen at launch",
         start: (title: string) => `Start “${title}”`,
         startShort: "Start",
         remove: (title: string) => `Remove the “${title}” role`,
@@ -2005,6 +2005,12 @@ export const en = {
         permission: "Grant permission",
       } satisfies Record<WaitingKind, string>,
       questions: "Questions for you",
+      openTerminal: "Open terminal",
+      pm: {
+        waiting_input: "The PM is waiting for your input",
+        waiting_approval: "The PM is waiting for approval",
+        at_limit: "The PM reached a limit",
+      },
       question: (from: string, question: string) =>
         `Question from ${from}: ${question}`,
       openTask: (key: string) => `Open task ${key}`,

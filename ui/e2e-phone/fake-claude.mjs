@@ -18,7 +18,7 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -53,7 +53,11 @@ function report(event, payload) {
 }
 
 report("SessionStart", { source: resume ? "resume" : "startup" });
-process.stdout.write("ADE65 ready\r\n");
+const overviewTrust =
+  process.env.ADE_E2E_TASKS && basename(process.cwd()) === "overview-team";
+process.stdout.write(
+  overviewTrust ? "Trust this folder? [y/N]\r\n" : "ADE65 ready\r\n",
+);
 // ADE-171: a role started for a task gets its brief as the launch prompt
 // (after `--`). On the task path run that prompt is one finished turn, the
 // evidence `ade role start` waits for (control.md 6.4).

@@ -250,6 +250,101 @@
       (row) => shown(row) && text(row.querySelector(".task-id")) === key,
     );
   const rowMeta = (key) => text(taskRow(key)?.querySelector(".task-row-meta"));
+
+  async function overviewTeam(width) {
+    await enableTerminalScreenReader();
+    await openProject("Overview team");
+    const panel = await projectPanel("Обзор");
+    const pm = () => panel.querySelector(".ov-pm-body");
+    await check(
+      `Overview shows the live PM and the three roles at ${width}px`,
+      async () => {
+        await until("PM waiting for the owner", () =>
+          text(pm()?.querySelector(".ov-pm-state")).includes("Ждёт вас"),
+        );
+        const model = pm()?.querySelector(".ov-picker-value");
+        if (
+          !text(model).includes("Claude · claude-opus-4-8") ||
+          model.scrollWidth > model.clientWidth + 1
+        )
+          throw new Error(`PM model is missing or clipped: ${text(model)}`);
+        if (
+          !text(panel.querySelector('[data-block="pm"]')).includes("Команда 3")
+        )
+          throw new Error("the PM card does not count three roles");
+        const wait = panel.querySelector(".ov-pm-wait");
+        if (
+          !shown(wait) ||
+          !text(wait).includes("ПМ ждёт вашего ответа") ||
+          !text(wait).includes("Открыть терминал")
+        )
+          throw new Error(
+            "the waiting card does not show how to answer the PM",
+          );
+      },
+    );
+    await check(
+      `Overview rows stay at content height at ${width}px`,
+      async () => {
+        await document.fonts.ready;
+        const grid = panel.querySelector(".ov-grid");
+        const gap = parseFloat(getComputedStyle(grid).rowGap);
+        const rows = new Map();
+        for (const cell of grid.children) {
+          const box = cell.getBoundingClientRect();
+          const top = Math.round(box.top);
+          rows.set(top, Math.max(rows.get(top) ?? 0, box.bottom));
+        }
+        const ordered = [...rows].sort(([a], [b]) => a - b);
+        for (const [index, [, bottom]] of ordered.entries()) {
+          const next = ordered[index + 1];
+          if (next && next[0] - bottom - gap > 1)
+            throw new Error(
+              `${Math.round(next[0] - bottom)}px gap between Overview rows`,
+            );
+        }
+      },
+    );
+    await shot(`ade-177-overview-${width}`);
+    await check(`the PM card opens the same roster at ${width}px`, async () => {
+      panel.querySelector('[data-block="pm"] .ov-link').click();
+      const roster = await until("three roster rows", () => {
+        const rows = all(".roster-table[data-live] .agent-row").filter(shown);
+        return rows.length === 3 ? rows : null;
+      });
+      const [started, ...planned] = roster;
+      if (
+        !text(started).includes("Ждёт вас") ||
+        !text(started.querySelector(".agent-row-identity")).includes(
+          "Запустили вы",
+        )
+      )
+        throw new Error(
+          "the PM row does not show its state and starter together",
+        );
+      if (
+        planned.some(
+          (row) =>
+            row.dataset.state !== "never_started" ||
+            !text(row).includes("Выберем при запуске"),
+        )
+      )
+        throw new Error(
+          "the planned roles do not explain account selection at launch",
+        );
+    });
+    await shot(`ade-177-agents-${width}`);
+    await check(`the wait opens the PM terminal at ${width}px`, async () => {
+      await projectPanel("Обзор");
+      await press("ПМ ждёт вашего ответа Открыть терминал", panel);
+      await until(
+        "the waiting row selects the Terminals tab",
+        () => terminalsTab()?.getAttribute("aria-selected") === "true",
+      );
+      await shellOutput("Trust this folder?");
+    });
+  }
+
   const taskView = () => {
     const view = document.querySelector(".task-detail");
     return shown(view) ? view : null;
@@ -287,6 +382,8 @@
 
   async function tasksFlow(width) {
     const { key, title } = taskPlan(width);
+    await overviewTeam(width);
+    await open("projects");
     await openProject("alpha");
     const panel = await projectPanel("Задачи");
     if (width >= 600)
@@ -3040,6 +3137,7 @@
       await usageViews();
     } else if (globalThis.ADE_E2E_SANDBOX)
       await sandboxProject(window.innerWidth);
+    else if (globalThis.ADE_E2E_OVERVIEW) await overviewTeam(window.innerWidth);
     else if (globalThis.ADE_E2E_TASKS) await tasksFlow(window.innerWidth);
     else if (messagesRun) await messages();
     else if (expectedLanguage === "en") await english();

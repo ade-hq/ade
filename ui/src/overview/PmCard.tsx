@@ -13,6 +13,15 @@ import {
 import { ClientMark } from "../clients/ClientMark";
 import { teamClientIcon } from "../clients/marks";
 import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
+import { ClientName } from "../clients/ClientMark";
+import {
+  createRoleAccount,
+  rosterModel,
+  rosterTone,
+  type CoreProjectRoster,
+} from "../core/CoreRoster";
+import type { ProjectTerminalActions } from "../core/ProjectTerminals";
+import { roleStateLabel } from "../core/RoleTabHeader";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { agentStateText, agentTone } from "../team/parts";
@@ -218,6 +227,98 @@ export function PmCard(props: {
               <TeamFlags session={session} />
             </Show>
           </>
+        )}
+      </Show>
+    </Card>
+  );
+}
+
+export function CorePmCard(props: {
+  roster: CoreProjectRoster;
+  controls: ProjectTerminalActions;
+  teamHref: string;
+  onTeam: () => void;
+  onTerminal: (id: string, view: "dialogue" | "terminal") => void;
+}) {
+  const pm = props.roster.pm;
+  const terminal = props.roster.pmTerminal;
+  const { account } = createRoleAccount(props.controls, terminal);
+  return (
+    <Card
+      area="pm"
+      title={text.title}
+      qualifier={text.qualifier}
+      head={
+        <Show
+          when={props.roster.count() > 0}
+          fallback={<span class="ov-head-note">{strings.page.team.empty}</span>}
+        >
+          <PlaceLink
+            class="ov-link"
+            href={props.teamHref}
+            onOpen={props.onTeam}
+          >
+            <UsersIcon />
+            {text.team(props.roster.count())}
+            <ChevronRight />
+          </PlaceLink>
+        </Show>
+      }
+    >
+      <Show
+        when={pm()}
+        fallback={
+          <NoData
+            title={strings.page.pm.empty}
+            text={props.roster.count() > 0 ? text.noPm : text.noTeam}
+          />
+        }
+      >
+        {(role) => (
+          <div class="ov-pm-body">
+            <span class="ov-pm-avatar" aria-hidden="true">
+              <SparkIcon />
+            </span>
+            <div class="ov-pm-text">
+              <p class="ov-pm-model">
+                <ClientName client={terminal()?.agent?.client ?? role().client}>
+                  <span class="ov-picker-value">
+                    {rosterModel(terminal()?.agent ?? role())}
+                  </span>
+                </ClientName>
+              </p>
+              <Show
+                when={terminal()}
+                fallback={
+                  <p class="ov-pm-state">{strings.team.roster.live.waiting}</p>
+                }
+              >
+                {(current) => (
+                  <p class="ov-pm-state" data-tone={rosterTone(current())}>
+                    <span class="state-dot" aria-hidden="true" />
+                    <span>{roleStateLabel(current())}</span>
+                    <span class="ov-pm-account" translate="no">
+                      {account() ?? strings.team.noAccount}
+                    </span>
+                  </p>
+                )}
+              </Show>
+            </div>
+            <Show when={terminal()}>
+              {(current) => (
+                <div class="ov-pm-actions">
+                  <button
+                    type="button"
+                    class="ov-button"
+                    onClick={() => props.onTerminal(current().id, "dialogue")}
+                  >
+                    <ChatIcon />
+                    {text.dialog}
+                  </button>
+                </div>
+              )}
+            </Show>
+          </div>
         )}
       </Show>
     </Card>

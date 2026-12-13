@@ -561,7 +561,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       : { offered: false, cause: offer.cause ?? null };
   }
 
+  const liveRoles = (projectId: string) =>
+    connection().state === "live" && store.controlLive()
+      ? store.roles().filter((role) => role.project_id === projectId)
+      : null;
   const core: CoreActions = {
+    liveRoles,
     connection,
     coreState: () => store.core()?.core.state ?? null,
     retry() {
@@ -805,10 +810,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     core,
     control: controlState,
     currentClient: core.terminalClient,
-    liveRoles: (projectId) =>
-      connection().state === "live" && store.controlLive()
-        ? store.roles().filter((role) => role.project_id === projectId)
-        : null,
+    liveRoles,
     projectCi: async (projectId) =>
       live().request("project.ci", { project_id: projectId }),
     projectCiUpdates: store.projectCiUpdates,

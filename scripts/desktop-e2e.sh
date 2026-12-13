@@ -722,6 +722,9 @@ install -d -m 0700 "$tasks_root" "$tasks_root/config"
 git init -q -b main "$tasks_projects/alpha"
 git -C "$tasks_projects/alpha" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
   commit -q --allow-empty -m 'Start alpha'
+git init -q -b main "$tasks_projects/overview-team"
+git -C "$tasks_projects/overview-team" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
+  commit -q --allow-empty -m 'Start Overview team'
 printf 'config_version = 1\nprojects_root = "%s"\nrelay_url = "%s"\napp_url = "%s"\n' \
   "$tasks_projects" "http://127.0.0.1:47399" "http://127.0.0.1:47398" >"$tasks_root/config/config.toml"
 cat >"$tasks_driver" <<'DRIVER'
@@ -733,7 +736,7 @@ cat >"$tasks_driver" <<'DRIVER'
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [action, portFile, answers, notes, state, ...rest] = process.argv.slice(2);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -804,7 +807,7 @@ async function connect() {
       t: "hello",
       protocol: { versions: [1] },
       client: { name: "ade-tasks-e2e", version: "0.1.0" },
-      features: ["agents", "accounts", "usage", "control", "tasks"],
+      features: ["agents", "accounts", "usage", "control", "tasks", "create_project"],
       auth: { scheme: "loopback-token", proof: owner.token },
     }),
   );
@@ -960,6 +963,33 @@ async function setup() {
       roles[key] = started.role.id;
     }
     for (const id of Object.values(roles)) await ready(client, project.id, id);
+    const overview = {
+      name: "Overview team",
+      key: "overview-team",
+      code: { kind: "folder", path: join(dirname(repo), "overview-team") },
+      agent_mode: "team",
+      roles: [
+        { key: "pm", title: "ПМ", model: "claude-opus-4-8" },
+        { key: "lead", title: "Разработка" },
+        { key: "design", title: "Дизайн" },
+      ].map((role) => ({ ...role, client: "claude_code", start: "later" })),
+    };
+    const { plan_hash } = await client.request("project.plan", { args: overview });
+    const created = await client.request("project.create", { args: overview, plan_hash }, true);
+    await client.request("control.overage.set", {
+      project_id: created.project.id,
+      account_id: account.id,
+      allowed: true,
+    });
+    await client.request("agent.start", {
+      project_id: created.project.id,
+      role: { key: "pm", title: "ПМ" },
+      client: "claude_code",
+      model: "claude-opus-4-8",
+      account_id: account.id,
+      cwd: { kind: "project" },
+      control: { set: "pm" },
+    }, true);
     await writeFile(state, JSON.stringify({ project: project.id, repo, roles }));
   } finally {
     client.close();
@@ -1127,6 +1157,29 @@ tasks_window() {
   tasks_driver_pid=
 }
 
+# The same core-backed project at the wide width from the bug report.
+overview_window() {
+  local script="$work/overview.js" width=2300 height=900
+  {
+    printf '%s\n' 'globalThis.ADE_E2E_OVERVIEW = true;'
+    cat "$ADE_E2E_SCRIPT"
+  } >"$script"
+  local display=(xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24"
+    env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11)
+  if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; then
+    start_weston "$width" "$height" ade-e2e-overview || {
+      echo "Weston did not start for Overview at ${width}px" >&2
+      status=1
+      return
+    }
+    display=(env -u DISPLAY "${russian[@]}" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh"
+      WAYLAND_DISPLAY=ade-e2e-overview GDK_BACKEND=wayland)
+  fi
+  window "$out/overview-$width.log" "${display[@]}" ADE_E2E_SCRIPT="$script" \
+    ADE_E2E_ROOT="$tasks_root" ADE_E2E_INSTANCE="$tasks_instance" "$desktop"
+  stop_weston
+}
+
 tasks_script="$work/tasks.js"
 {
   printf '%s\n' 'globalThis.ADE_E2E_TASKS = true;'
@@ -1165,6 +1218,7 @@ else
     else
       tasks_window 390 844
     fi
+    if ((tasks_failed == 0)); then overview_window; fi
   fi
 fi
 exit "$status"

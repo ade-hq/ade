@@ -213,7 +213,11 @@ export function teamCounts(team: Team) {
  * shows eight open tasks at most. No task list here, so the overview keeps
  * its height however many tasks there are.
  */
-export function TeamRow(props: { team: ProjectTeam; onOpen: () => void }) {
+export function TeamRow(props: {
+  team: ProjectTeam;
+  agents?: number;
+  onOpen: () => void;
+}) {
   return (
     <Errored fallback={<Row summary={text.cards.failed} />}>
       <Loading fallback={<Row summary={text.cards.loading} />}>
@@ -227,7 +231,7 @@ export function TeamRow(props: { team: ProjectTeam; onOpen: () => void }) {
               summary={(() => {
                 const counts = teamCounts(session.team);
                 return text.summary.line(
-                  text.roster.count(counts.agents),
+                  text.roster.count(props.agents ?? counts.agents),
                   text.tasks.count(counts.tasks),
                   counts.owner,
                 );
