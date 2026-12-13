@@ -640,7 +640,7 @@ for (const viewport of sizes) {
       await expect(detail).toContainText(/Сессий с расходом: \d+/);
       await expect(detail).toContainText(/Часов с расходом: \d+/);
       await expect(detail).toContainText(
-        "часы, в которые записан хоть один запрос; это не время работы",
+        "Каждый час, когда adehq записала расход токенов, считается один раз.",
       );
       await expect(detail).toContainText("По ролям");
       // Each role has the model's own measures: the four token kinds, and the

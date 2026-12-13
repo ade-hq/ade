@@ -18,7 +18,7 @@ import {
   focusRow,
 } from "./parts";
 import { ModelOutcomes, OutcomeCounts } from "./ModelOutcomes";
-import { clientName, priceText } from "./texts";
+import { clientName, modelLabel, modelLabelTitle, priceText } from "./texts";
 import { UsageSourceContext, type ModelRow, type Rate } from "./usage-source";
 
 const text = strings.usage.models;
@@ -30,8 +30,6 @@ type Kind = ModelRow["kinds"][number];
 const nameRoom = 13;
 
 const modelId = (model: ModelRow) => `${model.client}:${model.model ?? ""}`;
-const modelName = (model: ModelRow) => model.model ?? text.unknown;
-
 function ModelName(props: {
   model: ModelRow;
   /** Where a phone's row starts the name. */
@@ -39,11 +37,11 @@ function ModelName(props: {
 }) {
   return (
     <span
-      class={["usage-name", { "usage-model": props.model.model !== null }]}
+      class="usage-name"
       translate={props.model.model === null ? undefined : "no"}
-      title={modelName(props.model)}
+      title={modelLabelTitle(props.model)}
     >
-      <CutName name={modelName(props.model)} cut={props.cut} />
+      <CutName name={modelLabel(props.model)} cut={props.cut} />
     </span>
   );
 }
@@ -106,8 +104,17 @@ function ModelDetail(props: { model: ModelRow; rates: readonly Rate[] }) {
         class="usage-detail-name"
         translate={props.model.model === null ? undefined : "no"}
       >
-        {modelName(props.model)}
+        {modelLabel(props.model)}
       </p>
+      <Show
+        when={
+          props.model.model && props.model.model !== modelLabel(props.model)
+        }
+      >
+        <p class="usage-model muted" translate="no">
+          {props.model.model}
+        </p>
+      </Show>
       <p>{spend.sessionsWith(props.model.sessions)}</p>
       <div>
         <p>{text.hours(props.model.usage_hours)}</p>
@@ -140,7 +147,7 @@ function ModelList(props: ModelsProps) {
   let list: HTMLUListElement | undefined;
   const shown = () => (all() ? props.models : props.models.slice(0, firstRows));
   const hidden = () => props.models.length - shown().length;
-  const cut = createCuts(() => props.models.map(modelName));
+  const cut = createCuts(() => props.models.map(modelLabel));
   return (
     <div class="usage-list">
       <Legend text={text.legend} />
@@ -166,7 +173,7 @@ function ModelList(props: ModelsProps) {
                   <ClientMark client={model().client} />
                   <ModelName
                     model={model()}
-                    cut={cut(modelName(model()), nameRoom)}
+                    cut={cut(modelLabel(model()), nameRoom)}
                   />
                   <span class="visually-hidden">
                     {clientName(model().client)}
@@ -215,7 +222,7 @@ function ModelTable(props: ModelsProps) {
           <th scope="col" class="usage-number">
             {spend.columns.sessions}
           </th>
-          <th scope="col" class="usage-number">
+          <th scope="col" class="usage-number" title={text.hoursNote}>
             {text.columns.hours}
           </th>
           <th scope="col" class="usage-number">
@@ -227,7 +234,9 @@ function ModelTable(props: ModelsProps) {
           <th scope="col" class="usage-number">
             {spend.columns.tokens}
           </th>
-          <th scope="col">{spend.columns.price}</th>
+          <th scope="col" title={text.priceGuide}>
+            {spend.columns.price}
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -280,7 +289,9 @@ function ModelTable(props: ModelsProps) {
                   <td class="usage-number">
                     {spend.amount(model().counted_tokens)}
                   </td>
-                  <td data-price>{priceText(model())}</td>
+                  <td data-price title={text.priceGuide}>
+                    {priceText(model())}
+                  </td>
                 </tr>
                 <Show when={open()}>
                   <tr class="usage-detail-line">
@@ -372,9 +383,12 @@ export function ModelsView(props: {
                   </p>
                 }
               >
-                <Show when={props.wide} fallback={<ModelList {...rows()} />}>
-                  <ModelTable {...rows()} />
-                </Show>
+                <>
+                  <p class="usage-note muted">{text.priceGuide}</p>
+                  <Show when={props.wide} fallback={<ModelList {...rows()} />}>
+                    <ModelTable {...rows()} />
+                  </Show>
+                </>
               </Show>
               <Coverage coverage={result().coverage} wide={props.wide} />
             </>

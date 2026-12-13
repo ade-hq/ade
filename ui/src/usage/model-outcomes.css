@@ -7,12 +7,16 @@
 }
 
 .model-outcomes-head,
+.model-outcome-filter,
 .model-outcome-model {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-inline-size: 0;
+}
+
+.model-outcomes-head {
+  flex-wrap: wrap;
 }
 
 .model-outcomes-head h2 {
@@ -20,46 +24,81 @@
   font-size: var(--text-md);
 }
 
-.model-outcome-rows {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.model-outcomes-summary summary {
+  inline-size: fit-content;
+  cursor: pointer;
 }
 
-.model-outcome-row {
-  display: grid;
-  gap: var(--space-2);
-  min-inline-size: 0;
-  padding-block: var(--space-2);
-  border-block-end: 1px solid var(--border);
+.model-outcome-name-column {
+  inline-size: 25%;
 }
 
-.model-outcome-model > span {
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
+.model-outcome-rating-column {
+  inline-size: 19%;
 }
 
-.model-outcome-model > strong {
-  margin-inline-start: auto;
+.model-outcome-score-meaning,
+.model-outcome-minimum {
+  display: block;
+  font-weight: 400;
 }
 
-.model-outcome-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
-  margin: 0;
+.model-outcome-score-meaning {
+  color: var(--text);
 }
 
-.model-outcome-counts > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.375rem;
-  overflow-wrap: anywhere;
+.model-outcome-model .usage-name {
+  flex: 1;
 }
 
-.model-outcome-counts dd {
-  margin: 0;
+.model-outcome-score {
   font-variant-numeric: tabular-nums;
+}
+
+[data-rating="shown"] .model-outcome-score {
+  white-space: nowrap;
+}
+
+.model-outcome-mobile {
+  display: none;
+}
+
+@media (max-width: 59.99rem) {
+  .model-outcome-mobile {
+    display: block;
+  }
+
+  .model-outcome-table,
+  .model-outcome-table tbody {
+    display: block;
+  }
+
+  .model-outcome-table thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .model-outcome-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+    padding-block: var(--space-2);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .model-outcome-table tbody :is(th, td).usage-number,
+  .model-outcome-table tbody :is(th, td) {
+    padding: 0;
+    border: 0;
+    text-align: start;
+  }
+
+  .model-rating-table
+    :is(.model-outcome-name-cell, .model-outcome-rating-cell) {
+    grid-column: 1 / -1;
+  }
 }

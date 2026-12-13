@@ -18,19 +18,132 @@ for (const dataset of ["demo", "worst"]) {
         name: "Рейтинг по первому ревью",
       });
       await expect(rating).toBeVisible();
-      const rows = rating.locator("[data-rating]");
+      const table = rating.getByRole("table", {
+        name: "Рейтинг по первому ревью",
+      });
+      const rows = table.locator("[data-rating]");
       await expect(rows.first()).toHaveAttribute("data-rating", "shown");
       await expect(
         rows.filter({ hasText: "Мало задач с ревью" }).first(),
       ).toBeVisible();
       await expect(
-        rows.locator("dt").filter({ hasText: "Токенов на задачу" }).first(),
+        rating.getByRole("combobox", { name: "Тип задач" }),
+      ).toHaveAccessibleDescription(
+        "Рейтинг сравнивает модели по задачам выбранного типа.",
+      );
+      const summary = rating.locator(".model-outcomes-summary summary");
+      await expect(summary).toContainText("Смешанные 2 · Без модели 1");
+      await summary.click();
+      await expect(
+        rating.getByText(/основную работу нельзя отнести к одной модели/),
       ).toBeVisible();
+      await expect(
+        rating.getByText(/задачи, для которых модель неизвестна/),
+      ).toBeVisible();
+      await summary.click();
+      await expect(
+        page.getByText(
+          "≈ означает оценку по ценам API, «от» показывает минимум.",
+        ),
+      ).toBeVisible();
+      if (viewport.width === 1440) {
+        const headers = table.getByRole("columnheader");
+        await expect(headers).toHaveCount(9);
+        await expect(headers).toHaveText([
+          "Модель",
+          "Принято",
+          "С ревью",
+          "С первого ревью",
+          "Возвращено",
+          "Открыто снова",
+          "Регрессии",
+          "Токенов на задачу",
+          /Рейтинг[\s\S]*Доля задач с ревью, принятых с первого раза[\s\S]*От 10 принятых задач/,
+        ]);
+        await expect(
+          page.getByRole("columnheader", {
+            name: "Часы с расходом",
+            exact: true,
+          }),
+        ).toHaveAttribute("title", /Каждый час/);
+      } else {
+        await expect(
+          rows.first().getByText("Токенов на задачу", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          rows.first().getByText("Рейтинг", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          rating.getByText(
+            /Доля задач с ревью, принятых с первого раза\. От 10/,
+          ),
+        ).toBeVisible();
+        const stacked = await rows.first().evaluate((row) => {
+          const name = row.querySelector("th");
+          const firstCount = row.querySelector("td");
+          return (
+            name !== null &&
+            firstCount !== null &&
+            firstCount.getBoundingClientRect().top >=
+              name.getBoundingClientRect().bottom
+          );
+        });
+        expect(stacked).toBe(true);
+      }
+      if (dataset === "demo") {
+        const names: [string, string][] = [
+          ["claude_code:claude-opus-5-5", "Claude Opus 5.5"],
+          ["claude_code:claude-sonnet-5-5", "Claude Sonnet 5.5"],
+          ["qwen_code:qwen3-coder-plus", "Qwen3 Coder Plus"],
+        ];
+        if (viewport.width === 1440)
+          names.push(["claude_code:opus", "Claude Opus"]);
+        for (const [id, label] of names) {
+          const name = page.locator(`[data-model="${id}"] .usage-name`);
+          await expect(name).toHaveText(label);
+          await expect(name).toHaveAttribute(
+            "title",
+            `${label}\n${id.split(":")[1]}`,
+          );
+        }
+      }
+      await page.evaluate(() => document.fonts.ready);
+      if (dataset === "worst" && viewport.width === 1440) {
+        const row = rows.first();
+        await expect(row.locator(".model-outcome-score")).toHaveText(
+          /^\d+\s*%$/,
+        );
+        const layout = await row.evaluate((element) => {
+          const name = element.querySelector<HTMLElement>(".usage-name");
+          const icon = element.querySelector(".client-mark");
+          const score = element.querySelector(".model-outcome-score");
+          if (!name || !icon || !score)
+            throw new Error("Incomplete rating row");
+          const middle = (node: Element) => {
+            const { top, height } = node.getBoundingClientRect();
+            return top + height / 2;
+          };
+          return {
+            truncated:
+              name.scrollWidth > name.clientWidth &&
+              getComputedStyle(name).textOverflow === "ellipsis",
+            fullNameOnHover: name.title === name.textContent,
+            oneLine:
+              Math.abs(middle(icon) - middle(name)) < 2 &&
+              Math.abs(middle(score) - middle(name)) < 2,
+          };
+        });
+        expect(layout).toEqual({
+          truncated: true,
+          fullNameOnHover: true,
+          oneLine: true,
+        });
+      }
       const clipped = await rating.evaluate((section) => {
         const viewportWidth = document.documentElement.clientWidth;
         return Array.from(
           section.querySelectorAll(
-            ".model-outcome-model, .model-outcome-counts",
+            ".model-outcome-model, .model-outcome-table",
           ),
         ).some((element) => {
           const box = element.getBoundingClientRect();
@@ -41,7 +154,6 @@ for (const dataset of ["demo", "worst"]) {
         });
       });
       expect(clipped).toBe(false);
-      await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(
           `${info.project.name}-${String(viewport.width)}-model-outcomes-${dataset}.png`,

@@ -1,4 +1,11 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import type {
   Common_TaskKind,
@@ -8,34 +15,72 @@ import type {
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { More, firstRows, focusRow } from "./parts";
+import { clientName, modelLabel, modelLabelTitle } from "./texts";
 import type { ModelRow } from "./usage-source";
 import "./model-outcomes.css";
 
 const text = strings.usage.modelOutcomes;
+const columns = [
+  [text.closed, "closed"],
+  [text.reviewed, "known_first_review"],
+  [text.passed, "passed_first_review"],
+  [text.sentBack, "sent_back"],
+  [text.reopened, "reopened"],
+  [text.regressions, "regressions"],
+  [text.tokens, "counted_tokens_per_task"],
+] as const;
+
+function CountHeadings() {
+  return (
+    <For each={columns}>
+      {([label]) => (
+        <th role="columnheader" scope="col" class="usage-number">
+          {label}
+        </th>
+      )}
+    </For>
+  );
+}
+
+function CountCells(props: { measures: Common_UsageTaskMeasures }) {
+  return (
+    <For each={columns}>
+      {([label, field]) => {
+        const count = () => {
+          const value = props.measures[field];
+          return value === null ? text.noUsage : strings.number(value);
+        };
+        return (
+          <td role="cell" class="usage-number">
+            <span class="model-outcome-mobile muted" aria-hidden="true">
+              {label}
+            </span>
+            {count()}
+          </td>
+        );
+      }}
+    </For>
+  );
+}
 
 export function OutcomeCounts(props: { measures: Common_UsageTaskMeasures }) {
-  const entries = () =>
-    [
-      [text.closed, props.measures.closed],
-      [text.reviewed, props.measures.known_first_review],
-      [text.passed, props.measures.passed_first_review],
-      [text.sentBack, props.measures.sent_back],
-      [text.reopened, props.measures.reopened],
-      [text.regressions, props.measures.regressions],
-      [text.tokens, props.measures.counted_tokens_per_task],
-    ] as const;
-
   return (
-    <dl class="model-outcome-counts">
-      <For each={entries()}>
-        {([label, count]) => (
-          <div>
-            <dt class="muted">{label}</dt>
-            <dd>{count === null ? text.noUsage : strings.number(count)}</dd>
-          </div>
-        )}
-      </For>
-    </dl>
+    <table
+      class="usage-table model-outcome-table"
+      role="table"
+      aria-label={text.detailTitle}
+    >
+      <thead role="rowgroup">
+        <tr role="row">
+          <CountHeadings />
+        </tr>
+      </thead>
+      <tbody role="rowgroup">
+        <tr role="row">
+          <CountCells measures={props.measures} />
+        </tr>
+      </tbody>
+    </table>
   );
 }
 
@@ -49,7 +94,9 @@ export function ModelOutcomes(props: {
 }) {
   const [choice, setChoice] = createSignal<Common_TaskKind>();
   const [all, setAll] = createSignal(false);
-  let list: HTMLUListElement | undefined;
+  const filterId = createUniqueId();
+  const filterHintId = createUniqueId();
+  let table: HTMLTableElement | undefined;
   const options = createMemo(() =>
     Array.from(
       new Set(
@@ -78,6 +125,11 @@ export function ModelOutcomes(props: {
   );
   const shown = () => (all() ? rows() : rows().slice(0, firstRows));
   const hidden = () => rows().length - shown().length;
+  const minimum = () =>
+    text.minimum(
+      props.outcomes.min_tasks,
+      strings.percentOf(props.outcomes.min_coverage_percent),
+    );
 
   return (
     <section class="model-outcomes" aria-label={text.title}>
@@ -85,66 +137,121 @@ export function ModelOutcomes(props: {
         <h2>{text.title}</h2>
         <Show when={kind()}>
           {(value) => (
-            <Dropdown
-              label={text.kind}
-              value={value()}
-              options={options()}
-              onChange={(next) => {
-                setChoice(next);
-                setAll(false);
-              }}
-            />
+            <div class="model-outcome-filter" title={text.kindHint}>
+              <label for={filterId}>{text.kind}</label>
+              <span class="visually-hidden" id={filterHintId}>
+                {text.kindHint}
+              </span>
+              <Dropdown
+                id={filterId}
+                label={text.kind}
+                describedBy={filterHintId}
+                value={value()}
+                options={options()}
+                onChange={(next) => {
+                  setChoice(next);
+                  setAll(false);
+                }}
+              />
+            </div>
           )}
         </Show>
       </div>
-      <p class="muted model-outcomes-summary">
-        {(
-          [
-            [text.closed, props.outcomes.closed],
-            [text.mixed, props.outcomes.mixed],
-            [text.unattributed, props.outcomes.unattributed],
-          ] as const
-        )
-          .map(([label, count]) => `${label} ${strings.number(count)}`)
-          .join(" · ")}
-      </p>
+      <details class="muted model-outcomes-summary">
+        <summary>
+          {text.closed} {strings.number(props.outcomes.closed)}
+          {" · "}
+          {text.mixed} {strings.number(props.outcomes.mixed)}
+          {" · "}
+          {text.unattributed} {strings.number(props.outcomes.unattributed)}
+        </summary>
+        <p class="usage-note">{text.mixedHint}</p>
+        <p class="usage-note">{text.unattributedHint}</p>
+      </details>
       <Show when={kind()} fallback={<p class="muted">{text.empty}</p>}>
-        <p class="usage-note muted">
-          {text.minimum(
-            props.outcomes.min_tasks,
-            strings.percentOf(props.outcomes.min_coverage_percent),
-          )}
+        <p class="model-outcome-mobile usage-note muted">
+          {text.scoreMeaning}. {minimum()}
         </p>
-        <ul ref={(element) => (list = element)} class="model-outcome-rows">
-          <For each={shown()}>
-            {({ model, sample }) => (
-              <li
-                class="model-outcome-row"
-                data-rating={sample.rating}
-                data-usage-row
-                tabindex="-1"
+        <table
+          ref={(element) => (table = element)}
+          class="usage-table model-outcome-table model-rating-table"
+          role="table"
+          aria-label={text.title}
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th
+                role="columnheader"
+                scope="col"
+                class="model-outcome-name-column"
               >
-                <div class="model-outcome-model">
-                  <ClientMark client={model.client} />
-                  <span translate="no">{model.model}</span>
-                  <strong>
-                    {sample.rating === "shown"
-                      ? strings.percentOf(share(sample) * 100)
-                      : text.rating[sample.rating]}
-                  </strong>
-                </div>
-                <OutcomeCounts measures={sample} />
-              </li>
-            )}
-          </For>
-        </ul>
+                {strings.usage.models.columns.model}
+              </th>
+              <CountHeadings />
+              <th
+                role="columnheader"
+                scope="col"
+                class="model-outcome-rating-column"
+              >
+                {text.score}
+                <span class="model-outcome-score-meaning">
+                  {text.scoreMeaning}
+                </span>
+                <span class="model-outcome-minimum">{minimum()}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            <For each={shown()}>
+              {({ model, sample }) => (
+                <tr
+                  role="row"
+                  data-rating={sample.rating}
+                  data-usage-row
+                  tabindex="-1"
+                >
+                  <th
+                    role="rowheader"
+                    scope="row"
+                    class="model-outcome-name-cell"
+                  >
+                    <div class="model-outcome-model">
+                      <ClientMark client={model.client} />
+                      <span
+                        class="usage-name"
+                        translate={model.model === null ? undefined : "no"}
+                        title={modelLabelTitle(model)}
+                      >
+                        {modelLabel(model)}
+                      </span>
+                      <span class="visually-hidden">
+                        {clientName(model.client)}
+                      </span>
+                    </div>
+                  </th>
+                  <CountCells measures={sample} />
+                  <td role="cell" class="model-outcome-rating-cell">
+                    <span class="model-outcome-mobile muted" aria-hidden="true">
+                      {text.score}
+                    </span>
+                    <strong class="model-outcome-score">
+                      {sample.rating === "shown"
+                        ? strings.percentOf(share(sample) * 100)
+                        : text.rating[sample.rating]}
+                    </strong>
+                  </td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
         <Show when={hidden() > 0}>
           <More
             name="model-outcomes"
             label={strings.usage.models.more(hidden())}
             onOpen={() => {
               setAll(true);
-              onSettled(() => focusRow(list, firstRows));
+              onSettled(() => focusRow(table, firstRows));
             }}
           />
         </Show>
