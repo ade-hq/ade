@@ -1977,9 +1977,9 @@ export const ru = {
         signed_out: "Аккаунт не вошёл: лимиты появятся после входа",
         quota_only: "Qwen Code сообщает лимит, только когда квота исчерпана",
         probe_blocked:
-          "Проверка приостановлена для этой версии Claude Code. Запустите сессию на этом аккаунте или обновите Claude Code.",
+          "Проверка приостановлена. Запустите сессию или обновите Claude Code.",
         probe_not_eligible:
-          "Без запущенной сессии лимиты недоступны. Запустите сессию на этом аккаунте.",
+          "Без запущенной сессии лимитов нет. Запустите сессию.",
         claude_platform_unsupported:
           "В Windows adehq пока не может прочитать лимиты Claude Code без сессии. Для чтения без сессии используйте adehq на Linux или macOS.",
         claude_client_missing: "Установите Claude Code и нажмите «Обновить».",
@@ -2000,7 +2000,7 @@ export const ru = {
         codex_no_windows:
           "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
         agy_no_windows:
-          "Antigravity не вернул данные о лимитах. Проверьте, что agy установлен и вы вошли, затем нажмите «Обновить».",
+          "Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».",
         no_reading: "Ожидается первое чтение лимитов",
       } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>

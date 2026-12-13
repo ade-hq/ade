@@ -1016,8 +1016,8 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | reading `empty` | «Проверка {время} через {источник}: пригодных окон нет»; detail «adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон» |
 | `none`, `signed_out` | «Аккаунт не вошёл: лимиты появятся после входа» |
 | `none`, `quota_only` | «Qwen Code сообщает лимит, только когда квота исчерпана» |
-| `none`, `probe_blocked` | «Проверка приостановлена для этой версии Claude Code. Запустите сессию на этом аккаунте или обновите Claude Code.» |
-| `none`, `probe_not_eligible` | «Без запущенной сессии лимиты недоступны. Запустите сессию на этом аккаунте.» |
+| `none`, `probe_blocked` | «Проверка приостановлена. Запустите сессию или обновите Claude Code.» |
+| `none`, `probe_not_eligible` | «Без запущенной сессии лимитов нет. Запустите сессию.» |
 | `none`, `claude_platform_unsupported` | «В Windows adehq пока не может прочитать лимиты Claude Code без сессии. Для чтения без сессии используйте adehq на Linux или macOS.» |
 | `none`, `claude_client_missing` | «Установите Claude Code и нажмите «Обновить».» |
 | `none`, `claude_version_unsupported` | «Обновите Claude Code до 2.1.318 или новее.» |
@@ -1028,7 +1028,7 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `none`, `claude_model_call` | «Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `none`, `claude_capture_incomplete` | «Claude Code вернул неполный ответ. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».» |
-| `none`, `agy_no_windows` | «Antigravity не вернул данные о лимитах. Проверьте, что agy установлен и вы вошли, затем нажмите «Обновить».»; detail «Проверка {время} через agy usage: окон нет» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
+| `none`, `agy_no_windows` | «Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».»; detail «Проверка {время} через agy usage: окон нет» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
 | `none`, `no_reading` | «Ожидается первое чтение лимитов» |
 | completeness `incomplete` | «Прочитаны не все окна» |
 | completeness `unknown` (detail only) | «Неизвестно, все ли окна прочитаны» |

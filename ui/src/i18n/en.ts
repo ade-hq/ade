@@ -1979,9 +1979,9 @@ export const en = {
         signed_out: "Not signed in: limits will appear after sign-in",
         quota_only: "Qwen Code reports a limit only once the quota is used up",
         probe_blocked:
-          "The limits check is paused for this Claude Code version. Start a session on this account or update Claude Code.",
+          "Limits check paused. Start a session or update Claude Code.",
         probe_not_eligible:
-          "Limits require a running session. Start a session on this account.",
+          "Limits need a running session. Start one on this account.",
         claude_platform_unsupported:
           "adehq cannot read Claude Code limits without a session on Windows yet. Use adehq on Linux or macOS to read limits without a session.",
         claude_client_missing: "Install Claude Code, then select Refresh.",
@@ -2001,7 +2001,7 @@ export const en = {
         codex_no_windows:
           "Codex returned no usable limits. Check your Codex sign-in, then select Refresh.",
         agy_no_windows:
-          "Antigravity returned no usable limits. Check that agy is installed and that you are signed in, then select Refresh.",
+          "No limits. Check that agy is installed and signed in, then select Refresh.",
         no_reading: "Waiting for the first limits reading",
       } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>

@@ -389,13 +389,13 @@ const readings: {
   },
   {
     label: "claude-4",
-    row: "Проверка приостановлена для этой версии Claude Code. Запустите сессию на этом аккаунте или обновите Claude Code.",
+    row: "Проверка приостановлена. Запустите сессию или обновите Claude Code.",
     detail: [/Потолок adehq 0\s%: роли на этом аккаунте не запускаются/],
     bars: "none",
   },
   {
     label: "claude-5",
-    row: "Без запущенной сессии лимиты недоступны. Запустите сессию на этом аккаунте.",
+    row: "Без запущенной сессии лимитов нет. Запустите сессию.",
     bars: "none",
   },
   {
@@ -456,7 +456,7 @@ const readings: {
   { label: "gemini-1", row: /сброс /, bars: "some" },
   {
     label: "gemini-2",
-    row: "Antigravity не вернул данные о лимитах. Проверьте, что agy установлен и вы вошли, затем нажмите «Обновить».",
+    row: "Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».",
     detail: [
       /Проверка .+ через agy usage: окон нет/,
       "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
@@ -1301,6 +1301,7 @@ for (const viewport of sizes) {
           account(fixture.account_id, fixture.client, fixture.label),
         ),
       });
+      if (phone) await fold(page, "accounts").click();
       for (const { fixture, expected } of cases) {
         const line = page.locator(`[data-account="${fixture.account_id}"]`);
         await expect(line).toContainText(expected);
