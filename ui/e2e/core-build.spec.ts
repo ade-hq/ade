@@ -19,6 +19,7 @@ interface FakeDesktop {
   running: number;
   folders: { initial: string; next: string };
   unreadableProjects?: boolean;
+  skipFolderTrust?: boolean;
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -28,6 +29,7 @@ function fakeDesktop({
   running,
   folders,
   unreadableProjects,
+  skipFolderTrust,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -62,6 +64,7 @@ function fakeDesktop({
     },
     git: { available: true, version: "2.53.0" },
     environment: { source: "login_shell", warning: null, read_at: at },
+    skip_folder_trust: skipFolderTrust,
   };
   let root = folders.initial;
   let behavior = "keep";
@@ -294,6 +297,28 @@ for (const { width, height } of [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },
 ]) {
+  test(`general settings shows the enabled folder trust switch at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      skipFolderTrust: true,
+    });
+    await page.setViewportSize({ width, height });
+    await page.goto("./?section=settings&settings=general");
+
+    const setting = page.getByRole("switch", {
+      name: /^Пропускать вопрос о доверии к папкам проектов/,
+    });
+    await expect(setting).toBeInViewport();
+    await expect(setting).toBeEnabled();
+    await expect(setting).toBeChecked();
+    await capture(page, info, `settings-folder-trust-${width}`);
+  });
+
   test(`a fresh projects folder shows an empty scan at ${width}px`, async ({
     page,
   }, info) => {
