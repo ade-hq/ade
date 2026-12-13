@@ -630,7 +630,11 @@ impl Store {
                    AND g.terminal_id = u.terminal_id AND g.generation = u.generation
                  UNION ALL
                  SELECT w.task_id, g.client, g.model, NULL, NULL, NULL
-                 FROM work w JOIN assignment_generations g ON g.assignment_id = w.id"
+                 FROM work w JOIN assignment_generations g ON g.assignment_id = w.id
+                 WHERE NOT EXISTS (
+                   SELECT 1 FROM task_usage u WHERE u.assignment_id = g.assignment_id
+                     AND u.terminal_id = g.terminal_id AND u.generation = g.generation
+                 )"
             ),
             params![from, to, project],
             |row| {

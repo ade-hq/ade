@@ -64,7 +64,17 @@ impl Evidence {
             if let Some(model) = model {
                 known = true;
                 if total != 0 && tokens * 100 >= total * 90 {
-                    return (Credit::Model(model), Some(total));
+                    let credit = if self
+                        .launches
+                        .iter()
+                        .flatten()
+                        .any(|launch| launch != &model)
+                    {
+                        Credit::Mixed
+                    } else {
+                        Credit::Model(model)
+                    };
+                    return (credit, Some(total));
                 }
             }
         }

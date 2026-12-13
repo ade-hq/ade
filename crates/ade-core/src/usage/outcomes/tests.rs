@@ -28,12 +28,13 @@ fn work(store: &Store, task_id: &str, assignment: &str) {
     ).unwrap();
 }
 
-fn launch(store: &Store, assignment: &str, model: Option<&str>) {
+fn launch(store: &Store, assignment: &str, client: &str, model: Option<&str>) {
     store
         .connection()
         .execute(
-            "INSERT INTO assignment_generations VALUES (?1,'terminal',1,'codex',?2,'[]',?3,?4)",
-            params![assignment, model, OPEN, CLOSE],
+            "INSERT INTO assignment_generations
+             SELECT id,id,1,?2,?3,'[]',started_at,ended_at FROM task_assignments WHERE id=?1",
+            params![assignment, client, model],
         )
         .unwrap();
 }
@@ -42,7 +43,7 @@ fn usage(store: &Store, assignment: &str, model: &str, tokens: i64) {
     store.connection().execute(
         "INSERT INTO task_usage (assignment_id,terminal_id,generation,client,model,input_tokens,
                                  cache_read_tokens,cache_write_tokens,output_tokens)
-         VALUES (?1,'terminal',1,'claude_code',?2,?3,5000,0,0)",
+         VALUES (?1,?1,1,'claude_code',?2,?3,5000,0,0)",
         params![assignment, model, tokens],
     ).unwrap();
 }
@@ -88,7 +89,16 @@ fn credit_uses_ninety_percent_or_agreeing_launches_and_counts_unassigned_credit(
     fixture.project("project", 0, false);
     fixture.project("other", 0, false);
     fixture.with(|store| {
-        for id in ["89", "90", "launch", "replaced", "unknown", "outside"] {
+        for id in [
+            "89",
+            "90",
+            "launch",
+            "replaced",
+            "unknown",
+            "outside",
+            "handover",
+            "same-model",
+        ] {
             task(store, id, "implementation", OPEN, CLOSE);
             work(store, id, id);
         }
@@ -96,12 +106,41 @@ fn credit_uses_ninety_percent_or_agreeing_launches_and_counts_unassigned_credit(
         usage(store, "89", "helper", 11);
         usage(store, "90", "primary", 90);
         usage(store, "90", "helper", 10);
-        launch(store, "launch", Some("codex-model"));
-        launch(store, "replaced", Some("old-model"));
+        launch(store, "launch", "codex", Some("codex-model"));
+        launch(store, "replaced", "codex", Some("old-model"));
         work(store, "replaced", "takeover");
-        launch(store, "takeover", Some("new-model"));
-        launch(store, "unknown", None);
-        launch(store, "outside", Some("codex-model"));
+        launch(store, "takeover", "codex", Some("new-model"));
+        launch(store, "unknown", "codex", None);
+        launch(store, "outside", "codex", Some("codex-model"));
+        // A launch alias on a generation with recorded usage does not compete with that usage.
+        launch(store, "90", "claude_code", Some("primary-alias"));
+        // Claude's 100% of recorded usage can't claim the successor's unmetered Codex work.
+        usage(store, "handover", "handover-claude", 1_000);
+        work(store, "handover", "handover-codex");
+        let handover_at = OPEN + HOUR / 2;
+        let db = store.connection();
+        db.execute(
+            "UPDATE task_assignments SET ended_at=?1 WHERE id='handover'",
+            [handover_at],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE task_assignments SET continues_id='handover', cause='limit', attempt=2,
+             role_id='successor', started_at=?1 WHERE id='handover-codex'",
+            [handover_at],
+        )
+        .unwrap();
+        launch(store, "handover", "claude_code", Some("handover-claude"));
+        launch(store, "handover-codex", "codex", Some("handover-codex"));
+        // A successor on the same model keeps the task attributed to that model.
+        usage(store, "same-model", "primary", 300);
+        work(store, "same-model", "primary-continuation");
+        launch(
+            store,
+            "primary-continuation",
+            "claude_code",
+            Some("primary"),
+        );
         store
             .connection()
             .execute("UPDATE tasks SET project_id='other' WHERE id='outside'", [])
@@ -113,13 +152,13 @@ fn credit_uses_ninety_percent_or_agreeing_launches_and_counts_unassigned_credit(
     };
     assert_eq!(
         (outcomes.closed, outcomes.mixed, outcomes.unattributed),
-        (5, 2, 1)
+        (7, 3, 1)
     );
     assert_eq!(answer.models.len(), 2);
     let primary = model(&answer, "primary").tasks.as_ref().unwrap();
     assert_eq!(
         (primary.closed, primary.counted_tokens_per_task),
-        (1, Some(100))
+        (2, Some(200))
     );
     let codex = model(&answer, "codex-model");
     assert_eq!(codex.client, AccountClient::Codex);
@@ -143,7 +182,7 @@ fn rating_thresholds_apply_to_each_kind_and_only_independent_first_reviews_count
                 let id = format!("{name}-{kind}-{i}");
                 task(store, &id, kind, OPEN, CLOSE);
                 work(store, &id, &id);
-                launch(store, &id, Some(name));
+                launch(store, &id, "codex", Some(name));
                 if i < known {
                     let verdict = if i == 0 { "changes" } else { "approve" };
                     let receipt = review(store, &id, 1, OPEN + 1, verdict);
@@ -196,7 +235,7 @@ fn reopened_tasks_sample_only_the_last_close_and_its_first_review() {
     fixture.with(|store| {
         task(store, "reopened", "design", OPEN, CLOSE);
         work(store, "reopened", "reopened");
-        launch(store, "reopened", Some("model"));
+        launch(store, "reopened", "codex", Some("model"));
         review(store, "reopened", 1, OPEN - 2, "approve");
         review(store, "reopened", 2, OPEN + 2, "changes");
         store
@@ -214,7 +253,7 @@ fn reopened_tasks_sample_only_the_last_close_and_its_first_review() {
         for id in ["open-again", "last-close-outside", "abandoned"] {
             task(store, id, "design", OPEN, CLOSE);
             work(store, id, id);
-            launch(store, id, Some("model"));
+            launch(store, id, "codex", Some("model"));
         }
         store
             .connection()

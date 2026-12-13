@@ -571,26 +571,151 @@ fn a_result_above_the_frame_limit_is_response_too_large_and_never_a_shorter_list
 
 #[test]
 fn models_preserves_legacy_bytes_and_reports_outcomes_only_with_tasks() {
+    use ade_core::wire::{
+        accounts::AccountClient,
+        agents::AdapterTokens,
+        common::Timestamp,
+        envelope::Success,
+        usage::{
+            UsageCoverage, UsageCoverageClient, UsageCurrency, UsageEquivalent,
+            UsageEquivalentState, UsageIntake, UsageKind, UsageKindSource, UsageModelKind,
+            UsageModelMeasures, UsageOutcomes, UsageOutcomesReason, UsageOutcomesState,
+            UsagePeriod, UsageRate,
+        },
+    };
+    use chrono::{DateTime, SecondsFormat, Utc};
+
+    // The result and row types before task outcomes were added.
+    #[derive(serde::Serialize)]
+    struct LegacyModelRow {
+        client: AccountClient,
+        model: Option<String>,
+        #[serde(flatten)]
+        measures: UsageModelMeasures,
+        kinds: Vec<UsageModelKind>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct LegacyModelsResult {
+        as_of: Timestamp,
+        period: UsagePeriod,
+        from: Timestamp,
+        to: Timestamp,
+        models: Vec<LegacyModelRow>,
+        coverage: UsageCoverage,
+        outcomes: UsageOutcomes,
+        rates: Vec<UsageRate>,
+    }
+
+    const HOUR_MS: i64 = 3_600_000;
+    const MODEL: &str = "fixture-unpriced";
     let fx = Fixture::new();
+    let db = fx.db();
+    db.execute_batch(
+        "INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir,
+          common_dir_file_id, state, added_at, updated_at)
+         VALUES ('project', 'project', 'Project', '/usage', '/usage', '1:1', '/usage/.git',
+          '1:2', 'ok', 1, 1);
+         INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+         VALUES ('role', 'project', 'dev', 'Development', 'claude_code', 'never_started', 1, 1);",
+    )
+    .unwrap();
+    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS - HOUR_MS;
+    db.execute(
+        "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
+          role_id, client, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source)
+         VALUES ('terminal', 1, 'session', ?1, ?2, 'project', 'role', 'claude_code', 11, 3, 2, 5,
+          'transcript')",
+        params![MODEL, hour],
+    )
+    .unwrap();
+    drop(db);
+
     let mut features = WELCOME_ALL.to_vec();
     features.push("tasks");
     let (mut negotiated, granted) = connect_with(&fx, &features);
     assert!(granted.iter().any(|feature| feature == "tasks"));
     let (mut legacy, _) = connect_with(&fx, &WELCOME_ALL);
     let args = json!({"period":"24h"});
-    let previous = ok(fx
-        .core
-        .request(&mut *legacy, 2, "usage.models", args.clone()));
-    let expected = json!({
-        "as_of": previous["as_of"], "from": previous["from"], "to": previous["to"],
-        "period":"24h","models":[],"rates":[],
-        "coverage":{"clients":[],"model_filter_ignored":false},
-        "outcomes":{"state":"unavailable","reason":"no_task_journal"}
-    });
-    assert_eq!(
-        serde_json::to_vec(&previous).unwrap(),
-        serde_json::to_vec(&expected).unwrap()
+    fx.core.write(
+        &mut *legacy,
+        &json!({"t":"req","id":2,"op":"usage.models","args":args.clone()}),
     );
+    let reply = String::from_utf8(fx.core.read_bytes(&mut *legacy, Duration::from_secs(5))).unwrap();
+    let frame: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(frame["ok"], true, "{reply}");
+    let as_of = frame["result"]["as_of"].as_str().unwrap();
+    let millis = DateTime::parse_from_rfc3339(as_of)
+        .unwrap()
+        .timestamp_millis();
+    let to = (millis.div_euclid(HOUR_MS) + 1) * HOUR_MS;
+    let timestamp = |ms| {
+        DateTime::<Utc>::from_timestamp_millis(ms)
+            .unwrap()
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
+    };
+    let measures = UsageModelMeasures {
+        sessions: 1,
+        usage_hours: 1,
+        roles: 1,
+        projects: 1,
+        tokens: AdapterTokens {
+            input_tokens: 11,
+            cache_read_tokens: 3,
+            cache_write_tokens: 2,
+            output_tokens: 5,
+            reasoning_tokens: None,
+        },
+        counted_tokens: 18,
+        equivalent: UsageEquivalent {
+            state: UsageEquivalentState::None,
+            amount_micros: 0,
+            currency: UsageCurrency::Usd,
+            unpriced_tokens: 21,
+            lower_bound: false,
+        },
+        rate_ids: Vec::new(),
+    };
+    let expected = LegacyModelsResult {
+        as_of: as_of.to_owned(),
+        period: UsagePeriod::Day,
+        from: timestamp(to - 24 * HOUR_MS),
+        to: timestamp(to),
+        models: vec![LegacyModelRow {
+            client: AccountClient::ClaudeCode,
+            model: Some(MODEL.to_owned()),
+            measures: measures.clone(),
+            kinds: vec![UsageModelKind {
+                kind: UsageKind {
+                    source: UsageKindSource::RoleKey,
+                    key: "dev".to_owned(),
+                },
+                measures,
+            }],
+        }],
+        coverage: UsageCoverage {
+            model_filter_ignored: false,
+            clients: vec![UsageCoverageClient {
+                client: AccountClient::ClaudeCode,
+                intake: UsageIntake::Supported,
+                launches: 0,
+                with_usage: 0,
+            }],
+        },
+        outcomes: UsageOutcomes {
+            state: UsageOutcomesState::Unavailable,
+            reason: UsageOutcomesReason::NoTaskJournal,
+        },
+        rates: Vec::new(),
+    };
+    // IPC serializes the result into an object before writing the success envelope.
+    let expected = Success::new(
+        2,
+        frame["ev"].as_u64().unwrap(),
+        serde_json::to_value(expected).unwrap(),
+    );
+    assert_eq!(reply, serde_json::to_string(&expected).unwrap());
+
     let with_tasks = ok(fx.core.request(&mut *negotiated, 2, "usage.models", args));
     assert_eq!(
         with_tasks["outcomes"],

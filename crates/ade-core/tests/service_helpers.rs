@@ -70,6 +70,10 @@ impl Core {
     }
 
     pub fn read_with_timeout(&self, stream: &mut dyn IpcStream, bound: Duration) -> Value {
+        serde_json::from_slice(&self.read_bytes(stream, bound)).unwrap()
+    }
+
+    pub fn read_bytes(&self, stream: &mut dyn IpcStream, bound: Duration) -> Vec<u8> {
         self.runtime.block_on(timeout_on(bound, read_frame(stream)))
     }
 
@@ -148,11 +152,11 @@ async fn write_frame(stream: &mut dyn IpcStream, message: &Value) -> std::io::Re
     stream.write_all(&body).await
 }
 
-async fn read_frame(stream: &mut dyn IpcStream) -> std::io::Result<Value> {
+async fn read_frame(stream: &mut dyn IpcStream) -> std::io::Result<Vec<u8>> {
     let length = stream.read_u32().await?;
     assert!((1..=4_194_305).contains(&length));
     assert_eq!(stream.read_u8().await?, 0);
     let mut body = vec![0; length as usize - 1];
     stream.read_exact(&mut body).await?;
-    Ok(serde_json::from_slice(&body).unwrap())
+    Ok(body)
 }

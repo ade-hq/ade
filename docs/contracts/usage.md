@@ -311,11 +311,15 @@ The sample includes merged tasks whose last close falls in the period, within th
 
 The rating is `passed_first_review / known_first_review`, shown from 10 merged tasks and 80% first-review coverage. Below those thresholds the view displays the counts and the applicable reason. The view orders eligible models by their rating within each task kind.
 
+| Measure | Source | Today |
+| --- | --- | --- |
+| Why a model was picked | the decision log of ADE's own model pick, a later card | no |
+
 ### 4.5 Task attribution
 
 The usage transaction attributes each new record using its exact timestamp. It adds the tokens to `task_usage` under the role's newest `work` or `review` assignment started by that time (tasks.md 8.1). Records after return belong to that assignment until another starts. PMs, leads and standing roles are excluded. The task totals follow the task's retention, including when hourly usage buckets expire.
 
-A model earns task credit with at least 90% of the counted tokens of the task's work assignments. With no usage records, all work generations must agree on a known launch model. Mixed and unattributed tasks contribute to the outcome totals separately (tasks.md 8.2).
+A model earns task credit with at least 90% of the counted tokens of the task's work assignments. If a work generation has no usage records and names a different launch model, the task is mixed. With no usage records for the entire task, all work generations must agree on a known launch model. Mixed and unattributed tasks contribute to the outcome totals separately (tasks.md 8.2).
 
 ## 5. Wire
 
