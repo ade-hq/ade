@@ -88,6 +88,13 @@ export function showRosterTarget(
         shown = true;
         row.scrollIntoView({ block: "center" });
         row.focus({ preventScroll: true });
+        // The app puts an opened project's scroll back in a frame of its own
+        // (App.tsx), which can come after this one: on a phone that took the
+        // role off the screen again. The frame after it brings it back.
+        requestAnimationFrame(() => {
+          if (row.isConnected && document.activeElement === row)
+            row.scrollIntoView({ block: "center" });
+        });
       });
       return () => cancelAnimationFrame(frame);
     },

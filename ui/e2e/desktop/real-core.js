@@ -539,6 +539,11 @@
             shown(active)
           );
         });
+        // On the screen, not only in the page: a phone scrolls to it.
+        await until("Дизайн's «Запустить» on the screen", () => {
+          const box = document.activeElement.getBoundingClientRect();
+          return box.top >= 0 && box.bottom <= innerHeight ? true : null;
+        });
         const tab = all(".project-tab").find(
           (item) => shown(item) && text(item) === "Агенты",
         );

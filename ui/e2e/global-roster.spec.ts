@@ -897,9 +897,14 @@ for (const { width, height } of [
       await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
       await expect(page).not.toHaveURL(/[?&](section|role)=/);
       const panel = page.getByRole("tabpanel", { name: "Агенты", exact: true });
-      await expect(
-        panel.getByRole("heading", { level: 3, name: "Воркер 1", exact: true }),
-      ).toBeVisible();
+      const title = panel.getByRole("heading", {
+        level: 3,
+        name: "Воркер 1",
+        exact: true,
+      });
+      await expect(title).toBeVisible();
+      // On the screen, not only in the page.
+      await expect(title).toBeInViewport({ ratio: 1 });
       // Back returns to every project's agents.
       await page.goBack();
       await expect(heading(page)).toBeVisible();
@@ -923,18 +928,21 @@ for (const { width, height } of [
       await expect(
         page.getByRole("tab", { name: "Агенты", exact: true }),
       ).toHaveAttribute("aria-selected", "true");
-      await expect(
-        page.locator(`[data-opener="roster:${uuid(2, 2)}"]`),
-      ).toBeFocused();
+      const opener = page.locator(`[data-opener="roster:${uuid(2, 2)}"]`);
+      await expect(opener).toBeFocused();
+      // On the screen, not only in the page: a phone scrolls to it.
+      await expect(opener).toBeInViewport({ ratio: 1 });
 
       // A role that never started: its «Запустить» takes the focus.
       await page.goBack();
       await row(page, "Дизайн", "Платёжный шлюз").click();
-      await expect(
-        page.locator('[data-role-key="design"]').getByRole("button", {
+      const start = page
+        .locator('[data-role-key="design"]')
+        .getByRole("button", {
           name: "Запустить «Дизайн»",
-        }),
-      ).toBeFocused();
+        });
+      await expect(start).toBeFocused();
+      await expect(start).toBeInViewport({ ratio: 1 });
     });
   });
 }
