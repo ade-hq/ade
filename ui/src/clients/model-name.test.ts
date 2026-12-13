@@ -29,9 +29,15 @@ describe("model names", () => {
     ["qwen3-coder-flash", "Qwen3-Coder-Flash"],
     ["qwen3.7-plus", "Qwen3.7-Plus"],
     ["gemini-3-pro", "Gemini 3 Pro"],
-    ["gemini-3.1-pro-low", "Gemini 3.1 Pro"],
+    ["gemini-3.1-pro", "Gemini 3.1 Pro"],
+    ["gemini-3.1-pro-low", "Gemini 3.1 Pro (Low)"],
+    ["gemini-3.1-pro-medium", "Gemini 3.1 Pro (Medium)"],
+    ["gemini-3.1-pro-high", "Gemini 3.1 Pro (High)"],
     ["gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview"],
     ["gemini-3.8-flash", "Gemini 3.8 Flash"],
+    ["gemini-4-carbon", "Gemini 4 Carbon"],
+    ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+    ["gemini-4-neon", "Gemini 4 Neon"],
   ])("names %s as %s", (id, label) => {
     expect(modelName(id)).toBe(label);
   });

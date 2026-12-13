@@ -14,7 +14,7 @@ const gptId =
 const qwenId =
   /^qwen(\d+(?:\.\d+)?)(?:-(coder)(?:-(plus|flash))?|-(plus|flash|max|turbo))(?:-\d{4}-\d{2}-\d{2})?$/;
 const geminiId =
-  /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?)(?:-(preview|low|medium|high))?(?:-\d{2}-\d{2})?$/;
+  /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?|carbon|hydrogen|neon)(?:-(preview|low|medium|high))?(?:-\d{2}-\d{2})?$/;
 
 function capitalize(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
@@ -58,8 +58,12 @@ export function modelName(id: string): string {
   const gemini = geminiId.exec(id);
   if (gemini) {
     const [, version, family = "", channel] = gemini;
-    const tier = family === "flash-lite" ? "Flash-Lite" : capitalize(family);
-    return `Gemini ${version} ${tier}${channel === "preview" ? " Preview" : ""}`;
+    const product = family === "flash-lite" ? "Flash-Lite" : capitalize(family);
+    const name = `Gemini ${version} ${product}`;
+    if (!channel) return name;
+    return channel === "preview"
+      ? `${name} Preview`
+      : `${name} (${capitalize(channel)})`;
   }
 
   return id;

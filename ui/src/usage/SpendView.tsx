@@ -115,7 +115,12 @@ function PartRows(props: { rows: readonly SpendRow[]; by: Dimension }) {
   return (
     <For each={props.rows} keyed={(row) => keyId(row.key)}>
       {(row) => (
-        <li class="usage-part" data-usage-row tabindex="-1">
+        <li
+          class="usage-part"
+          data-usage-row
+          tabindex="-1"
+          aria-description={keyModelId(row().key)}
+        >
           <KeyName row={row()} scoped={props.by === "role"} />
           <span class="usage-count">
             {strings.overview.spend.tokens(row().counted_tokens)}
@@ -277,6 +282,7 @@ function SpendLines(props: RowsProps) {
               class="usage-row usage-spend"
               data-usage-row
               aria-expanded={props.open === id() ? "true" : "false"}
+              aria-description={keyModelId(row().key)}
               onClick={() => props.onToggle(id())}
             >
               <KeyName
@@ -334,6 +340,7 @@ function SpendCells(props: RowsProps) {
                   class="usage-open"
                   data-usage-row
                   aria-expanded={open() ? "true" : "false"}
+                  aria-description={keyModelId(row().key)}
                   onClick={() => props.onToggle(id())}
                 >
                   <KeyName row={row()} scoped={props.scope !== null} />

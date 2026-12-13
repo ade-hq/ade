@@ -15,7 +15,7 @@ import { ClientMark } from "../clients/ClientMark";
 import { teamClientIcon } from "../clients/marks";
 import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { ClientName } from "../clients/ClientMark";
-import { modelIdAttributes } from "../clients/model-name";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import {
   createRoleAccount,
   rosterModel,
@@ -82,7 +82,7 @@ function PmModel(props: { session: TeamSession; agent: Agent }) {
             const chosen = model().trim() || options().default_model;
             if (chosen) {
               props.session.setModel(props.agent.id, chosen, effort());
-              notice.say(text.modelChanged(chosen));
+              notice.say(text.modelChanged(modelName(chosen)));
             }
             close();
           }}

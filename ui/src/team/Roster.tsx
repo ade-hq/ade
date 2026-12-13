@@ -48,6 +48,7 @@ function AgentRow(props: {
 }) {
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
+  const modelId = createUniqueId();
   const task = () => props.session.task(props.agent.taskId);
   return (
     <button
@@ -56,7 +57,9 @@ function AgentRow(props: {
       data-opener={props.opener}
       data-state={props.agent.state}
       aria-labelledby={nameId}
-      aria-describedby={detailsId}
+      aria-describedby={
+        props.agent.model ? `${detailsId} ${modelId}` : detailsId
+      }
       onClick={() => props.onOpen(props.agent.id, props.opener)}
     >
       <AgentMark agent={props.agent} />
@@ -95,6 +98,13 @@ function AgentRow(props: {
       <span class="agent-row-open">
         <ChevronRight />
       </span>
+      <Show when={props.agent.model}>
+        {(model) => (
+          <span id={modelId} hidden>
+            {model()}
+          </span>
+        )}
+      </Show>
     </button>
   );
 }
@@ -427,6 +437,7 @@ function RemovedRoles(props: {
           {(entry) => {
             const nameId = createUniqueId();
             const detailsId = createUniqueId();
+            const modelId = createUniqueId();
             const opener = `removed:${entry.agent.id}`;
             return (
               <li>
@@ -435,7 +446,9 @@ function RemovedRoles(props: {
                   class="agent-row removed-row"
                   data-opener={opener}
                   aria-labelledby={nameId}
-                  aria-describedby={detailsId}
+                  aria-describedby={
+                    entry.agent.model ? `${detailsId} ${modelId}` : detailsId
+                  }
                   onClick={() => props.onOpen(entry.agent.id, opener)}
                 >
                   <AgentMark agent={entry.agent} />
@@ -458,6 +471,13 @@ function RemovedRoles(props: {
                   <span class="agent-row-open">
                     <ChevronRight />
                   </span>
+                  <Show when={entry.agent.model}>
+                    {(model) => (
+                      <span id={modelId} hidden>
+                        {model()}
+                      </span>
+                    )}
+                  </Show>
                 </button>
               </li>
             );
