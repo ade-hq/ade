@@ -557,6 +557,9 @@ impl Setup {
         let done = self.fixture.mv_wait(&started["move_id"], "failed");
         assert_eq!(done["outcome"], "rolled_back");
         assert_eq!(done["failure"]["code"], code);
+        poll("the second launch", || {
+            (self.claude.launches() >= 2).then_some(())
+        });
         let launches = self.claude.launches.lock().unwrap();
         assert_eq!(launches.len(), 2);
         assert!(launches.iter().all(|launch| launch.config.is_none()));
@@ -615,6 +618,9 @@ fn a_session_at_the_limit_prompt_moves_to_another_account() {
     setup.fixture.mv_wait_generation(&tab, generation + 1);
     let carried = setup.carried();
     assert_eq!(fs::read(&carried).unwrap(), b"one\ntwo\n");
+    poll("the second launch", || {
+        (setup.claude.launches() >= 2).then_some(())
+    });
     let launches = setup.claude.launches.lock().unwrap();
     assert_eq!(launches.len(), 2);
     assert_eq!(launches[0].config, None);
@@ -1067,6 +1073,9 @@ fn a_transcript_the_resumed_generation_does_not_use_rolls_the_move_back() {
     setup.resume_confirmed(generation + 1, &source_file);
     // The rollback starts the source account's generation again.
     setup.fixture.mv_wait_generation(&tab, generation + 2);
+    poll("the third launch", || {
+        (setup.claude.launches() >= 3).then_some(())
+    });
     {
         let launches = setup.claude.launches.lock().unwrap();
         assert_eq!(launches.len(), 3);

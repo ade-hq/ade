@@ -348,6 +348,9 @@ fn a_session_stopped_at_its_quota_resumes_with_the_same_id_on_the_target() {
     // The old generation ended without closing the tab, and the next one runs on the target
     // with the same session id and the same runtime directory.
     setup.fixture.qw_wait_generation(&tab, generation + 1);
+    poll("the second launch", || {
+        (setup.launches.lock().unwrap().len() >= 2).then_some(())
+    });
     {
         let launches = setup.launches.lock().unwrap();
         assert_eq!(launches.len(), 2);
@@ -588,6 +591,9 @@ fn a_transcript_outside_the_shared_directory_rolls_the_move_back_to_the_source()
     setup.resumed(generation + 1, &elsewhere);
     // The rollback starts the source account's generation again, with the same session.
     setup.fixture.qw_wait_generation(&tab, generation + 2);
+    poll("the third launch", || {
+        (setup.launches.lock().unwrap().len() >= 3).then_some(())
+    });
     {
         let launches = setup.launches.lock().unwrap();
         assert_eq!(launches.len(), 3);
