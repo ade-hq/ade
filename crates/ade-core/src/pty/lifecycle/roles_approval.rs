@@ -45,7 +45,7 @@ pub(super) fn resume_source(
 }
 
 /// The selection read by the planner is checked again under the store lock at admission.
-pub(super) struct LaunchApproval {
+pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub request: Request,
     pub selection: Option<ResolveArgs>,
     pub new_role: bool,
@@ -54,7 +54,7 @@ pub(super) struct LaunchApproval {
 }
 
 impl LaunchApproval {
-    pub(super) fn terms(
+    pub(in crate::pty::lifecycle) fn terms(
         &self,
         store: &Store,
         role: &AdapterRole,
@@ -124,7 +124,7 @@ impl LaunchApproval {
         ))
     }
 
-    pub(super) fn recheck(
+    pub(in crate::pty::lifecycle) fn recheck(
         &self,
         service: &Service,
         store: &Store,

@@ -3363,7 +3363,7 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "from_account_id": { "$ref": "#/$defs/Uuid7" },
         "to_account_id": { "$ref": "#/$defs/Uuid7" },
-        "trigger": { "enum": ["manual", "limit_prompt"] },
+        "trigger": { "enum": ["manual", "limit_prompt", "relaunch"] },
         "evidence": { "oneOf": [{ "$ref": "#/$defs/AccountMoveEvidence" }, { "type": "null" }] },
         "vendor_session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "state": { "enum": ["waiting_turn_end", "stopping", "preparing", "starting", "verifying", "rolling_back", "done", "failed"] },

@@ -12,7 +12,10 @@ use crate::{
     store::{AccountRecord, HandoverRecord, HandoverSide, Store, TerminalRecord},
     supervisor::{Service, now, timestamp},
     wire::{
-        accounts::{HomeState, LimitGateState, LimitVerdict, ResolveArgs, SignInState},
+        accounts::{
+            HomeState, LimitGateState, LimitVerdict, ResolveArgs, SignInState,
+            parse_limit_timestamp,
+        },
         agents::{
             AccountClient, AdapterAgentMode, AdapterHandoverChecked as Checked,
             AdapterHandoverDeferred as Deferred, AdapterHandoverNotePreview as NotePreview,
@@ -428,13 +431,29 @@ impl Snapshot {
         } else if self.from.client == AccountClient::ClaudeCode {
             resume.deferred.push(Deferred::SignInReported);
         }
-        match service.target_verdict(target) {
+        let at = now();
+        let reading_reset = self.from.client == AccountClient::ClaudeCode
+            && target.account.limits.as_ref().is_some_and(|reading| {
+                reading.windows.iter().any(|window| {
+                    window
+                        .resets_at
+                        .as_deref()
+                        .and_then(parse_limit_timestamp)
+                        .is_some_and(|reset| reset <= at)
+                })
+            });
+        let verdict = if reading_reset {
+            LimitVerdict::Unknown
+        } else {
+            service.target_verdict(target)
+        };
+        match verdict {
             LimitVerdict::Full => resume.reasons.push(Reason::ReadingFull),
             LimitVerdict::Unknown => resume.deferred.push(Deferred::ReadingNow),
             LimitVerdict::Room => {}
         }
-        for check in gate::checks(store, target, Some(&self.role.project_id), now())
-            .map_err(|_| internal())?
+        for check in
+            gate::checks(store, target, Some(&self.role.project_id), at).map_err(|_| internal())?
         {
             match (check.kind, check.gate.state) {
                 (gate::GateKind::Ceiling, LimitGateState::At) => {

@@ -2733,7 +2733,7 @@ export type Common_AccountMove = {
   client: Common_AccountClient;
   from_account_id: Common_Uuid7;
   to_account_id: Common_Uuid7;
-  trigger: "manual" | "limit_prompt";
+  trigger: "manual" | "limit_prompt" | "relaunch";
   evidence: Common_AccountMoveEvidence | null;
   vendor_session_id: string;
   state:

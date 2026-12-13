@@ -62,7 +62,7 @@ A resume under another account is the move of accounts.md 5.4, run inside `agent
   Event behind the step 4 row: the owner marks the target account as paid by usage in Settings while the relaunch waits for the agent's pause; the relaunch fails `metered_target`, the agent keeps running, and there is no move to look up.
 - Clients: Claude Code carries the transcript (accounts.md 5.5); Qwen Code uses the shared runtime directory; Codex stays refused `client_not_yet` (accounts.md 5.1) until a card after S2-5 defines Codex moves, which S3-H7 does not include; Antigravity has one account and no case B.
 
-Event: the owner moves a working Claude session to a second subscription before a long task. Without the carry Claude Code does not find the transcript under the other home and the resume fails `missing`; without the verification two copies of one session could diverge (accounts.md 5.4, 5.5). Read in the code on `main`: today's `agent.relaunch` looks for the session file under the target account's home (`check_transcript` in `crates/ade-core/src/pty/lifecycle/roles.rs`), so it refuses this with `not_resumable` (`missing`) for Claude Code, and for Qwen Code's shared runtime directory it resumes without the move's checks. This section replaces both behaviours with the move.
+Event: the owner moves a working Claude session to a second subscription before a long task. The move checks the source transcript, carries it to the target home and verifies that the resumed generation uses the carried file. Verification keeps two copies of the session from diverging (accounts.md 5.4, 5.5).
 
 ### 1.4 Case C: another client
 

@@ -459,7 +459,7 @@ The reading has no percentage and no reset time, so the screen shows none. An ac
 
 ### 5.1 By hand and automatically
 
-A move ends the agent process in a tab and resumes the same vendor session, in the same tab, under another account of the same client. Two triggers share one admission rule (5.3) and one procedure (5.4):
+A move ends the agent process in a tab and resumes the same vendor session, in the same tab, under another account of the same client. The triggers share one target admission rule (5.3) and one procedure (5.4):
 
 - By hand: `account.move` (`op_id`) from the tab's menu, with the target the owner picks.
 - Automatically: the adapter reports a verified limit prompt (5.2) for a tab whose project has `auto_move` on, and the core creates the move itself with `trigger: limit_prompt` and the evidence. Automatic moves stay off until S4 enforces spend caps (3.4). This contract specifies them for card S10-h, which waits for S4.
@@ -742,7 +742,7 @@ CREATE TABLE account_moves (
   client TEXT NOT NULL,
   from_account_id TEXT NOT NULL REFERENCES accounts(id),
   to_account_id TEXT NOT NULL REFERENCES accounts(id),
-  trigger TEXT NOT NULL CHECK (trigger IN ('manual','limit_prompt')),
+  trigger TEXT NOT NULL CHECK (trigger IN ('manual','limit_prompt','relaunch')),
   evidence TEXT,                        -- JSON AccountMoveEvidence
   vendor_session_id TEXT NOT NULL,
   state TEXT NOT NULL,

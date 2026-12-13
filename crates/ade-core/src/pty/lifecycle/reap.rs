@@ -244,7 +244,7 @@ impl Manager {
             }));
         }
         if let Some(process) = &process {
-            self.stop_role_generation(service, store, &session, process.generation)?;
+            self.stop_role_generation(service, store, &session, process.generation, None)?;
         }
         let mut store = store.lock().expect("store poisoned");
         if let Some(why) = protected(service, &store, role, policy.journal)? {

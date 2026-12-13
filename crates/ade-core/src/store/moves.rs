@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Change, Millis, Store, StoreError,
+    Change, Completion, Millis, Store, StoreError,
     entities::{
         apply_changes, enum_text, from_json, from_text, optional_json, optional_text, read_many,
         read_one, sqlite_integer, to_json, to_optional_json, unsigned,
     },
+    operations::write_progress,
 };
 use crate::{
     supervisor::timestamp,
@@ -267,8 +268,29 @@ impl Store {
             });
             moved.updated_at = at;
             moved.finished_at = Some(at);
+            let relaunch = if moved.trigger == MoveTrigger::Relaunch
+                && let Some(id) = moved.op_id
+            {
+                self.operation_row(id)?
+                    .filter(|operation| operation.finished.is_none())
+            } else {
+                None
+            };
             let transaction = self.connection.transaction()?;
             apply_changes(&transaction, &[Change::PutMove(&moved)])?;
+            if let Some(operation) = relaunch {
+                let mut failure = moved.failure.clone().expect("interrupted move failure");
+                failure
+                    .details
+                    .insert("move_id".into(), serde_json::json!(moved.move_id));
+                write_progress(
+                    &transaction,
+                    operation.request.op_id,
+                    &operation.progress,
+                    Some(&Completion::Failed(failure)),
+                    at,
+                )?;
+            }
             // The session never moved, and the target holds only a copy of its
             // history: pin the source as the role's account, so that a resume
             // runs there whatever the default or the project's preference is

@@ -1,9 +1,12 @@
-//! Moving a session to another account by hand (accounts.md section 5).
+//! Moving a session to another account (accounts.md section 5).
 //!
-//! Admission runs in the caller's request and records the move. The steps run
-//! on a thread of their own, each under the project's role operations lock and
-//! the tab's lifecycle lock, released between steps and while the target's
-//! generation is confirmed. A step never calls `terminal.close`.
+//! Admission runs in the caller's request and records the move. Manual moves
+//! continue on their own thread, while a relaunch waits for the outcome. The
+//! project and tab locks are released between steps and during confirmation.
+//! A step never calls `terminal.close`.
+
+mod relaunch;
+pub(super) use relaunch::RelaunchSource;
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +57,31 @@ fn unsupported(reason: &str) -> Failure {
         "This session cannot be moved now",
         false,
         json!({"reason": reason}),
+    )
+}
+
+fn limit_prompt_evidence(
+    resets: Option<String>,
+    reading: Option<AccountLimitReading>,
+) -> (AccountMoveEvidence, Option<i64>) {
+    let until = resets.as_deref().and_then(parse_limit_timestamp);
+    let (signal, detail) = match resets {
+        Some(resets) => (
+            MoveSignal::ClaudeStopFailureRateLimit,
+            format!("status line: a usage limit window at 100%, resets {resets}"),
+        ),
+        None => (
+            MoveSignal::QwenQuotaExhausted,
+            "the subscription's quota error (402); no input since".into(),
+        ),
+    };
+    (
+        AccountMoveEvidence {
+            signal,
+            detail,
+            reading,
+        },
+        until,
     )
 }
 
@@ -393,44 +421,33 @@ impl Manager {
                 .account(&source.account_id)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
-            let (signal, detail) = if let Some(reset) = restore_limit {
+            let evidence = if let Some(reset) = restore_limit {
                 limit_until = reset.as_deref().and_then(parse_limit_timestamp);
                 let signal = match client {
                     AccountClient::Codex => MoveSignal::CodexUsageLimitLine,
                     AccountClient::QwenCode => MoveSignal::QwenQuotaExhausted,
                     _ => MoveSignal::ClaudeUsageLimitLine,
                 };
-                (
+                AccountMoveEvidence {
                     signal,
-                    "The window restore stopped at this account's limit".into(),
-                )
-            } else {
-                match client {
-                    AccountClient::Codex => {
-                        limit_until = codex_limit_reset(
-                            reading.as_ref(),
-                            at,
-                            service.accounts.limits.fresh_ms,
-                        )
-                        .map_err(unsupported)?;
-                        (MoveSignal::CodexUsageLimitExceeded, "Codex ended the turn at a usage limit; the account reading corroborates it".into())
-                    }
-                    _ => {
-                        limit_until = resets.as_deref().and_then(parse_limit_timestamp);
-                        match resets {
-                            Some(resets) => (
-                                MoveSignal::ClaudeStopFailureRateLimit,
-                                format!(
-                                    "status line: a usage limit window at 100%, resets {resets}"
-                                ),
-                            ),
-                            None => (
-                                MoveSignal::QwenQuotaExhausted,
-                                "the subscription's quota error (402); no input since".into(),
-                            ),
-                        }
-                    }
+                    detail: "The window restore stopped at this account's limit".into(),
+                    reading,
                 }
+            } else if client == AccountClient::Codex {
+                limit_until =
+                    codex_limit_reset(reading.as_ref(), at, service.accounts.limits.fresh_ms)
+                        .map_err(unsupported)?;
+                AccountMoveEvidence {
+                    signal: MoveSignal::CodexUsageLimitExceeded,
+                    detail:
+                        "Codex ended the turn at a usage limit; the account reading corroborates it"
+                            .into(),
+                    reading,
+                }
+            } else {
+                let (evidence, until) = limit_prompt_evidence(resets, reading);
+                limit_until = until;
+                evidence
             };
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
@@ -443,11 +460,7 @@ impl Manager {
                 from_account_id: source.account_id.clone(),
                 to_account_id: target.account.id.clone(),
                 trigger: MoveTrigger::Manual,
-                evidence: Some(AccountMoveEvidence {
-                    signal,
-                    detail,
-                    reading,
-                }),
+                evidence: Some(evidence),
                 vendor_session_id: id,
                 state: MoveState::WaitingTurnEnd,
                 outcome: None,
@@ -493,6 +506,7 @@ impl Manager {
             limit_until,
             spawned: None,
             stopped_source: restored,
+            relaunch: None,
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -580,6 +594,7 @@ struct Run {
     /// and no other (accounts.md 5.4).
     spawned: Option<u64>,
     stopped_source: bool,
+    relaunch: Option<relaunch::Launch>,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -603,7 +618,11 @@ impl Run {
         &self.service.pty
     }
 
-    fn drive(mut self) {
+    fn drive(self) {
+        self.drive_with_hold(None);
+    }
+
+    fn drive_with_hold(mut self, hold: Option<relaunch::InputHold>) {
         let result = self.forward();
         let result = match result {
             Err(Exit::Rollback(failure)) => self.roll_back(failure),
@@ -614,12 +633,15 @@ impl Run {
             Err(Exit::Interrupted) => self.interrupted(),
             Err(Exit::Failed(failure) | Exit::Rollback(failure)) => self.fail(failure, None),
         }
+        drop(hold);
         self.session.end_move();
     }
 
     fn forward(&mut self) -> Step {
         if !self.stopped_source {
-            self.wait_turn_end()?;
+            if self.relaunch.is_none() {
+                self.wait_turn_end()?;
+            }
             self.stop()?;
         }
         let carried = self.prepare().map_err(rollback)?;
@@ -654,9 +676,14 @@ impl Run {
             let mut store = self.store.lock().expect("store poisoned");
             let mut changes = vec![Change::PutMove(&self.record)];
             changes.extend_from_slice(extra);
-            store
-                .apply(&changes)
-                .map_err(|_| Exit::Failed(internal()))?;
+            if let Some(relaunch) = &self.relaunch {
+                relaunch.update(&mut store, &self.record, &changes)?;
+                let _ = publish_receipt(&self.service, &store, &relaunch.receipt);
+            } else {
+                store
+                    .apply(&changes)
+                    .map_err(|cause| Exit::Failed(store_failure(cause)))?;
+            }
         }
         self.publish();
         Ok(())
@@ -738,7 +765,9 @@ impl Run {
     /// `stopping`: the orderly exit, without `terminal.close`.
     fn stop(&mut self) -> Step {
         self.begin_step()?;
-        self.enter(MoveState::Stopping)?;
+        if self.record.state != MoveState::Stopping {
+            self.enter(MoveState::Stopping)?;
+        }
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self
@@ -746,12 +775,14 @@ impl Run {
             .lifecycle
             .lock()
             .expect("PTY lifecycle poisoned");
+        self.begin_step()?;
         self.manager()
             .stop_role_generation(
                 &self.service,
                 &self.store,
                 &self.session,
                 self.record.generation,
+                self.relaunch.as_ref().and_then(|launch| launch.grace_ms),
             )
             .map_err(|_| Exit::Failed(timeout("stop")))?;
         self.ended(self.record.generation).map_err(Exit::Failed)
@@ -849,7 +880,7 @@ impl Run {
         }
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
-        let (role, row, binding, project, location) = {
+        let (mut role, row, binding, project, location) = {
             let store = self.store.lock().expect("store poisoned");
             let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&store, &role).map_err(Exit::Failed)?;
@@ -868,6 +899,11 @@ impl Run {
                 .map_err(Exit::Failed)?;
             (role, row, binding, project, location)
         };
+        let saved_preferences = self.relaunch.as_ref().map(|relaunch| {
+            let preferences = (role.model.clone(), role.effort.clone());
+            relaunch.preferences(&mut role, rollback);
+            preferences
+        });
         let mut launch = plan_role(
             &self.service,
             role,
@@ -877,7 +913,11 @@ impl Run {
             LaunchOptions {
                 account_id: Some(account),
                 registered_role: false,
-                prompt: None,
+                prompt: self
+                    .relaunch
+                    .as_ref()
+                    .filter(|_| !rollback)
+                    .and_then(|launch| launch.prompt.as_deref()),
                 resume: Some(&binding),
                 gated: !rollback,
             },
@@ -887,6 +927,13 @@ impl Run {
         launch.saves_account = false;
         launch.rollback = rollback;
         launch.non_metered = !rollback;
+        launch.move_preferences = saved_preferences;
+        if !rollback {
+            launch.approval = self
+                .relaunch
+                .as_mut()
+                .and_then(|launch| launch.approval.take());
+        }
         let generation = launch.row.generation;
         self.manager()
             .launch_role(
@@ -1054,7 +1101,7 @@ impl Run {
         let (row, role) = {
             let mut store = self.store.lock().expect("store poisoned");
             let row = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
-            let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
+            let mut role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
             let binding = AccountBinding {
                 account_id: self.record.to_account_id.clone(),
                 client: self.record.client,
@@ -1079,6 +1126,9 @@ impl Run {
             self.record.lost = Vec::new();
             self.record.updated_at = at;
             self.record.finished_at = Some(at);
+            if let Some(relaunch) = &self.relaunch {
+                relaunch.preferences(&mut role, false);
+            }
             let departure = self.record.evidence.is_some().then_some(Departure {
                 role_key: &self.record.role_key,
                 account_id: &self.record.from_account_id,
@@ -1093,9 +1143,41 @@ impl Run {
                 Change::PutMove(&self.record),
             ];
             changes.extend(departure.map(Change::PutDeparture));
-            store
-                .apply(&changes)
-                .map_err(|_| Exit::Failed(internal()))?;
+            if let Some(relaunch) = &self.relaunch {
+                changes.push(Change::PutRole(&role, at));
+                store
+                    .complete_operation(
+                        relaunch.receipt.request.op_id,
+                        &relaunch::move_progress(&self.record),
+                        at,
+                        &changes,
+                        |store| {
+                            let mut role = store.role(&role.id)?.ok_or(
+                                crate::store::StoreError::InvalidData("move role is missing"),
+                            )?;
+                            self.manager().live_role_view(store, &mut role);
+                            let generations = store.generations(Some(&row.id))?;
+                            Ok(object(LaunchResult {
+                                role,
+                                terminal: self.manager().view(
+                                    &self.service,
+                                    store,
+                                    row.clone(),
+                                    &generations,
+                                )?,
+                                r#move: Some(self.record.view()),
+                                handover: None,
+                                assignment_id: None,
+                            }))
+                        },
+                    )
+                    .map_err(|cause| Exit::Rollback(store_failure(cause)))?;
+                let _ = publish_receipt(&self.service, &store, &relaunch.receipt);
+            } else {
+                store
+                    .apply(&changes)
+                    .map_err(|_| Exit::Failed(internal()))?;
+            }
             (row, role)
         };
         self.publish();
@@ -1114,6 +1196,8 @@ impl Run {
         let mut failure = failure;
         failure.admitted = true;
         self.record.failure = Some(wire_failure(failure));
+        self.record.outcome = None;
+        self.record.finished_at = None;
         self.begin_step()?;
         self.enter(MoveState::RollingBack)?;
         let restored = self.restore();
@@ -1136,6 +1220,7 @@ impl Run {
                     &self.store,
                     &self.session,
                     generation,
+                    None,
                 );
             }
         }
@@ -1146,9 +1231,10 @@ impl Run {
         } else {
             MoveOutcome::OldLost
         });
-        // Admission needs the session idle with no input since, so no text
-        // waits unsent, and it refuses a wait that would drop a continuation.
-        self.record.lost = Vec::<MoveLoss>::new();
+        self.record.lost = self
+            .relaunch
+            .as_ref()
+            .map_or_else(Vec::new, |launch| launch.lost.clone());
         self.record.updated_at = at;
         self.record.finished_at = Some(at);
         self.save(&[])?;
@@ -1169,7 +1255,7 @@ impl Run {
                 .lock()
                 .expect("PTY lifecycle poisoned");
             self.manager()
-                .stop_role_generation(&self.service, &self.store, &self.session, generation)
+                .stop_role_generation(&self.service, &self.store, &self.session, generation, None)
                 .map_err(Exit::Failed)?;
             self.ended(generation).map_err(Exit::Failed)?;
         }

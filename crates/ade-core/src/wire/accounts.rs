@@ -181,7 +181,8 @@ wire_enum!(MoveSignal {
 });
 wire_enum!(MoveTrigger {
     Manual,
-    LimitPrompt
+    LimitPrompt,
+    Relaunch
 });
 wire_enum!(MoveState {
     WaitingTurnEnd,

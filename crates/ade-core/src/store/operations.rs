@@ -254,7 +254,7 @@ impl Store {
     }
 }
 
-fn write_progress(
+pub(super) fn write_progress(
     connection: &Connection,
     op_id: Uuid,
     progress: &OperationProgress,

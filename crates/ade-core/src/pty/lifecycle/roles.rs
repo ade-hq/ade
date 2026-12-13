@@ -6,7 +6,7 @@ use std::sync::MutexGuard;
 
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
-mod roles_approval;
+pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
@@ -39,7 +39,7 @@ pub(super) struct RoleLaunch {
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     task_start: Option<TaskStart>,
-    approval: Option<LaunchApproval>,
+    pub(super) approval: Option<LaunchApproval>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
     pub(super) saves_account: bool,
@@ -53,6 +53,8 @@ pub(super) struct RoleLaunch {
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
+    /// Keep the saved model and effort until the moved session is verified.
+    pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
 }
 
 impl RoleLaunch {
@@ -567,6 +569,7 @@ impl Manager {
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
+        let store_handle = store;
         let (mut role, row, location, resume, project_record) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -583,13 +586,28 @@ impl Manager {
             let row = role_terminal(&store, &role)?;
             expect_generation(row.generation, Some(args.expect_generation))?;
             let resume = if args.session == AdapterSessionMode::Resume {
-                window_close::check_resume_limit(service, &store, &row)?;
                 let binding = verified_binding(&role)?;
                 if args.client.is_some_and(|client| client != binding.client) {
                     return Err(invalid("/args/client"));
                 }
                 check_lease(&store, &role, &row, binding, true)?;
                 if let Some(source) = resume_source(&store, &row, binding)? {
+                    if let Some(target) = args.account_id.as_deref().filter(|id| *id != source) {
+                        let from = super::moves::RelaunchSource {
+                            binding: binding.clone(),
+                            role,
+                            row,
+                            account: source,
+                        };
+                        drop(store);
+                        return self.relaunch_move(
+                            (service, store_handle),
+                            (receipt, args, approval_id),
+                            from,
+                            target,
+                            _order,
+                        );
+                    }
                     let (target, _) = crate::accounts::select(
                         &store,
                         &ResolveArgs {
@@ -609,6 +627,7 @@ impl Manager {
                         }
                     }
                 }
+                window_close::check_resume_limit(service, &store, &row)?;
                 Some(binding.clone())
             } else {
                 None
@@ -1051,6 +1070,7 @@ impl Manager {
             rollback,
             non_metered,
             mut handover,
+            move_preferences,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -1125,6 +1145,11 @@ impl Manager {
                 Change::PutTerminal(&row),
                 Change::PutGeneration(&generation),
             ];
+            let saved_role = move_preferences.map(|(model, effort)| AdapterRole {
+                model,
+                effort,
+                ..role.clone()
+            });
             if let Some(handover) = &mut handover {
                 handover.to_generation = Some(row.generation);
                 progress = super::handovers::handover_progress(handover);
@@ -1132,7 +1157,7 @@ impl Manager {
                 changes.push(Change::PutHandover(handover));
             } else {
                 changes.extend([
-                    Change::PutRole(&role, row.updated_at),
+                    Change::PutRole(saved_role.as_ref().unwrap_or(&role), row.updated_at),
                     Change::LinkRole {
                         terminal: &row.id,
                         role: &role.id,
@@ -1354,6 +1379,7 @@ impl Manager {
         store: &SharedStore,
         session: &Session,
         generation: u64,
+        grace_ms: Option<u32>,
     ) -> Result<Option<JsonObject>> {
         let Some(process) = session
             .running()
@@ -1361,12 +1387,13 @@ impl Manager {
         else {
             return Ok(None);
         };
+        let grace = grace_ms.map_or(self.grace, |ms| Duration::from_millis(ms.into()));
         self.finalize(
             service,
             store,
             session,
             process,
-            (EndReason::Closed, None, self.grace),
+            (EndReason::Closed, None, grace),
             None,
         )
     }
@@ -1706,6 +1733,7 @@ pub(super) fn plan_role(
         rollback: false,
         non_metered: false,
         handover: None,
+        move_preferences: None,
     })
 }
 

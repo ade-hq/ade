@@ -204,6 +204,10 @@ impl Writer {
         self.state.lock().expect("PTY input poisoned").handover_hold = true;
     }
 
+    pub fn release_handover_hold(&self) {
+        self.state.lock().expect("PTY input poisoned").handover_hold = false;
+    }
+
     fn release(&self, len: usize) {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         queue.bytes -= len;
