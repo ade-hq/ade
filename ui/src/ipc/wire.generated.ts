@@ -254,6 +254,7 @@ export type Wire = {
         state: Common_TerminalState;
         size: Common_Size;
         size_owner?: boolean;
+        history_lines?: Common_U32;
         output_epoch: Common_Uuid7;
         seq_head: Common_Seq;
       };
