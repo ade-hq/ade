@@ -1235,7 +1235,6 @@
   }
 
   function paste(input, line) {
-    input.focus();
     const clipboardData = new DataTransfer();
     clipboardData.setData("text/plain", line);
     input.dispatchEvent(
@@ -1244,6 +1243,7 @@
   }
 
   function command(input, line) {
+    input.focus();
     paste(input, line);
     keyboard(input, "Enter", "Enter", 13);
   }
@@ -1324,13 +1324,15 @@
   async function typeDuringSwitch() {
     const panel = terminalPanel();
     const first = activeTerminal();
+    button("Новый терминал", panel).focus();
     await press("Новый терминал", panel);
     const second = await until("a second terminal selected", () =>
       activeTerminal() !== first ? activeTerminal() : null,
     );
     const input = await shellInput();
     const screen = input.closest(".terminal-screen");
-    input.focus();
+    if (document.activeElement !== input)
+      throw new Error("the second shell did not take keyboard focus");
     let captured = false;
     const observe = new MutationObserver(() => {
       if (captured || screen.dataset.attachment !== "attaching") return;
@@ -2200,12 +2202,24 @@
     );
     await shot("error-1440");
 
-    await check("open a project shell and read its output", async () => {
-      await press("Новый терминал", terminalPanel());
-      const input = await shellInput();
-      command(input, `V=ade10p; printf 'pty-%s\\n' "$V"`);
-      await shellOutput("pty-ade10p");
-    });
+    await check(
+      "a new project shell shows its prompt and takes input",
+      async () => {
+        const panel = terminalPanel();
+        await press("Новый терминал", panel);
+        const input = await shellInput();
+        await until("the shell prompt before input", () =>
+          all(".xterm-accessibility-tree [role=listitem]", panel).some((row) =>
+            /[$#]$/.test(text(row)),
+          ),
+        );
+        if (document.activeElement !== input)
+          throw new Error("the new shell did not take keyboard focus");
+        paste(document.activeElement, `V=ade10p; printf 'pty-%s\\n' "$V"`);
+        keyboard(document.activeElement, "Enter", "Enter", 13);
+        await shellOutput("pty-ade10p");
+      },
+    );
     terminalPanel()
       ?.querySelector(".terminal-screen")
       ?.scrollIntoView({ block: "center" });
