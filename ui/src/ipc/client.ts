@@ -145,7 +145,6 @@ export class CoreClient {
         "size-owner",
         "create_project",
         "usage",
-        "tasks",
         "window_close",
         // control.md 3.3: the core offers it only where role control holds.
         "control",
