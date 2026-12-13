@@ -1843,6 +1843,7 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
         wire::{
             accounts::{MoveState, MoveTrigger},
             common::{AuthScheme, Principal, PrincipalKind},
+            terminals::Survivors,
         },
     };
 
