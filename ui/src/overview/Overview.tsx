@@ -165,6 +165,7 @@ function Blocks(props: {
           <CorePmCard
             roster={props.coreTeam.roster}
             controls={props.coreTeam.controls}
+            sandbox={props.project.sandbox}
             onTerminal={props.coreTeam.openTerminal}
             teamHref={props.links.tabHref("agents")}
             onTeam={() => props.links.onTab("agents")}

@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   SparkIcon,
+  TerminalIcon,
   UsersIcon,
 } from "../shell/icons";
 import { ClientMark } from "../clients/ClientMark";
@@ -236,6 +237,7 @@ export function PmCard(props: {
 export function CorePmCard(props: {
   roster: CoreProjectRoster;
   controls: ProjectTerminalActions;
+  sandbox?: true;
   teamHref: string;
   onTeam: () => void;
   onTerminal: (id: string, view: "dialogue" | "terminal") => void;
@@ -310,10 +312,17 @@ export function CorePmCard(props: {
                   <button
                     type="button"
                     class="ov-button"
-                    onClick={() => props.onTerminal(current().id, "dialogue")}
+                    onClick={() =>
+                      props.onTerminal(
+                        current().id,
+                        props.sandbox ? "terminal" : "dialogue",
+                      )
+                    }
                   >
-                    <ChatIcon />
-                    {text.dialog}
+                    {props.sandbox ? <TerminalIcon /> : <ChatIcon />}
+                    {props.sandbox
+                      ? strings.overview.waiting.openTerminal
+                      : text.dialog}
                   </button>
                 </div>
               )}

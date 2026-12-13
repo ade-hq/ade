@@ -236,26 +236,6 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       if (client === connected) showLocalIcons([]);
     }
   }
-  /**
-   * control.md 9: the topic has no snapshot, so the approvals, the sessions
-   * and the roles are read once per subscription; events keep them.
-   */
-  async function readControl(connected: CoreClient): Promise<void> {
-    if (!offersControl(connected)) return;
-    const reads = [
-      connected.request("control.approval.list", {}).then(({ approvals }) => {
-        if (client === connected) store.listedApprovals(approvals);
-      }),
-      connected.request("control.session.list", {}).then(({ sessions }) => {
-        if (client === connected) store.listedSessions(sessions);
-      }),
-      connected.request("role.list", {}).then(({ roles }) => {
-        if (client === connected) store.listedRoles(roles);
-      }),
-    ];
-    // A failed read leaves what events bring from now on.
-    await Promise.allSettled(reads);
-  }
   /** The creations the core keeps (projects.md 2.6), once per connection. */
   async function readCreations(connected: CoreClient): Promise<void> {
     if (!connected.welcome.features.includes(CREATE_FEATURE)) return;
@@ -315,7 +295,6 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         void readDesktop();
         void readClientIcons(connected);
         void readCreations(connected);
-        void readControl(connected);
         const waiting = replacement;
         if (waiting)
           waiting.settle(
@@ -515,14 +494,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     roleTitle: (roleId) =>
       store.roles().find((role) => role.id === roleId)?.title,
     async setRoleSet(roleId, set) {
-      const { role } = await live().request("role.set_control", {
-        role_id: roleId,
-        set,
-      });
-      store.listedRoles([
-        ...store.roles().filter((item) => item.id !== role.id),
-        role,
-      ]);
+      await live().request(
+        "role.set_control",
+        { role_id: roleId, set },
+        ({ role }) => store.rememberRole(role),
+      );
     },
     agentMode: (projectId) =>
       store.projects().find((project) => project.id === projectId)?.agent_mode,
@@ -562,7 +538,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   }
 
   const liveRoles = (projectId: string) =>
-    connection().state === "live" && store.controlLive()
+    connection().state === "live" && store.controlLive() && store.rolesReady()
       ? store.roles().filter((role) => role.project_id === projectId)
       : null;
   const core: CoreActions = {

@@ -443,11 +443,14 @@
 }
 
 .agent-row-name {
-  grid-area: name;
   min-inline-size: 0;
   font-weight: 650;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.agent-row > .agent-row-name {
+  grid-area: name;
 }
 
 .agent-row-identity {
@@ -1725,7 +1728,7 @@
   }
 
   .agent-row > .agent-mark,
-  .agent-row-name,
+  .agent-row > .agent-row-name,
   .agent-row-open {
     grid-area: auto;
   }

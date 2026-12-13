@@ -4,7 +4,11 @@ import { BridgeError } from "../ipc/carriers";
 import { CoreClient, CoreError } from "../ipc/client";
 import { CoreHarness, type Request } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
-import type { Common_Project, Common_Worktree } from "../ipc/wire.generated";
+import type {
+  Common_AdapterRole,
+  Common_Project,
+  Common_Worktree,
+} from "../ipc/wire.generated";
 import {
   createCoreSource,
   projectList,
@@ -367,6 +371,97 @@ describe("core-backed projects source", () => {
     ]);
     expect(source.core.worktrees("no-such-project")).toEqual([]);
     source.stop();
+  });
+
+  it("reads roles again after a lag expires the subscription cursor", async () => {
+    const core = new CoreHarness();
+    const pm: Common_AdapterRole = {
+      id: "01a254bc-f780-7001-8001-000000000003",
+      project_id: alpha.id,
+      key: "pm",
+      title: "PM",
+      client: "claude_code",
+      model: null,
+      effort: null,
+      worktree_id: null,
+      terminal_id: null,
+      session: null,
+      history: [],
+      state: "never_started",
+      created_at: at,
+      updated_at: at,
+      removed_at: null,
+    };
+    let subscriptions = 0;
+    core.onRequest = (request) => {
+      if (request.op === "core.status") core.reply(request, status("ready"));
+      if (request.op === "events.subscribe") {
+        subscriptions += 1;
+        if (subscriptions === 2) {
+          core.refuse(
+            request,
+            {
+              code: "cursor_expired",
+              admitted: false,
+              retryable: false,
+              message: "gone",
+              details: {},
+            },
+            10,
+          );
+        } else {
+          core.reply(
+            request,
+            {
+              sub: subscriptions,
+              cursor: { epoch, ev: subscriptions === 1 ? 5 : 10 },
+              snapshot: { projects: [alpha] },
+            },
+            subscriptions === 1 ? 5 : 10,
+          );
+        }
+      }
+      if (request.op === "control.approval.list")
+        core.reply(request, { approvals: [] });
+      if (request.op === "control.session.list")
+        core.reply(request, { sessions: [] });
+      if (request.op === "account.client_icons")
+        core.reply(request, { icons: [] });
+    };
+    const source = createCoreSource({
+      connect: () =>
+        core.connect({
+          ...fixtureWelcome,
+          features: ["agents", "accounts", "control"],
+        }),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    const liveRoles = () => source.liveRoles?.(alpha.id);
+    const roleReads = () =>
+      core.requests.filter((request) => request.op === "role.list");
+    source.start();
+    try {
+      await source.listProjects();
+      await vi.waitFor(() => expect(roleReads()).toHaveLength(1));
+      expect(liveRoles()).toBeNull();
+      core.reply(roleReads()[0]!, { roles: [pm] }, 5);
+      await vi.waitFor(() => expect(liveRoles()).toEqual([pm]));
+
+      core.frame({
+        t: "evt",
+        sub: 1,
+        name: "events.lagged",
+        data: { cursor: { epoch, ev: 5 } },
+      });
+      await vi.waitFor(() => expect(roleReads()).toHaveLength(2));
+      expect(liveRoles()).toBeNull();
+      const afterReload = { ...pm, title: "Project PM" };
+      core.reply(roleReads()[1]!, { roles: [afterReload] }, 10);
+      await vi.waitFor(() => expect(liveRoles()).toEqual([afterReload]));
+    } finally {
+      source.stop();
+    }
   });
 
   it("shows a failed connection and connects again on retry", async () => {

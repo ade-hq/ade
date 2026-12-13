@@ -308,6 +308,8 @@ export function createCoreRoster(
   let asked = 0;
   createEffect(
     () => {
+      const live = liveRoles();
+      if (live !== null) return live;
       const connected = controls.client();
       if (!connected || !controls.roleAvailable() || controls.action.running())
         return null;
@@ -316,10 +318,17 @@ export function createCoreRoster(
         .join(",");
       return `${connected.welcome.core.instance_id}|${controls.projectId()}|${tabs}`;
     },
-    (key) => {
+    (source) => {
       const turn = ++asked;
+      if (typeof source !== "string") {
+        if (source !== null) {
+          setListed(source);
+          setFailed(false);
+        }
+        return;
+      }
       const connected = controls.client();
-      if (!key || !connected) return;
+      if (!connected) return;
       connected
         .request("role.list", { project_id: controls.projectId() })
         .then(({ roles }) => {

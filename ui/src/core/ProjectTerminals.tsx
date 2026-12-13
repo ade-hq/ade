@@ -338,7 +338,10 @@ export function ProjectTerminals(props: {
   const sessionEnded = () =>
     terminal()?.state === "exited" || terminal()?.state === "lost";
   const terminalShown = () =>
-    !isRole() || wide() || props.controls.roleView() === "terminal";
+    props.sandbox ||
+    !isRole() ||
+    wide() ||
+    props.controls.roleView() === "terminal";
   const dialogueShown = () =>
     wide() || props.controls.roleView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;

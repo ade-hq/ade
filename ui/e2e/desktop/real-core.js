@@ -172,6 +172,19 @@
         throw new Error("the Worktree tab is not in the sandbox project");
       group.scrollIntoView({ block: "nearest" });
       await shot(`sandbox-${width}`);
+      const overview = await projectPanel("Обзор");
+      await press(
+        "Открыть терминал",
+        overview.querySelector('[data-block="pm"]'),
+      );
+      await until("the sandbox PM terminal is visible from Overview", () => {
+        const tab = terminalsTab();
+        if (tab?.getAttribute("aria-selected") !== "true") return false;
+        const panel = document.getElementById(
+          tab.getAttribute("aria-controls"),
+        );
+        return shown(panel?.querySelector(".terminal-screen"));
+      });
       const page = document.querySelector(".project-page");
       await press("Настройки", page);
       await press("Удалить песочницу", page);
@@ -332,6 +345,25 @@
         throw new Error(
           "the planned roles do not explain account selection at launch",
         );
+      if (width === 390) {
+        await document.fonts.ready;
+        for (const row of roster) {
+          const name = row.querySelector(".agent-row-name");
+          const nameBox = name?.getBoundingClientRect();
+          const roleBox = row
+            .querySelector(".role-control")
+            ?.getBoundingClientRect();
+          if (
+            !nameBox ||
+            !roleBox ||
+            nameBox.bottom > roleBox.top + 1 ||
+            Math.abs(nameBox.left - roleBox.left) > 1
+          )
+            throw new Error(
+              `the name and role line are out of order or alignment for ${text(name)}`,
+            );
+        }
+      }
     });
     await shot(`ade-177-agents-${width}`);
     await check(`the wait opens the PM terminal at ${width}px`, async () => {
