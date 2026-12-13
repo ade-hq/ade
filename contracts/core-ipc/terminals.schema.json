@@ -144,6 +144,7 @@
             "state": { "$ref": "common.schema.json#/$defs/TerminalState" },
             "size": { "$ref": "common.schema.json#/$defs/Size" },
             "size_owner": { "type": "boolean" },
+            "history_lines": { "$ref": "common.schema.json#/$defs/U32" },
             "output_epoch": { "$ref": "common.schema.json#/$defs/Uuid7" },
             "seq_head": { "$ref": "common.schema.json#/$defs/Seq" }
           }
