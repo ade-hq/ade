@@ -41,7 +41,7 @@ impl vt100::Callbacks for Callbacks {
     }
 }
 
-pub(crate) struct Screen {
+pub(super) struct Screen {
     parser: vt100::Parser<Callbacks>,
     scan: u64,
     cut: u64,

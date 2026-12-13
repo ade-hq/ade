@@ -186,6 +186,10 @@ pub struct AttachResult {
     /// Only on a connection that negotiated `size-owner`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_owner: Option<bool>,
+    /// The terminal history the view keeps as scrollback (core-ipc 4.5.4, 5.1);
+    /// a core of an older build does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_lines: Option<u32>,
     pub output_epoch: Uuid7,
     pub seq_head: Seq,
 }
