@@ -69,6 +69,7 @@ export class TerminalAttachment {
     private readonly status: (state: Status, error?: unknown) => void,
     private readonly mode?: Mode,
     private readonly sizeOwner?: (owner: boolean) => void,
+    private readonly history?: (lines: number) => void,
   ) {}
 
   /** Whether the PTY takes this view's size. A core without size owners always does. */
@@ -137,6 +138,10 @@ export class TerminalAttachment {
           };
           this.active = active;
           this.sizeOwner?.(active.owner);
+          // The view keeps the core's terminal history before any frame of
+          // this attachment arrives (core-ipc 4.5.4, ADE-39).
+          if (integer(server.history_lines, 0, 0xffff_ffff))
+            this.history?.(server.history_lines);
           if (!replay) this.resume = undefined;
           this.unlisten = [
             client.onEvent((event) => {
