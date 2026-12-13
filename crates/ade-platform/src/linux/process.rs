@@ -270,35 +270,45 @@ pub(super) fn proc_snapshot_at(
     (stats, complete)
 }
 
-pub(super) fn session_members(
-    snapshot: &HashMap<u32, ProcStat>,
+/// Each process's children in one snapshot. A child counts only if its parent started no later,
+/// so a reused parent pid adopts no older process. Built once and shared by every session walk of
+/// the snapshot (ADE-41).
+pub(super) struct Children(HashMap<u32, Vec<u32>>);
+
+impl Children {
+    pub(super) fn of(snapshot: &HashMap<u32, ProcStat>) -> Self {
+        let mut children = HashMap::<u32, Vec<u32>>::new();
+        for stat in snapshot.values() {
+            if snapshot
+                .get(&stat.parent)
+                .is_some_and(|parent| parent.start <= stat.start)
+            {
+                children.entry(stat.parent).or_default().push(stat.pid);
+            }
+        }
+        Self(children)
+    }
+}
+
+pub(super) fn session_members<'a>(
+    snapshot: &'a HashMap<u32, ProcStat>,
+    children: &Children,
     sid: u32,
     start: u64,
     mut selected: HashSet<u32>,
     includes: impl Fn(u32) -> bool,
-) -> impl Iterator<Item = &ProcStat> {
-    let mut children = HashMap::<u32, Vec<u32>>::new();
-    for stat in snapshot
-        .values()
-        .filter(|stat| stat.start >= start && includes(stat.pid))
-    {
-        if stat.session == sid {
+) -> impl Iterator<Item = &'a ProcStat> {
+    let candidate = |stat: &ProcStat| stat.start >= start && includes(stat.pid);
+    for stat in snapshot.values() {
+        if stat.session == sid && candidate(stat) {
             selected.insert(stat.pid);
-        }
-        if snapshot
-            .get(&stat.parent)
-            .is_some_and(|parent| parent.start <= stat.start)
-        {
-            children.entry(stat.parent).or_default().push(stat.pid);
         }
     }
     let mut queue: Vec<_> = selected.iter().copied().collect();
     while let Some(pid) = queue.pop() {
-        if let Some(children) = children.remove(&pid) {
-            for child in children {
-                if selected.insert(child) {
-                    queue.push(child);
-                }
+        for child in children.0.get(&pid).into_iter().flatten() {
+            if snapshot.get(child).is_some_and(candidate) && selected.insert(*child) {
+                queue.push(*child);
             }
         }
     }
@@ -375,9 +385,16 @@ impl Tree {
             return (vec![], false);
         }
         (
-            session_members(&stats, sid, self.start, HashSet::new(), |_| true)
-                .cloned()
-                .collect(),
+            session_members(
+                &stats,
+                &Children::of(&stats),
+                sid,
+                self.start,
+                HashSet::new(),
+                |_| true,
+            )
+            .cloned()
+            .collect(),
             false,
         )
     }
