@@ -344,6 +344,8 @@ fn task_and_mail_commands_use_the_real_journal() {
             .contains("returned")
     );
 
+    // This command fixture deliberately reuses its worker after reopening the task.
+    tab(&root, "lead", &["role", "keep", "worker"], 0);
     let closed = write_in_both_formats(
         &root,
         "lead",

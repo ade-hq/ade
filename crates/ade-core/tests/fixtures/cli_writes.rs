@@ -203,12 +203,16 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
         .unwrap()
     };
     let worked_on = |task: &str, role: &str, purpose: &str, open: bool| {
-        let end = json!({"reason":"returned","at":"2026-01-02T12:00:00.000Z"}).to_string();
-        db.execute(
-            "INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor, started_at, ended_at, end)
-             VALUES (?1, ?2, ?3, ?4, 1, '{\"kind\":\"owner\"}', 1, ?5, ?6)",
-            params![Uuid::now_v7().to_string(), task, role, purpose, (!open).then_some(2), (!open).then_some(end)],
+        let written = db.execute(
+            "INSERT INTO task_assignments (id, task_id, parent_id, role_id, purpose, attempt, by_actor, started_at, ended_at, end)
+             SELECT ?1, task_id, id, ?3, ?4, 1, '{\"kind\":\"owner\"}', started_at,
+                    CASE WHEN NOT ?5 THEN started_at END,
+                    CASE WHEN NOT ?5 THEN json_object('reason', 'returned', 'at',
+                         strftime('%Y-%m-%dT%H:%M:%fZ', started_at / 1000.0, 'unixepoch')) END
+             FROM task_assignments WHERE task_id = ?2 AND parent_id IS NULL AND ended_at IS NULL",
+            params![Uuid::now_v7().to_string(), task, role, purpose, open],
         ).unwrap();
+        assert_eq!(written, 1);
     };
 
     let ended = role_id(start("ended", "worker"));
