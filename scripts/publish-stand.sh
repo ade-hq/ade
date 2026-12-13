@@ -122,7 +122,7 @@ if (main) rows.set('main', main);
 const dir = path.join(root, 'meta/b');
 if (fs.existsSync(dir)) for (const name of fs.readdirSync(dir).filter(n => n.endsWith('.json')).sort()) rows.set('b/' + name.slice(0,-5), read(path.join(dir,name)));
 rows.set(target, {branch, commit:GITHUB_SHA, url:run_url, time});
-let html = '<!doctype html>\n<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ADE: стенд</title></head><body><main><h1>ADE: стенд</h1>\n';
+let html = '<!doctype html>\n<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>adehq: стенд</title></head><body><main><h1>adehq: стенд</h1>\n';
 for (const [key, row] of [...rows].sort(([a],[b]) => a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b))) {
   html += `<p><a href="${esc(key)}/">${esc(key === 'main' ? 'Основная версия' : row.branch)}</a><br>Коммит: ${esc(row.commit)}<br>Время: ${esc(row.time)}<br><a href="${esc(row.url)}">Запуск gate</a></p>\n`;
 }

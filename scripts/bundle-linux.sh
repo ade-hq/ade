@@ -75,6 +75,13 @@ if command -v rpm >/dev/null; then
   rpm -qpi "$rpm" | sed -n '1,4p'
   rpm -qpl "$rpm"
   rpm -qpR "$rpm"
+  # ADE-38: the package keeps the name ade, so `dnf install` of a newer RPM upgrades the one
+  # installed; only the display name is adehq.
+  package_name=$(rpm -qp --queryformat '%{NAME}' "$rpm")
+  if [[ $package_name != ade ]]; then
+    echo "The RPM package is named $package_name, not ade" >&2
+    exit 1
+  fi
   if ! rpm -qpl "$rpm" | grep -qx '/usr/bin/ade-core'; then
     echo "The RPM does not hold the core at /usr/bin/ade-core" >&2
     exit 1
