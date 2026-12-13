@@ -300,6 +300,9 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/read_limits_response" => {
             round_trip::<Success<accounts::ReadLimitsResult>>(example)
         }
+        "accounts.schema.json#/$defs/qwen_console_report_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
+        }
         "accounts.schema.json#/$defs/sign_in_response" => {
             round_trip::<Success<accounts::SignInResult>>(example)
         }

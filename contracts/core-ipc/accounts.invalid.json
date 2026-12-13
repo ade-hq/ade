@@ -786,6 +786,35 @@
       }
     },
     {
+      "name": "desktop Qwen console report with an out-of-range percentage",
+      "ref": "accounts.schema.json#/$defs/qwen_console_report_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.qwen_console_report",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "report": {
+            "state": "month",
+            "used_percent": 101,
+            "read_at_ms": 1767225600000,
+            "resets_at_ms": 1769904000000
+          }
+        }
+      }
+    },
+    {
+      "name": "desktop Qwen console report acknowledgment with extra data",
+      "ref": "accounts.schema.json#/$defs/qwen_console_report_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {"state": "closed"}
+      }
+    },
+    {
       "name": "account read limits with an operation id",
       "ref": "accounts.schema.json#/$defs/read_limits_request",
       "message": {
