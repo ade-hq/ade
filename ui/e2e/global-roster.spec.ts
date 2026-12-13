@@ -757,6 +757,8 @@ for (const { width, height } of [
         "gpt-6.2-sol",
       );
       await expect(dev.locator(".agent-row-state")).toHaveText("Ждёт вас");
+      // No task: the cell says so rather than standing empty.
+      await expect(dev.locator(".agent-row-task")).toHaveText("нет задачи");
 
       const review = row(page, "Ревьюер", "Платёжный шлюз");
       await expect(review.locator(".agent-row-model")).toHaveText(

@@ -131,7 +131,13 @@ function RosterRow(props: {
           </span>
         </span>
         <span class="agent-row-task" title={taskText() || undefined}>
-          <Show when={props.task} fallback={props.activity}>
+          <Show
+            when={props.task}
+            fallback={
+              // Never an empty cell: the row keeps its line and says so.
+              props.activity || <span class="muted">{text.roster.noTask}</span>
+            }
+          >
             {(task) => (
               <>
                 <span class="task-id" translate="no">
