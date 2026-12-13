@@ -932,6 +932,26 @@
 
 /* Нагрузка */
 
+/* ADE-42: «Нагрузка ПК» draws a border, so its box stays as tall as the row
+   head and sits level with the title; the 44 px target reaches above and
+   below it, unseen, as the other rows' links do. */
+.ov-load .ov-row-end {
+  margin-block: 0;
+}
+
+.ov-load .ov-row-end > .ov-button {
+  position: relative;
+  min-block-size: 1.75rem;
+  padding-block: 0;
+}
+
+.ov-load .ov-row-end > .ov-button::before {
+  position: absolute;
+  inset-block: calc((1.75rem - var(--touch-target)) / 2);
+  inset-inline: 0;
+  content: "";
+}
+
 /* Each meter takes the width its label and value need («127,6 / 128 ГБ» is
    the longest), the rest is shared; only a column that still does not fit
    cuts its value with an ellipsis. */
