@@ -270,7 +270,7 @@ impl Pending<'_> {
             if self.service.window_close_pending() {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
-            {
+            let remaining = {
                 let _order = operations.lock().expect("role operations poisoned");
                 let _fence = self
                     .session
@@ -281,18 +281,11 @@ impl Pending<'_> {
                 let adapter = {
                     let db = self.store.lock().expect("store poisoned");
                     let row = terminal(&db, &src.row.id)?;
+                    ensure_open(&row)?;
                     let role = live_role(&db, &src.role.id)?;
                     super::super::handovers::refuse(&db, &role.id)?;
                     refuse_moving(self.session)?;
                     expect_generation(row.generation, Some(src.row.generation))?;
-                    if row.state != src.row.state {
-                        return Err(error(
-                            ErrorCode::Interrupted,
-                            "The source generation ended during the relaunch",
-                            true,
-                            json!({"phase": "waiting_idle"}),
-                        ));
-                    }
                     let binding = verified_binding(&role)?;
                     if binding.id != src.binding.id || binding.client != src.binding.client {
                         return Err(not_resumable("unverified"));
@@ -302,33 +295,31 @@ impl Pending<'_> {
                         .map_err(store_failure)?
                         .ok_or_else(internal)?
                 };
-                let last_write = process.as_ref().and_then(|p| p.writer.last_write());
-                let hold = if wait_ms == 0 {
-                    process.map(|p| {
-                        p.writer.hold_for_handover();
-                        InputHold(p)
-                    })
-                } else {
-                    process
-                        .filter(|p| {
-                            adapter.confirmed_idle(last_write)
-                                && p.writer.check_handover_idle(last_write, true)
-                        })
-                        .map(InputHold)
+                let Some(process) = process else {
+                    return self.admit_ready(launch, &adapter, None);
                 };
-                if wait_ms == 0 || hold.is_some() {
-                    return self.admit_ready(launch, &adapter, hold);
+                let held = if wait_ms == 0 {
+                    process.writer.hold_for_handover();
+                    true
+                } else {
+                    let last_write = process.writer.last_write();
+                    adapter.confirmed_idle(last_write)
+                        && process.writer.check_handover_idle(last_write, true)
+                };
+                if held {
+                    return self.admit_ready(launch, &adapter, Some(InputHold(process)));
                 }
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(error(
-                    ErrorCode::NotIdle,
-                    "The agent did not confirm idle",
-                    false,
-                    json!({}),
-                ));
-            }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(error(
+                        ErrorCode::NotIdle,
+                        "The agent did not confirm idle",
+                        true,
+                        json!({}),
+                    ));
+                }
+                remaining
+            };
             std::thread::sleep(remaining.min(MONITOR_INTERVAL));
         }
     }

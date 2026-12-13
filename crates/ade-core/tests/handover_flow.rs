@@ -1545,6 +1545,25 @@ mod account_relaunch {
             stream
         }
 
+        fn wait_for_admission(&self, op_id: Uuid) {
+            let deadline = Instant::now() + BOUND;
+            loop {
+                let phase: rusqlite::Result<String> = self.fixture.db.query_row(
+                    "SELECT phase FROM operations WHERE op_id = ?1",
+                    [op_id.to_string()],
+                    |row| row.get(0),
+                );
+                if phase.is_ok_and(|phase| phase == "waiting_idle") {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "relaunch receipt was not admitted"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
         fn confirm(&mut self, launch: &Launch, transcript: PathBuf) {
             let mut terminal = self.started["terminal"].clone();
             terminal["generation"] = json!(launch.generation);
@@ -1692,33 +1711,52 @@ mod account_relaunch {
     }
 
     #[test]
+    fn resumes_after_the_source_exits_before_or_during_the_idle_wait() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        for exits_during_wait in [false, true] {
+            let mut setup = MoveFixture::new();
+            let op_id = Uuid::now_v7();
+            let wait_ms = 10_000;
+            let pending = exits_during_wait.then(|| {
+                let stream = setup.send(op_id, wait_ms);
+                setup.wait_for_admission(op_id);
+                stream
+            });
+            let stopped = setup.fixture.write(
+                "agent.stop",
+                json!({"role_id":setup.started["role"]["id"],"expect_generation":1}),
+            );
+            assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+
+            let mut stream = pending.unwrap_or_else(|| setup.send(op_id, wait_ms));
+            let launch = setup.fixture.launch.recv_timeout(BOUND).unwrap();
+            assert_eq!(launch.generation, 2);
+            setup.confirm(&launch, setup.target_transcript.clone());
+            let reply = setup.fixture.core.read(&mut *stream);
+            let result = ok(&reply);
+            assert_eq!(result["role"]["session"]["id"], setup.session);
+            assert_eq!(result["terminal"]["id"], setup.started["terminal"]["id"]);
+            assert_eq!(result["move"]["outcome"], "moved");
+            assert!(result["move"]["evidence"].is_null());
+        }
+    }
+
+    #[test]
     fn times_out_before_the_move_row_and_rechecks_the_target_after_waiting() {
         let mut setup = MoveFixture::new();
         let args = setup.args(50);
         let timeout = setup.fixture.write("agent.relaunch", args);
         assert_eq!(timeout["error"]["code"], "not_idle", "{timeout}");
         assert_eq!(timeout["error"]["admitted"], true);
+        assert_eq!(timeout["error"]["retryable"], true);
         assert!(timeout["error"]["details"].get("move_id").is_none());
         assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
 
         let op_id = Uuid::now_v7();
         let mut stream = setup.send(op_id, 2000);
-        let deadline = Instant::now() + BOUND;
-        loop {
-            let phase: rusqlite::Result<String> = setup.fixture.db.query_row(
-                "SELECT phase FROM operations WHERE op_id = ?1",
-                [op_id.to_string()],
-                |row| row.get(0),
-            );
-            if phase.is_ok_and(|phase| phase == "waiting_idle") {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "relaunch receipt was not admitted"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        setup.wait_for_admission(op_id);
         assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
         let edited = setup.fixture.read(
             "account.update",
