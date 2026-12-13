@@ -110,7 +110,6 @@ impl Manager {
                         && seen.insert(role_id.clone())
                         && let Some(role) = store.role(&role_id).map_err(store_failure)?
                         && role.project_id == task.project_id
-                        && is_worker_or_reviewer(&role)
                     {
                         candidates.push(role);
                     }
@@ -356,18 +355,47 @@ fn candidates(
         return Ok((roles, false));
     }
     let mut candidates = Vec::new();
+    let mut kept = Vec::new();
     for role in store.roles(Some(project), false).map_err(store_failure)? {
         if !is_worker_or_reviewer(&role) {
             continue;
         }
         match check_role_mutation(store, principal, "role.reap", &role.id) {
-            Ok(()) if candidates.len() == REAP_LIMIT => return Ok((candidates, true)),
-            Ok(()) => candidates.push(role),
+            Ok(()) => {
+                let control = role
+                    .control
+                    .as_ref()
+                    .expect("a worker or reviewer has control");
+                let always_kept = role.standing.is_some()
+                    || control.started_by == ControlStartedBy::Owner
+                    || control
+                        .keep
+                        .as_ref()
+                        .is_some_and(|keep| keep.until.is_none())
+                    || store
+                        .task_history_open(&role.id)
+                        .map_err(store_failure)?
+                        .is_none();
+                if always_kept {
+                    kept.push(role);
+                } else {
+                    candidates.push(role);
+                    if candidates.len() > REAP_LIMIT {
+                        break;
+                    }
+                }
+            }
             Err(error) if error.code == ErrorCode::PermissionDenied => {}
             Err(error) => return Err(error),
         }
     }
-    Ok((candidates, false))
+    let more = candidates.len() + kept.len() > REAP_LIMIT;
+    candidates.extend(
+        kept.into_iter()
+            .take(REAP_LIMIT.saturating_sub(candidates.len())),
+    );
+    candidates.truncate(REAP_LIMIT);
+    Ok((candidates, more))
 }
 
 fn is_worker_or_reviewer(role: &AdapterRole) -> bool {

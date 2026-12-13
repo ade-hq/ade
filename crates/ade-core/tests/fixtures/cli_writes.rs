@@ -221,6 +221,8 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
     wait_at_rest("reviewer");
     let author = role_id(start("author", "worker"));
     wait_at_rest("author");
+    let waiter = role_id(start("waiter", "worker"));
+    wait_at_rest("waiter");
     let working = role_id(start_owner(
         &mut owner, &project, &account, "working", "worker",
     ));
@@ -245,7 +247,7 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
     let manual = seed("manual", "worker", "cli");
     let lead = seed("lead", "lead", "owner");
     let no_task = seed("no-task", "worker", "cli");
-    for role in [&kept, &manual] {
+    for role in [&kept, &manual, &waiter] {
         owner.call("role.keep", json!({"role_id":role,"keep":true}), None);
     }
     worked_on(&in_review, &author, "work", false);
@@ -253,6 +255,72 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
     worked_on(&in_review, &review_holder, "review", true);
     worked_on(&other_open, &busy_worker, "work", true);
     worked_on(&manual_close, &manual, "work", false);
+    worked_on(&manual_close, &waiter, "work", false);
+    let trace = root.temp.path().join("trace.jsonl");
+    let kept_trace = |task_key: &str| -> Option<BTreeMap<String, String>> {
+        let lines = fs::read_to_string(&trace).ok()?;
+        Some(
+            lines
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|event| event["stage"] == "role.reap.kept" && event["task"] == task_key)
+                .map(|event| {
+                    (
+                        event["role"].as_str().unwrap_or_default().into(),
+                        event["reason"].as_str().unwrap().into(),
+                    )
+                })
+                .collect(),
+        )
+    };
+    let closed = owner.call(
+        "task.close",
+        json!({"task_id":manual_close,"outcome":"abandoned"}),
+        Some(Uuid::now_v7()),
+    );
+    let task_key = closed["task"]["key"].as_str().unwrap();
+    assert_eq!(
+        poll(|| {
+            let kept = kept_trace(task_key)?;
+            (kept.len() >= 2).then_some(kept)
+        }),
+        BTreeMap::from([
+            ("manual".into(), "kept".into()),
+            ("waiter".into(), "kept".into())
+        ])
+    );
+    owner.call("role.keep", json!({"role_id":waiter,"keep":false}), None);
+    send(
+        &root,
+        "waiter",
+        &[
+            "terminal",
+            "wait",
+            "planner",
+            "--until",
+            "ended",
+            "--timeout",
+            "45",
+            "--json",
+        ],
+    );
+
+    let reap = |dry_run| {
+        let mut args = vec!["role", "reap", "--json"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        cli_tab(&root, "planner", &args, 0)
+    };
+    poll(|| {
+        reap(true)["kept"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|role| role["role_id"] == waiter && role["reason"] == "waiting")
+            .then_some(())
+    });
+
     worked_on(&closing, &reviewer, "review", false);
     for role in [
         &ended,
@@ -263,18 +331,11 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
         &kept,
         &working,
         &failed,
+        &waiter,
+        &lead,
     ] {
         worked_on(&closing, role, "work", false);
     }
-    worked_on(&closing, &lead, "lead", false);
-
-    let reap = |dry_run| {
-        let mut args = vec!["role", "reap", "--json"];
-        if dry_run {
-            args.push("--dry-run");
-        }
-        cli_tab(&root, "planner", &args, 0)
-    };
     let before = reap(true);
     assert_eq!(
         before["kept"]
@@ -297,12 +358,6 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
         Some(Uuid::now_v7()),
     );
     assert_eq!(closed["task"]["status"], "closed");
-    db.execute_batch("DROP TRIGGER fixture_stop_failure")
-        .unwrap();
-    assert!(!current(&ended));
-    assert!(!current(&reviewer));
-    assert!(current(&lead));
-    assert!(current(&failed));
     let protected = [
         (&author, "author", "task_open"),
         (&designer, "designer", "standing"),
@@ -310,40 +365,41 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
         (&busy_worker, "busy-worker", "task_open"),
         (&kept, "kept", "kept"),
         (&working, "working", "working"),
+        (&waiter, "waiter", "waiting"),
     ];
     let mut expected_trace: BTreeMap<_, _> = protected
         .into_iter()
         .map(|(_, key, reason)| (key.to_owned(), reason.to_owned()))
         .collect();
     expected_trace.insert("failed".into(), "failed".into());
+    expected_trace.insert("lead".into(), "standing".into());
     let task_key = closed["task"]["key"].as_str().unwrap();
-    let trace = root.temp.path().join("trace.jsonl");
     let recorded = poll(|| {
-        let lines = fs::read_to_string(&trace).ok()?;
-        let roles: BTreeMap<String, String> = lines
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|event| event["stage"] == "role.reap.kept" && event["task"] == task_key)
-            .map(|event| {
-                (
-                    event["role"].as_str().unwrap().into(),
-                    event["reason"].as_str().unwrap().into(),
-                )
-            })
-            .collect();
+        let roles = kept_trace(task_key)?;
         (roles.contains_key("failed") && roles.len() >= expected_trace.len()).then_some(roles)
     });
     assert_eq!(recorded, expected_trace);
+    db.execute_batch("DROP TRIGGER fixture_stop_failure")
+        .unwrap();
+    assert!(!current(&ended));
+    assert!(!current(&reviewer));
+    assert!(current(&lead));
+    assert!(current(&failed));
 
     owner.call("role.keep", json!({"role_id":failed,"keep":true}), None);
-    owner.call(
-        "task.close",
-        json!({"task_id":manual_close,"outcome":"abandoned"}),
-        Some(Uuid::now_v7()),
-    );
     owner.call("role.keep", json!({"role_id":manual,"keep":false}), None);
+    for index in 0..25 {
+        seed(&format!("extra-{index}"), "worker", "cli");
+    }
+    db.execute(
+        "UPDATE roles SET created_at = (SELECT max(created_at) + 1 FROM roles) WHERE id = ?1",
+        [&manual],
+    )
+    .unwrap();
     let preview = reap(true);
     assert_eq!(preview["reaped"][0]["role_id"], manual);
+    assert_eq!(preview["kept"].as_array().unwrap().len(), 19);
+    assert_eq!(preview["more"], true);
     assert!(current(&manual));
     let result = reap(false);
     assert_eq!(result, preview);
@@ -368,9 +424,6 @@ fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
         assert!(current(role));
     }
     assert!(!reasons.contains_key(lead.as_str()));
-    for index in 0..20 {
-        seed(&format!("extra-{index}"), "worker", "cli");
-    }
     let limited = reap(true);
     assert_eq!(limited["reaped"], json!([]));
     assert_eq!(limited["kept"].as_array().unwrap().len(), 20);

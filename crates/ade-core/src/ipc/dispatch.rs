@@ -95,6 +95,12 @@ enum Execution {
     EventWait(crate::tasks::wait::EventWait),
 }
 
+#[derive(Default)]
+struct ReplyEffects {
+    written: Option<Written>,
+    closed_tasks: Vec<crate::wire::tasks::TaskSummary>,
+}
+
 impl Call {
     pub(super) fn may_wait_on_platform(&self) -> bool {
         matches!(
@@ -126,7 +132,6 @@ impl Call {
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
                 | Request::TaskDispatch(_)
-                | Request::TaskClose(_)
                 | Request::MergeRecord(_)
                 | Request::ReviewSubmit(_)
                 | Request::ReviewResolve(_)
@@ -322,14 +327,14 @@ impl Service {
         };
         let mut principal = principal.clone();
         principal.set = caller.seat();
-        let mut written = None;
+        let mut effects = ReplyEffects::default();
         let executed = self.execute(
             connection,
             &principal,
             &caller,
             &call,
             request,
-            &mut written,
+            &mut effects,
         );
         let result = match executed {
             Ok(Execution::Input(completion)) => {
@@ -404,12 +409,15 @@ impl Service {
             Ok(Execution::Replied) => Ok(None),
             Err(error) => Err(error),
         };
-        match (result, written) {
+        match (result, effects.written) {
             (Ok(Some(result)), Some(written)) => {
                 self.finish_answer(connection, id, call.trace, result, Some(written));
             }
             (result, _) => self.finish_call(connection, id, call.trace, result),
         }
+        // A committed close can schedule cleanup even if its connection is gone.
+        // Queue the answer first and keep generation stops off the request path.
+        self.spawn_closed_task_reap(&caller, effects.closed_tasks);
     }
 
     /// Owe the answer of an open wait to whoever comes first: the wait, or the
@@ -489,7 +497,7 @@ impl Service {
         caller: &Caller,
         call: &Call,
         request: &Request,
-        written: &mut Option<Written>,
+        effects: &mut ReplyEffects,
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
         let accounts = call.accounts;
@@ -601,7 +609,7 @@ impl Service {
         }
         if crate::wire::tasks::OPS.contains(&op) {
             return self
-                .dispatch_task(caller, principal, call, request, written)
+                .dispatch_task(caller, principal, call, request, effects)
                 .map(Execution::Reply);
         }
 

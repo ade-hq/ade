@@ -20,6 +20,7 @@ impl Service {
         principal: &Principal,
         request: &Request,
         receipt: Option<receipts::Receipt>,
+        closed_tasks: &mut Vec<TaskSummary>,
     ) -> Result<JsonObject, TaskFault> {
         let (op, project, mode) = match request {
             Request::MergeCheck(call) => ("merge.check", &call.args.project_id, Mode::Check),
@@ -153,13 +154,8 @@ impl Service {
                     .collect(),
             });
             let response = self.complete_journal(&mut store, receipt, response, &changes)?;
-            drop(_pass);
-            drop(store);
             if matches!(mode, Mode::Record(_)) {
-                for (task, _) in &written.tasks {
-                    self.pty
-                        .reap_after_close(self, &shared, caller, &task.summary);
-                }
+                closed_tasks.extend(written.tasks.into_iter().map(|(task, _)| task.summary));
             }
             return Ok(response);
         }

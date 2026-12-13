@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{Call, Caller, Fault, Service, internal, object, receipts};
+use super::{Call, Caller, Fault, ReplyEffects, Service, internal, object, receipts};
 use crate::{
     events::Written,
     store::tasks::{TaskMutation, TaskRecord},
@@ -43,11 +43,12 @@ impl Service {
         call: &Call,
         request: &Request,
     ) -> Result<JsonObject, TaskFault> {
-        let mut written = None;
-        let result = self.dispatch_task(caller, principal, call, request, &mut written)?;
-        if let Some(commit) = written {
+        let mut effects = ReplyEffects::default();
+        let result = self.dispatch_task(caller, principal, call, request, &mut effects)?;
+        if let Some(commit) = effects.written {
             commit();
         }
+        self.spawn_closed_task_reap(caller, effects.closed_tasks);
         Ok(result)
     }
 
@@ -84,7 +85,7 @@ impl Service {
         principal: &Principal,
         call: &Call,
         request: &Request,
-        written: &mut Option<Written>,
+        effects: &mut ReplyEffects,
     ) -> Result<JsonObject, TaskFault> {
         let op = call.trace.op.as_str();
         let store = self.store_handle().ok_or_else(internal)?;
@@ -120,7 +121,13 @@ impl Service {
                     )
                 })
                 .transpose()?;
-            return self.dispatch_merge(caller, principal, request, receipt);
+            return self.dispatch_merge(
+                caller,
+                principal,
+                request,
+                receipt,
+                &mut effects.closed_tasks,
+            );
         }
         if let Request::ReviewResolve(call) = request {
             return self.dispatch_review_resolve(&store, caller, principal, op, &call.args);
@@ -147,7 +154,7 @@ impl Service {
                 | Request::MailAck(_)
                 | Request::MailList(_)
         ) {
-            return self.dispatch_mail(caller, principal, call, request, written);
+            return self.dispatch_mail(caller, principal, call, request, &mut effects.written);
         }
         if matches!(
             request,
@@ -166,7 +173,14 @@ impl Service {
                 call.trace.op_id.as_deref().ok_or_else(internal)?,
                 &call.args,
             )?;
-            return self.dispatch_journal(&store, caller, op, request, receipt);
+            return self.dispatch_journal(
+                &store,
+                caller,
+                op,
+                request,
+                receipt,
+                &mut effects.closed_tasks,
+            );
         }
         let policy_project = match request {
             Request::TaskCreate(request) => {
@@ -479,11 +493,12 @@ impl Service {
 impl Service {
     fn dispatch_journal(
         &self,
-        shared: &Arc<std::sync::Mutex<Store>>,
+        shared: &std::sync::Mutex<Store>,
         caller: &Caller,
         op: &str,
         request: &Request,
         mut receipt: receipts::Receipt,
+        closed_tasks: &mut Vec<TaskSummary>,
     ) -> Result<JsonObject, TaskFault> {
         if !matches!(request, Request::TaskReturn(_)) {
             tasks::require_planner(caller, op)?;
@@ -775,14 +790,40 @@ impl Service {
                 &record::result(&task, assignment),
                 changes,
             )?;
-            drop(store);
-            if matches!(request, Request::TaskClose(_)) {
-                self.pty
-                    .reap_after_close(self, shared, caller, &task.summary);
+            if matches!(request, Request::TaskClose(_)) && !changes.is_empty() {
+                closed_tasks.push(task.summary);
             }
             return Ok(result);
         }
         Err(chain::conflict("changed"))
+    }
+
+    pub(super) fn spawn_closed_task_reap(
+        self: &Arc<Self>,
+        caller: &Caller,
+        tasks: Vec<TaskSummary>,
+    ) {
+        if tasks.is_empty() {
+            return;
+        }
+        let Some(runtime) = self.runtime_handle.get() else {
+            return;
+        };
+        let service = self.clone();
+        let caller = caller.clone();
+        runtime.spawn_blocking(move || {
+            let Some(store) = service.store_handle() else {
+                return;
+            };
+            for task in &tasks {
+                if service.pty.check_stopping().is_err() {
+                    return;
+                }
+                service
+                    .pty
+                    .reap_after_close(&service, &store, &caller, task);
+            }
+        });
     }
 }
 

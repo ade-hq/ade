@@ -957,16 +957,23 @@ fn merge_record_reaps_roles_from_the_committed_journal() {
             .record(&approval["receipt"]["id"], &head, false)
             .unwrap();
         assert_eq!(result["tasks"][0]["state"], "closed");
-        for role_id in role_ids {
-            assert!(
-                repo.db
-                    .query_row(
-                        "SELECT removed_at IS NOT NULL FROM roles WHERE id = ?1",
-                        [&role_id],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .unwrap()
-            );
-        }
+        timeout(BOUND, async {
+            loop {
+                if role_ids.iter().all(|role_id| {
+                    repo.db
+                        .query_row(
+                            "SELECT removed_at IS NOT NULL FROM roles WHERE id = ?1",
+                            [role_id],
+                            |row| row.get::<_, bool>(0),
+                        )
+                        .unwrap()
+                }) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("merge roles were reaped after the response");
     });
 }
