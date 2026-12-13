@@ -1962,7 +1962,7 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
     let (mut events, _) = fx.watch(&["accounts"]);
     let args = json!({"account_id":account["id"]});
     let result = ok(fx.read("account.read_limits", args.clone()));
-    if std::env::consts::OS == "linux" {
+    if ade_platform::host_os() != ade_platform::HostOs::Windows {
         assert_eq!(result["reading"]["source"], "claude_usage_command");
         assert_eq!(result["reading"]["verdict"], "room");
         assert_eq!(result["reading"]["windows"][0]["used_percent"], 25);
