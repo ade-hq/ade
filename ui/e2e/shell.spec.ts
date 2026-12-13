@@ -398,21 +398,25 @@ test.describe("CI block at 1440x900", () => {
     await expect(headline()).toContainText("упал на unit");
     await expect(headline()).toContainText("ещё 7 идут");
     await expect(opener(page, "CI")).toHaveAttribute("aria-expanded", "false");
-    const extraHeight = await ci().evaluate((card) => {
-      const summary = card.querySelector(".ov-ci-headline");
-      if (!summary) throw new Error("CI is missing its summary");
-      const style = getComputedStyle(card);
-      return (
-        card.getBoundingClientRect().bottom -
-        summary.getBoundingClientRect().bottom -
-        parseFloat(style.paddingBlockEnd) -
-        parseFloat(style.borderBlockEndWidth)
-      );
+    const limits = page.getByRole("region", {
+      name: "Лимиты проекта",
+      exact: true,
     });
-    expect(
-      extraHeight,
-      "space below the collapsed CI summary",
-    ).toBeLessThanOrEqual(0);
+    await expect
+      .poll(
+        async () => {
+          const [ciBox, limitsBox] = await Promise.all([
+            ci().boundingBox(),
+            limits.boundingBox(),
+          ]);
+          if (!ciBox || !limitsBox) return Infinity;
+          return Math.abs(
+            ciBox.y + ciBox.height - limitsBox.y - limitsBox.height,
+          );
+        },
+        { message: "Collapsed CI and project limits end at the same height" },
+      )
+      .toBeLessThanOrEqual(1);
     await opener(page, "CI").click();
     await expect(
       ci().locator('.ov-stage[data-status="failed"] .ov-stage-detail'),
