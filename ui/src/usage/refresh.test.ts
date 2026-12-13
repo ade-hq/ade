@@ -261,10 +261,12 @@ describe("the reads", () => {
       ),
     ).toBe(true);
     expect(readsOnOpen(account({ state: "fresh", ...windows }))).toBe(false);
+    expect(readsOnOpen(account(none("probe_blocked"), "claude_code"))).toBe(
+      true,
+    );
     for (const why of [
       "quota_only",
       "signed_out",
-      "probe_blocked",
       "probe_not_eligible",
     ] as const)
       expect(readsOnOpen(account(none(why))), why).toBe(false);
@@ -275,11 +277,8 @@ describe("the reads", () => {
     expect(readBar(account({ state: "stale", ...windows }))).toBeNull();
     expect(readBar(account(none("no_reading")))).toBeNull();
     expect(readBar(account(none("agy_no_windows"), "antigravity"))).toBeNull();
-    for (const why of [
-      "signed_out",
-      "probe_blocked",
-      "probe_not_eligible",
-    ] as const)
+    expect(readBar(account(none("probe_blocked"), "claude_code"))).toBeNull();
+    for (const why of ["signed_out", "probe_not_eligible"] as const)
       expect(readBar(account(none(why))), why).toBe(why);
     // Also with the quota error's reading: only the next error brings another.
     expect(readBar(account({ state: "fresh", ...windows }, "qwen_code"))).toBe(

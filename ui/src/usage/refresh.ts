@@ -198,14 +198,13 @@ export function readsOnOpen(account: LimitsAccount): boolean {
     case "empty":
       return true;
     case "none":
-      return reading.why === "agy_no_windows" || reading.why === "no_reading";
+      return readBar(account) === null;
     case "fresh":
       return false;
   }
 }
 
-type ReadBar =
-  "quota_only" | "signed_out" | "probe_blocked" | "probe_not_eligible";
+type ReadBar = "quota_only" | "signed_out" | "probe_not_eligible";
 
 /**
  * Why «Обновить» would bring nothing for this account, or null where it can.
@@ -215,11 +214,13 @@ type ReadBar =
 export function readBar(account: LimitsAccount): ReadBar | null {
   if (account.client === "qwen_code") return "quota_only";
   const { reading } = account;
-  if (
-    reading.state !== "none" ||
-    reading.why === "agy_no_windows" ||
-    reading.why === "no_reading"
-  )
-    return null;
-  return reading.why;
+  if (reading.state !== "none") return null;
+  switch (reading.why) {
+    case "quota_only":
+    case "signed_out":
+    case "probe_not_eligible":
+      return reading.why;
+    default:
+      return null;
+  }
 }

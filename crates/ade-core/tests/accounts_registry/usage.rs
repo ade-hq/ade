@@ -177,6 +177,125 @@ fn a_failed_codex_read_and_a_reply_of_thirty_three_windows_each_give_empty() {
 }
 
 #[test]
+fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let mut fx = Fixture::start("", true);
+    let control_calls = Arc::new(AtomicUsize::new(0));
+    let fallback_calls = Arc::new(AtomicUsize::new(0));
+    let control = Arc::clone(&control_calls);
+    let fallback = Arc::clone(&fallback_calls);
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            let config = Path::new(ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
+            let name = config.file_name().and_then(OsStr::to_str).unwrap();
+            match args {
+                ["--version"] => {
+                    let version = match name {
+                        "older" => "2.1.317",
+                        "control" => "2.1.318",
+                        "baseline" => "2.1.341",
+                        _ => "2.1.346",
+                    };
+                    ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
+                }
+                ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    let plan = if name == "team" { "team" } else { "pro" };
+                    ctx.write_out(
+                        json!({"configDirectory":config,"authMethod":"claude.ai","subscriptionType":plan})
+                            .to_string()
+                            .as_bytes(),
+                    )
+                    .unwrap();
+                }
+                [.., "--input-format", "stream-json"] => {
+                    let request = codex_line(&ctx, &mut Vec::new());
+                    assert_eq!(request["type"], "control_request");
+                    assert_eq!(request["request_id"], "ade-usage");
+                    assert_eq!(request["request"], json!({"subtype":"get_usage","skip_behaviors":true}));
+                    assert!(!matches!(name, "team" | "older"));
+                    control.fetch_add(1, Ordering::SeqCst);
+                    match name {
+                        "control" => ctx
+                            .write_out(include_bytes!("../fixtures/claude/get-usage.jsonl"))
+                            .unwrap(),
+                        "model-call" => ctx
+                            .write_out(b"{\"type\":\"assistant\",\"message\":{\"model\":\"fixture-model\"}}\n")
+                            .unwrap(),
+                        _ => ctx.write_out(b"unrecognised control response\n").unwrap(),
+                    }
+                }
+                [.., "/usage"] => {
+                    assert!(matches!(name, "baseline" | "newer" | "unrecognised"));
+                    fallback.fetch_add(1, Ordering::SeqCst);
+                    let capture = include_str!("../fixtures/claude/idle-usage.jsonl");
+                    let capture = if name == "unrecognised" {
+                        capture.replace("\"weekly_scoped\"", "\"unknown_window\"")
+                    } else {
+                        capture.to_owned()
+                    };
+                    ctx.write_out(capture.as_bytes()).unwrap();
+                }
+                _ => panic!("unexpected Claude arguments: {args:?}"),
+            }
+        }),
+    );
+    let (mut connection, _) = connect_with(&fx, &WELCOME_ALL);
+    let mut blocked_id = None;
+    for (name, expected) in [
+        ("control", Ok("claude_usage_control")),
+        ("baseline", Ok("claude_usage_command")),
+        ("newer", Ok("claude_usage_command")),
+        ("older", Err("claude_version_unsupported")),
+        ("team", Err("claude_plan_unsupported")),
+        ("unrecognised", Err("claude_output_unrecognised")),
+        ("model-call", Err("claude_model_call")),
+    ] {
+        let home = fx.dir(name);
+        let account = fx.register("claude_code", &home);
+        let id = account_id(&account);
+        let result = ok(fx.read("account.read_limits", json!({"account_id":id})));
+        let view = limits_of(&fx, &mut *connection, id);
+        match expected {
+            Ok(source) => {
+                assert_eq!(result["reading"]["source"], source, "{name}");
+                assert_eq!(view["reading"]["source"], source, "{name}");
+                assert_eq!(view["reading"]["windows"][0]["used_percent"], 25, "{name}");
+                assert_eq!(
+                    view["reading"]["windows"][2]["name"], "seven_day_scoped.1",
+                    "{name}"
+                );
+            }
+            Err(why) => {
+                assert!(result["reading"].is_null(), "{name}: {result}");
+                assert_eq!(view["reading"], json!({"state":"none","why":why}), "{name}");
+            }
+        }
+        if name == "model-call" {
+            blocked_id = Some(id.to_owned());
+        }
+    }
+    assert_eq!(control_calls.load(Ordering::SeqCst), 5);
+    assert_eq!(fallback_calls.load(Ordering::SeqCst), 3);
+
+    drop(connection);
+    fx.restart();
+    let (mut connection, _) = connect_with(&fx, &WELCOME_ALL);
+    let id = blocked_id.unwrap();
+    assert_eq!(
+        limits_of(&fx, &mut *connection, &id)["reading"]["why"],
+        "claude_model_call"
+    );
+    let result = ok(fx.read("account.read_limits", json!({"account_id":id})));
+    assert!(result["reading"].is_null());
+    assert_eq!(control_calls.load(Ordering::SeqCst), 5);
+    assert_eq!(fallback_calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
 fn claude_status_lines_with_dropped_windows_give_empty_incomplete_and_unknown() {
     let mut fx = Fixture::new();
     let cwd = fx.dir("usage-statusline-work");

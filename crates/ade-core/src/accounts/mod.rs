@@ -1003,6 +1003,7 @@ fn new_account(
             created_at: timestamp(at),
             updated_at: timestamp(at),
         },
+        limit_failure: None,
         canonical: home.canonical,
         file_id: home.file_id,
         sole_writer_confirmed_at: None,

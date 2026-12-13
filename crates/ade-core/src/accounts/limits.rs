@@ -17,19 +17,12 @@ use crate::{
         AccountClient, AccountLimitReading, AccountLimitWindow, AccountSignIn, LimitSource,
         LimitVerdict, ReadLimitsResult, SignInSource, SignInState,
     },
+    wire::usage::UsageNoneWhy,
 };
 
-/// The CLI version the idle `/usage` probe is qualified for.
+/// The version used by the legacy block fixture.
 #[cfg(test)]
-pub(crate) const CLAUDE_USAGE_VERSION: &str = claude_usage::VERSION;
-
-/// Whether the Claude `/usage` probe is blocked for the account's CLI version (usage.md 2.2).
-pub(crate) fn claude_probe_blocked(
-    store: &crate::store::Store,
-    id: &str,
-) -> std::result::Result<bool, crate::store::StoreError> {
-    store.claude_usage_probe_blocked(id, claude_usage::VERSION)
-}
+pub(crate) const CLAUDE_USAGE_VERSION: &str = "2.1.341";
 
 /// What the probe tests before it runs anything: the platform, the sign-in method, the home
 /// and the managed settings files (usage.md 2.2).
@@ -121,11 +114,7 @@ impl Service {
                     if store.has_live_claude_account(id).map_err(store_error)? {
                         return Ok(self.limit_result(id, row.account.limits, at));
                     }
-                    if store
-                        .claude_usage_probe_blocked(id, claude_usage::VERSION)
-                        .map_err(store_error)?
-                        || !claude_usage::eligible(&row)
-                    {
+                    if !claude_usage::eligible(&row) {
                         if store
                             .save_account_limits(&mut row, None, at)
                             .map_err(store_error)?
@@ -140,12 +129,20 @@ impl Service {
                 _ => return Ok(self.limit_result(id, row.account.limits, at)),
             };
             let cached = row.account.limits.as_ref().is_some_and(|reading| {
-                reading.source == source
+                (reading.source == source
+                    || (source == LimitSource::ClaudeUsageCommand
+                        && reading.source == LimitSource::ClaudeUsageControl))
                     && reading
                         .age_ms(at)
                         .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             });
-            if cached {
+            let cached_failure = row.limit_failure.is_some_and(|(why, checked)| {
+                matches!(
+                    why,
+                    UsageNoneWhy::ClaudeProbeFailed | UsageNoneWhy::ClaudeOutputUnrecognised
+                ) && at.saturating_sub(checked) < self.accounts.limits.min_interval_ms
+            });
+            if cached || cached_failure {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             (row, source)
@@ -158,33 +155,57 @@ impl Service {
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let timeout = self.accounts.vendor_timeout;
-        let (windows, block_probe) = match source {
-            LimitSource::ClaudeUsageCommand => {
-                match claude_usage::read_limits(&self.platform, &row, timeout) {
-                    Some(claude_usage::Outcome::Reading(windows)) => (Some(windows), false),
-                    Some(claude_usage::Outcome::Block) => (None, true),
-                    None => (None, false),
-                }
-            }
-            _ => (
-                Some(
-                    codex::read_limits(&self.platform, &row, timeout).filter(|windows| {
-                        windows.len() <= 32
-                            && windows.iter().all(|window| {
-                                window.name.chars().count() <= 64
-                                    && window.window_minutes != Some(0)
+        let idle_claude = source == LimitSource::ClaudeUsageCommand;
+        let (source, windows, failure, block_version) = if idle_claude {
+            let (outcome, version) = match claude_usage::prepare(&self.platform, &row, timeout) {
+                Ok(probe) => {
+                    let version = probe.version.clone();
+                    let blocked = handle
+                        .lock()
+                        .expect("store poisoned")
+                        .claude_usage_probe_blocked(id, &version)
+                        .map_err(store_error)?;
+                    let outcome = if blocked {
+                        let why = row
+                            .limit_failure
+                            .map(|(why, _)| why)
+                            .filter(|why| {
+                                matches!(
+                                    why,
+                                    UsageNoneWhy::ClaudeModelCall
+                                        | UsageNoneWhy::ClaudeCaptureIncomplete
+                                )
                             })
-                    }),
-                ),
-                false,
-            ),
+                            .unwrap_or(UsageNoneWhy::ProbeBlocked);
+                        claude_usage::Outcome::Unavailable(why)
+                    } else {
+                        probe.read(&self.platform, &row)
+                    };
+                    (outcome, Some(version))
+                }
+                Err(why) => (claude_usage::Outcome::Unavailable(why), None),
+            };
+            match outcome {
+                claude_usage::Outcome::Reading(source, windows) => {
+                    (source, Some(windows), None, None)
+                }
+                claude_usage::Outcome::Unavailable(why) => (source, None, Some(why), None),
+                claude_usage::Outcome::Block(why) => (source, None, Some(why), version),
+            }
+        } else {
+            let windows = codex::read_limits(&self.platform, &row, timeout).filter(|windows| {
+                windows.len() <= 32
+                    && windows.iter().all(|window| {
+                        window.name.chars().count() <= 64 && window.window_minutes != Some(0)
+                    })
+            });
+            (source, windows, None, None)
         };
         let mut store = handle.lock().expect("store poisoned");
-        // An intervening statusline update can supersede a reading while the
-        // reason to block the idle probe still applies.
-        if block_probe {
+        // A status-line update can supersede a reading while the block still applies.
+        if let Some(version) = block_version {
             store
-                .block_claude_usage_probe(id, claude_usage::VERSION)
+                .block_claude_usage_probe(id, &version)
                 .map_err(store_error)?;
         }
         let mut current = get(&store, id)?;
@@ -194,22 +215,23 @@ impl Service {
             && current.canonical == row.canonical
             && current.account.sign_in.state == row.account.sign_in.state
             && current.account.sign_in.identity == row.account.sign_in.identity;
-        let superseded = source == LimitSource::ClaudeUsageCommand
+        let superseded = idle_claude
             && (current.account.kind != row.account.kind
                 || current.account.sign_in != row.account.sign_in
                 || current.account.limits != row.account.limits
                 || store.has_live_claude_account(id).map_err(store_error)?);
         if same_home && !superseded {
-            let reading = windows.map(|windows| {
+            let changed = if let Some(why) = failure {
+                store.save_claude_limit_failure(&mut current, why, at)
+            } else {
                 let complete = windows.is_some();
-                self.accounts
-                    .limits
-                    .reading(source, windows.unwrap_or_default(), complete, at)
-            });
-            if store
-                .save_account_limits(&mut current, reading, at)
-                .map_err(store_error)?
-            {
+                let reading =
+                    self.accounts
+                        .limits
+                        .reading(source, windows.unwrap_or_default(), complete, at);
+                store.save_account_limits(&mut current, Some(reading), at)
+            };
+            if changed.map_err(store_error)? {
                 self.publish_account(current.clone(), false);
             }
         }
@@ -485,6 +507,7 @@ mod qwen_tests {
                 created_at: timestamp(AT),
                 updated_at: timestamp(AT),
             },
+            limit_failure: None,
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,

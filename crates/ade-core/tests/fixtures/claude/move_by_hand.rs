@@ -193,6 +193,7 @@ fn moving_with_resolve_hook(
                     });
                     process.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                [.., "--input-format", "stream-json"] => process.exit(1),
                 [.., "/usage"] => {
                     *shared
                         .probes

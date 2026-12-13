@@ -216,7 +216,12 @@ fn none_why(store: &Store, row: &AccountRecord, live_claude: bool) -> Result<Usa
     match account.client {
         AccountClient::QwenCode => return Ok(UsageNoneWhy::QuotaOnly),
         AccountClient::ClaudeCode if !live_claude => {
-            if account_limits::claude_probe_blocked(store, &account.id)? {
+            if let Some((why, _)) = row.limit_failure {
+                return Ok(why);
+            }
+            // Old blocks predate recorded failure reasons. The probe itself
+            // checks the exact installed version before sending either command.
+            if store.has_claude_usage_probe_block(&account.id)? {
                 return Ok(UsageNoneWhy::ProbeBlocked);
             }
             if !account_limits::claude_probe_eligible(row) {
@@ -256,6 +261,8 @@ pub(super) fn reading_view(
             UsageLimitsReading::Empty {
                 source: reading.source,
                 read_at: reading.read_at.clone(),
+                why: (reading.source == LimitSource::CodexAppServer)
+                    .then_some(UsageNoneWhy::CodexNoWindows),
             },
             changes,
         ));

@@ -93,6 +93,7 @@ wire_enum!(SignInSource {
 wire_enum!(LimitSource {
     ClaudeStatusline,
     ClaudeUsageCommand,
+    ClaudeUsageControl,
     CodexAppServer,
     AgyUsage,
     QwenQuotaError

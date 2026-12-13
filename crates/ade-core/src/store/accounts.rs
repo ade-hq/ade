@@ -1,5 +1,6 @@
 use ade_platform::{CanonicalPath, FileId};
 use rusqlite::{Connection, Row, params};
+use serde::{Deserialize, Serialize};
 
 use super::{
     Change, Millis, Store, StoreError,
@@ -9,15 +10,20 @@ use super::{
 };
 use crate::{
     supervisor::timestamp,
-    wire::accounts::{
-        Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
-        AccountProjectEntry, AccountProjectSettings, AccountSignIn, HomeState,
+    wire::{
+        accounts::{
+            Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
+            AccountProjectEntry, AccountProjectSettings, AccountSignIn, HomeState, LimitSource,
+            LimitVerdict,
+        },
+        usage::UsageNoneWhy,
     },
 };
 
 #[derive(Debug, Clone)]
 pub struct AccountRecord {
     pub account: Account,
+    pub limit_failure: Option<(UsageNoneWhy, Millis)>,
     pub canonical: CanonicalPath,
     pub file_id: FileId,
     pub sole_writer_confirmed_at: Option<Millis>,
@@ -33,8 +39,17 @@ impl AccountRecord {
     }
 }
 
-const ACCOUNTS: &str =
-    "SELECT a.*, r.reading FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id";
+const ACCOUNTS: &str = "SELECT a.*, r.reading, r.read_at FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id";
+
+// A failure is stored in the existing reading slot as an empty, unknown read,
+// with a reason understood by newer cores. Keep it out of Account.limits.
+#[derive(Serialize, Deserialize)]
+struct StoredLimits {
+    #[serde(flatten)]
+    reading: AccountLimitReading,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<UsageNoneWhy>,
+}
 
 impl Store {
     pub(crate) fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
@@ -81,34 +96,76 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn has_claude_usage_probe_block(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claude_usage_probe_blocks WHERE account_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn save_account_limits(
         &mut self,
         row: &mut AccountRecord,
         reading: Option<AccountLimitReading>,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        if row.account.limits == reading {
+        self.save_limit_state(row, reading, None, at)
+    }
+
+    pub(crate) fn save_claude_limit_failure(
+        &mut self,
+        row: &mut AccountRecord,
+        failure: UsageNoneWhy,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        self.save_limit_state(row, None, Some(failure), at)
+    }
+
+    fn save_limit_state(
+        &mut self,
+        row: &mut AccountRecord,
+        reading: Option<AccountLimitReading>,
+        failure: Option<UsageNoneWhy>,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        let changed =
+            row.account.limits != reading || row.limit_failure.map(|(why, _)| why) != failure;
+        if !changed && failure.is_none() {
             return Ok(false);
         }
+        let stored = reading.clone().or_else(|| {
+            failure.map(|_| AccountLimitReading {
+                source: LimitSource::ClaudeUsageCommand,
+                read_at: timestamp(at),
+                verdict: LimitVerdict::Unknown,
+                windows: Vec::new(),
+            })
+        });
         let tx = self.connection.transaction()?;
         let id = &row.account.id;
-        if let Some(reading) = &reading {
+        if let Some(reading) = stored {
             tx.execute(
                 "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT (account_id) DO UPDATE SET reading = excluded.reading, read_at = excluded.read_at",
-                params![id, to_json(reading)?, at],
+                params![id, to_json(&StoredLimits { reading, failure })?, at],
             )?;
         } else {
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
         }
-        tx.execute(
-            "UPDATE accounts SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
-            params![id, at],
-        )?;
+        if changed {
+            tx.execute(
+                "UPDATE accounts SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
+                params![id, at],
+            )?;
+        }
         tx.commit()?;
-        row.touch(at);
+        if changed {
+            row.touch(at);
+        }
         row.account.limits = reading;
-        Ok(true)
+        row.limit_failure = failure.map(|why| (why, at));
+        Ok(changed)
     }
 
     pub(crate) fn save_account_sign_in(
@@ -396,6 +453,11 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
     let canonical: CanonicalPath = from_text(row, "home_canonical")?;
     let created_at = row.get("created_at")?;
     let updated_at = row.get("updated_at")?;
+    let stored: Option<StoredLimits> = optional_json(row, "reading")?;
+    let limit_failure = match stored.as_ref().and_then(|stored| stored.failure) {
+        Some(why) => Some((why, row.get("read_at")?)),
+        None => None,
+    };
     Ok(AccountRecord {
         account: Account {
             id: row.get("id")?,
@@ -413,13 +475,16 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
             },
             is_default: row.get("is_default")?,
             sign_in: from_json(row, "sign_in")?,
-            limits: optional_json(row, "reading")?,
+            limits: stored
+                .filter(|stored| stored.failure.is_none())
+                .map(|stored| stored.reading),
             ceiling: None,
             projection: from_text(row, "projection")?,
             projection_state: None,
             created_at: timestamp(created_at),
             updated_at: timestamp(updated_at),
         },
+        limit_failure,
         canonical,
         file_id: from_text(row, "home_file_id")?,
         sole_writer_confirmed_at: row.get("sole_writer_confirmed_at")?,

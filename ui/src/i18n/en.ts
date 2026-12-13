@@ -15,6 +15,7 @@ import type {
 } from "../team/team-source";
 import type {
   Common_AccountLimitSource,
+  Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
 } from "../ipc/wire.generated";
@@ -1953,6 +1954,7 @@ export const en = {
       sources: {
         claude_statusline: "Claude Code status line",
         claude_usage_command: "Claude Code /usage command",
+        claude_usage_control: "Claude Code usage control",
         codex_app_server: "Codex app-server",
         agy_usage: "agy usage",
         qwen_quota_error: "Qwen Code quota error",
@@ -1961,6 +1963,7 @@ export const en = {
       through: {
         claude_statusline: "the Claude Code status line",
         claude_usage_command: "the Claude Code /usage command",
+        claude_usage_control: "the Claude Code usage control request",
         codex_app_server: "the Codex app-server",
         agy_usage: "agy usage",
         qwen_quota_error: "the Qwen Code quota error",
@@ -1974,16 +1977,31 @@ export const en = {
         signed_out: "Not signed in: limits will appear after sign-in",
         quota_only: "Qwen Code reports a limit only once the quota is used up",
         probe_blocked:
-          "Without a running session, adehq does not read limits of this Claude Code version",
+          "Idle limits check is paused for this Claude Code version",
         probe_not_eligible:
           "Without a running session, adehq cannot read this account's limits",
-        no_reading: "No limit data",
-      },
+        claude_client_missing: "Claude Code is not installed",
+        claude_version_unsupported:
+          "Reading limits without a session requires Claude Code 2.1.318 or later",
+        claude_auth_unverified:
+          "Could not verify the Claude.ai sign-in for this account folder",
+        claude_plan_unsupported:
+          "Idle limits checks support the Pro, Max and Ultra plans",
+        claude_output_unrecognised:
+          "Claude Code returned limits in an unrecognized format",
+        claude_probe_failed: "The Claude Code limits check failed",
+        claude_model_call:
+          "The idle limits check was stopped after Claude Code attempted a model call",
+        claude_capture_incomplete:
+          "The idle limits check was stopped after an incomplete Claude Code response",
+        codex_no_windows: "Codex did not return usable limits",
+        agy_no_windows: "Antigravity did not return usable limits",
+        no_reading: "Waiting for the first limits reading",
+      } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>
         `Checked ${at(time)} through agy usage: no windows`,
       agyDetail:
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
-      noReadingDetail: "adehq does not keep why the read gave no data",
       incomplete: "Not all windows were read",
       completenessUnknown: "Unknown whether all windows were read",
       classes: { five_hour: "5h", week: "Week" },

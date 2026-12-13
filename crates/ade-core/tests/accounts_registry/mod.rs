@@ -1839,6 +1839,7 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
     let platform = &fx.core.client;
     let row = AccountRecord {
         account,
+        limit_failure: None,
         canonical: platform.paths.canonicalize(&home).unwrap(),
         file_id: platform.paths.file_id(&home).unwrap(),
         sole_writer_confirmed_at: None,
@@ -1913,6 +1914,8 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
                 .unwrap();
             } else if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args.ends_with(&["--input-format", "stream-json"]) {
+                ctx.exit(1);
             } else {
                 assert_eq!(config, selected.as_path());
                 assert_eq!(
@@ -2005,6 +2008,8 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
                         .as_bytes(),
                 )
                 .unwrap();
+            } else if args.ends_with(&["--input-format", "stream-json"]) {
+                ctx.exit(1);
             } else {
                 assert_eq!(args.last().unwrap(), "/usage");
                 if config == first_config {
@@ -2086,6 +2091,8 @@ fn idle_claude_incomplete_and_api_retry_probes_stay_blocked_after_restart() {
                         .as_bytes(),
                 )
                 .unwrap();
+            } else if args.ends_with(&["--input-format", "stream-json"]) {
+                ctx.exit(1);
             } else {
                 assert_eq!(args.last().unwrap(), "/usage");
                 calls.fetch_add(1, Ordering::SeqCst);

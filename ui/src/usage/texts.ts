@@ -127,20 +127,22 @@ export function readingText(
 ): { text: string; detail: string | null } | null {
   if (reading.state === "empty")
     return {
-      text: limits.empty(reading.read_at, limits.through[reading.source]),
+      text: reading.why
+        ? limits.why[reading.why]
+        : limits.empty(reading.read_at, limits.through[reading.source]),
       detail: limits.emptyDetail,
     };
   if (reading.state !== "none") return null;
   if (reading.why === "agy_no_windows")
     return {
-      text: reading.checked_at
-        ? limits.agyChecked(reading.checked_at)
-        : limits.why.no_reading,
-      detail: limits.agyDetail,
+      text: limits.why[reading.why],
+      detail: reading.checked_at
+        ? `${limits.agyChecked(reading.checked_at)}. ${limits.agyDetail}`
+        : limits.agyDetail,
     };
   return {
     text: limits.why[reading.why],
-    detail: reading.why === "no_reading" ? limits.noReadingDetail : null,
+    detail: null,
   };
 }
 

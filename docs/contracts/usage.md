@@ -44,17 +44,17 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 | --- | --- | --- |
 | `fresh` | A stored reading with at least one window and `as_of − read_at ≤ limit_fresh_ms` (accounts 4.2, 300,000; the merged check counts a reading too old only when its age exceeds the limit, `AccountLimitReading::verdict_at`). A reading with source `qwen_quota_error` is always `fresh`: it holds until a successful turn clears it (accounts 4.1, 4.5). | the windows |
 | `stale` | Such a reading with `as_of − read_at > limit_fresh_ms`. | the windows, muted, with «устарело» and the read time |
-| `empty` | A stored reading with no window: a read was tried at `read_at` through `source` and kept no usable window. The readers store one when a Codex app-server read fails or returns a report outside the reader's bounds (more than 32 windows, a name over 64 characters, a window of 0 minutes, so even a reply of 33 valid windows), when the Claude `/usage` probe ran and its output gave no window, and when a Claude status line's `rate_limits` holds no window the reader can use (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time, not which of these happened. | «Проверка {время} через {источник}: пригодных окон нет», and in the detail that adehq does not keep why |
+| `empty` | A stored reading with no window: a read was tried at `read_at` through `source` and kept no usable window. The readers store one when a Codex app-server read fails or returns a report outside the reader's bounds (more than 32 windows, a name over 64 characters, a window of 0 minutes, so even a reply of 33 valid windows), and when a Claude status line's `rate_limits` holds no window the reader can use (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time. Codex also returns `why: codex_no_windows`. | «Проверка {время} через {источник}: пригодных окон нет», and in the detail that adehq does not keep why |
 | `none` | No stored reading. `why` says what the store shows of the reason. | the reason text of 6.5, no bar |
 
 `why` for `none`, first match wins. Each case rests on a fact the store or the reader's own check holds at `as_of`:
 
 1. `signed_out`: the account's `sign_in.state` is `signed_out` or `expired`. A changed sign-in deletes the reading (accounts 4.3).
 2. `quota_only`: a Qwen Code account. Its only reader is the quota error (accounts 4.1), so without one stored the account has not hit its quota since the last successful turn, or ADE has not seen it.
-3. `probe_blocked`: a Claude Code account with no live session, and a `claude_usage_probe_blocks` row for the reader's CLI version (`claude_usage::VERSION`, accounts 4.1, 7). A live session is the reader's own test, `store/accounts.rs` `has_live_claude_account`: a terminal with a `role_id` in state `starting` or `running` whose current generation's `launch.account_id` is the account. Without one, the reader deletes the stored reading when the probe is blocked (`read_account_limits`).
+3. For Claude Code without a live session, the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
 4. `probe_not_eligible`: a Claude Code account with no live session for which `claude_usage::eligible` is false at `as_of`. That check covers only what the reader tests before running anything: Linux, a subscription signed in through `claude.ai`, a usable home, and no managed settings files. The core runs the same check; it reads file existence and nothing else. The reader deletes the stored reading in this case too.
 5. `agy_no_windows`: an Antigravity account whose `sign_in.state` is `unknown` with a `checked_at`. Its sign-in check tries `agy usage --json` and sets `signed_in` and stores the windows only when that gives a complete report; anything else sets `unknown` with `checked_at` and deletes the reading (`accounts/sign_in.rs` `agy_probe`, `agy_usage::read`, accounts 1.5). So a check was tried at `checked_at` and no usable window came back. That covers a client that is missing or older than the reader's minimum, a home the reader does not accept, a run that did not start or failed, and an incomplete report; in several of these `agy usage` never ran. The store does not tell them apart. `checked_at` is returned, and the source is `agy_usage` by the client.
-6. `no_reading`: anything else. The store keeps no record of a read that gave nothing, so this one case covers: never read; a Claude probe that the CLI version check, the auth status or the plan check (Pro, Max or Ultra) turned down, or that failed (`claude_usage::read_limits` returns nothing and the reader deletes the reading); a Claude account whose live session has sent no status line with limits yet; a Codex account not read since its sign-in changed. The detail says «adehq не хранит, почему чтение не дало данных».
+6. `no_reading`: the account is waiting for a limits reading and the core has no specific failure reason.
 
 `completeness` of a `fresh` or `stale` reading comes from the verdict the reader stored with it, which the reader computed at `read_at` (`Policy::reading`):
 
@@ -132,7 +132,7 @@ Under the windows the detail says that a vendor's limit counts everything the ac
 
 ### 2.6 Reading on open
 
-When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty`, or `none` with `agy_no_windows` or `no_reading`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It does not call it for `signed_out`, `quota_only`, `probe_blocked` or `probe_not_eligible`, where the reader would read nothing. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
+When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It does not call it for `signed_out`, `quota_only` or `probe_not_eligible`. A blocked Claude account is checked again so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
 
 ### 2.7 Updates and `next_change_at`
 
@@ -404,7 +404,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
         "required": ["state", "why"],
         "properties": {
           "state": { "const": "none" },
-          "why": { "enum": ["signed_out", "quota_only", "probe_blocked", "probe_not_eligible", "agy_no_windows", "no_reading"] },
+          "why": { "$ref": "common.schema.json#/$defs/UsageNoneWhy" },
           "checked_at": { "description": "With agy_no_windows only.", "$ref": "#/$defs/Timestamp" }
         }
       },
@@ -1016,10 +1016,12 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | reading `empty` | «Проверка {время} через {источник}: пригодных окон нет»; detail «adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон» |
 | `none`, `signed_out` | «Аккаунт не вошёл: лимиты появятся после входа» |
 | `none`, `quota_only` | «Qwen Code сообщает лимит, только когда квота исчерпана» |
-| `none`, `probe_blocked` | «Без запущенной сессии adehq не читает лимиты этой версии Claude Code» |
+| `none`, `probe_blocked` | «Проверка лимитов без сессии приостановлена для этой версии Claude Code» |
 | `none`, `probe_not_eligible` | «Без запущенной сессии adehq не может прочитать лимиты этого аккаунта» |
-| `none`, `agy_no_windows` | «Проверка {время} через agy usage: окон нет»; detail «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
-| `none`, `no_reading` | «Нет данных о лимитах»; detail «adehq не хранит, почему чтение не дало данных» |
+| `none`, `agy_no_windows` | «Antigravity не вернул данные о лимитах»; detail «Проверка {время} через agy usage: окон нет» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
+| `none`, Claude failure codes | The corresponding reason from the localized limits string table |
+| `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах» |
+| `none`, `no_reading` | «Ожидается первое чтение лимитов» |
 | completeness `incomplete` | «Прочитаны не все окна» |
 | completeness `unknown` (detail only) | «Неизвестно, все ли окна прочитаны» |
 | window `reset` | «окно сброшено в {время}, новых данных нет» |
@@ -1092,7 +1094,7 @@ Sizes are my estimate of the change, tests included. Every card adds tests, fixt
 | R6 | A phone list grows long with many accounts, rows or models. | The initial state draws five rows per list and folds the rest (6.7); S4-L3's spec taps every fold and counts the entries. |
 | R7 | The adapters' session formats change (adapters R1). | Usage stops being recorded for that client; its launches show as without usage in coverage (3.6), and the role shows `usage_unreadable` (adapters 7 rule 7). |
 | R8 | A bucket's model or hour came from a fallback (3.4). | The equivalent prices what the bucket holds; an alias stays unpriced. The view cannot tell the fallback apart (O-6). |
-| R9 | A reading's completeness or the reason a read gave nothing is not stored. | The view says `unknown` or `no_reading` and names what is not stored (2.2), never a guessed reason (O-6). |
+| R9 | A reading's completeness or a vendor failure's exact cause may be unknown. | The view shows the available reason (2.2), never a guess (O-6). |
 
 | # | Open item | Recommendation |
 | --- | --- | --- |

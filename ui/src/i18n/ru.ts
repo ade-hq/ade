@@ -15,6 +15,7 @@ import type {
 } from "../team/team-source";
 import type {
   Common_AccountLimitSource,
+  Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
 } from "../ipc/wire.generated";
@@ -1952,6 +1953,7 @@ export const ru = {
       sources: {
         claude_statusline: "строка состояния Claude Code",
         claude_usage_command: "команда /usage Claude Code",
+        claude_usage_control: "запрос лимитов Claude Code",
         codex_app_server: "app-server Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "ошибка квоты Qwen Code",
@@ -1960,6 +1962,7 @@ export const ru = {
       through: {
         claude_statusline: "строку состояния Claude Code",
         claude_usage_command: "команду /usage Claude Code",
+        claude_usage_control: "запрос лимитов Claude Code",
         codex_app_server: "app-server Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "ошибку квоты Qwen Code",
@@ -1973,16 +1976,31 @@ export const ru = {
         signed_out: "Аккаунт не вошёл: лимиты появятся после входа",
         quota_only: "Qwen Code сообщает лимит, только когда квота исчерпана",
         probe_blocked:
-          "Без запущенной сессии adehq не читает лимиты этой версии Claude Code",
+          "Проверка лимитов без сессии приостановлена для этой версии Claude Code",
         probe_not_eligible:
           "Без запущенной сессии adehq не может прочитать лимиты этого аккаунта",
-        no_reading: "Нет данных о лимитах",
-      },
+        claude_client_missing: "Claude Code не установлен",
+        claude_version_unsupported:
+          "Для чтения лимитов без сессии нужен Claude Code 2.1.318 или новее",
+        claude_auth_unverified:
+          "Не удалось подтвердить вход через Claude.ai для папки этого аккаунта",
+        claude_plan_unsupported:
+          "Чтение лимитов без сессии доступно на тарифах Claude Pro, Max и Ultra",
+        claude_output_unrecognised:
+          "Claude Code вернул лимиты в неизвестном формате",
+        claude_probe_failed: "Не удалось проверить лимиты в Claude Code",
+        claude_model_call:
+          "Проверка лимитов без сессии остановлена после попытки вызова модели Claude Code",
+        claude_capture_incomplete:
+          "Проверка лимитов без сессии остановлена после неполного ответа Claude Code",
+        codex_no_windows: "Codex не вернул данные о лимитах",
+        agy_no_windows: "Antigravity не вернул данные о лимитах",
+        no_reading: "Ожидается первое чтение лимитов",
+      } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>
         `Проверка ${moment(time)} через agy usage: окон нет`,
       agyDetail:
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
-      noReadingDetail: "adehq не хранит, почему чтение не дало данных",
       incomplete: "Прочитаны не все окна",
       completenessUnknown: "Неизвестно, все ли окна прочитаны",
       classes: { five_hour: "5 ч", week: "Неделя" },

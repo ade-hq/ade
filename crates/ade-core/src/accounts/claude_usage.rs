@@ -1,4 +1,4 @@
-//! One-shot quota reads from Claude Code's structured `/usage` response.
+//! One-shot quota reads from Claude Code's structured usage responses.
 
 use std::{
     ffi::OsStr,
@@ -12,22 +12,38 @@ use serde::Deserialize;
 use serde_json::{Number, Value};
 
 use super::{
-    detection, home_state, launch::apply_environment, probe::capture_vendor_output, vendor_output,
+    detection, home_state,
+    launch::apply_environment,
+    probe::{capture_vendor_output, capture_with_input},
+    vendor_output,
 };
 use crate::{
+    agents::claude::version_at_least,
     store::AccountRecord,
     supervisor::timestamp,
-    wire::accounts::{AccountClient, AccountKind, AccountLimitWindow, HomeState, SignInState},
+    wire::{
+        accounts::{
+            AccountClient, AccountKind, AccountLimitWindow, HomeState, LimitSource, SignInState,
+        },
+        usage::UsageNoneWhy,
+    },
 };
 
-pub(super) const VERSION: &str = "2.1.341";
+const CONTROL_MIN: (u32, u32, u32) = (2, 1, 318);
+const FALLBACK_MIN: (u32, u32, u32) = (2, 1, 341);
+const CONTROL_ID: &str = "ade-usage";
+const CONTROL_REQUEST: &[u8] = concat!(
+    r#"{"type":"control_request","request_id":"ade-usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
+    "\n"
+).as_bytes();
 const OUTPUT_BYTES: u64 = 1024 * 1024;
 const STATUS_BYTES: u64 = 64 * 1024;
 const MAX_WINDOWS: usize = 32;
 
 pub(super) enum Outcome {
-    Reading(Option<Vec<AccountLimitWindow>>),
-    Block,
+    Reading(LimitSource, Vec<AccountLimitWindow>),
+    Unavailable(UsageNoneWhy),
+    Block(UsageNoneWhy),
 }
 
 pub(super) fn eligible(row: &AccountRecord) -> bool {
@@ -49,14 +65,29 @@ pub(super) fn eligible(row: &AccountRecord) -> bool {
         .all(|path| matches!(path.try_exists(), Ok(false)))
 }
 
-pub(super) fn read_limits(
+pub(super) struct Probe {
+    pub(super) version: String,
+    spec: LaunchSpec,
+    until: Instant,
+}
+
+pub(super) fn prepare(
     platform: &Platform,
     row: &AccountRecord,
     timeout: Duration,
-) -> Option<Outcome> {
-    let base = platform.shells.base_environment(false).ok()?.env;
-    let program = detection::program(platform, AccountClient::ClaudeCode, &base)?;
-    let program = platform.paths.canonicalize(&program).ok()?;
+) -> Result<Probe, UsageNoneWhy> {
+    let unavailable = UsageNoneWhy::ClaudeProbeFailed;
+    let base = platform
+        .shells
+        .base_environment(false)
+        .map_err(|_| unavailable)?
+        .env;
+    let program = detection::program(platform, AccountClient::ClaudeCode, &base)
+        .ok_or(UsageNoneWhy::ClaudeClientMissing)?;
+    let program = platform
+        .paths
+        .canonicalize(&program)
+        .map_err(|_| unavailable)?;
     let mut env = Environment::new();
     if let Some(path) = base.get(OsStr::new("PATH")) {
         env.set("PATH", path);
@@ -69,12 +100,14 @@ pub(super) fn read_limits(
     env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
     apply_environment(&mut env, row);
 
-    let cwd = platform.paths.empty_dir().ok()?;
+    let cwd = platform.paths.empty_dir().map_err(|_| unavailable)?;
     let until = Instant::now() + timeout;
-    if detection::version(platform, &env, program.as_path(), timeout)?.as_str() != VERSION {
-        return None;
+    let version =
+        detection::version(platform, &env, program.as_path(), timeout).ok_or(unavailable)?;
+    if !version_at_least(&version, CONTROL_MIN) {
+        return Err(UsageNoneWhy::ClaudeVersionUnsupported);
     }
-    let mut spec = LaunchSpec {
+    let spec = LaunchSpec {
         program: program.as_path().to_owned(),
         args: ["--safe-mode", "auth", "status"].map(Into::into).to_vec(),
         cwd,
@@ -82,54 +115,107 @@ pub(super) fn read_limits(
         tag: format!("account.claude_usage:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     };
-    // Team and Enterprise policy can load at startup even without a cache.
-    let (code, bytes) = vendor_output(
-        platform,
-        &spec,
-        until.checked_duration_since(Instant::now())?,
-        STATUS_BYTES,
-    )?;
-    let status: AuthStatus = serde_json::from_slice(&bytes).ok()?;
-    if code != 0
-        || status.auth_method != "claude.ai"
-        || !matches!(status.subscription_type.as_str(), "pro" | "max" | "ultra")
-        || platform
-            .paths
-            .canonicalize(Path::new(&status.config_directory))
-            .ok()?
-            != row.canonical
-    {
-        return None;
+    Ok(Probe {
+        version,
+        spec,
+        until,
+    })
+}
+
+impl Probe {
+    pub(super) fn read(mut self, platform: &Platform, row: &AccountRecord) -> Outcome {
+        if let Err(why) = self.verify_sign_in(platform, row) {
+            return Outcome::Unavailable(why);
+        }
+        self.spec.args = [
+            "--safe-mode",
+            "--setting-sources",
+            "",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+            "--strict-mcp-config",
+            "--tools",
+            "",
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--input-format",
+            "stream-json",
+        ]
+        .map(Into::into)
+        .to_vec();
+        let can_fallback = version_at_least(&self.version, FALLBACK_MIN);
+        let remaining = self.until.saturating_duration_since(Instant::now());
+        // Leave time for /usage when the control exchange stalls. The control
+        // request carries no prompt, so missing output alone cannot block it.
+        let control_timeout = if can_fallback {
+            remaining / 2
+        } else {
+            remaining
+        };
+        let control = (!control_timeout.is_zero())
+            .then(|| {
+                capture_with_input(
+                    platform,
+                    &self.spec,
+                    control_timeout,
+                    OUTPUT_BYTES,
+                    Some(CONTROL_REQUEST),
+                )
+            })
+            .flatten()
+            .map_or(
+                Outcome::Unavailable(UsageNoneWhy::ClaudeProbeFailed),
+                |(code, bytes)| parse_control(code, &bytes),
+            );
+        if !can_fallback || !matches!(control, Outcome::Unavailable(_)) {
+            return control;
+        }
+        let remaining = self.until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return control;
+        }
+        self.spec.args.truncate(self.spec.args.len() - 2);
+        self.spec.args.push("/usage".into());
+        capture_vendor_output(platform, &self.spec, remaining, OUTPUT_BYTES)
+            .map_or(control, |(code, bytes)| parse(code, &bytes))
     }
-    spec.args = [
-        "--safe-mode",
-        "--setting-sources",
-        "",
-        "--settings",
-        r#"{"disableAllHooks":true}"#,
-        "--strict-mcp-config",
-        "--tools",
-        "",
-        "--print",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--no-session-persistence",
-        "/usage",
-    ]
-    .map(Into::into)
-    .to_vec();
-    // A spawn failure is retryable. A launch with incomplete capture is unsafe
-    // to repeat because the missing records could contain model-call evidence.
-    Some(
-        capture_vendor_output(
-            platform,
-            &spec,
-            until.checked_duration_since(Instant::now())?,
-            OUTPUT_BYTES,
-        )
-        .map_or(Outcome::Reading(None), |(code, bytes)| parse(code, &bytes)),
-    )
+
+    fn verify_sign_in(&self, platform: &Platform, row: &AccountRecord) -> Result<(), UsageNoneWhy> {
+        let failed = UsageNoneWhy::ClaudeAuthUnverified;
+        // Team and Enterprise policy can load at startup even without a cache.
+        let remaining = self
+            .until
+            .checked_duration_since(Instant::now())
+            .ok_or(failed)?;
+        let (code, bytes) =
+            vendor_output(platform, &self.spec, remaining, STATUS_BYTES).ok_or(failed)?;
+        let status: AuthStatus = serde_json::from_slice(&bytes).map_err(|_| failed)?;
+        if code != 0
+            || status.auth_method != "claude.ai"
+            || platform
+                .paths
+                .canonicalize(Path::new(&status.config_directory))
+                .map_err(|_| failed)?
+                != row.canonical
+        {
+            return Err(failed);
+        }
+        if !status
+            .subscription_type
+            .as_deref()
+            .is_some_and(personal_plan)
+        {
+            return Err(UsageNoneWhy::ClaudePlanUnsupported);
+        }
+        Ok(())
+    }
+}
+
+fn personal_plan(plan: &str) -> bool {
+    matches!(plan, "pro" | "max" | "ultra")
 }
 
 #[derive(Deserialize)]
@@ -137,7 +223,7 @@ pub(super) fn read_limits(
 struct AuthStatus {
     config_directory: String,
     auth_method: String,
-    subscription_type: String,
+    subscription_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -212,18 +298,156 @@ enum Kind {
     WeeklyScoped,
 }
 
-fn parse(code: Option<u32>, bytes: &[u8]) -> Outcome {
-    // Inspect every decodable record before enforcing the quota report shape.
-    // An error exit or a malformed neighboring line cannot erase block evidence.
-    if code.is_none()
-        || bytes
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .any(|event| blocks_probe(&event))
-    {
-        return Outcome::Block;
+#[derive(Deserialize)]
+struct ControlReport {
+    session: ControlSession,
+    subscription_type: Option<String>,
+    rate_limits_available: bool,
+    rate_limits: Option<ControlLimits>,
+}
+
+#[derive(Deserialize)]
+struct ControlSession {
+    #[serde(flatten)]
+    totals: Session,
+    model_usage: serde_json::Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlLimits {
+    five_hour: Option<ControlWindow>,
+    seven_day: Option<ControlWindow>,
+    seven_day_oauth_apps: Option<ControlWindow>,
+    seven_day_opus: Option<ControlWindow>,
+    seven_day_sonnet: Option<ControlWindow>,
+    model_scoped: Option<Vec<ControlWindow>>,
+    #[serde(default, rename = "extra_usage")]
+    _extra_usage: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct ControlWindow {
+    utilization: Number,
+    resets_at: Option<String>,
+}
+
+impl ControlWindow {
+    fn into_window(self, kind: Kind) -> Window {
+        Window {
+            kind,
+            percent: self.utilization,
+            resets_at: self.resets_at,
+        }
     }
-    Outcome::Reading((code == Some(0)).then(|| parse_windows(bytes)).flatten())
+}
+
+fn parse_control(code: Option<u32>, bytes: &[u8]) -> Outcome {
+    if events(bytes).any(|event| {
+        blocks_probe(&event)
+            || (event["type"] == "control_response"
+                && event["response"]["request_id"] == CONTROL_ID
+                && control_model_usage(&event["response"]["response"]["session"]))
+    }) {
+        return Outcome::Block(UsageNoneWhy::ClaudeModelCall);
+    }
+    if code != Some(0) {
+        return Outcome::Unavailable(UsageNoneWhy::ClaudeProbeFailed);
+    }
+    control_windows(bytes).map_or(
+        Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised),
+        |windows| Outcome::Reading(LimitSource::ClaudeUsageControl, windows),
+    )
+}
+
+fn control_model_usage(session: &Value) -> bool {
+    session["total_cost_usd"]
+        .as_f64()
+        .is_some_and(|cost| cost != 0.0)
+        || session["total_api_duration_ms"]
+            .as_u64()
+            .is_some_and(|time| time != 0)
+        || session["model_usage"]
+            .as_object()
+            .is_some_and(|models| !models.is_empty())
+}
+
+fn control_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
+    let mut report = None;
+    for line in std::str::from_utf8(bytes)
+        .ok()?
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+    {
+        let event: Value = serde_json::from_str(line).ok()?;
+        match event["type"].as_str()? {
+            "system" => {}
+            "control_response" if report.is_none() => {
+                let response = &event["response"];
+                if response["request_id"] != CONTROL_ID || response["subtype"] != "success" {
+                    return None;
+                }
+                report = Some(
+                    serde_json::from_value::<ControlReport>(response["response"].clone()).ok()?,
+                );
+            }
+            _ => return None,
+        }
+    }
+    let report = report?;
+    if !report.rate_limits_available
+        || !report
+            .subscription_type
+            .as_deref()
+            .is_some_and(personal_plan)
+        || report.session.totals.total_cost_usd != 0.0
+        || report.session.totals.total_api_duration_ms != 0
+        || !report.session.model_usage.is_empty()
+    {
+        return None;
+    }
+    let limits = report.rate_limits?;
+    let mut windows = Vec::new();
+    for (window, kind) in [
+        (limits.five_hour, Kind::Session),
+        (limits.seven_day, Kind::WeeklyAll),
+        (limits.seven_day_oauth_apps, Kind::WeeklyScoped),
+    ] {
+        windows.extend(window.map(|window| window.into_window(kind)));
+    }
+    let scoped = limits.model_scoped.unwrap_or_else(|| {
+        [limits.seven_day_opus, limits.seven_day_sonnet]
+            .into_iter()
+            .flatten()
+            .collect()
+    });
+    windows.extend(
+        scoped
+            .into_iter()
+            .map(|window| window.into_window(Kind::WeeklyScoped)),
+    );
+    normalize(windows)
+}
+
+fn events(bytes: &[u8]) -> impl Iterator<Item = Value> {
+    bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+}
+
+fn parse(code: Option<u32>, bytes: &[u8]) -> Outcome {
+    // A failed exit or a malformed neighboring line cannot erase model-call evidence.
+    if events(bytes).any(|event| blocks_probe(&event)) {
+        return Outcome::Block(UsageNoneWhy::ClaudeModelCall);
+    }
+    match code {
+        None => Outcome::Block(UsageNoneWhy::ClaudeCaptureIncomplete),
+        Some(0) => parse_windows(bytes).map_or(
+            Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised),
+            |windows| Outcome::Reading(LimitSource::ClaudeUsageCommand, windows),
+        ),
+        _ => Outcome::Unavailable(UsageNoneWhy::ClaudeProbeFailed),
+    }
 }
 
 fn blocks_probe(event: &Value) -> bool {
@@ -293,8 +517,14 @@ fn parse_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
             _ => return None,
         }
     }
-    let windows = report?.rate_limits.limits;
-    if !complete || windows.is_empty() || windows.len() > MAX_WINDOWS {
+    if !complete {
+        return None;
+    }
+    normalize(report?.rate_limits.limits)
+}
+
+fn normalize(windows: Vec<Window>) -> Option<Vec<AccountLimitWindow>> {
+    if windows.is_empty() || windows.len() > MAX_WINDOWS {
         return None;
     }
     let mut session = false;
@@ -342,7 +572,7 @@ fn parse_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, parse};
+    use super::{Outcome, UsageNoneWhy, parse};
 
     const CAPTURE: &str = include_str!("../../tests/fixtures/claude/idle-usage.jsonl");
 
@@ -358,11 +588,11 @@ mod tests {
             assert_ne!(output, CAPTURE);
             assert!(matches!(
                 parse(Some(0), output.as_bytes()),
-                Outcome::Reading(None)
+                Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised)
             ));
         }
 
-        let Outcome::Reading(Some(windows)) = parse(Some(0), CAPTURE.as_bytes()) else {
+        let Outcome::Reading(_, windows) = parse(Some(0), CAPTURE.as_bytes()) else {
             panic!("the complete zero-use report must yield quota windows");
         };
         assert_eq!(windows.len(), 3);
@@ -391,12 +621,12 @@ mod tests {
             let malformed = format!("invalid JSON\n{output}\n{{");
             assert!(matches!(
                 parse(Some(1), malformed.as_bytes()),
-                Outcome::Block
+                Outcome::Block(UsageNoneWhy::ClaudeModelCall)
             ));
         }
         assert!(matches!(
             parse(Some(1), CAPTURE.as_bytes()),
-            Outcome::Reading(None)
+            Outcome::Unavailable(UsageNoneWhy::ClaudeProbeFailed)
         ));
     }
 }

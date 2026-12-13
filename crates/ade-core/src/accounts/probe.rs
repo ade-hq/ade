@@ -1,7 +1,7 @@
 //! Bounded stdout capture for the vendor's read-only commands.
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -29,18 +29,37 @@ pub(crate) fn capture_vendor_output(
     timeout: Duration,
     max_bytes: u64,
 ) -> Option<(Option<u32>, Vec<u8>)> {
+    capture_with_input(platform, spec, timeout, max_bytes, None)
+}
+
+// The optional input is a single small control frame. Close stdin after writing it
+// so the client can finish and the caller can check the complete output.
+pub(super) fn capture_with_input(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    timeout: Duration,
+    max_bytes: u64,
+    input: Option<&[u8]>,
+) -> Option<(Option<u32>, Vec<u8>)> {
     let until = Instant::now() + timeout;
     let mut child = platform
         .processes
         .spawn_piped(
             spec,
             PipedStdio {
-                stdin: false,
+                stdin: input.is_some(),
                 stdout: true,
                 stderr: false,
             },
         )
         .ok()?;
+    let sent = input.is_none_or(|input| {
+        child.stdin.take().is_some_and(|mut pipe| {
+            Write::write_all(&mut pipe, input)
+                .and_then(|()| Write::flush(&mut pipe))
+                .is_ok()
+        })
+    });
     let Some(output) = child.stdout.take() else {
         let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
         return Some((None, Vec::new()));
@@ -77,6 +96,6 @@ pub(crate) fn capture_vendor_output(
         Some(ExitStatus::WindowsCode { code }) => Some(code),
         _ => None,
     };
-    let code = code.filter(|_| complete && bytes.len() as u64 <= max_bytes);
+    let code = code.filter(|_| sent && complete && bytes.len() as u64 <= max_bytes);
     Some((code, bytes))
 }

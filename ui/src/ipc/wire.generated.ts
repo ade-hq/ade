@@ -4241,6 +4241,7 @@ export type Common_ClientIconId =
 export type Common_AccountLimitSource =
   | "claude_statusline"
   | "claude_usage_command"
+  | "claude_usage_control"
   | "codex_app_server"
   | "agy_usage"
   | "qwen_quota_error";
@@ -4281,19 +4282,14 @@ export type Common_AccountProjectionPause = {
 export type Common_UsageLimitsReading =
   | {
       state: "none";
-      why:
-        | "signed_out"
-        | "quota_only"
-        | "probe_blocked"
-        | "probe_not_eligible"
-        | "agy_no_windows"
-        | "no_reading";
+      why: Common_UsageNoneWhy;
       checked_at?: Common_Timestamp;
     }
   | {
       state: "empty";
       source: Common_AccountLimitSource;
       read_at: Common_Timestamp;
+      why?: Common_UsageNoneWhy;
     }
   | {
       state: "fresh" | "stale";
@@ -4969,6 +4965,23 @@ export type Common_AccountPausedTarget = {
   refused: string[];
   take_changes: boolean;
 };
+
+export type Common_UsageNoneWhy =
+  | "signed_out"
+  | "quota_only"
+  | "probe_blocked"
+  | "probe_not_eligible"
+  | "claude_client_missing"
+  | "claude_version_unsupported"
+  | "claude_auth_unverified"
+  | "claude_plan_unsupported"
+  | "claude_output_unrecognised"
+  | "claude_probe_failed"
+  | "claude_model_call"
+  | "claude_capture_incomplete"
+  | "codex_no_windows"
+  | "agy_no_windows"
+  | "no_reading";
 
 export type Common_UsageLimitWindow = {
   name: string;

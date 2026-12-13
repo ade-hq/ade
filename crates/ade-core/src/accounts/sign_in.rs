@@ -549,6 +549,7 @@ mod tests {
                 created_at: timestamp(MARKED),
                 updated_at: timestamp(MARKED),
             },
+            limit_failure: None,
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,

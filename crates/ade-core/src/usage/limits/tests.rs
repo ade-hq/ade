@@ -406,6 +406,7 @@ fn a_stored_reading_without_windows_is_empty() {
         UsageLimitsReading::Empty {
             source: LimitSource::CodexAppServer,
             read_at: timestamp(AS_OF - HOUR),
+            why: Some(UsageNoneWhy::CodexNoWindows),
         }
     );
     assert_eq!(result.next_change_at, None);

@@ -59,6 +59,15 @@ wire_enum!(UsageNoneWhy {
     QuotaOnly,
     ProbeBlocked,
     ProbeNotEligible,
+    ClaudeClientMissing,
+    ClaudeVersionUnsupported,
+    ClaudeAuthUnverified,
+    ClaudePlanUnsupported,
+    ClaudeOutputUnrecognised,
+    ClaudeProbeFailed,
+    ClaudeModelCall,
+    ClaudeCaptureIncomplete,
+    CodexNoWindows,
     AgyNoWindows,
     NoReading
 });
@@ -141,6 +150,8 @@ pub enum UsageLimitsReading {
     Empty {
         source: LimitSource,
         read_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<UsageNoneWhy>,
     },
     Fresh(UsageReadingWindows),
     Stale(UsageReadingWindows),

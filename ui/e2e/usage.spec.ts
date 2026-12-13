@@ -19,6 +19,7 @@ import type {
   Common_usage_limits_result,
   Common_usage_models_result,
   Common_usage_spend_result,
+  Common_UsageNoneWhy,
 } from "../src/ipc/wire.generated";
 
 const sizes = [
@@ -388,7 +389,7 @@ const readings: {
   },
   {
     label: "claude-4",
-    row: "Без запущенной сессии adehq не читает лимиты этой версии Claude Code",
+    row: "Проверка лимитов без сессии приостановлена для этой версии Claude Code",
     detail: [/Потолок adehq 0\s%: роли на этом аккаунте не запускаются/],
     bars: "none",
   },
@@ -424,8 +425,7 @@ const readings: {
   },
   {
     label: "codex-4",
-    row: "Нет данных о лимитах",
-    detail: ["adehq не хранит, почему чтение не дало данных"],
+    row: "Ожидается первое чтение лимитов",
     bars: "none",
   },
   {
@@ -456,8 +456,9 @@ const readings: {
   { label: "gemini-1", row: /сброс /, bars: "some" },
   {
     label: "gemini-2",
-    row: /Проверка .+ через agy usage: окон нет/,
+    row: "Antigravity не вернул данные о лимитах",
     detail: [
+      /Проверка .+ через agy usage: окон нет/,
       "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
     ],
     bars: "none",
@@ -467,7 +468,6 @@ const readings: {
 /** Why «Обновить» would read nothing, beside the button that stays off. */
 const readBars: Record<string, string> = {
   "claude-3": "Сначала войдите в этот аккаунт",
-  "claude-4": "Сначала запустите сессию на этом аккаунте",
   "claude-5": "Сначала запустите сессию на этом аккаунте",
   "qwen-1": "Qwen Code не отдаёт лимит по запросу",
   "qwen-2": "Qwen Code не отдаёт лимит по запросу",
@@ -1074,11 +1074,16 @@ function coreBridge(setup: Setup) {
         const item = setup.limits.accounts.find(
           (known) => known.account_id === args.account_id,
         );
-        if (item)
+        if (
+          item?.client === "codex" &&
+          item.reading.state === "none" &&
+          item.reading.why === "no_reading"
+        )
           item.reading = {
             state: "empty",
             source: "codex_app_server",
             read_at: setup.now,
+            why: "codex_no_windows",
           };
         bridge.emit("accounts", "account.updated", {
           account: setup.accounts.find((known) => known.id === args.account_id),
@@ -1214,7 +1219,7 @@ for (const viewport of sizes) {
       await openCore(page, "section=limits");
       const codex = page.locator(`[data-account="${codexId}"]`);
       // What the read left is on screen, so every request of opening is out.
-      await expect(codex).toContainText("пригодных окон нет");
+      await expect(codex).toContainText("Codex не вернул данные о лимитах");
       await expect(page.locator(`[data-account="${qwenId}"]`)).toContainText(
         "Qwen Code сообщает лимит, только когда квота исчерпана",
       );
@@ -1247,6 +1252,58 @@ for (const viewport of sizes) {
       await expect(read).toHaveAccessibleDescription(
         "Qwen Code не отдаёт лимит по запросу",
       );
+    });
+
+    test("idle read reasons appear in the Limits rows", async ({
+      page,
+    }, info) => {
+      const reasons = [
+        [
+          "claude_version_unsupported",
+          "Для чтения лимитов без сессии нужен Claude Code 2.1.318 или новее",
+        ],
+        [
+          "claude_output_unrecognised",
+          "Claude Code вернул лимиты в неизвестном формате",
+        ],
+        [
+          "claude_plan_unsupported",
+          "Чтение лимитов без сессии доступно на тарифах Claude Pro, Max и Ultra",
+        ],
+        [
+          "claude_model_call",
+          "Проверка лимитов без сессии остановлена после попытки вызова модели Claude Code",
+        ],
+        ["no_reading", "Ожидается первое чтение лимитов"],
+      ] satisfies [Common_UsageNoneWhy, string][];
+      const cases = reasons.map(([why, expected], index) => ({
+        expected,
+        fixture: {
+          account_id: `01a254bc-f780-7004-8004-13300000001${String(index)}`,
+          label: `Claude Code ${String(index + 1)}`,
+          client: "claude_code",
+          kind: "subscription",
+          is_default: index === 0,
+          sign_in: "signed_in",
+          projects: [],
+          reading: { state: "none", why },
+        } satisfies Common_usage_limits_result["accounts"][number],
+      }));
+      await openCore(page, "section=limits", {
+        limits: { ...limits, accounts: cases.map(({ fixture }) => fixture) },
+        accounts: cases.map(({ fixture }) =>
+          account(fixture.account_id, fixture.client, fixture.label),
+        ),
+      });
+      for (const { fixture, expected } of cases) {
+        const line = page.locator(`[data-account="${fixture.account_id}"]`);
+        await expect(line).toContainText(expected);
+        await expect(line.locator(".ov-bar")).toHaveCount(0);
+        await opener(line).click();
+        const detail = page.locator(".usage-account-detail");
+        await expect(detail).toContainText(expected);
+        await captureAt(detail, info, `limits-${fixture.reading.why}`);
+      }
     });
 
     test("another period, dimension or project never shows the last one's numbers", async ({
