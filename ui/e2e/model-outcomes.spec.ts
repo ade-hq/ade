@@ -117,6 +117,23 @@ for (const dataset of ["demo", "worst"]) {
         await expect(row.locator(".model-outcome-score")).toHaveText(
           /^\d+\s*%$/,
         );
+        const tokens = row.locator("td .usage-brief");
+        await expect(tokens).toHaveAttribute("title", /^\d+(?:\s\d{3})+$/);
+        await expect(tokens.locator('[aria-hidden="true"]')).toHaveText(
+          /(?:млн|млрд|трлн)$/,
+        );
+        const tokensFit = await tokens.evaluate((element) => {
+          const cell = element.closest("td")?.getBoundingClientRect();
+          const text = element.querySelector('[aria-hidden="true"]');
+          if (!cell || !text) return false;
+          const bounds = text.getBoundingClientRect();
+          return (
+            text.getClientRects().length === 1 &&
+            bounds.left >= cell.left &&
+            bounds.right <= cell.right
+          );
+        });
+        expect(tokensFit).toBe(true);
         const layout = await row.evaluate((element) => {
           const name = element.querySelector<HTMLElement>(".usage-name");
           const icon = element.querySelector(".client-mark");

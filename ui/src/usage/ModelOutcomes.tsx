@@ -14,7 +14,7 @@ import type {
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { More, firstRows, focusRow } from "./parts";
+import { Brief, More, firstRows, focusRow } from "./parts";
 import { clientName, modelLabel, modelLabelTitle } from "./texts";
 import type { ModelRow } from "./usage-source";
 import "./model-outcomes.css";
@@ -48,7 +48,13 @@ function CountCells(props: { measures: Common_UsageTaskMeasures }) {
       {([label, field]) => {
         const count = () => {
           const value = props.measures[field];
-          return value === null ? text.noUsage : strings.number(value);
+          if (value === null) return text.noUsage;
+          const full = strings.number(value);
+          return field === "counted_tokens_per_task" ? (
+            <Brief short={strings.usage.spend.amount(value)} full={full} />
+          ) : (
+            <span class="model-outcome-number">{full}</span>
+          );
         };
         return (
           <td role="cell" class="usage-number">

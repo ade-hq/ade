@@ -55,6 +55,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.model-outcome-number {
+  white-space: nowrap;
+}
+
+.model-outcome-table .usage-brief {
+  font-size: inherit;
+}
+
 [data-rating="shown"] .model-outcome-score {
   white-space: nowrap;
 }
