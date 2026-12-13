@@ -453,6 +453,12 @@ export const en = {
       newSession: "New session",
       start: "Start",
       changeAccount: "Switch account",
+      switchCodexSession:
+        "Codex cannot resume this session on another account.",
+      switchPlainHome:
+        "This Qwen Code session cannot move between these accounts.",
+      switchMeteredSession:
+        "This session can only move to a subscription without extra charges.",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
       limitStartRefused:

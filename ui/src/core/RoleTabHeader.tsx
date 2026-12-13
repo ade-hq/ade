@@ -91,8 +91,11 @@ export function RoleTabHeader(props: {
   const control = useRoleControl(() => props.terminal.agent?.role_id);
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
-  const [panel, setPanel] = createSignal<"restart" | "move">();
-  const settings = () => panel() === "restart";
+  const [panel, setPanel] = createSignal<
+    "restart" | "switch-account" | "move"
+  >();
+  const switchingAccount = () => panel() === "switch-account";
+  const settings = () => panel() === "restart" || switchingAccount();
   const moving = () => panel() === "move";
   const [model, setModel] = createSignal("");
   const [effort, setEffort] = createSignal("");
@@ -114,6 +117,7 @@ export function RoleTabHeader(props: {
   /** The account «Перезапустить» asks for; empty keeps the role's own. */
   const [restartTo, setRestartTo] = createSignal("");
   const restartToId = createUniqueId();
+  const switchAccountReasonId = createUniqueId();
   const [removing, setRemoving] = createSignal(false);
   /** The account the move dialog names; empty names its first target. */
   const [moveTo, setMoveTo] = createSignal("");
@@ -219,8 +223,10 @@ export function RoleTabHeader(props: {
           : {}),
       })
       .catch(() => null);
-    return result?.account.label ?? null;
+    return result?.account ?? null;
   });
+  const relaunchAccount = () =>
+    restartTo() || (switchingAccount() ? restartAccount()?.id : undefined);
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -355,13 +361,10 @@ export function RoleTabHeader(props: {
   const sessionFileReason = () =>
     agent().session.resumable
       ? undefined
-      : usageTotal(props.terminal) > 0
-        ? text.missing
-        : text.notWritten;
-  const resumeReason = () => {
-    if ((restoreResumeAt() ?? 0) > clock()) return restoreLimitReason();
-    const busy = busyReason();
-    if (busy) return busy;
+      : agent().client === "claude_code" && usageTotal(props.terminal) === 0
+        ? text.notWritten
+        : text.missing;
+  const sessionResumeReason = () => {
     const { session, notes } = agent();
     if (notes.includes("lease_held")) return text.leaseHeld;
     if (agent().client === "codex" && !session.resumable)
@@ -370,6 +373,32 @@ export function RoleTabHeader(props: {
     if (session.verification === "unverified") return text.unverified;
     return sessionFileReason();
   };
+  const resumeReason = () =>
+    (restoreResumeAt() ?? 0) > clock()
+      ? restoreLimitReason()
+      : (busyReason() ?? sessionResumeReason());
+  const switchAccountReason = createMemo(() => {
+    if (!switchingAccount()) return undefined;
+    const target = relaunchAccount();
+    const source = currentAccount();
+    if (target && target !== source) {
+      // Handover 1.3 has different client support from a live limit move.
+      if (agent().client === "codex") return text.switchCodexSession;
+      if (agent().client === "antigravity") return text.moveClient;
+      const chosen = accounts().find((account) => account.id === target);
+      const previous = accounts().find((account) => account.id === source);
+      if ((chosen && plainHome(chosen)) || (previous && plainHome(previous)))
+        return text.switchPlainHome;
+      if (
+        chosen &&
+        (chosen.kind !== "subscription" || chosen.overage !== "none")
+      )
+        return text.switchMeteredSession;
+    }
+    return sessionResumeReason();
+  });
+  const restartActionLabel = () =>
+    switchAccountReason() ? text.newSession : text.applyRestart;
   const stopReason = () =>
     busyReason() ??
     (props.terminal.state === "running" ? undefined : text.stopped);
@@ -504,8 +533,10 @@ export function RoleTabHeader(props: {
    * the session, accounts.md 5.2); otherwise the restart options, whose
    * account field it focuses.
    */
-  const accountPanel = (): "move" | "restart" =>
-    moveReason() ? "restart" : "move";
+  const accountPanel = () => {
+    if (!moveReason()) return "move";
+    return props.terminal.state === "running" ? "restart" : "switch-account";
+  };
   const [menu, setMenu] = createSignal<{
     lead: ReturnType<typeof lead>;
     busyReason?: string;
@@ -534,12 +565,15 @@ export function RoleTabHeader(props: {
       )?.focus(),
     );
   };
-  const toggleOptions = (kind: "restart" | "move", field?: string) => {
+  const toggleOptions = (
+    kind: NonNullable<ReturnType<typeof panel>>,
+    field?: string,
+  ) => {
     if (panel() === kind) {
       closeOptions();
       return;
     }
-    if (kind === "restart") {
+    if (kind !== "move") {
       setRestartTo("");
       setModel(agent().model ?? "");
       setEffort(agent().effort ?? "");
@@ -627,12 +661,10 @@ export function RoleTabHeader(props: {
       compact
     />
   );
-  const changeAccount = closeThen(() =>
-    toggleOptions(
-      accountPanel(),
-      accountPanel() === "restart" ? restartToId : undefined,
-    ),
-  );
+  const changeAccount = closeThen(() => {
+    const kind = accountPanel();
+    toggleOptions(kind, kind === "move" ? undefined : restartToId);
+  });
   const stopAction = (place: Place) => (
     <RoleAction
       label={text.stop}
@@ -878,13 +910,15 @@ export function RoleTabHeader(props: {
           onSubmit={(event) => {
             event.preventDefault();
             if (settings()) {
+              const session: "new" | "resume" =
+                switchingAccount() && !switchAccountReason() ? "resume" : "new";
               const args = {
-                session: "new" as const,
-                account_id: restartTo() || undefined,
+                session,
+                account_id: relaunchAccount(),
                 model: model().trim() || null,
                 effort: effort() || null,
               };
-              guarded(text.applyRestart, (at) =>
+              guarded(restartActionLabel(), (at) =>
                 props.controls.mutateRole(
                   "agent.relaunch",
                   { ...args, ...at },
@@ -980,8 +1014,8 @@ export function RoleTabHeader(props: {
                   options={[
                     {
                       value: "",
-                      label: restartAccount()
-                        ? `${text.keepAccount} · ${restartAccount()}`
+                      label: restartAccount()?.label
+                        ? `${text.keepAccount} · ${restartAccount()?.label}`
                         : text.keepAccount,
                     },
                     ...accounts().map((account) => ({
@@ -994,15 +1028,29 @@ export function RoleTabHeader(props: {
               </div>
             </Show>
           </div>
+          <Show when={switchAccountReason()}>
+            {(reason) => (
+              <p
+                id={switchAccountReasonId}
+                class="role-tab-notice"
+                role="status"
+              >
+                {reason()}
+              </p>
+            )}
+          </Show>
           <div class="core-form-actions">
             <button
               type="submit"
               class="primary"
+              aria-describedby={
+                switchAccountReason() ? switchAccountReasonId : undefined
+              }
               disabled={Boolean(
                 pending() || (settings() ? busyReason() : moveReason()),
               )}
             >
-              {settings() ? text.applyRestart : text.moveApply}
+              {settings() ? restartActionLabel() : text.moveApply}
             </button>
             <button type="button" class="quiet" onClick={closeOptions}>
               {text.cancel}

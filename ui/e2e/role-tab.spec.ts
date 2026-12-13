@@ -944,6 +944,49 @@ test.describe("starting a stopped role", () => {
   const roleRequests = (page: Page) =>
     page.evaluate(() => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown);
 
+  test("switching accounts without a resumable session offers an explicit new session", async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(now);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          session: { ...stopped.agent!.session, resumable: false },
+        },
+      },
+      epoch,
+      at,
+      accounts: [spent, second],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Сменить аккаунт" }).click();
+    const form = header.getByRole("form", { name: "Параметры перезапуска" });
+    await form.getByRole("combobox", { name: "Аккаунт" }).click();
+    await header.getByRole("option", { name: "Резервная подписка" }).click();
+    const startNew = form.getByRole("button", { name: "Новый сеанс" });
+    await expect(startNew).toHaveAccessibleDescription(
+      "Файл сеанса недоступен.",
+    );
+    await expect.poll(() => roleRequests(page)).toEqual([]);
+    await startNew.click();
+    await expect
+      .poll(() => roleRequests(page))
+      .toEqual([
+        expect.objectContaining({
+          role_id: roleId,
+          expect_generation: 1,
+          session: "new",
+          account_id: secondAccountId,
+        }),
+      ]);
+  });
+
   for (const width of [390, 1440]) {
     test(`a stopped role leads with «Запустить», which resumes it, at ${width}px`, async ({
       page,
@@ -1071,7 +1114,7 @@ test.describe("starting a stopped role", () => {
           expect.objectContaining({
             role_id: roleId,
             expect_generation: 1,
-            session: "new",
+            session: "resume",
             account_id: secondAccountId,
           }),
         ]);

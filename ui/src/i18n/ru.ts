@@ -448,6 +448,12 @@ export const ru = {
       newSession: "Новый сеанс",
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
+      switchCodexSession:
+        "Codex не может продолжить этот сеанс на другом аккаунте.",
+      switchPlainHome:
+        "Сеанс Qwen Code нельзя перенести между этими аккаунтами.",
+      switchMeteredSession:
+        "Сеанс можно перенести только на подписку без доплат.",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
       limitStartRefused:
