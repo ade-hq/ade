@@ -896,12 +896,32 @@
 
   async function fullWidthTerminal(width) {
     const panel = terminalPanel();
+    const previous = activeTerminal();
+    await press("Новый терминал", panel);
+    const scratch = await until("a separate terminal for resizing", () => {
+      const selected = activeTerminal();
+      return selected && selected !== previous ? selected : null;
+    });
+    try {
+      await drawFullWidthTerminal(panel, width);
+    } finally {
+      await press("Завершить терминал", panel);
+      await until(
+        "the resize test terminal closed",
+        () => activeTerminal() !== scratch,
+      );
+      if (activeTerminal() !== previous) chooseTerminal(previous);
+      await shellInput();
+    }
+  }
+
+  async function drawFullWidthTerminal(panel, width) {
     const terminal = panel.querySelector(".terminal-screen");
     const mount = terminal.querySelector(".terminal-mount");
     const screen = terminal.querySelector(".xterm-screen");
     const input = await shellInput();
     const sentence =
-      "This terminal draws a full width box and wraps these words at the edge of the pane before drawing the bottom rule.";
+      "This terminal draws a full width box and wraps these words at the edge of the pane. The first and last rules reach the same column when the window is narrow and when the window is wide.";
     const script = [
       "saved=$(stty -g)",
       "stty -echo",
