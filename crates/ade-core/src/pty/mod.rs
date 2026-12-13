@@ -11,8 +11,6 @@ mod read;
 mod rest;
 mod screen;
 pub(crate) use screen::HISTORY;
-#[cfg(test)]
-pub(crate) use screen::Screen;
 mod typed;
 mod wait;
 pub(crate) use typed::Submission;
@@ -772,6 +770,8 @@ impl Manager {
             .hub
             .has_size_owner(connection)
             .then(|| streams.is_owner(key));
+        // The one terminal history the view keeps (core-ipc 4.5.4, 5.1, ADE-39).
+        let history_lines = u32::try_from(HISTORY).expect("terminal history fits in u32");
         service.hub.respond(connection, id, |ev| {
             Success::new(
                 id,
@@ -784,6 +784,7 @@ impl Manager {
                     state: row.state,
                     size: streams.size,
                     size_owner,
+                    history_lines: Some(history_lines),
                     output_epoch: epoch,
                     seq_head,
                 },
@@ -1534,7 +1535,7 @@ pub(crate) mod tests_hook {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_resize;
+    use super::{needs_resize, screen::Screen};
 
     #[test]
     fn a_size_the_os_holds_needs_no_resize_unless_an_earlier_one_is_unsettled() {
@@ -1543,5 +1544,48 @@ mod tests {
         // The unsettled resize may still land: the owner's size is queued
         // behind it even when the OS shows that size.
         assert!(needs_resize((120, 40), (120, 40), true));
+    }
+
+    #[test]
+    fn the_default_reattach_restores_exactly_the_history_the_core_keeps() {
+        let history = crate::supervisor::default_snapshot_lines();
+        let size = crate::wire::common::Size { cols: 40, rows: 8 };
+        let rows = usize::from(size.rows);
+        // More lines than the history and the screen hold together.
+        let printed: Vec<_> = (0..history + rows + 100)
+            .map(|number| format!("row-{number:05}"))
+            .collect();
+        let output = printed.join("\r\n");
+        let mut screen = Screen::new(size);
+        screen.render(0, output.len() as u64, output.as_bytes(), size);
+
+        let (_, held, _) = screen.plain_lines(usize::MAX);
+        assert!(
+            held.len() <= history + rows,
+            "the core holds {} history rows, more than {history}",
+            held.len() - rows
+        );
+
+        let limit = crate::ipc::default_limits().max_snapshot_bytes as usize;
+        let replay = screen.snapshot(history, limit);
+        let height = std::num::NonZeroU16::new(size.rows).unwrap();
+        let width = std::num::NonZeroU16::new(size.cols).unwrap();
+        let mut display = vt100::Parser::new(height, width, 2 * history);
+        display.process(&replay);
+        let mut restored = Vec::new();
+        let mut offset = display.screen().scrollback_len();
+        while offset > 0 {
+            display.screen_mut().set_scrollback(offset);
+            let count = offset.min(rows);
+            restored.extend(display.screen().rows(0, width.get()).take(count));
+            offset -= count;
+        }
+        display.screen_mut().set_scrollback(0);
+        restored.extend(display.screen().rows(0, width.get()));
+        assert_eq!(
+            restored,
+            printed[printed.len() - history - rows..],
+            "a reattach must restore exactly the last {history} history rows and the screen"
+        );
     }
 }

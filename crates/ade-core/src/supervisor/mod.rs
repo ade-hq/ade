@@ -1167,6 +1167,20 @@ pub(crate) fn basename(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// The `snapshot_lines` of an empty `config.toml`, for the terminal history
+/// test in `pty` (core-ipc 5.2, ADE-39).
+#[cfg(test)]
+pub(crate) fn default_snapshot_lines() -> usize {
+    use ade_platform::fake::{FakeConfig, platform};
+
+    let root = tempfile::tempdir().expect("temporary directory");
+    let (platform, _) = platform(FakeConfig::new(root.path())).expect("fake platform");
+    let config_dir = &platform.paths.dirs().config;
+    platform.paths.ensure_private_dir(config_dir).expect("config directory");
+    std::fs::write(config_dir.join("config.toml"), "").expect("empty config");
+    Config::read(&platform).expect("default config").snapshot_lines
+}
+
 #[cfg(test)]
 mod config_tests {
     use super::*;
@@ -1220,51 +1234,6 @@ mod config_tests {
                     .unwrap()
                     .contains("config_version 2"),
                 "{report}"
-            );
-        });
-    }
-
-    #[test]
-    fn the_default_reattach_restores_exactly_the_history_the_core_keeps() {
-        with_config("", |platform, _| {
-            let history = Config::read(platform).unwrap().snapshot_lines;
-            let size = crate::wire::common::Size { cols: 40, rows: 8 };
-            let rows = usize::from(size.rows);
-            // More lines than the history and the screen hold together.
-            let printed: Vec<_> = (0..history + rows + 100)
-                .map(|number| format!("row-{number:05}"))
-                .collect();
-            let output = printed.join("\r\n");
-            let mut screen = crate::pty::Screen::new(size);
-            screen.render(0, output.len() as u64, output.as_bytes(), size);
-
-            let (_, held, _) = screen.plain_lines(usize::MAX);
-            assert!(
-                held.len() <= history + rows,
-                "the core holds {} history rows, more than {history}",
-                held.len() - rows
-            );
-
-            let limit = crate::ipc::default_limits().max_snapshot_bytes as usize;
-            let replay = screen.snapshot(history, limit);
-            let height = std::num::NonZeroU16::new(size.rows).unwrap();
-            let width = std::num::NonZeroU16::new(size.cols).unwrap();
-            let mut display = vt100::Parser::new(height, width, 2 * history);
-            display.process(&replay);
-            let mut restored = Vec::new();
-            let mut offset = display.screen().scrollback_len();
-            while offset > 0 {
-                display.screen_mut().set_scrollback(offset);
-                let count = offset.min(rows);
-                restored.extend(display.screen().rows(0, width.get()).take(count));
-                offset -= count;
-            }
-            display.screen_mut().set_scrollback(0);
-            restored.extend(display.screen().rows(0, width.get()));
-            assert_eq!(
-                restored,
-                printed[printed.len() - history - rows..],
-                "a reattach must restore exactly the last {history} history rows and the screen"
             );
         });
     }
