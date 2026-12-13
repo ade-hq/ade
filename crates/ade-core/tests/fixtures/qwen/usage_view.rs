@@ -59,4 +59,16 @@ fn a_qwen_subscriptions_quota_error_is_a_fresh_reached_window_with_no_percent_an
     assert_eq!(window["ends_by"], "none", "{view}");
     assert_eq!(window["state"], "current", "{view}");
     assert_eq!(reading["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(view["qwen_console_why"], "qwen_console_closed");
+
+    let response = setup.fixture.core.request(
+        &mut *connection,
+        31,
+        "account.qwen_console_report",
+        json!({"account_id": setup.source, "report": {"state": "sign_in"}}),
+    );
+    assert_eq!(response["ok"], true, "{response}");
+    let view = limits_of(&setup.fixture, &mut *connection, &setup.source);
+    assert_eq!(view["qwen_console_why"], "qwen_console_sign_in");
+    assert_eq!(view["reading"], *reading);
 }

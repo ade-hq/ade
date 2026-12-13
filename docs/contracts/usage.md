@@ -49,7 +49,7 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 
 `why` for `none`, first match wins. Each case rests on a fact the store or the reader's own check holds at `as_of`:
 
-For a Qwen subscription, the console state of 2.6 supplies `why` when neither the console nor the CLI has a reading.
+For a Qwen subscription, the console state of 2.6 supplies `why` when neither the console nor the CLI has a reading. If the row falls back to a stored CLI quota error, the account row carries the same reason in `qwen_console_why` alongside the reading.
 
 1. `signed_out`: the account's `sign_in.state` is `signed_out` or `expired`. A changed sign-in deletes the reading (accounts 4.3).
 2. `quota_only`: a Qwen Code account outside the console subscription path. The CLI quota error is its available source (accounts 4.1).
@@ -136,13 +136,13 @@ Under the windows the detail says that a vendor's limit counts everything the ac
 
 When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
 
-Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_console` reading shows the monthly window, reset and read time. It is fresh for one hour. When the console has no reading, `qwen_console_closed`, `qwen_console_loading`, `qwen_console_sign_in` and `qwen_console_unavailable` tell the user what to do. The desktop opens or restores that account's console from the row.
+Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_console` reading shows the monthly window, reset and read time. It is fresh for 70 minutes, allowing time for the hourly refresh to finish. When the console has no reading, `qwen_console_closed`, `qwen_console_loading`, `qwen_console_sign_in` and `qwen_console_unavailable` tell the user what to do, including when the row shows a stored CLI quota error. The desktop opens or restores that account's console from the row.
 
 ### 2.7 Updates and `next_change_at`
 
 `next_change_at` is the earliest of these instants, null when there is none:
 
-- the deadline of each live Qwen console report and, for its monthly reading, `read_at + 1 hour + 1 ms`;
+- the deadline of each live Qwen console report and, for its monthly reading, `read_at + 70 minutes + 1 ms`;
 - `read_at + limit_fresh_ms + 1 ms` of each `fresh` reading other than a Qwen quota error: a reading is still `fresh` at exactly `read_at + limit_fresh_ms` and `stale` 1 ms later;
 - `ends_at` of each `current` window whose `ends_by` is `reset` or `length`: the window becomes `reset` or `ended` and its gates drop it;
 - for each `used` relation the result shows, whatever other relations the pair has, the end of the 720-hour span of the pair's newest bucket (`hour + 720 h`), when the flag disappears from the account's `projects` (and the `place` may change).
@@ -469,6 +469,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "sign_in": { "enum": ["signed_in", "signed_out", "expired", "configured", "unknown"] },
       "place": { "description": "Present exactly when the request named a project (usage.md 2.4).", "enum": ["allowed", "bound", "saved", "used", "other"] },
       "reading": { "$ref": "#/$defs/UsageLimitsReading" },
+      "qwen_console_why": { "description": "Why the console has no monthly reading when the row shows the stored CLI quota error.", "enum": ["qwen_console_closed", "qwen_console_loading", "qwen_console_sign_in", "qwen_console_unavailable"] },
       "ceiling": { "$ref": "#/$defs/UsageLimitShare" },
       "projects": { "description": "Every live related project; no cap (usage.md 5.9).", "type": "array", "items": { "$ref": "#/$defs/UsageLimitsProject" } }
     }

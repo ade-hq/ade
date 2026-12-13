@@ -940,6 +940,7 @@ type Bridge = {
   emit: (topic: string, name: string, data: object) => void;
   qwenReading: (
     reading: Common_usage_limits_result["accounts"][number]["reading"],
+    why?: Common_usage_limits_result["accounts"][number]["qwen_console_why"],
   ) => void;
 };
 
@@ -1023,12 +1024,14 @@ function coreBridge(setup: Setup) {
       for (const [sub, topics] of subscriptions)
         if (topics.includes(topic)) send({ t: "evt", sub, ev, name, data });
     },
-    qwenReading(reading) {
+    qwenReading(reading, why) {
       const row = setup.limits.accounts.find(
         (item) => item.client === "qwen_code",
       );
       if (!row) throw new Error("Missing Qwen fixture");
       row.reading = reading;
+      if (why === undefined) delete row.qwen_console_why;
+      else row.qwen_console_why = why;
       bridge.emit("accounts", "account.updated", {
         account: setup.accounts.find(({ id }) => id === row.account_id),
       });
@@ -1253,15 +1256,44 @@ for (const viewport of sizes) {
         { accountId: qwenId, title: "Qwen: Qwen рабочий" },
       ]);
 
-      const setReading = (reading: typeof qwen.reading) =>
+      const setReading = (...args: Parameters<Bridge["qwenReading"]>) =>
         page.evaluate((next) => {
           (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.qwenReading(
-            next,
+            ...next,
           );
-        }, reading);
+        }, args);
       await setReading({ state: "none", why: "qwen_console_sign_in" });
       await expect(row).toContainText("Войдите в Qwen");
       await expect(openWindow).toBeVisible();
+      await setReading(
+        {
+          state: "fresh",
+          source: "qwen_quota_error",
+          read_at: now,
+          completeness: "complete",
+          headline: "quota",
+          windows: [
+            {
+              name: "quota",
+              class: "other",
+              state: "current",
+              used_percent: null,
+              reached: true,
+              resets_at: null,
+              window_minutes: null,
+              ends_at: null,
+              ends_by: "none",
+            },
+          ],
+        },
+        "qwen_console_closed",
+      );
+      await expect(row).toContainText("Окно Qwen закрыто");
+      await expect(row).toContainText(/квота исчерпана/i);
+      await expect(openWindow).toBeVisible();
+      await openWindow.click();
+      expect(await asked(page, "open_qwen_console")).toHaveLength(2);
+      await capture(page, info, "ade-176-qwen-quota-error");
       const reset = new Date(Date.parse(now) + 86_400_000).toISOString();
       await setReading({
         state: "fresh",

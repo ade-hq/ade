@@ -430,6 +430,7 @@ pub(super) fn compute(
     for (index, row) in accounts.iter().enumerate() {
         let account = &row.account;
         let reading = account.limits.as_ref();
+        let mut qwen_console_why = None;
         let (view, deadlines) = match qwen {
             Some(qwen)
                 if account.client == AccountClient::QwenCode
@@ -448,7 +449,10 @@ pub(super) fn compute(
                         },
                         Vec::new(),
                     ),
-                    qwen_console::Display::Missing(_) => reading_view(store, row, as_of, fresh_ms)?,
+                    qwen_console::Display::Missing(why) => {
+                        qwen_console_why = Some(why);
+                        reading_view(store, row, as_of, fresh_ms)?
+                    }
                 }
             }
             _ => reading_view(store, row, as_of, fresh_ms)?,
@@ -510,6 +514,7 @@ pub(super) fn compute(
             sign_in: account.sign_in.state,
             place: project.map(|_| place),
             reading: view,
+            qwen_console_why,
             ceiling,
             projects: related,
         };

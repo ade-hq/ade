@@ -3046,6 +3046,11 @@ export type Common_UsageLimitsAccount = {
   sign_in: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
   place?: "allowed" | "bound" | "saved" | "used" | "other";
   reading: Common_UsageLimitsReading;
+  qwen_console_why?:
+    | "qwen_console_closed"
+    | "qwen_console_loading"
+    | "qwen_console_sign_in"
+    | "qwen_console_unavailable";
   ceiling?: Common_UsageLimitShare;
   projects: Common_UsageLimitsProject[];
 };

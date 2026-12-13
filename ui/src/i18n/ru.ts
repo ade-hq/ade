@@ -1945,6 +1945,7 @@ export const ru = {
       qwenOpen: "Открыть окно Qwen",
       qwenTitle: (account: string) => `Qwen: ${account}`,
       qwenHint: "Войдите в аккаунт в окне Qwen и оставьте окно открытым.",
+      qwenRetry: "Откройте окно Qwen, чтобы повторить чтение.",
       qwenPhone:
         "Откройте окно Qwen в adehq на компьютере, войдите и оставьте его открытым.",
       qwenOpenFailed: "Не удалось открыть окно Qwen. Попробуйте ещё раз.",

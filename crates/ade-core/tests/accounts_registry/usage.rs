@@ -382,9 +382,10 @@ fn qwen_console_month_and_reasons_follow_the_window_without_updating_cli_limits(
             .as_millis(),
     )
     .unwrap();
+    let earlier_read = read_at_ms - 65 * 60_000;
     let month = json!({
         "state": "month", "used_percent": 42.5,
-        "read_at_ms": read_at_ms, "resets_at_ms": read_at_ms + 86_400_000,
+        "read_at_ms": earlier_read, "resets_at_ms": read_at_ms + 86_400_000,
     });
     for (index, (report, why)) in [
         (month, None),
@@ -405,6 +406,7 @@ fn qwen_console_month_and_reasons_follow_the_window_without_updating_cli_limits(
         if let Some(why) = why {
             assert_eq!(reading["why"], why, "{reading}");
         } else {
+            assert_eq!(reading["state"], "fresh", "{reading}");
             assert_eq!(reading["source"], "qwen_console", "{reading}");
             assert_eq!(reading["windows"][0]["name"], "month");
             assert_eq!(reading["windows"][0]["used_percent"], 42.5);

@@ -191,6 +191,8 @@ pub struct UsageLimitsAccount {
     pub place: Option<UsagePlace>,
     pub reading: UsageLimitsReading,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qwen_console_why: Option<UsageNoneWhy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling: Option<UsageLimitShare>,
     pub projects: Vec<UsageLimitsProject>,
 }

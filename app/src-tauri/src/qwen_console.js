@@ -45,6 +45,7 @@
     return document.readyState === "complete" ? "unavailable" : "loading";
   }
   if (!start) return "ready";
+  if (globalThis.__adeQwenRead?.result === null) return "busy";
 
   const unavailable = { state: "unavailable" };
   const requestJson = async (url, options) => {

@@ -57,8 +57,9 @@ const staleRoom = { bar: 8, reason: 13 };
 
 function needsQwenConsole(account: LimitsAccount): boolean {
   return (
-    account.reading.state === "none" &&
-    account.reading.why.startsWith("qwen_console_")
+    account.qwen_console_why !== undefined ||
+    (account.reading.state === "none" &&
+      account.reading.why.startsWith("qwen_console_"))
   );
 }
 
@@ -66,6 +67,13 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
   const desktop = isTauri();
   const [opening, setOpening] = createSignal(false);
   const [problem, setProblem] = createSignal<string>();
+  const hint = () => {
+    if (!desktop) return text.qwenPhone;
+    const { reading, qwen_console_why } = props.account;
+    const why =
+      qwen_console_why ?? (reading.state === "none" ? reading.why : undefined);
+    return why === "qwen_console_unavailable" ? text.qwenRetry : text.qwenHint;
+  };
   async function open() {
     setOpening(true);
     setProblem(undefined);
@@ -84,8 +92,11 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
   }
   return (
     <div class="usage-qwen">
+      <Show when={props.account.qwen_console_why}>
+        {(why) => <span>{text.why[why()]}</span>}
+      </Show>
       <Show when={props.hint}>
-        <span class="muted">{desktop ? text.qwenHint : text.qwenPhone}</span>
+        <span class="muted">{hint()}</span>
       </Show>
       <Show when={desktop}>
         <button
@@ -500,6 +511,9 @@ function AccountCells(props: RowProps) {
                       />
                     </span>
                   )}
+                </Show>
+                <Show when={props.account.qwen_console_why}>
+                  <QwenConsoleAction account={props.account} hint />
                 </Show>
               </td>
             </>

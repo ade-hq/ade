@@ -20,9 +20,10 @@ use crate::{
 };
 
 const LEASE_MS: i64 = 90_000;
-pub(crate) const FRESH_MS: i64 = 3_600_000;
-const MAX_AGE_MS: i64 = 2 * FRESH_MS;
-const MAX_RESET_AHEAD_MS: i64 = 40 * 24 * FRESH_MS;
+const HOUR_MS: i64 = 3_600_000;
+pub(crate) const FRESH_MS: i64 = 70 * 60_000;
+const MAX_AGE_MS: i64 = 2 * HOUR_MS;
+const MAX_RESET_AHEAD_MS: i64 = 40 * 24 * HOUR_MS;
 
 #[derive(Default)]
 pub(crate) struct Readings(Mutex<HashMap<String, (QwenConsoleReport, i64)>>);
