@@ -61,7 +61,10 @@ const text = strings.team;
 const global = text.global;
 const columns = text.roster.columns;
 
-/** Roles a group reported; null for one that could not read them. */
+/**
+ * Roles a group reported once its read settled; null for one that could not
+ * read them. A group not in the map is still reading.
+ */
 type Counts = ReadonlyMap<string, number | null>;
 type Report = (projectId: string, count: number | null | undefined) => void;
 
@@ -319,56 +322,84 @@ function CoreGroup(props: {
     () => props.core.liveRoles?.(projectId) ?? null,
   );
   const taskOf = (roleId: string) => roleTask(props.team.settled(), roleId);
+  const failure = () => {
+    const read = roster.read();
+    return read.state === "failed" ? read : null;
+  };
+  // Counted once the role list has answered; a core without role control
+  // has its role tabs only, and those come with the connection.
+  const settled = () =>
+    roster.read().state !== "pending" ||
+    (Boolean(controls.client()) && !controls.roleAvailable());
   createEffect(
-    () => (roster.failed() ? null : roster.count()),
+    () => (failure() ? null : settled() ? roster.count() : undefined),
     (count) => props.report(projectId, count),
   );
   return (
     <Show
-      when={!roster.failed()}
+      when={failure()}
       fallback={
-        <Failed project={props.project} reason={text.roster.live.failed} />
+        <Show when={roster.count() > 0}>
+          <Group
+            project={props.project}
+            titleId={titleId}
+            count={roster.count()}
+          >
+            <For each={roster.terminals()} keyed={(item) => item.id}>
+              {(item) => (
+                <li class="roster-item">
+                  <CoreTabRow
+                    controls={controls}
+                    terminal={item()}
+                    task={taskOf(item().agent?.role_id ?? "")}
+                    href={props.href}
+                    projectTitle={titleId}
+                  />
+                </li>
+              )}
+            </For>
+            <For each={roster.waiting()} keyed={(item) => item.id}>
+              {(item) => (
+                <li class="roster-item">
+                  <CoreWaitingRow
+                    role={item()}
+                    task={taskOf(item().id)}
+                    href={props.href}
+                    projectTitle={titleId}
+                  />
+                </li>
+              )}
+            </For>
+          </Group>
+        </Show>
       }
     >
-      <Show when={roster.count() > 0}>
-        <Group project={props.project} titleId={titleId} count={roster.count()}>
-          <For each={roster.terminals()} keyed={(item) => item.id}>
-            {(item) => (
-              <li class="roster-item">
-                <CoreTabRow
-                  controls={controls}
-                  terminal={item()}
-                  task={taskOf(item().agent?.role_id ?? "")}
-                  href={props.href}
-                  projectTitle={titleId}
-                />
-              </li>
-            )}
-          </For>
-          <For each={roster.waiting()} keyed={(item) => item.id}>
-            {(item) => (
-              <li class="roster-item">
-                <CoreWaitingRow
-                  role={item()}
-                  task={taskOf(item().id)}
-                  href={props.href}
-                  projectTitle={titleId}
-                />
-              </li>
-            )}
-          </For>
-        </Group>
-      </Show>
+      {(read) => (
+        <Failed
+          project={props.project}
+          error={read().error}
+          report={props.report}
+        />
+      )}
     </Show>
   );
 }
 
-/** A project whose roles could not be read: one line with the reason. */
+/**
+ * A project whose roles could not be read: one line with the reason the core
+ * gave, its code and own words on hover.
+ */
 function Failed(props: {
   project: Project;
-  reason: string;
+  error: unknown;
+  report: Report;
   onRetry?: () => void;
 }) {
+  const reason = () => describeError(props.error);
+  createEffect(
+    () => props.project.id,
+    (id) => props.report(id, null),
+  );
   return (
     <p
       class="global-roster-failed"
@@ -378,8 +409,11 @@ function Failed(props: {
       <span class="global-roster-failed-name" title={props.project.name}>
         {props.project.name}
       </span>
-      <span class="global-roster-failed-reason">
-        {global.failed}: {props.reason}
+      <span
+        class="global-roster-failed-reason"
+        title={reason().detail ?? undefined}
+      >
+        {global.failed}: {reason().text}
       </span>
       <Show when={props.onRetry}>
         {(retry) => (
@@ -442,8 +476,11 @@ export function GlobalRoster() {
     projects().reduce((sum, project) => sum + (known(project) ?? 0), 0);
   const withRoles = () =>
     projects().filter((project) => (known(project) ?? 0) > 0).length;
-  // No project has a role: every one of them said so.
-  const empty = () => projects().every((project) => known(project) === 0);
+  // Every project's read has settled, failed ones included.
+  const settled = () => projects().every((project) => counts().has(project.id));
+  // No project has a role: every one of them said so once read.
+  const empty = () =>
+    settled() && projects().every((project) => known(project) === 0);
 
   return (
     <div class="global-roster">
@@ -454,32 +491,37 @@ export function GlobalRoster() {
           </p>
         }
       >
-        <Show
-          when={!empty()}
-          fallback={
-            <div class="region-empty global-roster-empty">
-              <p class="empty-title">{global.empty}</p>
-              <p class="muted">{global.emptyText}</p>
-            </div>
-          }
-        >
-          <Show when={total() > 0}>
-            <p class="muted global-roster-summary">
-              {global.summary(total(), withRoles())}
-            </p>
-          </Show>
+        <Show when={empty()}>
+          <div class="region-empty global-roster-empty">
+            <p class="empty-title">{global.empty}</p>
+            <p class="muted">{global.emptyText}</p>
+          </div>
+        </Show>
+        <Show when={total() > 0}>
+          <p class="muted global-roster-summary">
+            {global.summary(total(), withRoles())}
+          </p>
+        </Show>
+        <Show when={!settled()}>
+          <p class="muted global-roster-reading" role="status">
+            {global.loading}
+          </p>
         </Show>
         <div class="global-roster-groups" hidden={empty()}>
           <For each={projects()} keyed={(project) => project.id}>
             {(project) => (
-              // A group that fails leaves the counts as it unmounts: it is
-              // neither empty nor in the list without roles.
+              // A group that fails counts as read but neither empty nor in the
+              // list without roles; trying again reads it afresh.
               <Errored
                 fallback={(error, reset) => (
                   <Failed
                     project={project()}
-                    reason={describeError(error()).text}
-                    onRetry={reset}
+                    error={error()}
+                    report={report}
+                    onRetry={() => {
+                      report(project().id, undefined);
+                      reset();
+                    }}
                   />
                 )}
               >
@@ -488,7 +530,7 @@ export function GlobalRoster() {
             )}
           </For>
         </div>
-        <Show when={!empty() && teamless().length > 0}>
+        <Show when={teamless().length > 0}>
           <section
             class="team-section global-roster-teamless"
             aria-labelledby="global-roster-teamless"

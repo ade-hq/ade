@@ -301,6 +301,15 @@ function WaitingRow(props: {
 }
 
 /**
+ * How the project's role list was read: not answered yet, answered, or
+ * refused with the core's error (ADE-182 shows its reason and waits for it).
+ */
+export type CoreRoleRead =
+  | { state: "pending" }
+  | { state: "done" }
+  | { state: "failed"; error: unknown };
+
+/**
  * The project's roles that wait for their first start, read again whenever a
  * role tab comes or goes and after each role action.
  */
@@ -309,7 +318,7 @@ export function createCoreRoster(
   liveRoles: () => readonly Common_AdapterRole[] | null,
 ) {
   const [listed, setListed] = createSignal<readonly Common_AdapterRole[]>([]);
-  const [failed, setFailed] = createSignal(false);
+  const [read, setRead] = createSignal<CoreRoleRead>({ state: "pending" });
   const terminals = createMemo(() =>
     controls.terminals().filter((item) => item.agent),
   );
@@ -342,7 +351,7 @@ export function createCoreRoster(
       if (typeof source !== "string") {
         if (source !== null) {
           setListed(source);
-          setFailed(false);
+          setRead({ state: "done" });
         }
         return;
       }
@@ -352,11 +361,11 @@ export function createCoreRoster(
         .request("role.list", { project_id: controls.projectId() })
         .then(({ roles }) => {
           if (turn !== asked) return;
-          setFailed(false);
+          setRead({ state: "done" });
           setListed(roles);
         })
-        .catch(() => {
-          if (turn === asked) setFailed(true);
+        .catch((error: unknown) => {
+          if (turn === asked) setRead({ state: "failed", error });
         });
     },
   );
@@ -368,7 +377,10 @@ export function createCoreRoster(
   return {
     terminals,
     waiting,
-    failed: () => liveRoles() === null && failed(),
+    failed: () => liveRoles() === null && read().state === "failed",
+    /** The role read; the core's own role list counts as read. */
+    read: (): CoreRoleRead =>
+      liveRoles() === null ? read() : { state: "done" },
     count: () => terminals().length + waiting().length,
     pm,
     pmTerminal: () => {

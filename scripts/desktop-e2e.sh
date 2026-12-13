@@ -725,6 +725,10 @@ git -C "$tasks_projects/alpha" -c user.name='ADE e2e' -c user.email=e2e@example.
 git init -q -b main "$tasks_projects/overview-team"
 git -C "$tasks_projects/overview-team" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
   commit -q --allow-empty -m 'Start Overview team'
+# ADE-182: a registered project without roles, for the global «Агенты».
+git init -q -b main "$tasks_projects/quiet"
+git -C "$tasks_projects/quiet" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
+  commit -q --allow-empty -m 'Start quiet'
 printf 'config_version = 1\nprojects_root = "%s"\nrelay_url = "%s"\napp_url = "%s"\n' \
   "$tasks_projects" "http://127.0.0.1:47399" "http://127.0.0.1:47398" >"$tasks_root/config/config.toml"
 cat >"$tasks_driver" <<'DRIVER'
@@ -990,6 +994,12 @@ async function setup() {
       cwd: { kind: "project" },
       control: { set: "pm" },
     }, true);
+    // ADE-182: a project with no roles at all beside the two teams.
+    await client.request(
+      "project.register",
+      { path: join(dirname(repo), "quiet"), key: "quiet" },
+      true,
+    );
     await writeFile(state, JSON.stringify({ project: project.id, repo, roles }));
   } finally {
     client.close();

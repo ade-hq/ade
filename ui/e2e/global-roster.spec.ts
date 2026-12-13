@@ -291,6 +291,11 @@ const longProject = project(
 );
 /** Its roles cannot be read: `role.list` fails. */
 const unreadable = project(4, "sklad", "Склад", 0);
+/** Another project without roles. */
+const archive = project(5, "arkhiv", "Архив", 0);
+/** The core's code for `unreadable`'s refusal, and the line the owner reads. */
+const unreadableCode = "store_unavailable";
+const unreadableText = "Хранилище ядра недоступно";
 const longRoleName =
   "Воркер по отчётности для бухгалтерии фермерских хозяйств по регионам и валютам";
 const clients = ["claude_code", "codex", "qwen_code", "antigravity"] as const;
@@ -338,7 +343,15 @@ type Setup = FixtureBuild & {
   tasks: Common_TaskSummary[];
   /** Projects whose `role.list` fails. */
   unreadable: string[];
+  unreadableCode: string;
+  /** Projects whose `role.list` answers only on `releaseRoles()`. */
+  held: string[];
 };
+
+/** What the fake core adds to the page. */
+interface HeldRoles {
+  releaseRoles(): void;
+}
 
 /** Runs in the page: everything it needs comes in `setup`. */
 function coreBridge(setup: Setup) {
@@ -376,6 +389,11 @@ function coreBridge(setup: Setup) {
     projects_root: "/projects",
   };
   const callbacks = new Map<number, (message: unknown) => void>();
+  const held: (() => void)[] = [];
+  const release: HeldRoles = {
+    releaseRoles: () => held.splice(0).forEach((answer) => answer()),
+  };
+  Object.assign(window, release);
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   const ev = 1;
@@ -433,10 +451,15 @@ function coreBridge(setup: Setup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
-      case "role.list":
-        if (setup.unreadable.includes(String(args.project_id)))
-          return refuse(id, "internal", {});
-        return reply(id, { roles: ofProject(setup.roles, args.project_id) });
+      case "role.list": {
+        const projectId = String(args.project_id);
+        if (setup.unreadable.includes(projectId))
+          return refuse(id, setup.unreadableCode, {});
+        const answer = () =>
+          reply(id, { roles: ofProject(setup.roles, args.project_id) });
+        if (setup.held.includes(projectId)) return held.push(answer);
+        return answer();
+      }
       case "task.list":
         return reply(id, {
           tasks: ofProject(setup.tasks, args.project_id),
@@ -510,6 +533,7 @@ async function addCore(
     projects: Common_Project[];
     tasks?: Common_TaskSummary[];
     unreadable?: Common_Project[];
+    held?: Common_Project[];
   },
 ) {
   await addCoreBridge<Setup>(page, coreBridge, {
@@ -523,6 +547,8 @@ async function addCore(
     accounts: [claudeAccount, codexAccount, qwenAccount, longAccount],
     tasks: options.tasks ?? [],
     unreadable: (options.unreadable ?? []).map((item) => item.id),
+    unreadableCode,
+    held: (options.held ?? []).map((item) => item.id),
   });
 }
 
@@ -759,12 +785,31 @@ for (const { width, height } of [
     });
 
     test("core: no project has roles", async ({ page }, info) => {
-      await addCore(page, [], { projects: [quiet] });
+      // The core holds back the roles of «Пустой проект» until released.
+      await addCore(page, [], { projects: [quiet, archive], held: [quiet] });
       await openAgents(page, "/?section=agents");
+      const items = teamless(page).getByRole("listitem");
+      await expect(items).toHaveCount(1);
+      await expect(items).toContainText("Архив");
+      // A read still pending: no empty state, the page says it is reading.
+      await expect(page.locator(".global-roster-reading")).toHaveText(
+        "Читаем роли проектов…",
+      );
+      await expect(page.locator(".global-roster-empty")).toHaveCount(0);
+      await page.evaluate(() =>
+        (window as unknown as HeldRoles).releaseRoles(),
+      );
       await expect(page.locator(".global-roster-empty")).toContainText(
         "Ролей пока нет",
       );
-      await expect(teamless(page)).toHaveCount(0);
+      await expect(page.locator(".global-roster-reading")).toHaveCount(0);
+      // Each project without a team still has its line below.
+      await expect(items).toHaveCount(2);
+      for (const name of ["Пустой проект", "Архив"])
+        await expect(items.filter({ hasText: name })).toContainText(
+          "нет ролей",
+        );
+      expect(await horizontalOverflow(page)).toEqual([]);
       await capture(page, info, "core-empty");
     });
 
@@ -788,8 +833,12 @@ for (const { width, height } of [
         '.global-roster-failed[data-project="sklad"]',
       );
       await expect(failed).toContainText("Склад");
-      await expect(failed).toContainText(
-        "Роли не прочитаны: Роли не загрузились.",
+      // The core's reason, in the owner's words; its code on hover.
+      const reason = failed.locator(".global-roster-failed-reason");
+      await expect(reason).toHaveText(`Роли не прочитаны: ${unreadableText}`);
+      await expect(reason).toHaveAttribute(
+        "title",
+        new RegExp(`^Код ответа: ${unreadableCode} · fixture: `),
       );
       await expect(group(page, "Платёжный шлюз").getByRole("link")).toHaveCount(
         4,

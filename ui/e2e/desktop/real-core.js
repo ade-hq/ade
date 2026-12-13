@@ -431,9 +431,10 @@
   }
 
   /**
-   * ADE-182: «Агенты» in the rail lists the roles of both projects of the
-   * task core, alpha and Overview team, and a role's row opens its project's
-   * «Агенты» on that role. Starts and ends on the Projects list.
+   * ADE-182: «Агенты» in the rail lists the roles of the task core's two
+   * teams, alpha and Overview team, and gives quiet, a registered project
+   * without roles, its one line; a role's row opens its project's «Агенты»
+   * on that role. Starts and ends on the Projects list.
    */
   async function globalRoster(width) {
     await open("agents");
@@ -451,7 +452,7 @@
       return group ? all("a.agent-row", group).filter(shown) : [];
     };
     await check(
-      `«Агенты» lists both projects' roles at ${width}px`,
+      `«Агенты» lists both teams' roles and quiet's line at ${width}px`,
       async () => {
         const team = await until("Overview team's three roles", () => {
           const found = rowsOf("Overview team");
@@ -482,6 +483,34 @@
             "Выберем при запуске"
         )
           throw new Error("Дизайн does not wait for its first start");
+        // quiet has no roles: one line in the list of projects without
+        // roles, and no group of its own.
+        const quiet = await until(
+          "quiet's line without roles",
+          () =>
+            all(".global-roster-teamless li", roster).find(
+              (item) => shown(item) && item.dataset.project === "quiet",
+            ) ?? null,
+        );
+        const parts = all("span", quiet).filter(shown);
+        const tops = parts.map((part) => part.getBoundingClientRect().top);
+        if (
+          !text(quiet).endsWith("нет ролей") ||
+          parts.length !== 2 ||
+          Math.max(...tops) - Math.min(...tops) > 6
+        )
+          throw new Error(`quiet's line reads «${text(quiet)}»`);
+        const listed = all(".global-roster-teamless li", roster).map(
+          (item) => item.dataset.project,
+        );
+        if (listed.includes("alpha") || listed.includes("overview-team"))
+          throw new Error(`a team is listed without roles: ${listed}`);
+        if (
+          all(".global-roster-group", roster).some(
+            (item) => item.dataset.project === "quiet",
+          )
+        )
+          throw new Error("quiet has a group of its own");
         if (width >= 1440) {
           await document.fonts.ready;
           for (const row of [...team, ...alpha]) {
