@@ -2,12 +2,13 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use ade_platform::{
     Containment, Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, ProcessTree, Signal,
 };
+use regex::Regex;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -31,6 +32,13 @@ const CONFIG_HOOKS_OFF: [&str; 3] = [
     "hook.post-index-change.enabled=false",
     "hook.reference-transaction.enabled=false",
 ];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GitMode {
+    Normal,
+    Isolated,
+    Clone,
+}
 
 /// Git executable resolution and supervised command state (§4.4.3).
 pub struct GitRunner {
@@ -95,7 +103,25 @@ impl GitRunner {
         tag: String,
         record: impl FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     ) -> CommandResult {
-        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), true)
+        self.execute(
+            cwd,
+            args,
+            tag,
+            WRITE_TIMEOUT,
+            Some(record),
+            GitMode::Isolated,
+        )
+    }
+
+    /// A wizard clone can use the owner's Git credential helper and SSH agent.
+    pub(crate) fn mutate_clone(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        tag: String,
+        record: impl FnOnce(&dyn ProcessTree) -> Result<(), Error>,
+    ) -> CommandResult {
+        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), GitMode::Clone)
     }
 
     pub(super) fn mutate(
@@ -105,7 +131,7 @@ impl GitRunner {
         tag: String,
         record: impl FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     ) -> CommandResult {
-        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), false)
+        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), GitMode::Normal)
     }
 
     fn execute<F>(
@@ -115,14 +141,14 @@ impl GitRunner {
         tag: String,
         timeout: Duration,
         record: Option<F>,
-        isolated: bool,
+        mode: GitMode,
     ) -> CommandResult
     where
         F: FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     {
         let write = record.is_some();
         let deadline = Instant::now() + timeout;
-        let started = self.spawn(cwd, args, &tag, write, isolated);
+        let started = self.spawn(cwd, args, &tag, write, mode);
         let (mut child, deadline) = match started {
             Ok(child) => (child, deadline),
             Err(failure) => {
@@ -162,8 +188,12 @@ impl GitRunner {
                 let stderr = receive(stderr, deadline, timeout)?;
                 Ok(GitOutput {
                     status,
-                    stdout,
-                    stderr_tail: sanitize_stderr(&stderr, self.platform.paths.home()),
+                    stdout: if mode == GitMode::Clone {
+                        Vec::new()
+                    } else {
+                        stdout
+                    },
+                    stderr_tail: sanitize_stderr(&stderr, self.platform.paths.home(), mode),
                 })
             });
 
@@ -190,7 +220,7 @@ impl GitRunner {
         args: &[OsString],
         tag: &str,
         write: bool,
-        isolated: bool,
+        mode: GitMode,
     ) -> Result<ade_platform::PipedChild, Error> {
         let command = self
             .command
@@ -227,10 +257,21 @@ impl GitRunner {
                 .into_iter()
                 .flat_map(|setting| ["-c".into(), setting.into()]),
         )
+        .chain(
+            (mode == GitMode::Clone)
+                .then_some([
+                    "-c".into(),
+                    "core.askPass=".into(),
+                    "-c".into(),
+                    "credential.interactive=false".into(),
+                ])
+                .into_iter()
+                .flatten(),
+        )
         .chain(args.iter().cloned())
         .collect();
         let mut env = command.environment;
-        if isolated {
+        if mode != GitMode::Normal {
             let git_variables: Vec<_> = env
                 .names()
                 .filter(|name| {
@@ -243,9 +284,26 @@ impl GitRunner {
             for name in git_variables {
                 env.remove(&name);
             }
-            env.set("GIT_CONFIG_NOSYSTEM", "1");
-            env.set("GIT_CONFIG_GLOBAL", hooks.join("config").as_os_str());
-            env.set("GIT_ALLOW_PROTOCOL", "");
+        }
+        match mode {
+            GitMode::Normal => {}
+            GitMode::Isolated => {
+                env.set("GIT_CONFIG_NOSYSTEM", "1");
+                env.set("GIT_CONFIG_GLOBAL", hooks.join("config").as_os_str());
+                env.set("GIT_ALLOW_PROTOCOL", "");
+            }
+            GitMode::Clone => {
+                env.remove(std::ffi::OsStr::new("SSH_ASKPASS"));
+                env.set("SSH_ASKPASS_REQUIRE", "never");
+                env.set("GCM_INTERACTIVE", "never");
+                env.set("NETRC", hooks.join("netrc").as_os_str());
+                env.set("GIT_ALLOW_PROTOCOL", "https:ssh");
+                env.set("GIT_SSH_VARIANT", "ssh");
+                env.set(
+                    "GIT_SSH_COMMAND",
+                    "ssh -F none -o BatchMode=yes -o IdentityFile=none -o PreferredAuthentications=publickey",
+                );
+            }
         }
         env.set("LC_ALL", "C.UTF-8");
         env.remove(std::ffi::OsStr::new("LANGUAGE"));
@@ -393,7 +451,11 @@ pub(crate) fn run_git_read_bounded(
             format!("git:read:{}", Uuid::now_v7()),
             timeout.min(runner.read_timeout),
             None,
-            ISOLATED_READS.with(std::cell::Cell::get),
+            if ISOLATED_READS.with(std::cell::Cell::get) {
+                GitMode::Isolated
+            } else {
+                GitMode::Normal
+            },
         )
         .result
 }
@@ -412,7 +474,7 @@ pub(crate) fn read_isolated(
             format!("git:read:{}", Uuid::now_v7()),
             runner.read_timeout,
             None,
-            true,
+            GitMode::Isolated,
         )
         .result
 }
@@ -427,7 +489,7 @@ pub(crate) fn sandbox_git(runner: &GitRunner, cwd: &Path, args: &[&str]) -> Resu
             format!("git:sandbox:{}", Uuid::now_v7()),
             READ_TIMEOUT,
             None,
-            true,
+            GitMode::Isolated,
         )
         .result?
         .checked()
@@ -504,9 +566,23 @@ fn receive(
     }
 }
 
-fn sanitize_stderr(bytes: &[u8], home: &Path) -> String {
+fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode) -> String {
+    // A full clone buffer may start partway through a URL. Drop its first partial line
+    // before looking for URLs, then truncate the redacted text.
+    let bytes = if mode == GitMode::Clone && bytes.len() == STDERR_BYTES {
+        bytes
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(&[][..], |end| &bytes[end + 1..])
+    } else {
+        bytes
+    };
     let decoded = String::from_utf8_lossy(bytes);
-    let mut cleaned = redact_url_userinfo(&decoded);
+    let mut cleaned = if mode == GitMode::Clone {
+        redact_clone_urls(&decoded)
+    } else {
+        redact_url_userinfo(&decoded)
+    };
     if let Some(home) = home.to_str().filter(|value| !value.is_empty()) {
         cleaned = cleaned.replace(home, "~");
     }
@@ -515,6 +591,37 @@ fn sanitize_stderr(bytes: &[u8], home: &Path) -> String {
         start += 1;
     }
     cleaned[start..].to_owned()
+}
+
+fn redact_clone_urls(text: &str) -> String {
+    static REMOTE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]*|[a-z0-9_.+-]+@(?:\[[0-9a-f:]+\]|[a-z0-9.-]+):[^\s"'<>]*"#,
+        )
+        .expect("Git remote URL pattern")
+    });
+    REMOTE
+        .replace_all(text, |matched: &regex::Captures<'_>| {
+            let remote = &matched[0];
+            let host = if let Some((_, authority)) = remote.split_once("://") {
+                let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+                authority.rsplit('@').next().unwrap_or_default()
+            } else {
+                remote.split_once('@').map_or("", |(_, host)| host)
+            };
+            if let Some(host) = host.strip_prefix('[')
+                && let Some((address, _)) = host.split_once(']')
+            {
+                return format!("[{address}]");
+            }
+            let host = host.split(':').next().unwrap_or_default();
+            if host.is_empty() {
+                "[URL]".into()
+            } else {
+                host.to_owned()
+            }
+        })
+        .into_owned()
 }
 
 pub(crate) fn redact_url_userinfo(mut rest: &str) -> String {

@@ -2,6 +2,7 @@
 //! a creation, and its steps, recovery and cancel.
 
 mod cancel;
+mod clone;
 pub(crate) mod fault;
 mod plan;
 mod run;

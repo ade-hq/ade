@@ -138,7 +138,9 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
     code:
       draft.code === "new"
         ? { kind: "new" }
-        : { kind: "folder", path: draft.source.trim() },
+        : draft.code === "clone"
+          ? { kind: "clone", url: draft.cloneUrl.trim() }
+          : { kind: "folder", path: draft.source.trim() },
     agent_mode: draft.mode,
     roles:
       draft.mode === "single"
@@ -282,6 +284,8 @@ export function writeLine(
           ? `${plan.identity.name} <${plan.identity.email}>`
           : "adehq",
       );
+    case "clone":
+      return text.write.clone(plan.clone_url, path);
     case "register":
       return plan.kind === "folder"
         ? text.write.registerFolder(path)
@@ -310,6 +314,8 @@ export function problemText(problem: Common_ProjectCreateProblem): string {
   const reason = detailString(details, "reason");
   if (code === "invalid_argument" && problem.pointer === "/key")
     return text.problem.key(reason ?? strings.wizard.name.errors.folder);
+  if (code === "invalid_argument" && problem.pointer === "/code/url")
+    return text.problem.cloneUrl;
   if (code === "no_account") {
     const client = detailString(details, "client");
     if (client && client in strings.accounts.clients)
@@ -360,7 +366,12 @@ export function problemActions(
       return [
         {
           kind: "step",
-          step: problem.pointer?.startsWith("/roles") ? "agents" : "name",
+          step:
+            problem.pointer === "/code/url"
+              ? "code"
+              : problem.pointer?.startsWith("/roles")
+                ? "agents"
+                : "name",
         },
       ];
     case "path_outside_root":
@@ -381,9 +392,11 @@ export function problemActions(
 export function stepName(
   step: Common_ProjectCreationStepName,
   mode: "single" | "team",
+  kind?: Common_ProjectCreation["kind"],
 ): string {
   if (step === "start")
     return mode === "single" ? text.steps.startAgent : text.steps.startPm;
+  if (step === "repository" && kind === "clone") return text.steps.clone;
   return text.steps[step];
 }
 
@@ -415,6 +428,8 @@ export function plannedSteps(
 export function failedLine(creation: Common_ProjectCreation): string | null {
   const failure = creation.failure;
   if (!failure) return null;
+  if (failure.step === "repository" && creation.kind === "clone")
+    return text.failed.clone;
   if (failure.step !== "start") return text.failed[failure.step];
   const item = creation.steps
     .find((step) => step.step === "start")
@@ -430,6 +445,8 @@ export function failedLine(creation: Common_ProjectCreation): string | null {
  */
 export function failureText(error: Common_Error): string {
   const reason = error.details.reason;
+  if (error.code === "git_failed" && reason === "clone_auth_required")
+    return text.cloneAuthRequired;
   const unusable =
     error.code === "account_unusable" && typeof reason === "string"
       ? strings.core.unusable[reason]
@@ -486,7 +503,7 @@ export function creationLine(creation: Common_ProjectCreation): string {
     creation.steps.find((step) => step.state === "running")?.step ??
     creation.steps.find((step) => step.state === "pending")?.step ??
     "start";
-  const step = stepName(current, creation.agent_mode);
+  const step = stepName(current, creation.agent_mode, creation.kind);
   switch (creation.state) {
     case "failed":
       return text.row.failed(step);

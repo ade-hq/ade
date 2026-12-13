@@ -710,7 +710,11 @@ function Progress(props: {
           {(step) => (
             <li data-state={step.state} data-step={step.step}>
               <span class="wizard-progress-name">
-                {stepName(step.step, props.mode)}
+                {stepName(
+                  step.step,
+                  props.mode,
+                  props.creation?.kind ?? props.plan?.kind,
+                )}
               </span>
               <span class="wizard-progress-state">
                 {text.stepState[step.state]}
@@ -946,6 +950,10 @@ export function CorePlanStep(props: {
     const opId = newOpId();
     const plan = approved.plan;
     const plan_hash = approved.plan_hash;
+    const args = draftArgs(draft());
+    if (shown.kind === "new" && args.code.kind === "clone") {
+      if (args.code.url !== plan.clone_url) return;
+    }
     let approval: Approval;
     if (shown.kind === "choose") {
       if (!shown.accountId) return;
@@ -968,7 +976,7 @@ export function CorePlanStep(props: {
         args:
           shown.kind === "continue"
             ? { continue: shown.creationId, plan_hash }
-            : { args: draftArgs(draft()), plan_hash },
+            : { args, plan_hash },
       };
     setChanges(null);
     // Kept before it is sent (projects.md 6): every resend is this record,

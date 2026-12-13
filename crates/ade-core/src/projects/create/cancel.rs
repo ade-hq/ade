@@ -290,7 +290,7 @@ fn undo(
 
     // 3. The disk: nothing is deleted; `left` names what stays.
     let mut left = Vec::new();
-    if record.kind == CreationKind::New {
+    if record.kind != CreationKind::Folder {
         left.push(record.plan.target.display.clone());
         if record.steps.done("root") {
             left.push(record.plan.root.display.clone());

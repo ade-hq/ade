@@ -60,7 +60,7 @@ pub(crate) fn creation_view(record: &CreationRecord) -> ProjectCreation {
 fn substeps(record: &CreationRecord, step: CreationStepName) -> Vec<(String, Option<String>)> {
     let own = |name: &str| (name.to_owned(), None);
     match step {
-        CreationStepName::Folder if record.kind == CreationKind::New => {
+        CreationStepName::Folder if record.kind != CreationKind::Folder => {
             let mut names = Vec::new();
             if record.plan.root_missing {
                 names.push(own("root"));
@@ -71,6 +71,7 @@ fn substeps(record: &CreationRecord, step: CreationStepName) -> Vec<(String, Opt
         CreationStepName::Repository if record.kind == CreationKind::New => {
             vec![own("init"), own("commit")]
         }
+        CreationStepName::Repository if record.kind == CreationKind::Clone => vec![own("clone")],
         CreationStepName::Folder | CreationStepName::Repository => Vec::new(),
         CreationStepName::Register => vec![own("register")],
         CreationStepName::Roles => record

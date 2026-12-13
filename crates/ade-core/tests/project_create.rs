@@ -23,6 +23,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "fixtures/project_clone_https.rs"]
+mod project_clone_https;
+
+use project_clone_https::HttpsGit;
+
 const BOUND: Duration = Duration::from_secs(20);
 
 /// How a scratch core is set up.
@@ -512,6 +517,236 @@ fn single_later(key: &str) -> Value {
         "name": "Created", "key": key, "code": {"kind": "new"}, "agent_mode": "single",
         "roles": [role("agent", "later", None)]
     })
+}
+
+fn clone_args(key: &str, url: &str) -> Value {
+    let mut args = single_later(key);
+    args["code"] = json!({"kind": "clone", "url": url});
+    args
+}
+
+fn https_git() -> (TempDir, HttpsGit, String) {
+    let scratch = tempfile::tempdir().unwrap();
+    let repo = scratch.path().join("source");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "--initial-branch=fixture"]);
+    fs::write(repo.join("readme.txt"), b"cloned over HTTPS\n").unwrap();
+    git(&repo, &["add", "readme.txt"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "Fixture",
+        ],
+    );
+    git(&repo, &["update-server-info"]);
+    let commit = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let server = HttpsGit::start(scratch.path(), repo.join(".git"));
+    (scratch, server, commit)
+}
+
+fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
+    let mut gitconfig = format!(
+        "[http]\n\tsslCAInfo = {}\n\tproxy =\n[credential]\n\tuseHttpPath = true\n",
+        server.cert.display(),
+    );
+    if let Some(askpass) = askpass {
+        gitconfig.push_str(&format!("[core]\n\taskPass = {}\n", askpass.display()));
+    }
+    Setup {
+        default_root: true,
+        gitconfig: Some(gitconfig),
+        profile: askpass.map(|path| {
+            format!(
+                "export GIT_ASKPASS='{}' SSH_ASKPASS='{}'\n",
+                path.display(),
+                path.display(),
+            )
+        }),
+    }
+}
+
+#[test]
+fn clone_plan_accepts_ssh_and_refuses_credentials_without_a_receipt_or_folder() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    for url in [
+        "ssh://git@git.example.org:2222/team/repo.git",
+        "git@git.example.org:team/repo.git",
+    ] {
+        let (plan, _) = core.plan(&clone_args("accepted", url));
+        assert_eq!(plan["problems"], json!([]));
+        assert_eq!(plan["clone_url"], url);
+    }
+    let sample = Uuid::now_v7().simple().to_string();
+    for url in [
+        format!("https://{sample}@git.example.org/team/repo.git"),
+        format!("https://git.example.org/team/repo.git?access_token={sample}"),
+        format!("ssh://git:{sample}@git.example.org/team/repo.git"),
+        format!("git@git.example.org:team/repo.git#{sample}"),
+        format!("http://git.example.org/{sample}.git"),
+    ] {
+        let args = clone_args("rejected", &url);
+        let (plan, hash) = core.plan(&args);
+        assert_eq!(plan["problems"][0]["pointer"], "/code/url");
+        assert!(plan.get("clone_url").is_none());
+        assert!(!plan.to_string().contains(&sample));
+        let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+        assert_eq!(error_code(&response), "invalid_argument");
+        assert!(!response.to_string().contains(&sample));
+    }
+    assert!(!core.projects.join("rejected").exists());
+    assert!(core.creations().is_empty());
+    assert_eq!(core.operations("project.create"), 0);
+    for filename in ["ade.sqlite3", "ade.sqlite3-wal"] {
+        let path = core.state.join(filename);
+        if path.exists() {
+            let bytes = fs::read(path).unwrap();
+            assert!(
+                !bytes
+                    .windows(sample.len())
+                    .any(|chunk| chunk == sample.as_bytes())
+            );
+        }
+    }
+}
+
+#[test]
+fn clone_over_https_keeps_the_remote_branch_and_commit() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let (_scratch, server, commit) = https_git();
+    let mut core = Core::start_with(&clone_setup(&server, None), None).unwrap();
+    let url = server.url("sample.git");
+    let args = clone_args("copied", &url);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]));
+    assert_eq!(plan["clone_url"], url);
+    assert_eq!(plan["branch"], Value::Null);
+    assert_eq!(plan["writes"][2]["what"], "clone");
+    assert!(!core.projects.exists());
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["result"]["creation"]["state"], "done");
+    assert_eq!(response["result"]["project"]["default_branch"], "fixture");
+    let target = core.projects.join("copied");
+    assert_eq!(git(&target, &["rev-parse", "HEAD"]).trim(), commit);
+    assert_eq!(
+        git(
+            &target,
+            &["config", "--local", "--get", "remote.origin.url"]
+        )
+        .trim(),
+        url
+    );
+    assert_eq!(
+        fs::read(target.join("readme.txt")).unwrap(),
+        b"cloned over HTTPS\n"
+    );
+}
+
+#[test]
+fn clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_host() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let (scratch, server, _) = https_git();
+    let askpass = scratch.path().join("askpass");
+    let ran = scratch.path().join("askpass-ran");
+    fs::write(
+        &askpass,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display()),
+    )
+    .unwrap();
+    assert!(
+        Command::new("chmod")
+            .arg("700")
+            .arg(&askpass)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut core = Core::start_with(&clone_setup(&server, Some(&askpass)), None).unwrap();
+
+    let response = core.create(&clone_args("private", &server.url("private.git")));
+    assert_eq!(error_code(&response), "git_failed", "{response}");
+    assert_eq!(
+        response["error"]["details"]["reason"], "clone_auth_required",
+        "{response}"
+    );
+    assert_eq!(response["error"]["details"]["exit_code"], 128);
+    assert!(!ran.exists());
+
+    let response = core.create(&clone_args("missing", &server.url("missing.git")));
+    assert_eq!(error_code(&response), "git_failed", "{response}");
+    let tail = response["error"]["details"]["stderr_tail"]
+        .as_str()
+        .unwrap();
+    assert!(tail.contains("127.0.0.1"));
+    assert!(!tail.contains("https://") && !tail.contains("missing.git"));
+    assert!(core.projects().is_empty());
+}
+
+#[test]
+fn a_clone_interrupted_after_checkout_is_adopted_without_another_fetch() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let (_scratch, server, commit) = https_git();
+    let mut core =
+        Core::start_with(&clone_setup(&server, None), Some("after_clone=crash")).unwrap();
+    let args = clone_args("interrupted", &server.url("sample.git"));
+    let (_, hash) = core.plan(&args);
+    let response = core.main.try_call(
+        "project.create",
+        json!({"args": args, "plan_hash": hash}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(
+        response.is_err(),
+        "the core should stop before journaling the clone"
+    );
+    core.wait_for_crash_and_restart(None);
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["failure"]["step"], "repository");
+    assert_eq!(failed["failure"]["error"]["code"], "interrupted");
+    assert!(
+        failed["failure"]["error"]["details"]
+            .get("survivors")
+            .is_none()
+    );
+    let id = failed["id"].as_str().unwrap();
+    let target = core.projects.join("interrupted");
+    assert_eq!(git(&target, &["rev-parse", "HEAD"]).trim(), commit);
+    drop(server);
+
+    let owner_file = target.join("local.txt");
+    fs::write(&owner_file, b"local work").unwrap();
+    let (plan, _) = core.plan_continue(id);
+    assert_eq!(plan["problems"][0]["code"], "folder_not_empty");
+    assert_eq!(fs::read(&owner_file).unwrap(), b"local work");
+    fs::remove_file(owner_file).unwrap();
+    let (plan, _) = core.plan_continue(id);
+    assert_eq!(plan["found"], "own_leftover");
+    assert!(
+        plan["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|write| write["what"] == "clone" && write["state"] == "done")
+    );
+    let done = core.continue_creation(id);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["result"]["creation"]["state"], "done");
+    assert_eq!(core.projects().len(), 1);
+    assert_eq!(git(&target, &["rev-parse", "HEAD"]).trim(), commit);
 }
 
 /// Git for the test's own setup and checks. A commit would start a detached `git maintenance run

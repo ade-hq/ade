@@ -1000,7 +1000,7 @@ export type Common_ProjectCreation = {
   op_id: Common_Uuid7;
   name: string;
   key: Common_Slug;
-  kind: "new" | "folder";
+  kind: "new" | "folder" | "clone";
   path: Common_DisplayPath;
   agent_mode: Common_AdapterAgentMode;
   plan_hash: Common_Sha256Hex;
@@ -1033,11 +1033,12 @@ export type Common_ProjectCreatePlan = {
   root: Common_ProjectCreatePlanPath;
   target: Common_ProjectCreatePlanPath;
   root_missing: boolean;
-  kind: "new" | "folder";
+  kind: "new" | "folder" | "clone";
   found: "none" | "empty_dir" | "own_leftover" | "repository";
   branch: Common_BranchName | null;
   identity?: Common_ProjectCreateIdentity;
   repository?: Common_ProjectCreateRepository;
+  clone_url?: string;
   key: Common_ProjectCreateKey;
   name: string;
   agent_mode: Common_AdapterAgentMode;
@@ -2530,7 +2531,15 @@ export type Common_ProjectCreatePlanRole = {
 
 export type Common_ProjectCreateWrite = {
   step: "folder" | "repository" | "register" | "roles" | "start";
-  what: "root" | "dir" | "git_init" | "commit" | "register" | "role" | "start";
+  what:
+    | "root"
+    | "dir"
+    | "git_init"
+    | "commit"
+    | "clone"
+    | "register"
+    | "role"
+    | "start";
   state: "pending" | "done";
   path?: Common_DisplayPath;
   key?: Common_Slug;
@@ -3980,6 +3989,10 @@ export type Common_ProjectCreateCode =
   | {
       kind: "folder";
       path: Common_PathArg;
+    }
+  | {
+      kind: "clone";
+      url: string;
     };
 
 export type Common_ProjectCreateDraftRole = {

@@ -26,11 +26,11 @@ Arguments are `ProjectCreateArgs` (section 2.1). Client names map `claude` to `c
 | Step | Wizard field (file:line) | Parameter | In S5a |
 | --- | --- | --- | --- |
 | Имя | `title`, trimmed, required (`NewProject.tsx:52`, `:206-207`) | `name`, 1 to 255 characters (core-ipc 4.3, register rule 7) | yes |
-| Имя | `folder`, from `folderFor(title)` or typed (`:53`, `:107-115`), checked by `/^[a-z0-9][a-z0-9-]*$/` and at most 40 (`:46-47`, `:211-217`) | `key` (`Slug`, core-ipc 4.1). The target is `<root>/<key>` for `code.kind: "new"` | yes. The core's rule decides: the UI's check lets a trailing `-` and device names through, and `project.plan` refuses them with `invalid_argument` at `/key` and the platform's `NameProblem` as `reason` |
+| Имя | `folder`, from `folderFor(title)` or typed (`:53`, `:107-115`), checked by `/^[a-z0-9][a-z0-9-]*$/` and at most 40 (`:46-47`, `:211-217`) | `key` (`Slug`, core-ipc 4.1). The target is `<root>/<key>` for `new` and `clone` | yes. The core's rule decides: the UI's check lets a trailing `-` and device names through, and `project.plan` refuses them with `invalid_argument` at `/key` and the platform's `NameProblem` as `reason` |
 | Имя | `folderTyped` (`:55`) | none: UI state only | |
 | Код | `code: "new"` (`:49`, `:421-444`) | `code: {kind: "new"}` | yes |
 | Код | `code: "existing"` with `source` a folder path (`:218-221`, `:445-472`) | `code: {kind: "folder", path}` | yes; the field takes a folder path only |
-| Код | `code: "existing"` with `source` a URL | none: `code.kind` has no clone value in S5a, so no URL reaches the core | no: the code step shows a third choice «Клонировать по ссылке» marked «скоро» and disabled **[owner]**; card S5a-3 later (section 3) |
+| Код | «Клонировать по ссылке», with the repository URL | `code: {kind: "clone", url}` | yes, card S5a-3 (section 11) |
 | Агенты | new choice «Команда» or «Один агент» **[owner]** | `agent_mode`: `team` or `single` | yes; the UI's default is `team` |
 | Агенты, team | ПМ, fixed (`fixedRoles`, `:606-633`): client, model, account | `roles[]`: `{key: "pm", title: «ПМ», client, model?, account_id?, start: "now"}` | yes |
 | Агенты, team | Разработка, fixed (`:625-631`) | `{key: "lead", title: «Разработка», client, model?, account_id?, start: "later"}` **[owner]** | yes |
@@ -56,7 +56,7 @@ Feature `create_project` (core-ipc 2.7). The core offers it only together with `
 {
   name:       string, 1..255
   key:        Slug
-  code:       {kind: "new"} | {kind: "folder", path}
+  code:       {kind: "new"} | {kind: "folder", path} | {kind: "clone", url}
   agent_mode: "single" | "team"
   roles:      ProjectCreateRole[1..16], keys unique
 }
@@ -74,11 +74,11 @@ Rules: `single` has exactly one role, key `agent`. `team` has a role with key `p
 
 `plan` (`ProjectCreatePlan`):
 
-- `root` and `target` (display and canonical), `root_missing` (the root will be created, section 4), `kind`, and `found`: for `new` `none` or `empty_dir`, and for a continue also `own_leftover` (section 7.2); for `folder` `repository`.
-- For `new`: `branch` `main` **[owner]** and `identity`, the author and committer of the first commit (section 3). For `folder`: the repository's evidence that the register step checks again (section 7.1): the canonical top level and its file id, the canonical common directory and its file id, the checked-out branch (null when detached) and the `HEAD` commit (null before the first commit).
+- `root` and `target` (display and canonical), `root_missing` (the root will be created, section 4), `kind`, and `found`: for `new` or `clone` `none` or `empty_dir`, and for a continue also `own_leftover` (section 7.2); for `folder` `repository`.
+- For `new`: `branch` `main` **[owner]** and `identity`, the author and committer of the first commit (section 3). For `folder`: the repository's evidence that the register step checks again (section 7.1): the canonical top level and its file id, the canonical common directory and its file id, the checked-out branch (null when detached) and the `HEAD` commit (null before the first commit). A `clone` plan gives `clone_url` after validation and has `branch: null`. An invalid URL is omitted from the plan and gives `invalid_argument` at `/code/url` with `reason: "clone_url"`.
 - `key`, `name`, `agent_mode`.
 - `roles`: each role as given, with `prompt` replaced by `prompt_sha256`. For each role with `start: "now"`, `account_id` is the account the start will use: the role's own `account_id` when given, else the account `account.resolve` names now (accounts.md 3.1); the start passes exactly that id (section 5). For a role with `start: "later"`, `account_id` is the given one or null.
-- `writes`: every write in order, each `{step, what, path?, key?}`: `root` (only when the root is missing), `dir`, `git_init`, `commit` (with its message), `register`, `role` per key, `start` per key with `start: "now"`. ADE writes nothing outside this list (section 4).
+- `writes`: every write in order, each `{step, what, path?, key?}`: `root` (only when the root is missing), `dir`, `git_init` and `commit` (with its message) for `new`, or `clone` for `clone`, then `register`, `role` per key, `start` per key with `start: "now"`. ADE writes nothing outside this list (section 4).
 - `problems`: `[{code, pointer?, details}]`, the refusals of section 2.2, in the order of the checks.
 
 `plan_hash` is SHA-256 in hex of the plan without `problems`, canonicalised by RFC 8785 as core-ipc 2.8 does. It covers the target and base, the declared writes and the roles with their accounts, so «Да» binds to all of them (ADE-1b S5). A prompt is covered by its hash only.
@@ -120,11 +120,11 @@ Checks 2 to 4 and the admission run inside one core-wide creation lock, so two c
 | --- | --- | --- |
 | `new` | Creates `<root>/<key>`, runs `git init` in it and makes a first commit, then registers it (section 7). The first commit is `git commit --allow-empty -m "Initial commit" -m "ADE-Create: <creation id>"`: nothing is written into the working tree, the commit exists so `worktree.create` has a base (core-ipc 4.4.4 check 5), and its trailer is the evidence that the repository is this creation's (section 7.2). The author and committer are the owner's `user.name` and `user.email` from his global Git config when both are set, read once at plan time with a plain `git config --global --get`, else the fixed name `ADE` with an address under the reserved `.invalid` domain (RFC 2606), one constant in the code; the plan shows them, and ADE passes them with `-c user.name=... -c user.email=...`, so a missing identity never stops a creation. How Git runs is section 4. | yes |
 | `folder` | Registers the existing folder in place by `project.register`'s checks 1 to 8 (core-ipc 4.3), the key and name taken from the request. Nothing is written into the folder or its `.git`, and no commit is made, even before the first commit. Only a new registration is made (section 4). | yes |
-| `clone` | Not in S5a. The wizard shows the choice as «скоро». | no; card S5a-3 later, section 11 lists what it needs |
+| `clone` | Clones the approved URL into `<root>/<key>` and registers the checkout. Git chooses the remote’s default branch and keeps its history. | yes, card S5a-3 |
 
 ## 4. Folder rules
 
-- The target of `new` is `<root>/<key>`, with the root read once at the start of the operation (core-ipc 4.2, `core.set_projects_root`): `~/project` by default on Linux and macOS, `%USERPROFILE%\project` on Windows (`Paths::projects_root_default`, platform.md 4.2). The client cannot choose another place.
+- The target of `new` and `clone` is `<root>/<key>`, with the root read once at the start of the operation (core-ipc 4.2, `core.set_projects_root`): `~/project` by default on Linux and macOS, `%USERPROFILE%\project` on Windows (`Paths::projects_root_default`, platform.md 4.2). The client cannot choose another place.
 - A missing root. On a fresh profile the default `~/project` may not exist yet; ADE sets the layout up itself (product decision: projects in one folder, which ADE creates). The plan then shows `root_missing` and a `root` write, and the `folder` step's first effect is one `mkdir` of the root. Its parent must exist (`path_not_found` otherwise); nothing above it is created. A root the owner chose with `core.set_projects_root` always exists, since that operation requires it.
 - `key` passes `Paths::check_slug` (platform.md 4.4) and is free among live projects (`project_key_taken`) and among unfinished creations (`creation_in_progress`). `name` is 1 to 255 characters after trimming.
 - The target is checked with `Paths::canonicalize` and `Paths::is_within(root, target)` (`path_outside_root`), and with `lstat` on the target itself:
@@ -133,9 +133,9 @@ Checks 2 to 4 and the admission run inside one core-wide creation lock, so two c
   - for a continue only, this creation's own leftover by section 7.2: `found: "own_leftover"`, used as it is;
   - any other directory: `folder_not_empty` with `details.path` and the next actions `choose_another_name` and `open_as_folder` (the wizard switches the code step to «Уже есть репозиторий» with that path); when a live project is registered there, `already_exists` with its id instead, which the name step already shows (`NewProject.tsx:383-408`); when the repository there belongs to a removed or missing registered project, `registered_before` instead (below);
   - a file, a symbolic link or a junction: `folder_taken` with `details.kind`.
-- For `new`, `<root>/.worktrees/<key>` must be missing or empty (`folder_not_empty` with that path), so worktrees of an earlier project with the same key never mix in. The creation does not create it; `worktree.create` does later (core-ipc 4.4.4).
+- For `new` and `clone`, `<root>/.worktrees/<key>` must be missing or empty (`folder_not_empty` with that path), so worktrees of an earlier project with the same key never mix in. The creation does not create it; `worktree.create` does later (core-ipc 4.4.4).
 - For `folder`, the path is the owner's existing folder, inside the root and outside `<root>/.worktrees` (register check 3). S5a makes only new registrations: when `project.register`'s identity check (core-ipc 4.3 check 5) would restore a removed project or relocate a missing one, the plan has the problem `registered_before` with that project's id and offers «Открыть проект» instead of creating. For a restore or relocation the UI then calls `project.register` with the path, the existing path, and opens the result; the creation itself never restores. This holds for a repository a cancelled creation left too: its registration, removed by the cancel, is restored only by «Открыть проект». A creation therefore never changes or removes a project that existed before it (realistic event: the owner moved a registered repository and picks it again in the wizard).
-- No writes outside the target. ADE's own writes are: the root when missing, the target directory, what `git init` and the first commit write inside `<target>/.git`, and ADE's store. For `folder` the list is the store alone. ADE's Git calls for a creation run as the sandbox's do (`sandbox_git`, `crates/ade-core/src/git/runner.rs:221-238`): every inherited `GIT_*` variable is removed, so `GIT_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY` and their kind cannot point Git elsewhere; `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL` naming an empty file keep the owner's system and global settings out, so no template directory, signer, hook path or default branch of his applies; prompts are off (`GIT_TERMINAL_PROMPT=0`). The commands also carry `-c core.hooksPath=<Paths::empty_dir()>` (platform.md 4.7: the portable form of `/dev/null`, which core-ipc 4.4.3 already uses), `-c commit.gpgsign=false`, the identity of section 3, and `git init --template=`. Realistic event: an owner whose shell exports `GIT_DIR`, or whose global config signs every commit or sets a hooks path.
+- No writes outside the target. ADE's own writes are: the root when missing, the target directory, what `git init` and the first commit write inside `<target>/.git`, and ADE's store. For `clone`, Git writes the checkout and `.git` in the target (section 11). For `folder` the list is the store alone. Git calls that initialise a new repository run as the sandbox's do (`sandbox_git`, `crates/ade-core/src/git/runner.rs:221-238`): every inherited `GIT_*` variable is removed, so `GIT_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY` and their kind cannot point Git elsewhere; `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL` naming an empty file keep the owner's system and global settings out, so no template directory, signer, hook path or default branch of his applies; prompts are off (`GIT_TERMINAL_PROMPT=0`). The commands also carry `-c core.hooksPath=<Paths::empty_dir()>` (platform.md 4.7: the portable form of `/dev/null`, which core-ipc 4.4.3 already uses), `-c commit.gpgsign=false`, the identity of section 3, and `git init --template=`. Realistic event: an owner whose shell exports `GIT_DIR`, or whose global config signs every commit or sets a hooks path.
 - Writes by an agent CLI after its start are the agent's work in the owner's project, not ADE's provisioning; this boundary covers ADE's own writes only.
 
 ## 5. Team, accounts and the first start
@@ -152,6 +152,7 @@ Checks 2 to 4 and the admission run inside one core-wide creation lock, so two c
 - One plan, one «Да». The plan step calls `project.plan` with the answers and shows its `writes`, roles, accounts, identity and `problems`. «Да, создать» is disabled while `problems` is not empty, with the first problem's text and its next action (section 8). It sends `project.create` with the hash of the plan it shows.
 - Idempotency key: the `op_id` (core-ipc 2.8), which becomes the creation id and the key in the first commit's trailer. The UI makes a UUIDv7 when the owner presses «Да» and keeps it in the wizard's draft (`sessionStorage`, `NewProject.tsx:196-201`) until the creation is done, cancelled or dismissed. The plan hash is part of the canonical arguments, so the same `op_id` with another plan is `op_id_conflict`, and a double press, a reload or a resend after a lost answer returns the stored outcome or `op_in_progress`. After a lost connection the UI calls `operation.get` or resends; both are safe (2.8).
 - A changed plan needs a new «Да». Anything that changes the plan between the plan step and the press (a folder appears empty, a key is taken, the resolved account changes, the folder's `HEAD` moves) gives `plan_changed` before admission, and nothing is written. A change that makes a check fail gives that check's refusal first (a folder that appears with files in it gives `folder_not_empty`), since check 3 comes before check 4. A change after admission is caught where it matters: the register step checks the folder's evidence again, and the start passes the approved account.
+- The clone URL stays in memory before approval. The wizard stores the approved URL with the request for reconnect and reload.
 - Continue uses a new `op_id` and the plan built by `project.plan {continue}`, which shows done steps as done; the owner presses «Повторить» on that plan.
 
 ## 7. Steps, failure, retry and cancellation
@@ -163,7 +164,7 @@ The creation row holds a journal (`steps`, section 9). Each step and substep is 
 | Step | Substeps and effect | Evidence | Skipped for |
 | --- | --- | --- | --- |
 | `folder` | `root`: `mkdir <root>` when the plan says it is missing; `dir`: `mkdir <target>` | none beyond the journal: an empty directory loses nothing | `folder` |
-| `repository` | `init`: `git init --template= -b main`; `commit`: the first commit with its trailer (section 3). Both are Git steps of core-ipc 4.4.3, with their spawn tag, unit kind and tree record in the operation row | the commit id | `folder` |
+| `repository` | `init`: `git init --template= -b main`; `commit`: the first commit with its trailer (section 3). For `clone`, the `clone` substep runs supervised `git clone` with templates and hooks disabled. These are Git steps of core-ipc 4.4.3, with their spawn tag, unit kind and tree record in the operation row | the commit id for `new`, the clone completion for `clone` | `folder` |
 | `register` | the registration, child `op_id` recorded first, with `agent_mode`, the outcome limited to `registered` (section 4). For `folder` it first checks, inside the repository queue, that the top level, the common directory and their file ids, the branch and `HEAD` equal the plan's; any difference fails the step with `plan_changed` and registers nothing (realistic event: the owner commits or switches branch after «Да») | the child receipt, which names the project id | none |
 | `roles` | one transaction per role (section 5) | the role ids | none |
 | `start` | `agent.start` per role with `start: "now"`, its child `op_id` recorded first | the child receipt, which names the role, its terminal and the generation (core-ipc 13.1) | none when a role starts now |
@@ -176,7 +177,8 @@ A failed step leaves everything before it in place, marks the creation `failed` 
 | --- | --- | --- | --- |
 | `folder` | nothing, or the root, or an empty target directory | a creation row: name, `~/project/<key>`, «Не удалось создать папку» with the error | `retry`; for `folder_not_empty` or `folder_taken`, `choose_another_name` and `open_as_folder` |
 | `repository` | the target with a whole or partial `.git`, not listed in Projects | the creation row, «Репозиторий не создан» | `retry` |
-| `register` | the target with its repository and first commit, not registered | the creation row, «Проект не добавлен в список» | `retry`; `open_project` for `already_exists` and `registered_before`; for `plan_changed`, the new plan and «Повторить» |
+| `repository` (`clone`) | the target with any files the clone left | the creation row, «Не удалось клонировать репозиторий» | `retry`, and `open_as_folder` when authentication needs a terminal |
+| `register` | the target with its repository, not registered | the creation row, «Проект не добавлен в список» | `retry`; `open_project` for `already_exists` and `registered_before`; for `plan_changed`, the new plan and «Повторить» |
 | `roles` | the registered project with some of its roles | the project in the list with «Создание не закончено: роли», and the creation row | `retry` |
 | `start` | the project with all its roles; a role whose start was refused before admission stays `never_started`; a role whose start was admitted has its tab | the project with «ПМ не запущен» and the reason; a tab that exists shows its own state and error as adapters.md 1.2 says | `choose_account` (`no_account`, `account_unusable`, the ceiling or share gate; section 7.3), `sign_in` (`account_unusable` with `signed_out` or `expired`, the same account after the owner signs in), `install_client`, `retry`; `restart` for an admitted start that failed |
 
@@ -187,8 +189,9 @@ What a continue does. It replays the journal in order and, before any step that 
 - `folder`: the target is missing (create it) or an empty directory (take it).
 - `repository`, `init` entered and not done: when the target is still empty (the core stopped after the journal and before Git wrote anything), `init` runs. When it holds only `.git` and `git rev-parse --git-dir` fails in it (Git or the machine stopped during `git init`), `.git` is removed and `init` runs again; when it passes with an unborn `HEAD`, the step goes on to `commit`.
 - `repository`, `commit` entered and not done: the target holds only `.git`, `git status --porcelain=v1 -z --untracked-files=all --ignored` is empty, and `main` has exactly one commit whose message carries the trailer `ADE-Create: <creation id>`. That commit is taken as done and recorded (the core stopped after Git committed and before the journal did). An unborn `HEAD` makes the commit.
+- `repository`, `clone` entered and not done: an empty target can be cloned again. A clean checkout with `.git` in the target, the approved `remote.origin.url`, and a usable `HEAD` is credited as done. When its upstream resolves, `HEAD` must match it. A target containing only a real `.git` directory left before Git could establish the repository or resolve `HEAD` can retry after removing that partial `.git`. The planner checks the evidence again before adopting the clone or retrying. A clone already recorded as done needs the same local `.git` and origin to be recognized on continue.
 - A step marked done is checked as its evidence says: the recorded commit is still on `main` (the owner may have committed more since), the registration's project is live, the roles exist.
-- Anything else at the target, at any step: `folder_not_empty` with `choose_another_name` and `open_as_folder`. ADE removes nothing but a `.git` that its own `init` left broken in an otherwise empty target.
+- Anything else at the target, at any step: `folder_not_empty` with `choose_another_name` and `open_as_folder`. ADE can remove only a partial `.git` left by an entered `init` or `clone` in an otherwise empty target.
 - `register`: the child's receipt decides (core-ipc 2.8). Not stored means the child was never admitted, and it is sent again with the same `op_id`. `succeeded` is done; `failed` is the step's failure with that error.
 - `start`: the evidence that blocks a relaunch is the child `op_id` in the journal together with the generation that the child's admission records before it spawns (core-ipc 13.1; `crates/ade-core/src/pty/lifecycle/roles.rs:543-570`). When that generation exists, the start is never sent again, whatever the receipt says, and the item takes the generation's state: `starting` or `running` is `started`; `lost` is `started_lost`, and this outcome takes precedence over the receipt's `interrupted`, since start-up makes both out of one crash (core-ipc 4.6); an `exited` generation of a failed spawn is `failed` with the receipt's error. In every case the owner restarts the role by hand with its normal Restart (`agent.relaunch`), which does not send the first prompt again. Only a start with no stored receipt and no generation was never admitted, and it is sent again with the same `op_id`. Realistic event: the core crashes just before or just after the PM's process starts; without this rule a continue could start a second vendor session with the same first prompt.
 
@@ -210,7 +213,7 @@ The undo list, in reverse order, covers only what this creation's journal names,
 
 1. Each role this creation wrote. A role with a tab: `role.remove` (stops its generation by core-ipc 4.5.9, closes its tab, marks the role removed; adapters.md 8). A role with no tab (`never_started`): the removal of section 7.5. Roles the owner added since stay; the project then stays too, step 2 is skipped and `left` names the project.
 2. The registration this creation made (always a new one, section 4): `project.remove` semantics (core-ipc 4.3), the project leaves the list.
-3. The disk: nothing is deleted. `left` names what stays: for `new` the target with its `.git` and first commit, and the root if the creation made it; for `folder` nothing, since nothing was written.
+3. The disk: nothing is deleted. `left` names what stays: for `new` and `clone` the target and the root if the creation made it; for `folder` nothing, since nothing was written.
 
 The creation becomes `cancelled` with `left` and stays listed until dismissed, with the hint that the folder can be deleted by hand or opened again. A later creation does not take it over: a new creation with the same key finds the folder taken and gets `registered_before` with «Открыть проект» when the cancel removed a registration (which `project.register` then restores), or `folder_not_empty` with «Открыть как существующую папку» when the creation stopped before registering.
 
@@ -270,12 +273,13 @@ Retention: a `done` or `cancelled` row is deleted 30 days after it ended, as rec
 
 S5a-1 as one card would be 1,900 to 2,500 lines after the recovery and cancel rules, so it is split. S5a-1a comes first and fixes the wire; S5a-1b and the stand-in part of S5a-2 can then run in parallel.
 
-Later, not in S5a: card S5a-3, clone from a URL, 500-800 lines plus its fixture. What it needs, from the review of this contract:
+Card S5a-3, clone from a URL:
 
-- Accepted URL forms: `https://host/path` and `ssh://` or `user@host:path` with no password, no query, no fragment and no user other than an SSH login, so a token in userinfo or in a query never reaches the plan, the receipt or `.git/config`.
-- No prompts: `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS` and `SSH_ASKPASS` unset, `core.askPass` off, `SSH_ASKPASS_REQUIRE=never`, no terminal and closed input. Credentials come only from the owner's own credential helper and SSH agent; a clone that needs anything typed fails with a code that tells the owner to clone in a terminal tab and choose the folder.
-- Output rules: only the exit status and a short stderr tail with every URL cut to its host are kept.
-- Settlement of an interrupted clone: a `clone` substep in the journal, the target taken as ADE's only when it holds nothing but what an unfinished clone can leave, and the Git step's survivors handled by core-ipc 4.4.8.
+- Accepted forms are `https://host/path`, `ssh://[user@]host[:port]/path`, and `user@host:path`. The core rejects passwords, HTTPS userinfo, queries and fragments before any write. The accepted URL is covered by `plan_hash` and saved as `remote.origin.url`. Planning performs no network request.
+- The supervised clone runs without a terminal and with closed input. It clears inherited `GIT_*` variables, disables askpass and interactive Git credential collection, and accepts HTTPS and SSH transports. It uses the owner’s configured Git credential helper. OpenSSH runs in batch mode using the SSH agent and the default known-hosts files. A failure that needs authentication or host confirmation returns `git_failed` with `details.reason: "clone_auth_required"`. The wizard tells the owner to clone in a terminal tab and choose the resulting folder.
+- For HTTPS, libcurl 8.16 and newer honor ADE’s empty `NETRC` location. Older Git/libcurl builds may also use the owner’s existing `.netrc`.
+- Clone stdout is discarded. Failures with a Git exit status keep it and up to 2 KiB of stderr with the URLs reduced to their hosts before the final cut.
+- The `clone` substep uses the recovery rules of section 7.2 and the Git process fence of core-ipc 4.4.8.
 - A fixture: a repository served over HTTPS by the test loopback, with cases for a URL with a token, a prompt, and a clone interrupted after it wrote into the target.
 
 ## 12. Points the owner's answer can change
@@ -287,7 +291,7 @@ Later, not in S5a: card S5a-3, clone from a URL, 500-800 lines plus its fixture.
 | PM and Разработка always in a team | both fixed | UI; the `pm` rule of 2.1 if the PM becomes optional |
 | Which roles start at once | the PM, or the single agent | UI default; `roles[].start` exists |
 | What the PM is told at its start | nothing | S5b's setup brief; `roles[].prompt` exists |
-| Clone from a URL | «скоро», card S5a-3 later | card order |
+| Clone from a URL | «Клонировать по ссылке» in the code step | sections 3 and 11 |
 | Branch `main`, an empty first commit with ADE's trailer, his identity or ADE's | as section 3 | this contract, section 3 |
 | Cancel deletes nothing on disk | as section 7.4 | this contract, section 7.4 |
 | Price before «Да» | hidden until S4 | S4 |

@@ -111,7 +111,7 @@ interface Scenario {
    */
   moveAtRegister?: boolean;
   /** The `run`-th run of the steps waits at `step` until the test releases it. */
-  holdAt?: { step: "register" | "start"; run: number };
+  holdAt?: { step: "repository" | "register" | "start"; run: number };
 }
 
 type Setup = FixtureBuild & {
@@ -363,9 +363,9 @@ function coreBridge(setup: Setup) {
   ): Common_ProjectCreatePlan {
     const kind = args.code.kind;
     const target =
-      args.code.kind === "new"
-        ? `${root}/${args.key}`
-        : args.code.path.replace(/\/+$/, "");
+      args.code.kind === "folder"
+        ? args.code.path.replace(/\/+$/, "")
+        : `${root}/${args.key}`;
     const planRoles = args.roles.map((role) => ({
       key: role.key,
       title: role.title,
@@ -394,8 +394,13 @@ function coreBridge(setup: Setup) {
         state: done.has(step) ? "done" : "pending",
         ...extra,
       });
-    if (kind === "new") {
+    if (kind !== "folder") {
       write("folder", "dir", { path: target });
+    }
+    if (kind === "clone") {
+      write("repository", "clone", { path: target });
+    }
+    if (kind === "new") {
       write("repository", "git_init", { path: target });
       write("repository", "commit", {
         message: "Initial commit\n\nADE-Create: <creation id>",
@@ -446,19 +451,21 @@ function coreBridge(setup: Setup) {
       target: { display: target, canonical: target },
       root_missing: false,
       kind,
-      found: kind === "new" ? found : "repository",
-      branch: "main",
+      found: kind === "folder" ? "repository" : found,
+      branch: kind === "clone" ? null : "main",
       ...(kind === "new"
         ? { identity: { name: "ADE", email: "ade@example.invalid" } }
-        : {
-            repository: {
-              top_level: target,
-              top_level_file_id: "64769:1048577",
-              common_dir: `${target}/.git`,
-              common_dir_file_id: "64769:1048600",
-              head: "9a9b4723066d43c690ea876f07f52ab2325f32c0",
-            },
-          }),
+        : args.code.kind === "clone"
+          ? { clone_url: args.code.url }
+          : {
+              repository: {
+                top_level: target,
+                top_level_file_id: "64769:1048577",
+                common_dir: `${target}/.git`,
+                common_dir_file_id: "64769:1048600",
+                head: "9a9b4723066d43c690ea876f07f52ab2325f32c0",
+              },
+            }),
       key: args.key,
       name: args.name,
       agent_mode: args.agent_mode,
@@ -661,7 +668,7 @@ function coreBridge(setup: Setup) {
     }
     creation.state = "cancelled";
     creation.failure = null;
-    creation.left = creation.kind === "new" ? [creation.path] : [];
+    creation.left = creation.kind === "folder" ? [] : [creation.path];
     update(creation);
   }
 
@@ -1360,6 +1367,7 @@ async function answer(
     mode?: "Команда" | "Один агент";
     /** A repository folder for «Уже есть репозиторий». */
     existing?: string;
+    cloneUrl?: string;
     shots?: TestInfo;
   },
 ) {
@@ -1376,8 +1384,9 @@ async function answer(
   ).toBeVisible();
   await expect(
     box.getByRole("radio", { name: /Клонировать по ссылке/ }),
-  ).toBeDisabled();
-  if (options.shots) await capture(page, options.shots, "2-code");
+  ).toBeEnabled();
+  if (options.shots && !options.cloneUrl)
+    await capture(page, options.shots, "2-code");
   const existing =
     options.folder === "nasledie" ? legacy.path : options.existing;
   if (existing) {
@@ -1386,17 +1395,59 @@ async function answer(
     await expect(path).toHaveValue("/home/owner/project/");
     await path.fill(existing);
   }
+  if (options.cloneUrl) {
+    await box.getByRole("radio", { name: /Клонировать по ссылке/ }).check();
+    await box
+      .getByLabel("Ссылка на репозиторий", { exact: true })
+      .fill(options.cloneUrl);
+    expect(
+      await page.evaluate(() => sessionStorage.getItem("ade.newProject")),
+    ).not.toContain(options.cloneUrl);
+    if (options.shots) await capture(page, options.shots, "clone-2-code");
+  }
   await next(page);
   await expect(
     box.getByRole("heading", { name: "Кто будет в команде?" }),
   ).toBeVisible();
   if (options.mode === "Один агент")
     await box.getByRole("radio", { name: /Один агент/ }).check();
-  if (options.shots) await capture(page, options.shots, "3-agents");
+  if (options.shots && !options.cloneUrl)
+    await capture(page, options.shots, "3-agents");
   await next(page);
   await expect(
     box.getByRole("heading", { name: "Что сделает adehq" }),
   ).toBeVisible();
+}
+
+for (const width of [390, 1440]) {
+  test(`a project cloned from a URL at ${width}px`, async ({ page }, info) => {
+    await openCore(page, width, { holdAt: { step: "repository", run: 1 } });
+    await start(page);
+    const url = "https://git.example.org/team/sample.git";
+    await answer(page, { title: "Каталог", cloneUrl: url, shots: info });
+    const box = wizard(page);
+    await expect(
+      box.getByText(`Клонирует ${url} в /home/owner/project/katalog`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(box.getByText(/Сделает пустой первый коммит/)).toHaveCount(0);
+    await capture(page, info, "clone-4-plan");
+    await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+    await held(page);
+    const [create] = await sent(page, "project.create");
+    expect(create?.args).toMatchObject({
+      args: { key: "katalog", code: { kind: "clone", url } },
+    });
+    await keptAs(page, create);
+    await expect(
+      box.getByText("Клонирование репозитория", { exact: true }),
+    ).toBeVisible();
+    await capture(page, info, "clone-5-progress");
+    await release(page);
+    await teamCreated(page);
+    await capture(page, info, "clone-6-agents");
+  });
 }
 
 function agentsPanel(page: Page) {

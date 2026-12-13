@@ -1676,7 +1676,11 @@ export const en = {
       path: "Repository folder",
       pathError: "Enter the repository folder.",
       clone: "Clone from a URL",
-      cloneHint: "soon",
+      cloneHint: "Git repository over HTTPS or SSH",
+      url: "Repository URL",
+      urlEmpty: "Enter a repository URL.",
+      cloneAuthRequired:
+        "Clone the repository in a terminal tab, then choose its folder.",
       mode: "How to work",
       team: "Team",
       teamHint: "The PM starts at once, Development waits for you to start it",
@@ -1702,6 +1706,10 @@ export const en = {
         dir: (path: string) => `Create the folder ${path}`,
         takeEmpty: (path: string) => `Use the empty folder ${path}`,
         git_init: "Create a Git repository on branch main",
+        clone: (url: string | undefined, path: string) =>
+          url
+            ? `Clone ${url} into ${path}`
+            : `Clone the repository into ${path}`,
         commit: (who: string) => `Make an empty first commit as ${who}`,
         register: "Add the project to the list",
         registerFolder: (path: string) =>
@@ -1712,6 +1720,8 @@ export const en = {
       done: "done",
       problems: "What stops it",
       problem: {
+        cloneUrl:
+          "Use an HTTPS or SSH URL without a password, query, or fragment. Only SSH URLs can include a username.",
         key: (reason: string) => `The folder name does not fit: ${reason}`,
         noAccount: (client: string) => `${client} has no account`,
       },
@@ -1724,6 +1734,7 @@ export const en = {
       steps: {
         folder: "Folder",
         repository: "Repository and first commit",
+        clone: "Clone repository",
         register: "Project in the list",
         roles: "Roles",
         startPm: "PM start",
@@ -1747,6 +1758,7 @@ export const en = {
       failed: {
         folder: "Could not create the folder",
         repository: "The repository was not created",
+        clone: "Could not clone the repository",
         register: "The project was not added to the list",
         roles: "Creation unfinished: roles",
         start: (title: string) => `“${title}” did not start`,

@@ -139,12 +139,12 @@ export function NewProject(props: {
     if (existing()) return text.name.errors.taken(folder);
     return null;
   };
-  const sourceError = () =>
-    draft().code === "existing" && !draft().source.trim()
-      ? creation()
-        ? text.core.pathError
-        : text.code.errors.source
-      : null;
+  const cloning = () => draft().code === "clone";
+  const sourceError = () => {
+    if (cloning()) return draft().cloneUrl.trim() ? null : text.core.urlEmpty;
+    if (draft().code !== "existing" || draft().source.trim()) return null;
+    return creation() ? text.core.pathError : text.code.errors.source;
+  };
   // A creation under way is past every question.
   const stepValid = (step: WizardStep) =>
     draft().creation
@@ -392,10 +392,15 @@ export function NewProject(props: {
                   </label>
                 )}
               </For>
-              {/* Clone waits for its own card (projects.md 3). */}
               <Show when={creation()}>
                 <label class="choice">
-                  <input type="radio" name={ids.code} value="clone" disabled />
+                  <input
+                    type="radio"
+                    name={ids.code}
+                    value="clone"
+                    checked={cloning()}
+                    onChange={() => change({ code: "clone" })}
+                  />
                   <span class="choice-text">
                     <span class="choice-label">{text.core.clone}</span>
                     <span class="choice-detail">{text.core.cloneHint}</span>
@@ -403,10 +408,14 @@ export function NewProject(props: {
                 </label>
               </Show>
             </div>
-            <Show when={draft().code === "existing"}>
+            <Show when={draft().code !== "new"}>
               <div class="role-field">
                 <label for={ids.source}>
-                  {creation() ? text.core.path : text.code.source}
+                  {cloning()
+                    ? text.core.url
+                    : creation()
+                      ? text.core.path
+                      : text.code.source}
                 </label>
                 <input
                   id={ids.source}
@@ -415,13 +424,17 @@ export function NewProject(props: {
                   autocomplete="off"
                   spellcheck={false}
                   translate="no"
-                  value={draft().source}
+                  value={cloning() ? draft().cloneUrl : draft().source}
                   aria-invalid={checked() && sourceError() ? "true" : undefined}
                   aria-describedby={
                     checked() && sourceError() ? ids.sourceError : undefined
                   }
                   onInput={(event) =>
-                    change({ source: event.currentTarget.value })
+                    change(
+                      cloning()
+                        ? { cloneUrl: event.currentTarget.value }
+                        : { source: event.currentTarget.value },
+                    )
                   }
                 />
                 <Show when={checked() && sourceError()}>

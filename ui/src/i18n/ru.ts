@@ -1676,7 +1676,11 @@ export const ru = {
       path: "Папка репозитория",
       pathError: "Укажите папку репозитория.",
       clone: "Клонировать по ссылке",
-      cloneHint: "скоро",
+      cloneHint: "Git-репозиторий по HTTPS или SSH",
+      url: "Ссылка на репозиторий",
+      urlEmpty: "Укажите ссылку на репозиторий.",
+      cloneAuthRequired:
+        "Клонируйте репозиторий во вкладке терминала, затем выберите его папку.",
       mode: "Как работать",
       team: "Команда",
       teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
@@ -1702,6 +1706,10 @@ export const ru = {
         dir: (path: string) => `Создаст папку ${path}`,
         takeEmpty: (path: string) => `Возьмёт пустую папку ${path}`,
         git_init: "Создаст Git-репозиторий с веткой main",
+        clone: (url: string | undefined, path: string) =>
+          url
+            ? `Клонирует ${url} в ${path}`
+            : `Клонирует репозиторий в ${path}`,
         commit: (who: string) => `Сделает пустой первый коммит от ${who}`,
         register: "Добавит проект в список",
         registerFolder: (path: string) =>
@@ -1712,6 +1720,8 @@ export const ru = {
       done: "сделано",
       problems: "Что мешает",
       problem: {
+        cloneUrl:
+          "Укажите HTTPS- или SSH-ссылку без пароля, параметров и фрагмента. Имя пользователя допускается только для SSH.",
         key: (reason: string) => `Имя папки не подходит: ${reason}`,
         noAccount: (client: string) => `Для ${client} нет аккаунта`,
       },
@@ -1724,6 +1734,7 @@ export const ru = {
       steps: {
         folder: "Папка",
         repository: "Репозиторий и первый коммит",
+        clone: "Клонирование репозитория",
         register: "Проект в списке",
         roles: "Роли",
         startPm: "Запуск ПМ",
@@ -1747,6 +1758,7 @@ export const ru = {
       failed: {
         folder: "Не удалось создать папку",
         repository: "Репозиторий не создан",
+        clone: "Не удалось клонировать репозиторий",
         register: "Проект не добавлен в список",
         roles: "Создание не закончено: роли",
         start: (title: string) => `«${title}» не запущен`,

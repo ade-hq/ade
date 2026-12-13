@@ -1109,6 +1109,7 @@
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "exit_code": { "type": "integer" },
                   "stderr_tail": { "type": "string", "minLength": 0, "maxLength": 2048 },
+                  "reason": { "const": "clone_auth_required" },
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
@@ -4174,7 +4175,7 @@
       "maxLength": 128
     },
     "ProjectCreateCode": {
-      "description": "Where the code comes from: a new repository in the projects root, or an existing folder registered in place (projects.md 3). A clone value comes with card S5a-3.",
+      "description": "Start a repository, register an existing folder, or clone a remote into the projects root (projects.md 3). The core checks a clone URL before admission.",
       "oneOf": [
         {
           "type": "object",
@@ -4188,6 +4189,15 @@
           "properties": {
             "kind": { "const": "folder" },
             "path": { "$ref": "#/$defs/PathArg" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": { "const": "clone" },
+            "url": { "type": "string" }
           },
           "additionalProperties": false
         }
@@ -4337,7 +4347,7 @@
           "enum": ["folder", "repository", "register", "roles", "start"]
         },
         "what": {
-          "enum": ["root", "dir", "git_init", "commit", "register", "role", "start"]
+          "enum": ["root", "dir", "git_init", "commit", "clone", "register", "role", "start"]
         },
         "state": {
           "enum": ["pending", "done"]
@@ -4407,13 +4417,13 @@
         "target": { "$ref": "#/$defs/ProjectCreatePlanPath" },
         "root_missing": { "type": "boolean" },
         "kind": {
-          "enum": ["new", "folder"]
+          "enum": ["new", "folder", "clone"]
         },
         "found": {
           "enum": ["none", "empty_dir", "own_leftover", "repository"]
         },
         "branch": {
-          "description": "main for a new repository; the checked-out branch of a folder, null when detached.",
+          "description": "main for a new repository, the checked-out branch of a folder, or null for a detached folder or a clone.",
           "oneOf": [
             { "$ref": "#/$defs/BranchName" },
             { "type": "null" }
@@ -4421,6 +4431,7 @@
         },
         "identity": { "$ref": "#/$defs/ProjectCreateIdentity" },
         "repository": { "$ref": "#/$defs/ProjectCreateRepository" },
+        "clone_url": { "description": "The accepted clone source covered by the plan hash. Omitted when the source is refused.", "type": "string" },
         "key": { "$ref": "#/$defs/ProjectCreateKey" },
         "name": { "type": "string", "minLength": 0, "maxLength": 255 },
         "agent_mode": { "$ref": "#/$defs/AdapterAgentMode" },
@@ -4527,7 +4538,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 255 },
         "key": { "$ref": "#/$defs/Slug" },
         "kind": {
-          "enum": ["new", "folder"]
+          "enum": ["new", "folder", "clone"]
         },
         "path": { "$ref": "#/$defs/DisplayPath" },
         "agent_mode": { "$ref": "#/$defs/AdapterAgentMode" },

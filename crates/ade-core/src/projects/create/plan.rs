@@ -14,7 +14,7 @@ use ade_platform::{CanonicalPath, NameProblem, Paths};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::git::{GitContext, run_git_read};
+use crate::git::{GitContext, read_isolated, run_git_read};
 use crate::store::{CreationRecord, Store, hash_arguments};
 use crate::supervisor::{Service, now};
 use crate::wire::JsonObject;
@@ -31,6 +31,7 @@ use super::super::repository::{
     Repository, checked_stdout, exit_code, path_error, read, stdout, symbolic_ref,
 };
 use super::super::{error, lock, registration, store_error};
+use super::clone::{self, Evidence};
 use super::{FALLBACK_EMAIL, FALLBACK_NAME, INITIAL_COMMIT, TRAILER};
 
 /// The commit message of a plan that has no creation id yet (projects.md 3).
@@ -298,6 +299,18 @@ pub(crate) fn build(
         ));
     }
     check_roles(paths, args, &mut problems);
+    let clone_url = match &args.code {
+        CreateCode::Clone { url } if clone::valid(url) => Some(url.clone()),
+        CreateCode::Clone { .. } => {
+            problems.push(problem(
+                "invalid_argument",
+                Some("/code/url"),
+                json!({"pointer": "/code/url", "reason": "clone_url"}),
+            ));
+            None
+        }
+        _ => None,
+    };
 
     // Check 3: the registry and the other creations.
     // This creation's own registration is not a collision: it is found by the project id the journal
@@ -374,9 +387,10 @@ pub(crate) fn build(
     let kind = match &args.code {
         CreateCode::New => CreationKind::New,
         CreateCode::Folder { .. } => CreationKind::Folder,
+        CreateCode::Clone { .. } => CreationKind::Clone,
     };
     match &args.code {
-        CreateCode::New if key_ok => {
+        CreateCode::New | CreateCode::Clone { .. } if key_ok => {
             evidence = plan_new_target(service, context, paths, input, root, look, &mut problems)?;
             // A registration the journal calls done whose project is gone is a registration to
             // restore, not a done step.
@@ -387,7 +401,7 @@ pub(crate) fn build(
                 problems.push(registered_before(id, "restore"));
             }
         }
-        CreateCode::New => {}
+        CreateCode::New | CreateCode::Clone { .. } => {}
         CreateCode::Folder { path } => {
             evidence =
                 plan_folder_target(service, context, paths, input, path, look, &mut problems)?;
@@ -419,6 +433,12 @@ pub(crate) fn build(
             None => Some(identity_of(context, paths, &mut problems)?),
         }
     } else {
+        if clone_url.is_some()
+            && let Err(failure) = read_isolated(context.runner, paths.home(), &["--version"])
+            && failure.code == "unavailable"
+        {
+            problems.push(problem("unavailable", None, json!({"dependency": "git"})));
+        }
         None
     };
 
@@ -475,6 +495,7 @@ pub(crate) fn build(
         branch,
         identity,
         repository: evidence.repository.map(|(repository, _)| repository),
+        clone_url,
         key: args.key.clone(),
         name,
         agent_mode: args.agent_mode,
@@ -504,7 +525,7 @@ struct Target {
     found: PlanFound,
     /// The evidence of a `folder`, and its checked-out branch.
     repository: Option<(PlanRepository, Option<String>)>,
-    /// What a continue found of its own earlier steps at a `new` target.
+    /// What a continue found of its own earlier steps at a target it prepared.
     leftover: Option<Leftover>,
 }
 
@@ -524,9 +545,9 @@ struct Facts {
 
 /// The steps of the repository step that the target already shows (projects.md 7.2).
 #[derive(Clone, Copy)]
-struct Leftover {
-    init: bool,
-    commit: bool,
+enum Leftover {
+    New { init: bool, commit: bool },
+    Clone(Evidence),
 }
 
 fn check_roles(paths: &dyn Paths, args: &CreateArgs, problems: &mut Vec<PlanProblem>) {
@@ -672,7 +693,14 @@ fn plan_new_target(
         return Ok(target);
     }
     if let Some(record) = record
-        && let Some(leftover) = own_leftover(context, record, &display, &list)?
+        && let Some(leftover) = match &args.code {
+            CreateCode::Clone { url } if record.steps.entered("clone") && clone::valid(url) => {
+                clone::inspect(context.runner, &display, url, record.steps.done("clone"))
+                    .map(Leftover::Clone)
+            }
+            CreateCode::New => own_leftover(context, record, &display, &list)?,
+            _ => None,
+        }
     {
         target.found = PlanFound::OwnLeftover;
         target.leftover = Some(leftover);
@@ -776,7 +804,7 @@ fn own_leftover(
     {
         let own = probe(&["merge-base", "--is-ancestor", commit, "refs/heads/main"])
             .is_some_and(|output| exit_code(&output.status) == 0);
-        return Ok(own.then_some(Leftover {
+        return Ok(own.then_some(Leftover::New {
             init: true,
             commit: true,
         }));
@@ -800,7 +828,7 @@ fn own_leftover(
         _ => return Ok(None),
     };
     if !whole {
-        return Ok(Some(Leftover {
+        return Ok(Some(Leftover::New {
             init: false,
             commit: false,
         }));
@@ -831,7 +859,7 @@ fn own_leftover(
     };
     match exit_code(&main.status) {
         1 => {
-            return Ok(Some(Leftover {
+            return Ok(Some(Leftover::New {
                 init: true,
                 commit: false,
             }));
@@ -853,7 +881,7 @@ fn own_leftover(
     Ok(message
         .lines()
         .any(|line| line == wanted)
-        .then_some(Leftover {
+        .then_some(Leftover::New {
             init: true,
             commit: true,
         }))
@@ -1124,8 +1152,8 @@ fn writes(
             message: None,
         });
     };
-    if kind == CreationKind::New {
-        let leftover = target.leftover;
+    let leftover = target.leftover;
+    if kind != CreationKind::Folder {
         if root_missing {
             push(
                 CreationStepName::Folder,
@@ -1142,17 +1170,32 @@ fn writes(
             Some(&target.path.display),
             None,
         );
+    }
+    if kind == CreationKind::Clone {
+        push(
+            CreationStepName::Repository,
+            PlanWriteKind::Clone,
+            state(done("clone") || matches!(leftover, Some(Leftover::Clone(Evidence::Complete)))),
+            Some(&target.path.display),
+            None,
+        );
+    }
+    if kind == CreationKind::New {
         push(
             CreationStepName::Repository,
             PlanWriteKind::GitInit,
-            state(done("init") || leftover.is_some_and(|found| found.init)),
+            state(done("init") || matches!(leftover, Some(Leftover::New { init: true, .. }))),
             Some(&target.path.display),
             None,
         );
         push(
             CreationStepName::Repository,
             PlanWriteKind::Commit,
-            state(done("commit") || commit_recorded || leftover.is_some_and(|found| found.commit)),
+            state(
+                done("commit")
+                    || commit_recorded
+                    || matches!(leftover, Some(Leftover::New { commit: true, .. })),
+            ),
             None,
             None,
         );

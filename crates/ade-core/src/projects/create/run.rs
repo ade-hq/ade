@@ -30,6 +30,7 @@ use crate::wire::projects::{
 };
 
 use super::super::{error, internal, lock, register_for_creation, store_error};
+use super::clone::{self, Evidence};
 use super::plan::{self, Input};
 use super::{
     CreationBinding, FALLBACK_EMAIL, FALLBACK_NAME, INITIAL_COMMIT, TRAILER, cancelled,
@@ -495,7 +496,7 @@ impl<'a, 'c> Run<'a, 'c> {
     // Steps -------------------------------------------------------------------------------------
 
     fn folder(&mut self) -> Outcome<()> {
-        if self.record.kind != CreationKind::New {
+        if self.record.kind == CreationKind::Folder {
             return Ok(());
         }
         let step = CreationStepName::Folder;
@@ -542,8 +543,10 @@ impl<'a, 'c> Run<'a, 'c> {
     }
 
     fn repository(&mut self) -> Outcome<()> {
-        if self.record.kind != CreationKind::New {
-            return Ok(());
+        match self.record.kind {
+            CreationKind::Folder => return Ok(()),
+            CreationKind::Clone => return self.clone_repository(),
+            CreationKind::New => {}
         }
         let step = CreationStepName::Repository;
         let target = PathBuf::from(&self.record.plan.target.display);
@@ -616,6 +619,74 @@ impl<'a, 'c> Run<'a, 'c> {
         Ok(())
     }
 
+    fn clone_repository(&mut self) -> Outcome<()> {
+        let step = CreationStepName::Repository;
+        if self.record.steps.done("clone") {
+            return Ok(());
+        }
+        let remote = self
+            .record
+            .plan
+            .clone_url
+            .clone()
+            .ok_or_else(|| broken(internal("The approved clone URL is missing")))?;
+        let target = PathBuf::from(&self.record.plan.target.display);
+        let entered = self.record.steps.entered("clone");
+        self.enter("clone", step)?;
+        let expected = self.record.plan.target.canonical.as_str();
+        let matches_target = fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_dir())
+            && self
+                .service
+                .platform
+                .paths
+                .canonicalize(&target)
+                .is_ok_and(|path| path.as_str() == expected);
+        let evidence = if !matches_target {
+            None
+        } else if entered {
+            clone::inspect(self.context.runner, &target, &remote, false)
+        } else {
+            fs::read_dir(&target)
+                .is_ok_and(|mut entries| entries.next().is_none())
+                .then_some(Evidence::Empty)
+        };
+        match evidence {
+            Some(Evidence::Complete) if self.write_done(PlanWriteKind::Clone) => {
+                return self.done("clone", step);
+            }
+            Some(Evidence::Empty | Evidence::Partial) if !self.write_done(PlanWriteKind::Clone) => {
+            }
+            _ => {
+                return Err(Self::failed(
+                    step,
+                    error(
+                        "folder_not_empty",
+                        "The clone target changed",
+                        json!({"path": target}),
+                    ),
+                ));
+            }
+        }
+        if evidence == Some(Evidence::Partial) {
+            fs::remove_dir_all(target.join(".git"))
+                .map_err(|cause| Self::failed(step, os_error(&cause)))?;
+        }
+        let args = [
+            "clone",
+            "--template=",
+            "--origin",
+            "origin",
+            "--",
+            &remote,
+            ".",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        self.git(step, "clone", &target, args)?;
+        fault::point("after_clone");
+        self.done("clone", step)
+    }
+
     fn head(&self, target: &Path) -> Outcome<String> {
         let step = CreationStepName::Repository;
         let output = read_isolated(
@@ -665,7 +736,7 @@ impl<'a, 'c> Run<'a, 'c> {
         let store = self.store;
         let op_id = self.request.op_id;
         let mut progress = self.progress.clone();
-        let CommandResult { result, possible } = runner.mutate_isolated(cwd, &args, tag, |tree| {
+        let record = |tree: &dyn ade_platform::ProcessTree| {
             progress.trees.push(
                 tree.record()
                     .map_err(|_| internal("A Git process is not recorded"))?,
@@ -673,7 +744,12 @@ impl<'a, 'c> Run<'a, 'c> {
             lock(store)?
                 .update_operation(op_id, &progress, None, now(), &[])
                 .map_err(store_error)
-        });
+        };
+        let CommandResult { result, possible } = if phase == "clone" {
+            runner.mutate_clone(cwd, &args, tag, record)
+        } else {
+            runner.mutate_isolated(cwd, &args, tag, record)
+        };
         self.progress = progress;
         self.progress.survivors = if possible {
             crate::wire::terminals::Survivors::Possible
@@ -698,9 +774,18 @@ impl<'a, 'c> Run<'a, 'c> {
         if output.exit_code() == Some(0) {
             return Ok(output);
         }
-        Err(annotate(output.checked().err().unwrap_or_else(|| {
-            error("git_failed", "Git exited unsuccessfully", json!({}))
-        })))
+        let auth_required = phase == "clone" && clone_needs_terminal(&output.stderr_tail);
+        let mut failure = output
+            .checked()
+            .err()
+            .unwrap_or_else(|| internal("A failing Git command returned a successful status"));
+        if auth_required {
+            failure.message = "Clone in a terminal tab, then choose that folder".into();
+            failure
+                .details
+                .insert("reason".into(), json!("clone_auth_required"));
+        }
+        Err(annotate(failure))
     }
 
     fn write_progress(&self) -> Outcome<()> {
@@ -781,7 +866,7 @@ impl<'a, 'c> Run<'a, 'c> {
             child_request(&self.request, "project.register", child, &args).map_err(broken)?;
         // A repository ADE made is read the way ADE made it; an owner's own folder is not.
         let _isolated =
-            (self.record.kind == CreationKind::New).then(crate::git::IsolatedReads::enter);
+            (self.record.kind != CreationKind::Folder).then(crate::git::IsolatedReads::enter);
         let binding = CreationBinding {
             creation_id: self.record.id.clone(),
             mode: self.record.agent_mode,
@@ -1277,6 +1362,9 @@ fn os_error(cause: &std::io::Error) -> Error {
 fn next_for(step: CreationStepName, failure: &Error) -> Vec<CreationNext> {
     let reason = failure.details.get("reason").and_then(Value::as_str);
     match (step, failure.code.as_str()) {
+        (CreationStepName::Repository, "git_failed") if reason == Some("clone_auth_required") => {
+            vec![CreationNext::Retry, CreationNext::OpenAsFolder]
+        }
         (_, "folder_not_empty" | "folder_taken") => {
             vec![CreationNext::ChooseAnotherName, CreationNext::OpenAsFolder]
         }
@@ -1293,4 +1381,20 @@ fn next_for(step: CreationStepName, failure: &Error) -> Vec<CreationNext> {
         (CreationStepName::Start, _) if failure.admitted => vec![CreationNext::Restart],
         _ => vec![CreationNext::Retry],
     }
+}
+
+fn clone_needs_terminal(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    [
+        "terminal prompts disabled",
+        "could not read username",
+        "could not read password",
+        "unable to get password from user",
+        "told us to quit",
+        "authentication failed",
+        "permission denied (",
+        "host key verification failed",
+    ]
+    .iter()
+    .any(|phrase| stderr.contains(phrase))
 }

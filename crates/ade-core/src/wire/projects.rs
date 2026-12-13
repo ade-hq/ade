@@ -147,7 +147,7 @@ pub(crate) const CREATE_OPS: &[&str] = &[
     "project.creation_dismiss",
 ];
 
-wire_enum!(CreationKind { New, Folder });
+wire_enum!(CreationKind { New, Folder, Clone });
 wire_enum!(CreateStart { Now, Later });
 wire_enum!(StandingArea {
     Design,
@@ -182,6 +182,7 @@ wire_enum!(PlanWriteKind {
     Dir,
     GitInit,
     Commit,
+    Clone,
     Register,
     Role,
     Start
@@ -225,6 +226,7 @@ wire_enum!(CreationNext {
 pub enum CreateCode {
     New,
     Folder { path: String },
+    Clone { url: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +394,8 @@ pub struct CreatePlan {
     pub identity: Option<PlanIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<PlanRepository>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_url: Option<String>,
     pub key: String,
     pub name: String,
     pub agent_mode: AdapterAgentMode,

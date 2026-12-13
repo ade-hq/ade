@@ -14,7 +14,7 @@ import type { RoleArea, StandingReason } from "../team/team-source";
 
 const draftKey = "ade.newProject";
 
-export type CodeKind = "new" | "existing";
+export type CodeKind = "new" | "existing" | "clone";
 export type AgentMode = "team" | "single";
 /** The roles the wizard sets up on the real core: a team's two, or the one agent. */
 export type AgentKey = "pm" | "lead" | "agent";
@@ -76,6 +76,8 @@ export interface Draft {
   folderTyped: boolean;
   code: CodeKind;
   source: string;
+  /** Unapproved remote text is kept only in memory. */
+  cloneUrl: string;
   /** Added roles, on demo data. */
   roles: RoleChoice[];
   mode: AgentMode;
@@ -101,6 +103,7 @@ export const emptyDraft: Draft = {
   folderTyped: false,
   code: "new",
   source: "",
+  cloneUrl: "",
   roles: [],
   mode: "team",
   agents: { pm: pick(), lead: pick(), agent: pick() },
@@ -168,7 +171,8 @@ const [current, setCurrent] = createSignal<Draft>(readDraft());
 function keep(next: Draft) {
   setCurrent(next);
   try {
-    sessionStorage.setItem(draftKey, JSON.stringify(next));
+    const { cloneUrl: _cloneUrl, ...saved } = next;
+    sessionStorage.setItem(draftKey, JSON.stringify(saved));
   } catch {
     // Without storage the draft lasts until the page is closed.
   }
