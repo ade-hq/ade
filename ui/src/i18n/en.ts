@@ -310,6 +310,15 @@ export const en = {
       client_not_installed: "This account's client is not installed",
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
+      // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
+      ceiling_reached:
+        "The account reached the ceiling set for its subscription: no new sessions start on it until the limit resets",
+      ceiling_unknown:
+        "The account's usage is unknown, so its ceiling cannot be checked: no new sessions start on it",
+      share_reached:
+        "The project reached its share of this subscription: no new sessions start on it until the limit resets",
+      share_unknown:
+        "The account's usage is unknown, so the project's share cannot be checked: no new sessions start on it",
     } as Partial<Record<string, string>>,
     unusableFix: {
       install: "How to install the client",
@@ -446,7 +455,10 @@ export const en = {
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
-      limitStart: "If you start it now, the agent waits for the reset.",
+      limitStartRefused:
+        "Starting on this account is refused for now: switch accounts.",
+      limitStartIdle:
+        "The agent starts, but cannot work while the limit is used up.",
       restart: "Restart options",
       closeOptions: "Close options",
       applyRestart: "Restart",

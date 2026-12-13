@@ -106,6 +106,7 @@ function coreBridge({
   extraTerminal,
   savedEffort,
   refuseRestart,
+  relaunchRefusal,
   modelWithoutEffort,
   build,
   desktop,
@@ -124,6 +125,8 @@ function coreBridge({
   extraTerminal?: Common_Terminal;
   savedEffort?: string;
   refuseRestart?: boolean;
+  /** The details of the `account_unusable` refusal `agent.relaunch` answers with. */
+  relaunchRefusal?: object;
   modelWithoutEffort?: boolean;
 }) {
   const core = {
@@ -333,6 +336,23 @@ function coreBridge({
               }
               case "agent.relaunch": {
                 requests.push(frame.args);
+                // ADE-183: a start that a gate holds (accounts.md 4.4).
+                if (relaunchRefusal) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "account_unusable",
+                      message: "The account reached its subscription ceiling",
+                      retryable: false,
+                      admitted: false,
+                      details: relaunchRefusal,
+                    },
+                  });
+                  break;
+                }
                 if (rejectRestart) {
                   rejectRestart = false;
                   send({
@@ -883,9 +903,11 @@ test.describe("starting a stopped role", () => {
     label: "Резервная подписка",
     is_default: false,
   };
-  // The role's account with its five-hour window used up until 14:00.
+  // The role's account with its five-hour window used up until 14:00, and no
+  // ceiling: the core starts the client, which cannot work until the reset.
   const spent: Common_Account = {
     ...subscription,
+    limit_ceiling_percent: undefined,
     limits: {
       source: "claude_usage_command",
       read_at: "2026-12-10T09:58:00.000Z",
@@ -906,6 +928,17 @@ test.describe("starting a stopped role", () => {
           reached: false,
         },
       ],
+    },
+  };
+  // The same account under a 90% ceiling, which holds new starts until 14:00.
+  const held: Common_Account = {
+    ...spent,
+    limit_ceiling_percent: 90,
+    ceiling: {
+      state: "at",
+      percent: 100,
+      window: "five_hour",
+      resets_at: "2026-12-10T14:00:00.000Z",
     },
   };
   const roleRequests = (page: Page) =>
@@ -987,12 +1020,12 @@ test.describe("starting a stopped role", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const line =
-        "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Если запустить сейчас, агент будет ждать сброса лимита.";
+        "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Агент запустится, но работать не сможет, пока лимит исчерпан.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
       await expect(
         header.getByText("Достигнут", { exact: true }),
       ).toBeVisible();
-      // «Запустить» stays first and available, and says it would wait.
+      // «Запустить» stays first and available, and says what a start does.
       const start = header.getByRole("button", {
         name: "Запустить",
         exact: true,
@@ -1042,6 +1075,78 @@ test.describe("starting a stopped role", () => {
             account_id: secondAccountId,
           }),
         ]);
+    });
+
+    // Review B1: the core schedules no wait for a start. Under a ceiling that
+    // holds new starts it refuses, and the header says so before and after.
+    test(`«Запустить» on an account its ceiling holds shows the core's refusal at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [held, second],
+        relaunchRefusal: {
+          account_id: accountId,
+          reason: "ceiling_reached",
+          limit_percent: 90,
+          percent: 100,
+          window: "five_hour",
+          resets_at: "2026-12-10T14:00:00.000Z",
+        },
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await expect(header.getByRole("status")).toHaveText(
+        "Потолок 90% достигнут, сброс в 14:00",
+      );
+      const line =
+        "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
+      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      const start = header.getByRole("button", {
+        name: "Запустить",
+        exact: true,
+      });
+      await expect(header.getByRole("button").first()).toHaveAccessibleName(
+        "Запустить",
+      );
+      await expect(start).toBeEnabled();
+      await expect(start).toHaveAccessibleDescription(line);
+
+      await start.click();
+      await expect
+        .poll(() => roleRequests(page))
+        .toEqual([
+          { role_id: roleId, expect_generation: 1, session: "resume" },
+        ]);
+      // The core's reason in words, and nothing started.
+      await expect(
+        page.getByRole("alert").filter({
+          hasText:
+            "Аккаунт дошёл до потолка, заданного для подписки: новые сеансы на нём не запускаются до сброса лимита",
+        }),
+      ).toBeVisible();
+      await expect(header.locator(".role-tab-state")).toHaveAttribute(
+        "data-state",
+        "ended",
+      );
+      await expect(header.getByRole("button").first()).toHaveAccessibleName(
+        "Запустить",
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`role-tab-limit-refused-${width}.png`),
+        animations: "disabled",
+      });
     });
   }
 });

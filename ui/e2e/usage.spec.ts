@@ -779,6 +779,29 @@ for (const viewport of sizes) {
   });
 }
 
+// ADE-183 review B2: on a desktop the four client groups are section labels
+// over their accounts; one view tall enough for all of them, to compare with
+// the owner's four-group screen.
+test("«Лимиты»: four client groups and all their accounts in one view at 1440", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 1800 });
+  await open(page, "section=limits");
+  const table = page.locator(".usage-limits-table");
+  const labels = table.locator(".usage-group-line th");
+  await expect(labels).toHaveText([
+    "Claude Code",
+    "Codex",
+    "Qwen Code",
+    "Antigravity",
+  ]);
+  const rows = table.locator("[data-account]");
+  await expect(rows).toHaveCount(readings.length);
+  for (const item of [...(await labels.all()), ...(await rows.all())])
+    await expect(item).toBeInViewport({ ratio: 1 });
+  await capture(page, info, "limits-groups");
+});
+
 // ------------------------------------------------- what the views ask for
 
 const projectId = "01a254bc-f780-7001-8001-133000000001";

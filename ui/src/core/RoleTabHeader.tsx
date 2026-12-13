@@ -477,19 +477,27 @@ export function RoleTabHeader(props: {
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
   // ADE-183: the account at its limit in plain words, the reset time, and
-  // whether «Запустить» would wait for it. A role restored at its limit keeps
-  // the restore's own line (core-ipc 13).
+  // what «Запустить» would do. The core schedules no wait for a start: with
+  // a ceiling or a project share that holds new starts (the gate line above),
+  // it refuses the start (accounts.md 4.4); otherwise the client starts and
+  // cannot work while the limit is used up. A role restored at its limit
+  // keeps the restore's own line (core-ipc 13).
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
     if (restoreLimit())
-      return { line: restoreLimitReason(), restore: true, waits: false };
+      return { line: restoreLimitReason(), restore: true, start: undefined };
     const reached = reachedLimit();
     if (!reached) return undefined;
     return {
       line: text.limitLine(currentAccountLabel(), reached.resetsAt),
       restore: false,
-      waits: props.terminal.state !== "running",
+      start:
+        props.terminal.state === "running"
+          ? undefined
+          : gateReason()
+            ? text.limitStartRefused
+            : text.limitStartIdle,
     };
   };
   /**
@@ -609,7 +617,7 @@ export function RoleTabHeader(props: {
       label={text.start}
       icon={<PlayIcon />}
       reason={startsResume() ? resumeReason() : busyReason()}
-      describedBy={limitNote()?.waits ? limitNoteId : undefined}
+      describedBy={limitNote()?.start ? limitNoteId : undefined}
       run={closeThen(() => {
         const session = startsResume() ? "resume" : "new";
         guarded(session === "resume" ? text.resume : text.newSession, (at) =>
@@ -832,8 +840,7 @@ export function RoleTabHeader(props: {
         {(note) => (
           <div class="role-tab-limit">
             <p id={limitNoteId} role={note().restore ? "status" : undefined}>
-              {note().line}
-              <Show when={note().waits}> {text.limitStart}</Show>
+              {note().start ? `${note().line} ${note().start}` : note().line}
             </p>
             <RoleAction
               label={text.changeAccount}
