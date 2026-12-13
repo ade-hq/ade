@@ -95,6 +95,16 @@
         "details": { "type": "object" }
       }
     },
+    "RelaunchMoveFailureDetails": {
+      "description": "An admitted relaunch failure after a move was recorded. The outcome and losses accompany a rollback.",
+      "type": "object",
+      "properties": {
+        "move_id": { "$ref": "#/$defs/Uuid7" },
+        "outcome": { "enum": ["rolled_back", "old_lost"] },
+        "lost": { "$ref": "#/$defs/AccountMoveLosses" }
+      },
+      "dependentRequired": { "outcome": ["move_id", "lost"], "lost": ["move_id", "outcome"] }
+    },
     "DetailsByCode": {
       "description": "The details each v1 code carries (section 2.9); used by ErrorV1 and bye.",
       "allOf": [
@@ -174,6 +184,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["pointer"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -341,6 +352,7 @@
             "required": ["details"],
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["approval_id", "reason"],
                 "properties": {
                   "approval_id": { "$ref": "#/$defs/Uuid7" },
@@ -413,6 +425,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["phase"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -439,6 +452,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["kind", "id"],
                 "properties": {
                   "kind": { "type": "string", "maxLength": 1000 },
@@ -476,6 +490,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "anyOf": [{ "required": ["state"] }, { "required": ["reason"] }],
                 "if": { "properties": { "reason": { "const": "pack_changed" } }, "required": ["reason"] },
                 "then": { "required": ["pack_sha256"] },
@@ -499,6 +514,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["what", "after_ms"],
                 "properties": {
                   "what": {
@@ -525,6 +541,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["dependency"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -550,6 +567,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["what"],
                 "properties": { "what": { "type": "string", "maxLength": 1000 } }
               }
@@ -563,6 +581,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["platform_code", "op"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -583,6 +602,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["incident"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -616,6 +636,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["path"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -648,6 +669,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["root"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -667,6 +689,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["reason"],
                 "properties": {
                   "reason": {
@@ -684,6 +707,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["len", "max"],
                 "properties": {
                   "len": { "type": "integer", "minimum": 0 },
@@ -913,6 +937,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["reason"],
                 "properties": {
                   "reason": {
@@ -995,6 +1020,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["terminal_ids", "op_ids"],
                 "properties": {
                   "terminal_ids": {
@@ -1074,6 +1100,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["exit_code", "stderr_tail"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -1167,6 +1194,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["path"],
                 "properties": { "path": { "type": "string" } }
               }
@@ -1180,6 +1208,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["program"],
                 "properties": { "program": { "type": "string" } }
               }
@@ -1193,6 +1222,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["platform_code"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -1282,6 +1312,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["account_id", "reason"],
                 "properties": {
                   "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
@@ -1389,6 +1420,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["skipped"],
                 "properties": { "skipped": { "$ref": "#/$defs/AccountMoveSkip" } }
               }
@@ -1402,6 +1434,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["account_id", "missing"],
                 "properties": {
                   "account_id": { "$ref": "#/$defs/Uuid7" },
@@ -1425,6 +1458,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["reason"],
                 "properties": {
                   "reason": {
@@ -1493,6 +1527,7 @@
           "then": {
             "properties": {
               "details": {
+                "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["reason"],
                 "properties": {
                   "reason": {
@@ -1688,11 +1723,26 @@
                   "projects_root_inside_project"
                 ]
               }
+            },
+            "not": {
+              "properties": {
+                "code": { "enum": ["invalid_argument", "approval_invalid"] },
+                "details": { "required": ["move_id"] }
+              }
             }
           },
           "then": {
             "properties": { "admitted": { "const": false } }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": { "not": { "const": "move_in_progress" } },
+              "details": { "required": ["move_id"] }
+            }
+          },
+          "then": { "properties": { "admitted": { "const": true } } }
         },
         {
           "if": {
@@ -3349,6 +3399,13 @@
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
     },
+    "AccountMoveLosses": {
+      "description": "What a failed move could not bring back (5.4): pending_continuation (a continuation the client had scheduled), prompt_input (text typed but not sent). Empty for moved.",
+      "type": "array",
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": { "enum": ["pending_continuation", "prompt_input"] }
+    },
     "AccountMove": {
       "description": "Moving one agent session to another account of the same client (accounts.md 5.4). One move per role at a time, by hand or automatic.",
       "type": "object",
@@ -3371,13 +3428,7 @@
           "description": "moved: running in the target account. rolled_back: the move failed and the session runs again on the old account; lost says what the restart could not bring back. old_lost: neither could start; the tab is exited and keeps the old binding.",
           "enum": ["moved", "rolled_back", "old_lost", null]
         },
-        "lost": {
-          "description": "What a failed move could not bring back (5.4): pending_continuation (a continuation the client had scheduled), prompt_input (text typed but not sent). Empty for moved.",
-          "type": "array",
-          "maxItems": 2,
-          "uniqueItems": true,
-          "items": { "enum": ["pending_continuation", "prompt_input"] }
-        },
+        "lost": { "$ref": "#/$defs/AccountMoveLosses" },
         "failure": { "oneOf": [{ "$ref": "#/$defs/Error" }, { "type": "null" }] },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "updated_at": { "$ref": "#/$defs/Timestamp" }

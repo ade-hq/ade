@@ -290,7 +290,7 @@ impl Pending<'_> {
                             ErrorCode::Interrupted,
                             "The source generation ended during the relaunch",
                             true,
-                            json!({}),
+                            json!({"phase": "waiting_idle"}),
                         ));
                     }
                     let binding = verified_binding(&role)?;

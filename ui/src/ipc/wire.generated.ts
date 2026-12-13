@@ -2746,7 +2746,7 @@ export type Common_AccountMove = {
     | "done"
     | "failed";
   outcome: "moved" | "rolled_back" | "old_lost" | null;
-  lost: ("pending_continuation" | "prompt_input")[];
+  lost: Common_AccountMoveLosses;
   failure: Common_Error | null;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
@@ -4193,6 +4193,10 @@ export type Common_AccountMoveEvidence = {
   reading: Common_AccountLimitReading | null;
 };
 
+export type Common_AccountMoveLosses = (
+  "pending_continuation" | "prompt_input"
+)[];
+
 export type Common_AdapterVendorSessionId = string;
 
 export type Common_AdapterUsageSource =
@@ -5252,6 +5256,12 @@ export type Common_OpName =
   | "device.revoke"
   | "device.pair";
 
+export type Common_RelaunchMoveFailureDetails = {
+  move_id?: Common_Uuid7;
+  outcome?: "rolled_back" | "old_lost";
+  lost?: Common_AccountMoveLosses;
+};
+
 export type Common_ErrorV1 = Common_Error & {
   code?:
     | Common_ErrorCode
@@ -5260,6 +5270,7 @@ export type Common_ErrorV1 = Common_Error & {
     | Common_CreationErrorCode
     | Common_TaskErrorCodeExceptWorktreeDirty;
 } & unknown &
+  unknown &
   unknown &
   Common_DetailsByCode &
   Common_TaskDetailsByCode &

@@ -85,12 +85,12 @@ fn limit_prompt_evidence(
     )
 }
 
-fn timeout(what: &str) -> Failure {
+fn timeout(what: &str, after: Duration) -> Failure {
     error(
         ErrorCode::Timeout,
         "The move timed out",
         true,
-        json!({"what": what}),
+        json!({"what": what, "after_ms": after.as_millis()}),
     )
 }
 
@@ -756,7 +756,10 @@ impl Run {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(Exit::Failed(timeout("turn_end")));
+                return Err(Exit::Failed(timeout(
+                    "turn_end",
+                    self.service.accounts.moves.turn_wait,
+                )));
             }
             std::thread::sleep(remaining.min(MONITOR_INTERVAL));
         }
@@ -776,6 +779,7 @@ impl Run {
             .lock()
             .expect("PTY lifecycle poisoned");
         self.begin_step()?;
+        let started = Instant::now();
         self.manager()
             .stop_role_generation(
                 &self.service,
@@ -784,13 +788,14 @@ impl Run {
                 self.record.generation,
                 self.relaunch.as_ref().and_then(|launch| launch.grace_ms),
             )
-            .map_err(|_| Exit::Failed(timeout("stop")))?;
-        self.ended(self.record.generation).map_err(Exit::Failed)
+            .map_err(|_| Exit::Failed(timeout("stop", started.elapsed())))?;
+        self.ended(self.record.generation, started)
+            .map_err(Exit::Failed)
     }
 
     /// Whether the generation ended with no process of it left that could
     /// still write the session (adapters.md I4).
-    fn ended(&self, generation: u64) -> std::result::Result<(), Failure> {
+    fn ended(&self, generation: u64, started: Instant) -> std::result::Result<(), Failure> {
         let record = self
             .store
             .lock()
@@ -802,7 +807,7 @@ impl Run {
             return Ok(());
         };
         if record.ended_at.is_none() || record.survivors == Survivors::Possible {
-            return Err(timeout("stop"));
+            return Err(timeout("stop", started.elapsed()));
         }
         Ok(())
     }
@@ -989,7 +994,10 @@ impl Run {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(Exit::Failed(timeout("confirm")));
+                return Err(Exit::Failed(timeout(
+                    "confirm",
+                    self.service.accounts.moves.confirm,
+                )));
             }
             std::thread::sleep(MONITOR_INTERVAL);
         }
@@ -1254,10 +1262,11 @@ impl Run {
                 .lifecycle
                 .lock()
                 .expect("PTY lifecycle poisoned");
+            let started = Instant::now();
             self.manager()
                 .stop_role_generation(&self.service, &self.store, &self.session, generation, None)
                 .map_err(Exit::Failed)?;
-            self.ended(generation).map_err(Exit::Failed)?;
+            self.ended(generation, started).map_err(Exit::Failed)?;
         }
         self.begin_step()?;
         if self.stopped_source {
