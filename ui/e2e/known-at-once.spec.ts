@@ -599,6 +599,75 @@ for (const width of [390, 1440]) {
         .and(page.locator('[aria-selected="true"]')),
     ).toBeVisible();
   });
+
+  // ADE-42: only a core gives «Нагрузка» its «Нагрузка ПК» button, so the
+  // overview of this bridge is where its head is measured.
+  test(`the load card's head is as tall as Worktree's at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${projectId}`);
+    const panel = page.getByRole("tabpanel", { name: "Обзор" });
+    const machine = panel
+      .locator(".ov-load")
+      .getByRole("button", { name: "Нагрузка ПК" });
+    await expect(machine).toBeVisible();
+    await expect(panel.locator(".ov-worktree")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const heads = await panel.evaluate((element) => {
+      const clear = (color: string) =>
+        color === "transparent" || color === "rgba(0, 0, 0, 0)";
+      /** A control that draws a border or a fill is part of the head. */
+      const drawn = (control: Element) => {
+        const style = getComputedStyle(control);
+        const border =
+          Number.parseFloat(style.borderTopWidth) > 0 &&
+          !clear(style.borderTopColor);
+        return border || !clear(style.backgroundColor);
+      };
+      const measure = (area: string) => {
+        const card = element.querySelector(`.ov-${area}`);
+        const head = card?.querySelector(".ov-row-head");
+        if (!card || !head) return null;
+        const boxes = [
+          head,
+          ...[...head.querySelectorAll("a, button")].filter(drawn),
+        ].map((box) => box.getBoundingClientRect());
+        const top = Math.min(...boxes.map((box) => box.top));
+        const bottom = Math.max(...boxes.map((box) => box.bottom));
+        return {
+          height: bottom - top,
+          inset: top - card.getBoundingClientRect().top,
+        };
+      };
+      return { load: measure("load"), worktree: measure("worktree") };
+    });
+    console.log(`${info.project.name} heads ${JSON.stringify(heads)}`);
+    expect(heads.load).not.toBeNull();
+    expect(heads.worktree).not.toBeNull();
+    const load = heads.load ?? { height: 0, inset: 0 };
+    const worktree = heads.worktree ?? { height: 0, inset: 0 };
+    expect
+      .soft(Math.abs(load.height - worktree.height), "head height")
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(Math.abs(load.inset - worktree.inset), "space above the head")
+      .toBeLessThanOrEqual(1);
+    // The button keeps its 44 px target above and below its drawn box.
+    await machine.scrollIntoViewIfNeeded();
+    const reach = await machine.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const middle = box.top + box.height / 2;
+      return [-21, 21].map(
+        (offset) => document.elementFromPoint(x, middle + offset) === button,
+      );
+    });
+    expect(reach, "the 44 px target").toEqual([true, true]);
+    await shot(panel, {
+      path: info.outputPath(`overview-load-head-${width}.png`),
+      animations: "disabled",
+    });
+  });
 }
 
 test("«Агенты» says so when no role runs", async ({ page }) => {
