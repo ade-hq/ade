@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::portable::names::DESKTOP_EXE;
@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    cgroup::Cgroup,
-    process::{ProcStat, Tree, proc_snapshot_at, session_members},
+    cgroup::{self, Cgroup},
+    process::{Children, ProcStat, proc_snapshot_at, session_members},
 };
 
 pub(super) struct LinuxMachineLoad;
@@ -66,6 +66,13 @@ impl MachineLoadSource for LinuxMachineLoad {
     }
 }
 
+/// Where a process sample reads: `proc_root` for process files, and `cgroup_path` to turn a
+/// recorded cgroup into a directory. Tests point both at fixtures.
+struct ProcSource<'a> {
+    proc_root: &'a Path,
+    cgroup_path: &'a dyn Fn(&str) -> Option<PathBuf>,
+}
+
 fn read_processes(
     proc_root: &Path,
     boot: &BootId,
@@ -75,6 +82,31 @@ fn read_processes(
     core_pid: u32,
     desktop_exe: Option<&Path>,
 ) -> Result<ProcessSample, PlatformError> {
+    let source = ProcSource {
+        proc_root,
+        cgroup_path: &Cgroup::path_for_record,
+    };
+    sample_processes(
+        &source,
+        boot,
+        trees,
+        previous,
+        page_bytes,
+        core_pid,
+        desktop_exe,
+    )
+}
+
+fn sample_processes(
+    source: &ProcSource<'_>,
+    boot: &BootId,
+    trees: &[RecordedTree],
+    previous: Option<&ProcessTicks>,
+    page_bytes: u64,
+    core_pid: u32,
+    desktop_exe: Option<&Path>,
+) -> Result<ProcessSample, PlatformError> {
+    let proc_root = source.proc_root;
     let deadline = Instant::now() + Duration::from_secs(2);
     let (stats, complete) = proc_snapshot_at(proc_root, deadline);
     if !complete {
@@ -101,6 +133,8 @@ fn read_processes(
             recorded.entry(*pid).or_insert(index);
         }
     }
+    // One parent-to-children map serves every session tree of this snapshot (ADE-41).
+    let children = Children::of(&stats);
     let mut owners = recorded.clone();
     for (index, (tree, mut exact)) in trees.iter().zip(exact).enumerate() {
         if Instant::now() >= deadline {
@@ -117,20 +151,22 @@ fn read_processes(
             Containment::Session { sid, .. }
                 if !exact.is_empty() && stats.get(sid).is_none_or(|stat| stat.start == start) =>
             {
-                for stat in session_members(&stats, *sid, start, exact, |pid| {
+                for stat in session_members(&stats, &children, *sid, start, exact, |pid| {
                     recorded.get(&pid).is_none_or(|owner| *owner == index)
                 }) {
                     owners.entry(stat.pid).or_insert(index);
                 }
             }
             Containment::Cgroup { path } => {
-                if let Some(path) = Cgroup::path_for_record(path) {
-                    for member in Tree::cgroup_members(&path, deadline).0 {
-                        if stats
-                            .get(&member.pid)
-                            .is_some_and(|stat| stat.start == member.start && stat.start >= start)
-                        {
-                            owners.entry(member.pid).or_insert(index);
+                // A member's stat comes from the snapshot, not from a second read (ADE-41). The
+                // pid list is read after the snapshot, so a listed pid names the process the
+                // snapshot saw unless that process exited and its pid came back within this sample.
+                // Linux hands out pids in a cycle, so that takes a full wrap, and the start bound
+                // still rejects any process older than the tree's root.
+                if let Some(path) = (source.cgroup_path)(path) {
+                    for pid in cgroup::pids(&path, deadline).0 {
+                        if stats.get(&pid).is_some_and(|stat| stat.start >= start) {
+                            owners.entry(pid).or_insert(index);
                         }
                     }
                 }
