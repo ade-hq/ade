@@ -62,7 +62,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(12));
+    assert_eq!(status.schema_version, Some(13));
     let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
     let after = Connection::open(&database).unwrap();
     for (table, query, expected) in records {
@@ -93,6 +93,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(9), Value::Integer(10)],
             vec![Value::Integer(10), Value::Integer(11)],
             vec![Value::Integer(11), Value::Integer(12)],
+            vec![Value::Integer(12), Value::Integer(13)],
         ]
     );
 }
@@ -271,18 +272,31 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(12));
-    let backup = Connection::open(status.last_backup.unwrap()).unwrap();
+    assert_eq!(status.schema_version, Some(13));
     let after = Connection::open(database).unwrap();
+    let v11_backup: String = after
+        .query_row(
+            "SELECT path FROM backups WHERE from_version = 11",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let backup = Connection::open(paths.dirs().state.join("backups").join(v11_backup)).unwrap();
     for (table, query, expected) in snapshots {
         assert_eq!(rows(&backup, &query), expected, "{table} in the v11 backup");
         if table != "backups" {
-            assert_eq!(rows(&after, &query), expected, "{table} after v12");
+            assert_eq!(rows(&after, &query), expected, "{table} after v13");
         }
     }
     assert_eq!(
-        rows(&after, "SELECT from_version,to_version FROM backups"),
-        vec![vec![Value::Integer(11), Value::Integer(12)]]
+        rows(
+            &after,
+            "SELECT from_version,to_version FROM backups ORDER BY from_version"
+        ),
+        vec![
+            vec![Value::Integer(11), Value::Integer(12)],
+            vec![Value::Integer(12), Value::Integer(13)],
+        ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());
 }

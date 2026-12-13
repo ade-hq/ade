@@ -763,3 +763,96 @@ fn a_quota_reading_whose_reset_has_passed_is_room_for_a_move() {
     let started = setup.start_move();
     assert_eq!(started["state"], "waiting_turn_end");
 }
+
+#[test]
+fn relaunch_resumes_qwen_in_the_shared_runtime_after_the_targets_quota_resets() {
+    let mut setup = at_limit(false, false);
+    let (tab, generation) = (setup.tab(), setup.generation());
+    let role = setup.first["role"]["id"].clone();
+    let core = &setup.fixture.core;
+    let mut connection = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    core.write(&mut *connection, &greeting);
+    assert_eq!(
+        core.read(&mut *connection)["features"],
+        greeting["features"]
+    );
+    let preview_args =
+        json!({"role_id":role,"target":{"session":"resume","account_id":setup.target}});
+    let preview = ok(core.request(
+        &mut *connection,
+        13,
+        "agent.handover_pack",
+        preview_args.clone(),
+    ));
+    assert_eq!(preview["resume"]["available"], true);
+    assert_eq!(preview["resume"]["via"], "move");
+    assert_eq!(
+        setup
+            .fixture
+            .db()
+            .execute(
+                "INSERT INTO account_readings (account_id, reading, read_at)
+             SELECT ?1, json_set(reading, '$.read_at', '2020-01-01T00:00:00Z',
+               '$.windows[0].resets_at', '2020-01-02T00:00:00Z'), 1577836800000
+             FROM account_readings WHERE account_id = ?2",
+                rusqlite::params![setup.target.as_str(), setup.source.as_str()],
+            )
+            .unwrap(),
+        1
+    );
+    let preview = ok(core.request(&mut *connection, 14, "agent.handover_pack", preview_args));
+    assert_eq!(preview["resume"]["available"], true);
+    assert_eq!(preview["resume"]["via"], "move");
+    assert!(
+        !preview["resume"]["deferred"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("reading_now"))
+    );
+
+    core.write(&mut *connection, &json!({
+        "t":"req","id":15,"op":"agent.relaunch","op_id":uuid::Uuid::now_v7(),"args":{
+            "role_id":role,"expect_generation":generation,"session":"resume","account_id":setup.target
+        }
+    }));
+    setup.fixture.qw_wait_generation(&tab, generation + 1);
+    setup.resumed(generation + 1, &setup.record());
+    let result = ok(setup.fixture.core.read(&mut *connection));
+    assert_eq!(result["terminal"]["id"], tab);
+    assert_eq!(result["role"]["session"]["id"], setup.id);
+    assert_eq!(result["move"]["trigger"], "relaunch");
+    assert_eq!(result["move"]["state"], "done");
+    assert_eq!(result["move"]["evidence"]["signal"], "qwen_quota_exhausted");
+    assert_eq!(setup.fixture.qw_saved(role.as_str().unwrap()), setup.target);
+    assert_eq!(
+        setup.fixture.qw_count(
+            "SELECT COUNT(*) FROM account_moves WHERE carried IS NOT NULL",
+            []
+        ),
+        0
+    );
+}
+
+#[test]
+fn relaunch_refuses_a_plain_qwen_home_before_admission() {
+    let mut setup = at_limit(false, true);
+    let args = json!({
+        "role_id":setup.first["role"]["id"],"expect_generation":setup.generation(),
+        "session":"resume","account_id":setup.target,
+    });
+    let reply = setup.fixture.write("agent.relaunch", args);
+    assert_eq!(
+        failed(reply, "move_not_supported", false)["reason"],
+        "plain_home"
+    );
+    assert_eq!(
+        setup
+            .fixture
+            .qw_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
+    let tab = setup.tab();
+    assert_eq!(setup.fixture.qw_tab(&tab)["state"], "running");
+}

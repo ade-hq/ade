@@ -491,3 +491,22 @@ fn a_codex_target_without_live_chatgpt_sign_in_is_refused_as_metered() {
         setup.still_running();
     }
 }
+
+#[test]
+fn a_verified_codex_relaunch_refuses_another_account_before_admission() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.verified();
+    setup.rollout(json!({"type":"task_started"}));
+    let reply = setup.fixture.write(
+        "agent.relaunch",
+        json!({
+            "role_id":setup.started["role"]["id"],"expect_generation":1,
+            "session":"resume","account_id":setup.target["id"]
+        }),
+    );
+    assert_eq!(reply["error"]["code"], "move_not_supported", "{reply}");
+    assert_eq!(reply["error"]["details"]["reason"], "client_not_yet");
+    assert_eq!(reply["error"]["admitted"], false);
+    assert!(reply["error"]["details"].get("move_id").is_none());
+    setup.still_running();
+}

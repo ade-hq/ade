@@ -1455,3 +1455,525 @@ fn startup_settles_the_active_handover_receipt_and_generation() {
         assert!(fixture.launch.try_recv().is_err());
     }
 }
+
+mod account_relaunch {
+    use super::*;
+    use chrono::{SecondsFormat, TimeDelta, Utc};
+
+    struct MoveFixture {
+        fixture: Fixture,
+        started: Value,
+        source: Value,
+        target: Value,
+        source_transcript: PathBuf,
+        target_transcript: PathBuf,
+        session: String,
+    }
+
+    impl MoveFixture {
+        fn new() -> Self {
+            let mut fixture = Fixture::new();
+            let mut account = |label| {
+                ok(&fixture.write(
+                    "account.create",
+                    json!({"client":"claude_code","kind":"subscription","overage":"none","label":label}),
+                ))["account"].clone()
+            };
+            let source = account("Source");
+            let target = account("Target");
+            let signed = fixture.read("account.check_sign_in", json!({"account_id":target["id"]}));
+            assert_eq!(ok(&signed)["account"]["sign_in"]["state"], "signed_in");
+            let project = fixture.project.clone();
+            let started = ok(&fixture.write("agent.start", json!({
+                "project_id":project,"role":{"key":"agent","title":"Agent"},
+                "client":"claude_code","account_id":source["id"],"model":"initial-model","effort":"high"
+            }))).clone();
+            let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+            let session = fixture.bind(&started["terminal"], &launch);
+            let path = |account: &Value| {
+                Path::new(account["home"]["canonical_path"].as_str().unwrap())
+                    .join(format!("projects/fixture/{session}.jsonl"))
+            };
+            let source_transcript = path(&source);
+            let target_transcript = path(&target);
+            fs::create_dir_all(source_transcript.parent().unwrap()).unwrap();
+            fs::write(&source_transcript, "{\"type\":\"user\"}\n").unwrap();
+            let setup = Self {
+                fixture,
+                started,
+                source,
+                target,
+                source_transcript,
+                target_transcript,
+                session,
+            };
+            setup.reading(20, Utc::now());
+            setup
+        }
+
+        fn reading(&self, percent: u8, at: chrono::DateTime<Utc>) {
+            let timestamp =
+                |at: chrono::DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            let reading = json!({
+                "source":"claude_usage_command", "read_at":timestamp(at),
+                "verdict":if percent == 100 {"full"} else {"room"},
+                "windows":[{"name":"five_hour","used_percent":percent,"reached":percent == 100,
+                    "resets_at":timestamp(Utc::now() + TimeDelta::hours(1)),"window_minutes":300}],
+            });
+            self.fixture.db.execute(
+                "INSERT OR REPLACE INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+                params![self.target["id"].as_str(), reading.to_string(), at.timestamp_millis()],
+            ).unwrap();
+        }
+
+        fn args(&self, wait_ms: u32) -> Value {
+            json!({
+                "role_id":self.started["role"]["id"],"expect_generation":1,
+                "session":"resume","account_id":self.target["id"],"model":"replacement-model",
+                "effort":"low","wait_ms":wait_ms,
+            })
+        }
+
+        fn send(&self, op_id: Uuid, wait_ms: u32) -> Box<dyn IpcStream> {
+            let mut stream = connect(&self.fixture.core);
+            self.fixture.core.write(
+                &mut *stream,
+                &json!({
+                    "t":"req","id":20,"op":"agent.relaunch","op_id":op_id,"args":self.args(wait_ms)
+                }),
+            );
+            stream
+        }
+
+        fn confirm(&mut self, launch: &Launch, transcript: PathBuf) {
+            let mut terminal = self.started["terminal"].clone();
+            terminal["generation"] = json!(launch.generation);
+            let mut payload = recorded("SessionStart");
+            payload["session_id"] = json!(self.session);
+            payload["source"] = json!("resume");
+            payload["transcript_path"] = json!(transcript);
+            self.fixture.report(&terminal, "SessionStart", payload);
+        }
+
+        fn preferences(&self) -> (String, String, String) {
+            self.fixture
+                .db
+                .query_row(
+                    "SELECT roles.model, roles.effort, role_accounts.account_id
+                 FROM roles JOIN role_accounts ON roles.id = role_accounts.role_id
+                 WHERE roles.id = ?1",
+                    [self.started["role"]["id"].as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        }
+
+        fn count(&self, query: &str) -> i64 {
+            self.fixture
+                .db
+                .query_row(query, [], |row| row.get(0))
+                .unwrap()
+        }
+
+        fn preview(&mut self) -> Value {
+            let result = self.fixture.read(
+                "agent.handover_pack",
+                json!({"role_id":self.started["role"]["id"], "target":{"session":"resume","account_id":self.target["id"]}}),
+            );
+            ok(&result)["resume"].clone()
+        }
+
+        fn idle(&mut self) {
+            self.fixture.report(
+                &self.started["terminal"],
+                "Notification",
+                json!({"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":self.session}),
+            );
+        }
+
+        fn at_limit(&mut self) {
+            self.fixture.report(
+                &self.started["terminal"],
+                "StopFailure",
+                json!({"hook_event_name":"StopFailure","error":"rate_limit","session_id":self.session}),
+            );
+            let mut line = recorded("statusline");
+            line["session_id"] = json!(self.session);
+            line["prompt_id"] = json!("case-b-limit");
+            line["rate_limits"] = json!({"five_hour":{"used_percentage":100,"resets_at":Utc::now().timestamp() + 3600}});
+            self.fixture.core.write(&mut *self.fixture.stream, &json!({
+                "t":"ntf","op":"adapter.report","args":{
+                    "terminal_id":self.started["terminal"]["id"],"generation":1,"source":"claude_statusline",
+                    "event":null,"payload":line,"payload_bytes":line.to_string().len(),"truncated":false
+                }
+            }));
+            self.idle();
+        }
+    }
+
+    #[test]
+    fn resumes_the_same_session_and_commits_preferences_after_verification() {
+        // The by-hand move fixture also exercises Claude's usage reader on Linux.
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        for at_limit in [false, true] {
+            let mut setup = MoveFixture::new();
+            if at_limit {
+                setup.at_limit();
+            }
+            let op_id = Uuid::now_v7();
+            let wait_ms = if at_limit { 1000 } else { 0 };
+            let mut stream = setup.send(op_id, wait_ms);
+            let launch = setup.fixture.launch.recv_timeout(BOUND).unwrap();
+            assert_eq!(launch.generation, 2);
+            assert!(
+                launch
+                    .args
+                    .windows(2)
+                    .any(|pair| pair == ["--resume", setup.session.as_str()])
+            );
+            assert_eq!(
+                setup.preferences(),
+                (
+                    "initial-model".into(),
+                    "high".into(),
+                    setup.source["id"].as_str().unwrap().into()
+                )
+            );
+            assert_eq!(
+                fs::read(&setup.target_transcript).unwrap(),
+                fs::read(&setup.source_transcript).unwrap()
+            );
+            setup.confirm(&launch, setup.target_transcript.clone());
+            let reply = setup.fixture.core.read(&mut *stream);
+            let result = ok(&reply);
+            assert_eq!(result["role"]["id"], setup.started["role"]["id"]);
+            assert_eq!(result["role"]["session"]["id"], setup.session);
+            assert_eq!(result["role"]["model"], "replacement-model");
+            assert_eq!(result["role"]["effort"], "low");
+            assert_eq!(result["terminal"]["id"], setup.started["terminal"]["id"]);
+            assert_eq!(
+                result["terminal"]["position"],
+                setup.started["terminal"]["position"]
+            );
+            assert_eq!(
+                result["terminal"]["accounts"][0]["account_id"],
+                setup.target["id"]
+            );
+            assert_eq!(result["move"]["trigger"], "relaunch");
+            assert_eq!(result["move"]["outcome"], "moved");
+            assert_eq!(result["move"]["state"], "done");
+            assert_eq!(result["move"]["evidence"].is_object(), at_limit);
+            assert_eq!(
+                setup.count("SELECT count(*) FROM account_departures"),
+                i64::from(at_limit)
+            );
+            assert_eq!(
+                setup.preferences(),
+                (
+                    "replacement-model".into(),
+                    "low".into(),
+                    setup.target["id"].as_str().unwrap().into()
+                )
+            );
+
+            let args = setup.args(wait_ms);
+            let replay = write(
+                &setup.fixture.core,
+                &mut *setup.fixture.stream,
+                "agent.relaunch",
+                args,
+                op_id,
+            );
+            assert_eq!(ok(&replay), result);
+            assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 1);
+        }
+    }
+
+    #[test]
+    fn times_out_before_the_move_row_and_rechecks_the_target_after_waiting() {
+        let mut setup = MoveFixture::new();
+        let args = setup.args(50);
+        let timeout = setup.fixture.write("agent.relaunch", args);
+        assert_eq!(timeout["error"]["code"], "not_idle", "{timeout}");
+        assert_eq!(timeout["error"]["admitted"], true);
+        assert!(timeout["error"]["details"].get("move_id").is_none());
+        assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
+
+        let op_id = Uuid::now_v7();
+        let mut stream = setup.send(op_id, 2000);
+        let deadline = Instant::now() + BOUND;
+        loop {
+            let phase: rusqlite::Result<String> = setup.fixture.db.query_row(
+                "SELECT phase FROM operations WHERE op_id = ?1",
+                [op_id.to_string()],
+                |row| row.get(0),
+            );
+            if phase.is_ok_and(|phase| phase == "waiting_idle") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "relaunch receipt was not admitted"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
+        let edited = setup.fixture.write(
+            "account.update",
+            json!({"account_id":setup.target["id"],"overage":"unknown"}),
+        );
+        ok(&edited);
+        setup.idle();
+        let reply = setup.fixture.core.read(&mut *stream);
+        assert_eq!(reply["error"]["code"], "metered_target", "{reply}");
+        assert_eq!(reply["error"]["admitted"], true);
+        assert_eq!(reply["error"]["details"]["account_id"], setup.target["id"]);
+        assert!(reply["error"]["details"].get("move_id").is_none());
+        assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
+        assert_eq!(setup.count("SELECT count(*) FROM account_departures"), 0);
+        let tab = &setup.started["terminal"];
+        let (mut controller, stream_id) = setup.fixture.attach(tab);
+        let input = setup.fixture.core.request(
+            &mut *controller,
+            15,
+            "terminal.input",
+            json!({
+                "stream":stream_id,"expect_generation":1,"data":"eA=="
+            }),
+        );
+        ok(&input);
+    }
+
+    #[test]
+    fn a_wrong_target_transcript_rolls_back_account_model_and_effort() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let op_id = Uuid::now_v7();
+        let mut stream = setup.send(op_id, 0);
+        let target = setup.fixture.launch.recv_timeout(BOUND).unwrap();
+        setup.confirm(&target, setup.source_transcript.clone());
+        let rollback = setup.fixture.launch.recv_timeout(BOUND).unwrap();
+        assert_eq!(rollback.generation, 3);
+        assert!(
+            rollback
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--model", "initial-model"])
+        );
+        assert!(
+            rollback
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--effort", "high"])
+        );
+        setup.confirm(&rollback, setup.source_transcript.clone());
+        let reply = setup.fixture.core.read(&mut *stream);
+        assert_eq!(reply["error"]["code"], "not_resumable", "{reply}");
+        assert_eq!(reply["error"]["admitted"], true);
+        let details = &reply["error"]["details"];
+        assert_eq!(details["outcome"], "rolled_back");
+        assert_eq!(details["lost"], json!([]));
+        let moved = setup
+            .fixture
+            .read("account.move.get", json!({"move_id":details["move_id"]}));
+        assert_eq!(ok(&moved)["move"]["state"], "failed");
+        assert_eq!(ok(&moved)["move"]["from_account_id"], setup.source["id"]);
+        assert_eq!(ok(&moved)["move"]["evidence"], Value::Null);
+        let terminal = setup
+            .fixture
+            .read("terminal.list", json!({"project_id":setup.fixture.project}));
+        let terminal = &ok(&terminal)["terminals"][0];
+        assert_eq!(terminal["accounts"][0]["account_id"], setup.source["id"]);
+        assert_eq!(terminal["agent"]["session"]["id"], setup.session);
+        assert_eq!(
+            setup.preferences(),
+            (
+                "initial-model".into(),
+                "high".into(),
+                setup.source["id"].as_str().unwrap().into()
+            )
+        );
+        assert_eq!(setup.count("SELECT count(*) FROM account_departures"), 0);
+        let args = setup.args(0);
+        let replay = write(
+            &setup.fixture.core,
+            &mut *setup.fixture.stream,
+            "agent.relaunch",
+            args,
+            op_id,
+        );
+        assert_eq!(replay["error"], reply["error"]);
+    }
+
+    #[test]
+    fn preview_uses_only_stored_target_state() {
+        let mut setup = MoveFixture::new();
+        setup.reading(100, Utc::now());
+        assert_eq!(setup.preview()["reasons"], json!(["reading_full"]));
+        setup.reading(100, Utc::now() - TimeDelta::hours(1));
+        let old = setup.preview();
+        assert_eq!(old["available"], true);
+        assert_eq!(old["via"], "move");
+        assert!(
+            old["deferred"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("reading_now"))
+        );
+        ok(&setup.fixture.write(
+            "account.update",
+            json!({"account_id":setup.target["id"],"overage":"unknown"}),
+        ));
+        assert_eq!(setup.preview()["reasons"], json!(["metered"]));
+        assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
+    }
+}
+
+#[path = "fixtures/task_store.rs"]
+mod task_store;
+
+#[test]
+fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
+    use ade_core::{
+        store::{Change, Completion, OperationProgress, OperationRequest, Store},
+        wire::{
+            accounts::{MoveState, MoveTrigger},
+            common::{AuthScheme, Principal, PrincipalKind},
+        },
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(FakeConfig::new(dir.path())).unwrap();
+    let paths = platform.paths.as_ref();
+    paths.ensure_private_dir(&paths.dirs().state).unwrap();
+    let database = paths.dirs().state.join("ade.sqlite3");
+    let before = Connection::open(&database).unwrap();
+    task_store::legacy_schema(&before, 9);
+    before
+        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
+        .unwrap();
+    for schema in [
+        include_str!("../src/store/schema-v10.sql"),
+        include_str!("../src/store/schema-v11.sql"),
+        include_str!("../src/store/schema-v12.sql"),
+    ] {
+        before.execute_batch(schema).unwrap();
+    }
+    before.pragma_update(None, "user_version", 12).unwrap();
+    before
+        .execute_batch(
+            "INSERT INTO accounts (
+            id, client, label, kind, home_path, home_canonical, home_file_id,
+            home_location, home_origin, projection, sign_in, created_at, updated_at
+        ) VALUES ('b', 'codex', 'Target', 'subscription', '/target', '/target',
+                  '1:4', 'ade', 'created', 'ade', '{}', 1, 2);
+        INSERT INTO account_moves (
+            move_id, op_id, terminal_id, role_key, generation, client, from_account_id,
+            to_account_id, trigger, vendor_session_id, state, outcome, created_at,
+            updated_at, finished_at
+        ) VALUES (
+            'manual-move', '01a254bc-f780-7100-8100-5eed00000100', 't', 'lead', 1,
+            'codex', 'a', 'b', 'manual', 'session', 'done', 'moved', 1, 2, 2
+        ), (
+            'automatic-move', NULL, 't', 'lead', 1, 'codex', 'b', 'a', 'limit_prompt',
+            'session', 'failed', 'rolled_back', 2, 3, 3
+        );",
+        )
+        .unwrap();
+    assert_eq!(
+        before
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        12
+    );
+    let rows = |db: &Connection| {
+        db.prepare(
+            "SELECT json_array(
+               move_id, op_id, terminal_id, role_key, generation, client, from_account_id, to_account_id,
+               trigger, evidence, vendor_session_id, state, outcome, lost, carried, failure,
+               created_at, updated_at, finished_at
+             ) FROM account_moves ORDER BY move_id",
+        ).unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    let old_moves = rows(&before);
+    drop(before);
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    let status = store.status().unwrap();
+    assert_eq!(status.schema_version, Some(13));
+    assert_eq!(
+        rows(&Connection::open(status.last_backup.unwrap()).unwrap()),
+        old_moves
+    );
+    let connection = Connection::open(database).unwrap();
+    assert_eq!(rows(&connection), old_moves);
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        connection.query_row("SELECT count(*) FROM pragma_index_list('account_moves') WHERE name = 'account_moves_one_per_role' AND partial = 1", [], |row| row.get::<_, i64>(0)).unwrap(),
+        1
+    );
+
+    // Leave a Case B operation and its move running, then settle them through recovery.
+    let op_id = Uuid::now_v7();
+    let at = chrono::Utc::now().timestamp_millis();
+    let request = OperationRequest {
+        op_id,
+        op: "agent.relaunch".into(),
+        args_hash: [0; 32],
+        target: None,
+        scope: Default::default(),
+        principal: Principal {
+            kind: PrincipalKind::Owner,
+            via: AuthScheme::Peer,
+            role_id: None,
+            project_id: None,
+            generation: None,
+            device_id: None,
+            set: None,
+            session: None,
+        },
+        core_instance: "fixture".into(),
+    };
+    let mut moving = store.account_move("manual-move").unwrap().unwrap();
+    moving.move_id = "relaunch-move".into();
+    moving.op_id = Some(op_id);
+    moving.trigger = MoveTrigger::Relaunch;
+    moving.state = MoveState::Verifying;
+    moving.outcome = None;
+    moving.finished_at = None;
+    let progress = OperationProgress {
+        phase: Some("verifying".into()),
+        plan: None,
+        trees: Vec::new(),
+        unit_kind: None,
+        survivors: Survivors::None,
+    };
+    store
+        .admit(&request, &progress, at, &[Change::PutMove(&moving)])
+        .unwrap();
+    let recovered = store.interrupt_moves(at + 1).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].trigger, MoveTrigger::Relaunch);
+    assert_eq!(recovered[0].state, MoveState::Failed);
+    assert_eq!(recovered[0].outcome, None);
+    let operation = store.operation_row(op_id).unwrap().unwrap();
+    let Some((_, Completion::Failed(error))) = operation.finished else {
+        panic!("recovery left the relaunch receipt unsettled");
+    };
+    assert_eq!(error.code, "interrupted");
+    assert_eq!(error.details["move_id"], moving.move_id);
+    assert!(error.details.get("outcome").is_none());
+}
