@@ -707,7 +707,14 @@ impl Config {
             move_turn_wait_ms: number("move_turn_wait_ms", 600_000, 1, i64::MAX)?,
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
-            snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
+            // One terminal history (core-ipc 5.1, ADE-39): a snapshot carries
+            // at most the lines the emulator keeps, and by default all of them.
+            snapshot_lines: number(
+                "snapshot_lines",
+                crate::pty::HISTORY as i64,
+                0,
+                crate::pty::HISTORY as i64,
+            )? as usize,
             note_submit: Duration::from_millis(number("note_submit_ms", 15_000, 1, 900_000)? as u64),
             worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
             approval_pending_ms: number(
@@ -1213,6 +1220,51 @@ mod config_tests {
                     .unwrap()
                     .contains("config_version 2"),
                 "{report}"
+            );
+        });
+    }
+
+    #[test]
+    fn the_default_reattach_restores_exactly_the_history_the_core_keeps() {
+        with_config("", |platform, _| {
+            let history = Config::read(platform).unwrap().snapshot_lines;
+            let size = crate::wire::common::Size { cols: 40, rows: 8 };
+            let rows = usize::from(size.rows);
+            // More lines than the history and the screen hold together.
+            let printed: Vec<_> = (0..history + rows + 100)
+                .map(|number| format!("row-{number:05}"))
+                .collect();
+            let output = printed.join("\r\n");
+            let mut screen = crate::pty::Screen::new(size);
+            screen.render(0, output.len() as u64, output.as_bytes(), size);
+
+            let (_, held, _) = screen.plain_lines(usize::MAX);
+            assert!(
+                held.len() <= history + rows,
+                "the core holds {} history rows, more than {history}",
+                held.len() - rows
+            );
+
+            let limit = crate::ipc::default_limits().max_snapshot_bytes as usize;
+            let replay = screen.snapshot(history, limit);
+            let height = std::num::NonZeroU16::new(size.rows).unwrap();
+            let width = std::num::NonZeroU16::new(size.cols).unwrap();
+            let mut display = vt100::Parser::new(height, width, 2 * history);
+            display.process(&replay);
+            let mut restored = Vec::new();
+            let mut offset = display.screen().scrollback_len();
+            while offset > 0 {
+                display.screen_mut().set_scrollback(offset);
+                let count = offset.min(rows);
+                restored.extend(display.screen().rows(0, width.get()).take(count));
+                offset -= count;
+            }
+            display.screen_mut().set_scrollback(0);
+            restored.extend(display.screen().rows(0, width.get()));
+            assert_eq!(
+                restored,
+                printed[printed.len() - history - rows..],
+                "a reattach must restore exactly the last {history} history rows and the screen"
             );
         });
     }
