@@ -433,9 +433,15 @@
     await check(`the lead merges ${key}`, async () => {
       const head = await taskStep(width, 8);
       await until("the merged task", () => viewBadge().includes("влита"));
-      const merge = await until("the merge part", () => taskPart("task-merge"));
-      if (!text(merge).includes(head.slice(0, 7)))
-        throw new Error(`the merge part does not name ${head.slice(0, 7)}`);
+      // The badge comes with the task's row; the merge part with its record,
+      // which the window reads again a moment later (SETTLE_MS in
+      // ui/src/team/core-team-source.ts), so the part is awaited too.
+      const short = head.slice(0, 7);
+      const named = await until("the merge part", () => {
+        const merge = taskPart("task-merge");
+        return merge && text(merge).includes(short) ? merge : null;
+      }).catch(() => null);
+      if (!named) throw new Error(`the merge part does not name ${short}`);
     });
     await shot(`tasks-${width}-merged`);
     await check(`${key} is among the merged tasks`, async () => {
