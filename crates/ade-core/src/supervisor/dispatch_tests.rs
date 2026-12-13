@@ -31,7 +31,8 @@ mod service_helpers {
     include!("../../tests/service_helpers.rs");
 
     pub(super) async fn receive(stream: &mut dyn IpcStream) -> std::io::Result<Value> {
-        read_frame(stream).await
+        let body = read_frame(stream).await?;
+        Ok(serde_json::from_slice(&body).unwrap())
     }
 }
 
