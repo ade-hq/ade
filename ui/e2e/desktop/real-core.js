@@ -473,7 +473,7 @@
           "the Codex read without windows",
           () =>
             text(usageRow("account", "Codex e2e")).includes(
-              "через app-server Codex: пригодных окон нет",
+              "Codex не вернул данные о лимитах",
             ),
           30_000,
         );
