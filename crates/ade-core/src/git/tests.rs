@@ -407,9 +407,10 @@ fn sibling_create_replays_and_never_runs_the_post_checkout_hook() {
     let context = f.context(&store);
     let hook = f.repo.join(".git/hooks/post-checkout");
     let marker = f.repo.join("checkout-hook-ran");
-    fs::write(
+    ade_platform::fixture_fs::write_script(
         &hook,
-        format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
+        &format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
+        0o700,
     )
     .unwrap();
     f.make_executable(&hook);
@@ -1197,7 +1198,7 @@ fn reconciliation_retries_an_ade_unlock_after_original_receipt_retention() {
         guard_file.display(),
         f.git.display(),
     );
-    fs::write(&wrapper, script).unwrap();
+    ade_platform::fixture_fs::write_script(&wrapper, &script, 0o700).unwrap();
     f.make_executable(&wrapper);
     f.use_git(wrapper);
     let request = request("worktree.create");

@@ -1187,7 +1187,7 @@ impl GitHold {
             entered: root.join("git-entered"),
             release: root.join("git-release"),
         };
-        fs::write(
+        ade_platform::fixture_fs::write_script(
             &hold.launcher,
             r#"#!/bin/sh
 if [ "$PWD" = "$ADE_PTY_HELD_REPO" ] && [ -f "$ADE_PTY_ARMED" ]; then
@@ -1204,6 +1204,7 @@ if [ "$PWD" = "$ADE_PTY_HELD_REPO" ] && [ -f "$ADE_PTY_ARMED" ]; then
 fi
 exec /usr/bin/git "$@"
 "#,
+            0o700,
         )
         .unwrap();
         assert!(

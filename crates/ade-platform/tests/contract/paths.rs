@@ -89,14 +89,14 @@ pub fn git_hooks_path_empty(env: &Env) {
     assert!(git(&repo, &["init", "-q"]).status.success());
     let marker = env.dir.join("hook-ran");
     let hook = repo.join(".git/hooks/pre-commit");
-    std::fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\necho ran > '{}'\n",
-            marker.display().to_string().replace('\\', "/")
-        ),
-    )
-    .expect("hook");
+    let script = format!(
+        "#!/bin/sh\necho ran > '{}'\n",
+        marker.display().to_string().replace('\\', "/")
+    );
+    #[cfg(unix)]
+    ade_platform::fixture_fs::write_script(&hook, &script, 0o755).expect("hook");
+    #[cfg(not(unix))]
+    std::fs::write(&hook, script).expect("hook");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

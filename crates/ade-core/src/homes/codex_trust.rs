@@ -782,9 +782,10 @@ mod tests {
         std::fs::create_dir_all(&fixture.data).unwrap();
         let marker = fixture.data.join("started");
         let program = fixture.data.join("codex");
-        std::fs::write(
+        ade_platform::fixture_fs::write_script(
             &program,
-            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+            0o755,
         )
         .unwrap();
         ade_platform::set_permission_bits(&program, 0o755).unwrap();

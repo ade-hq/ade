@@ -529,7 +529,7 @@ fn a_running_client_makes_the_projection_wait_and_it_runs_after_the_exit() {
     // A fake Codex of this home: it waits on its input and exits when that closes.
     let program = tools.root.join("bin/codex");
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::write(&program, "#!/bin/sh\nread line\n").unwrap();
+    ade_platform::fixture_fs::write_script(&program, "#!/bin/sh\nread line\n", 0o755).unwrap();
     ade_platform::set_permission_bits(&program, 0o755).unwrap();
     let mut child = Command::new(&program)
         .env("CODEX_HOME", &home)
