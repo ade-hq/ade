@@ -17,7 +17,7 @@ import { TerminalAttachment } from "./attachment";
 import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
-import { fontForGrid, wantedAtBase } from "./size";
+import { MIN_FONT_SIZE, wantedAtBase } from "./size";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
@@ -138,6 +138,10 @@ export function TerminalView(props: {
     });
 
     let disposed = false;
+    let resizeFrame = 0;
+    let resizing = false;
+    let fitAgain = false;
+
     const buildRenderer =
       typeof ADE_BUILD_RENDERER === "string" ? ADE_BUILD_RENDERER : "";
     void selectRenderer(
@@ -163,84 +167,51 @@ export function TerminalView(props: {
         }
       },
       (selected) => {
-        if (!disposed) setRenderer(selected);
+        if (disposed) return;
+        setRenderer(selected);
+        scheduleFit();
       },
     );
 
-    let resizeFrame = 0;
-    let resizing = false;
-    let fitAgain = false;
-    let cell: { width: number; height: number } | undefined;
-
-    /** The size of one cell at the base font, measured once. */
-    function baseCell(): { width: number; height: number } {
-      if (!cell) {
-        const context = document.createElement("canvas").getContext("2d");
-        if (context) {
-          context.font = `${fontSize}px ${fontFamily}`;
-          const metrics = context.measureText("W");
-          cell = {
-            width: metrics.width,
-            height:
-              (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) *
-              (terminal.options.lineHeight ?? 1),
-          };
-        }
-      }
-      return cell ?? { width: 0, height: 0 };
-    }
-
     /**
-     * A view that does not own the size draws the PTY's columns as they are.
-     * When its box is smaller, the font shrinks to fit both its width and its
-     * height, down to a minimum; what still does not fit scrolls.
+     * Measure with the current xterm renderer, at the font the view will use
+     * when it owns the grid. A follower keeps the streamed grid and tries
+     * smaller fonts against the same renderer until it fits or can scroll.
      */
     function layout() {
-      if (disposed) return;
-      const follower = !owner() && !ended();
-      const next = follower
-        ? fontForGrid({
-            width: host.clientWidth,
-            height: host.clientHeight,
-            cols: terminal.cols,
-            rows: terminal.rows,
-            cell: baseCell(),
-            base: fontSize,
-          })
-        : fontSize;
-      if (terminal.options.fontSize !== next) {
-        terminal.options.fontSize = next;
-        // No output may follow to draw the rows again at the new size.
-        terminal.refresh(0, terminal.rows - 1);
+      if (disposed || !host.clientWidth || !host.clientHeight) return;
+      const previous = terminal.options.fontSize;
+      terminal.options.fontSize = fontSize;
+      const base = fit.proposeDimensions();
+      if (!owner() && !ended()) {
+        let available = base;
+        for (
+          let font = fontSize;
+          available &&
+          (available.cols < terminal.cols || available.rows < terminal.rows) &&
+          font > MIN_FONT_SIZE;
+        ) {
+          terminal.options.fontSize = --font;
+          available = fit.proposeDimensions();
+        }
       }
-    }
+      if (terminal.options.fontSize !== previous)
+        terminal.refresh(0, terminal.rows - 1);
 
-    /** The size this view would ask for at the base font, or undefined. */
-    function proposedSize() {
-      const proposed = fit.proposeDimensions();
-      if (
-        !proposed ||
-        !Number.isFinite(proposed.cols) ||
-        !Number.isFinite(proposed.rows)
-      )
-        return undefined;
-      return wantedAtBase(
-        proposed,
-        terminal.options.fontSize ?? fontSize,
-        fontSize,
-      );
+      if (base && Number.isFinite(base.cols) && Number.isFinite(base.rows))
+        return wantedAtBase(base, fontSize, fontSize);
     }
 
     function scheduleFit() {
       if (disposed) return;
-      layout();
       if (resizing) {
         fitAgain = true;
         return;
       }
       cancelAnimationFrame(resizeFrame);
       resizeFrame = requestAnimationFrame(() => {
-        const wanted = proposedSize();
+        if (!renderer()) return;
+        const wanted = layout();
         if (
           disposed ||
           (status() !== "attached" && !ended()) ||
@@ -257,15 +228,22 @@ export function TerminalView(props: {
         }
         // Every view tells the core what it wants once; only the owner's size
         // reaches the PTY, so a view that does not own it never fights.
+        if (!attachment.canResize) return;
         const sent = lastWanted?.cols === cols && lastWanted.rows === rows;
         const settled =
           !owner() || (cols === terminal.cols && rows === terminal.rows);
         if (sent && settled) return;
-        lastWanted = { cols, rows };
+        const current = attachment;
+        lastWanted = wanted;
         resizing = true;
-        void attachment
+        void current
           .resize({ cols, rows })
-          .catch(() => setInputError(true))
+          .catch(() => {
+            if (current === attachment && lastWanted === wanted) {
+              lastWanted = undefined;
+              setInputError(true);
+            }
+          })
           .finally(() => {
             resizing = false;
             if (fitAgain) {
@@ -282,16 +260,17 @@ export function TerminalView(props: {
      * view that merely appears must not take the size from the device in use.
      */
     function claim() {
-      const wanted = proposedSize();
       if (
         disposed ||
         props.ended ||
         status() !== "attached" ||
         !attachment ||
-        attachment.ownsSize ||
-        !wanted
+        !attachment.canResize ||
+        attachment.ownsSize
       )
         return;
+      const wanted = layout();
+      if (!wanted) return;
       lastWanted = wanted;
       void attachment.resize(wanted, true).catch(() => setInputError(true));
     }
@@ -302,7 +281,7 @@ export function TerminalView(props: {
 
     const resizeListener = terminal.onResize((dimensions) => {
       setSize(dimensions);
-      layout();
+      if (!owner() && !ended()) scheduleFit();
     });
     function send(bytes: Uint8Array) {
       if (props.ended) return;
@@ -330,6 +309,7 @@ export function TerminalView(props: {
     );
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(host);
+    window.addEventListener("resize", scheduleFit);
     setMounted({ terminal, scheduleFit });
     return () => {
       disposed = true;
@@ -337,6 +317,7 @@ export function TerminalView(props: {
       host.removeEventListener("pointerdown", onFocus, true);
       cancelAnimationFrame(resizeFrame);
       resizeObserver.disconnect();
+      window.removeEventListener("resize", scheduleFit);
       input.dispose();
       binary.dispose();
       resizeListener.dispose();
@@ -367,10 +348,16 @@ export function TerminalView(props: {
         terminal,
         (state) => {
           if (next !== attachment) return;
+          const previous = status();
+          if (state === "attaching") lastWanted = undefined;
           setStatus(state);
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
-          if (state === "attached" || state === "ended") scheduleFit();
+          if (
+            state === "ended" ||
+            (state === "attached" && (previous !== state || !lastWanted))
+          )
+            scheduleFit();
         },
         undefined,
         (owns) => {

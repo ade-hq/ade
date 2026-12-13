@@ -894,6 +894,106 @@
     };
   }
 
+  async function fullWidthTerminal(width) {
+    const panel = terminalPanel();
+    const terminal = panel.querySelector(".terminal-screen");
+    const mount = terminal.querySelector(".terminal-mount");
+    const screen = terminal.querySelector(".xterm-screen");
+    const input = await shellInput();
+    const sentence =
+      "This terminal draws a full width box and wraps these words at the edge of the pane before drawing the bottom rule.";
+    const script = [
+      "saved=$(stty -g)",
+      "stty -echo",
+      String.raw`trap 'stty "$saved"; printf "\033[?1049l"' EXIT`,
+      String.raw`printf '\033[?1049h'`,
+      String.raw`draw() { set -- $(stty size); rule=$(printf '+%*s+' "$(($2 - 2))" '' | tr ' ' '-'); printf '\033[2J\033[H%s\nPTY %sx%s\n' "$rule" "$2" "$1"; printf '%s\n' '${sentence}' | fold -sw "$2"; printf '%s\n' "$rule"; }`,
+      "draw",
+      'while IFS= read -r action && [ "$action" != quit ]; do draw; done',
+    ].join("; ");
+
+    const grid = () => ({
+      cols: Number(terminal.dataset.cols),
+      rows: Number(terminal.dataset.rows),
+    });
+    const frame = (expected) => {
+      const { cols, rows } = grid();
+      if (cols !== expected.cols || rows !== expected.rows) return false;
+      const rule = `+${"-".repeat(cols - 2)}+`;
+      const lines = all(
+        ".xterm-accessibility-tree [role=listitem]",
+        terminal,
+      ).map(text);
+      const top = lines.indexOf(rule);
+      const bottom = lines.indexOf(rule, top + 1);
+      return (
+        top !== -1 &&
+        lines[top + 1] === `PTY ${cols}x${rows}` &&
+        bottom > top + 2 &&
+        lines.slice(top + 2, bottom).join(" ") === sentence
+      );
+    };
+    const fillsPane = () => {
+      const { cols, rows } = grid();
+      const box = screen.getBoundingClientRect();
+      const slack = mount.clientWidth - box.width;
+      const spareHeight = mount.clientHeight - box.height;
+      return (
+        box.width > 0 &&
+        box.height > 0 &&
+        slack >= -1 &&
+        slack <= box.width / cols + 18 &&
+        spareHeight >= -1 &&
+        spareHeight <= box.height / rows + 1
+      );
+    };
+
+    terminal.scrollIntoView({ block: "start" });
+    const initial = await until("a grid fitted to the pane", () =>
+      fillsPane() ? grid() : null,
+    );
+    command(input, "sh -c '" + script.replaceAll("'", "'\\''") + "'");
+    try {
+      await until("full-width PTY frame on first attach", () => frame(initial));
+      mount.style.inlineSize = "78%";
+      mount.style.blockSize = "70%";
+      const smaller = await until("a grid fitted to the smaller pane", () => {
+        const current = grid();
+        return current.cols < initial.cols &&
+          current.rows < initial.rows &&
+          fillsPane()
+          ? current
+          : null;
+      });
+      command(input, "");
+      await until("full-width PTY frame after pane resize", () =>
+        frame(smaller),
+      );
+
+      await press("Отключить", panel);
+      mount.style.removeProperty("inline-size");
+      mount.style.removeProperty("block-size");
+      await press("Подключить", panel);
+      await shellInput();
+      await until("a grid fitted to the pane after reattach", () => {
+        const current = grid();
+        return (
+          current.cols === initial.cols &&
+          current.rows === initial.rows &&
+          fillsPane()
+        );
+      });
+      command(input, "");
+      await until("full-width PTY frame after reattach", () => frame(initial));
+      await shot(`terminal-full-width-${width}`);
+    } finally {
+      mount.style.removeProperty("inline-size");
+      mount.style.removeProperty("block-size");
+      command(input, "quit");
+    }
+    await until("the full-width program exited", () => !frame(initial));
+  }
+
   async function terminalRowInView(screen, gridRows) {
     const deadline = performance.now() + 15_000;
     let previous;
@@ -1606,6 +1706,7 @@
       ?.scrollIntoView({ block: "center" });
     await terminalLayout("terminal-1440");
     await shot("terminal-1440");
+    await check("full-width PTY at 1440", () => fullWidthTerminal(1440));
     await projectLoad(1440);
     await check(
       "input stays in order while switching terminals",
@@ -1775,6 +1876,7 @@
     await reopenTerminal();
     await terminalLayout("terminal-reopened-390");
     await shot("terminal-reopened-390");
+    await check("full-width PTY at 390", () => fullWidthTerminal(390));
     await projectLoad(390);
     await reopenAgent();
     await check("phone: agent terminal controls fit the window", () => {

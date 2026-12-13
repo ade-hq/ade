@@ -779,7 +779,7 @@ impl Manager {
                     mode_used,
                     generation: row.generation,
                     state: row.state,
-                    size: row.size,
+                    size: streams.size,
                     size_owner,
                     output_epoch: epoch,
                     seq_head,
@@ -930,11 +930,23 @@ impl Manager {
         }
         {
             let _pass = enter(&service.lan.fence, &principal)?;
+            let mut streams = session.lock_streams();
+            if streams.generation != process.generation {
+                return Err(input::ended(0));
+            }
+            // A child can redraw on SIGWINCH before the resize call returns.
+            // Keep the delivery boundary at the output already read before
+            // changing the PTY. The reader can still append to the ring.
+            self.render(service, session, &mut streams);
+            let seq = streams.screen.scan();
             match process.control.resize(pty_size(size)?) {
                 Ok(()) => {
                     process.resize_unsettled.store(false, Ordering::Release);
                     #[cfg(test)]
                     tests_hook::after_platform_resize(size, &session.ring);
+                    if streams.size != size {
+                        streams.mark(seq, Mark::Size(size));
+                    }
                 }
                 Err(cause) => {
                     if matches!(cause, ade_platform::PlatformError::Timeout { .. }) {
@@ -1058,9 +1070,13 @@ impl Manager {
             .map_err(store_failure)?;
         {
             let mut streams = session.lock_streams();
-            self.render(service, session, &mut streams);
-            let seq = streams.screen.scan();
-            streams.mark(seq, Mark::Size(size));
+            if streams.size != size {
+                // A platform resize that settled after its deadline is first
+                // confirmed here. Synchronous resizes have already marked it.
+                self.render(service, session, &mut streams);
+                let seq = streams.screen.scan();
+                streams.mark(seq, Mark::Size(size));
+            }
             self.pump(service, session, &mut streams);
         }
         self.publish_updated(service, &store, row)

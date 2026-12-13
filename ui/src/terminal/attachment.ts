@@ -76,6 +76,10 @@ export class TerminalAttachment {
     return this.active?.owner ?? true;
   }
 
+  get canResize(): boolean {
+    return this.writable() !== undefined;
+  }
+
   async attach(client: CoreClient, after?: Promise<void>): Promise<void> {
     if (this.active || this.unlisten.length) await this.detach();
     this.recovered = false;

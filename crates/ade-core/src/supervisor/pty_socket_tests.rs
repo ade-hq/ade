@@ -511,7 +511,7 @@ while :; do sleep 0.1; done"#
                 seq,
                 bytes: screen,
             };
-            transcript.until(core, socket, "waiting");
+            transcript.until(core, socket, "waiting\r\n");
             let cut = transcript.seq;
             crate::pty::tests_hook::wait_for_resize_redraw(147, cut);
             core.write(

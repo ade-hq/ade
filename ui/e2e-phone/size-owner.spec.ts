@@ -272,6 +272,51 @@ test("attaching again in a focused page does not take the size", async ({
   }
 });
 
+test("a reattached phone follows the resized desktop and claims its own grid in one resize", async ({
+  browser,
+  request,
+}) => {
+  const { desktop, phone, wide } = await seats(browser, request);
+  try {
+    await phone.terminals
+      .getByRole("button", { name: "Detach", exact: true })
+      .click();
+    await expect(phone.screen).toHaveAttribute("data-attachment", "detached");
+
+    await desktop.page.setViewportSize({ width: 1100, height: 760 });
+    await expect
+      .poll(async () => (await grid(desktop)).cols)
+      .toBeLessThan(wide.cols);
+    await expect
+      .poll(async () => (await grid(desktop)).rows)
+      .toBeLessThan(wide.rows);
+    await settled(request);
+    const resized = await grid(desktop);
+    expect((await marks(request)).at(-1)).toEqual(resized);
+
+    await phone.terminals
+      .getByRole("button", { name: "Attach", exact: true })
+      .click();
+    await expect(phone.screen).toHaveAttribute("data-attachment", "attached");
+    await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
+    await expect.poll(() => grid(phone)).toEqual(resized);
+    const before = (await marks(request)).length;
+
+    await phone.screen.click();
+    await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
+    await expect
+      .poll(async () => (await grid(phone)).cols)
+      .toBeLessThan(resized.cols);
+    await settled(request);
+    const phoneGrid = await grid(phone);
+    expect((await marks(request)).slice(before)).toEqual([phoneGrid]);
+    await expect.poll(() => grid(desktop)).toEqual(phoneGrid);
+  } finally {
+    await phone.context.close();
+    await desktop.context.close();
+  }
+});
+
 test("the desktop's size is back within 5 s of the phone leaving the page", async ({
   browser,
   request,
