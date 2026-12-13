@@ -435,6 +435,7 @@ const allFailing: Merge = {
   status: "not_ready",
   note: null,
   commit: null,
+  target: "main",
   items: wholeItems({
     base_contained: ["fail", "behind"],
     ci_passed: ["fail", "conclusion"],
@@ -682,7 +683,24 @@ export const granitTasks: Task[] = [
     branch: "granit/f-97-schema-tables",
     updatedMinutes: 50,
     offers: "commit",
+    // Two required jobs, one without a result yet: the head is not green
+    // (tasks.md 5.3). Its thread is empty, so the owner writes first.
+    ci: "missing",
     handoffs: path("F-97", "merge"),
+    checks: {
+      run: "#541",
+      head: "c90e7d2",
+      status: "missing",
+      items: [
+        {
+          name: "gate",
+          status: "passed",
+          detail: "все задания прошли",
+          attempts: [attempt("#541", 1, "passed")],
+        },
+        { name: "e2e", status: "missing", detail: "" },
+      ],
+    },
     merge: stack,
   }),
   task({

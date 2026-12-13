@@ -11,7 +11,7 @@ import { TasksIcon } from "./icons";
 import { AgentState, agentTone } from "./parts";
 import type { ProjectTeam } from "./project-team";
 import { clientModel, type TeamSession } from "./session";
-import type { AgentState as State } from "./team-source";
+import type { AgentState as State, Team } from "./team-source";
 import "./team.css";
 
 const page = strings.page;
@@ -194,10 +194,24 @@ function Row(props: { summary: string; action?: JSX.Element }) {
   );
 }
 
+/** What the team row counts: agents, open tasks, tasks waiting for the owner. */
+export function teamCounts(team: Team) {
+  const open = team.tasks.filter(
+    (task) => task.status !== "merged" && task.status !== "closed",
+  );
+  return {
+    // A team from the core has its roles, not `agents` (tasks.md 9.2).
+    agents: team.live ? (team.roles ?? 0) : team.agents.length,
+    tasks: open.length,
+    owner: open.filter((task) => task.status === "owner").length,
+  };
+}
+
 /**
- * One row on the overview for the team's work: how many agents and tasks,
- * how many wait for the owner, and a way into «Задачи». No task list here,
- * so the overview keeps its height however many tasks there are.
+ * One row on the overview for the team's work: how many agents and open
+ * tasks, how many wait for the owner, and a way into «Задачи», whose board
+ * shows eight open tasks at most. No task list here, so the overview keeps
+ * its height however many tasks there are.
  */
 export function TeamRow(props: { team: ProjectTeam; onOpen: () => void }) {
   return (
@@ -210,12 +224,14 @@ export function TeamRow(props: { team: ProjectTeam; onOpen: () => void }) {
         >
           {(session) => (
             <Row
-              summary={text.summary.line(
-                text.roster.count(session.team.agents.length),
-                text.tasks.count(session.team.tasks.length),
-                session.team.tasks.filter((task) => task.status === "owner")
-                  .length,
-              )}
+              summary={(() => {
+                const counts = teamCounts(session.team);
+                return text.summary.line(
+                  text.roster.count(counts.agents),
+                  text.tasks.count(counts.tasks),
+                  counts.owner,
+                );
+              })()}
               action={
                 <button
                   type="button"

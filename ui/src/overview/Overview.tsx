@@ -19,6 +19,7 @@ import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import type { ProjectTeam } from "../team/project-team";
 import type { TeamSession } from "../team/session";
+import { TeamRow } from "../team/TeamCards";
 import { CiCard, headlineRun } from "./CiCard";
 import { DeployRow } from "./DeployRow";
 import { blockSpec, gridColumns, type BlockId } from "./blocks";
@@ -157,13 +158,24 @@ function Blocks(props: {
         qualifier={text.pm.qualifier}
       >
         {(session) => (
-          <PmCard
-            // A team from the core has its roles in «Агенты», not a PM here.
-            session={session?.team.live ? null : session}
-            teamHref={props.links.tabHref("agents")}
-            onTeam={() => props.links.onTab("agents")}
-            onDialog={(loaded) => props.links.onDialog(loaded.team)}
-          />
+          <Show
+            when={session?.team.live}
+            fallback={
+              <PmCard
+                session={session}
+                teamHref={props.links.tabHref("agents")}
+                onTeam={() => props.links.onTab("agents")}
+                onDialog={(loaded) => props.links.onDialog(loaded.team)}
+              />
+            }
+          >
+            {/* A team from the core has its roles in «Агенты»: here its row
+                with the core's numbers (tasks.md 9.2, docs/product.md). */}
+            <TeamRow
+              team={props.team}
+              onOpen={() => props.links.onTab("tasks")}
+            />
+          </Show>
         )}
       </TeamBlock>
     ),

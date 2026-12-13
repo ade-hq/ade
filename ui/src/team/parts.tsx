@@ -10,7 +10,7 @@ import {
   taskSteps,
   type Agent,
   type AgentState,
-  type CheckStatus,
+  type TaskCheckStatus,
   type MergeStatus,
   type ReviewVerdict,
   type Task,
@@ -46,11 +46,13 @@ export const agentTone: Record<AgentState, Tone> = {
   paused: "muted",
 };
 
-export const checkTone: Record<CheckStatus, Tone> = {
+export const checkTone: Record<TaskCheckStatus, Tone> = {
   queued: "muted",
   running: "accent",
   passed: "ok",
   failed: "danger",
+  missing: "warn",
+  unavailable: "muted",
 };
 
 export const verdictTone: Record<ReviewVerdict, Tone> = {

@@ -214,6 +214,13 @@ export interface ReviewLog {
 
 export type CheckStatus = "queued" | "running" | "passed" | "failed";
 
+/**
+ * A task's job and the header of «Проверки»: `missing` while a required job
+ * has no result on the head, `unavailable` while GitHub does not answer (the
+ * core's CI state, tasks.md 5.3).
+ */
+export type TaskCheckStatus = CheckStatus | "missing" | "unavailable";
+
 /** Why a run does not count (tasks.md 5.3), or `superseded` by a rerun. */
 export type CheckRefusal =
   | "conclusion"
@@ -231,7 +238,7 @@ export interface CheckAttempt {
   run: string;
   attempt: number;
   url: string | null;
-  status: CheckStatus;
+  status: TaskCheckStatus;
   refused: CheckRefusal | null;
   /** A newer attempt replaced this one. */
   superseded: boolean;
@@ -239,7 +246,7 @@ export interface CheckAttempt {
 
 export interface CheckItem {
   name: string;
-  status: CheckStatus;
+  status: TaskCheckStatus;
   detail: string;
   /** Every attempt, the newest first; demo checks have none. */
   attempts?: CheckAttempt[];
@@ -250,7 +257,7 @@ export interface Checks {
   run: string;
   /** Short commit the run checked. */
   head: string;
-  status: CheckStatus;
+  status: TaskCheckStatus;
   items: CheckItem[];
 }
 
@@ -297,6 +304,8 @@ export interface Merge {
   members?: MergeMember[];
   /** Who approved it and when; null before an approval. */
   approval?: { by: Party; at: string } | null;
+  /** The branch the policy merges into, as the core resolved it. */
+  target?: string | null;
   method?: MergeMethod | null;
   commits?: string[];
 }
@@ -527,13 +536,15 @@ export interface Team {
   names?: Record<Party, string>;
   /** The team comes from the core: its roles are «Агенты», not `agents`. */
   live?: boolean;
+  /** The core's roles on the project, the removed ones left out. */
+  roles?: number;
 }
 
 /** A change the core reports for a team on screen. */
 export type TeamChange =
   | { kind: "task"; task: Task }
   | { kind: "questions"; questions: OwnerQuestion[] }
-  | { kind: "names"; names: Record<Party, string> };
+  | { kind: "names"; names: Record<Party, string>; roles?: number };
 
 /**
  * What the owner does to a live team (tasks.md 9.2): each resolves once

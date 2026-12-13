@@ -16,13 +16,14 @@ import {
 import type { JSX } from "@solidjs/web";
 import { ChevronDown } from "../components/icons";
 import { ErrorMessage } from "../core/parts";
+import { CoreNotReady } from "../data/core-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { Badge, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
 import type {
   CheckAttempt,
-  CheckStatus,
+  TaskCheckStatus,
   CloseField,
   CloseRecord,
   Coverage,
@@ -381,7 +382,17 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
         </button>
       </div>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <Show
+            when={failure().cause instanceof CoreNotReady}
+            fallback={<ErrorMessage error={failure().cause} />}
+          >
+            {/* Nothing went out: the note waits in the field (tasks.md 3.1). */}
+            <p class="core-error" role="alert">
+              {detail.write.offline}
+            </p>
+          </Show>
+        )}
       </Show>
     </form>
   );
@@ -406,7 +417,8 @@ export function MessagesBody(props: { session: TeamSession; task: Task }) {
           </For>
         </ol>
       </Show>
-      <Show when={open() && props.task.messages.some((item) => item.delivery)}>
+      {/* The owner may write the first note too (tasks.md 9.2). */}
+      <Show when={open()}>
         <WriteForm session={props.session} task={props.task} />
       </Show>
     </>
@@ -687,11 +699,13 @@ export function ReviewLogBody(props: {
 
 // ------------------------------------------------------------ checks
 
-const attemptTone: Record<CheckStatus, Tone> = {
+const attemptTone: Record<TaskCheckStatus, Tone> = {
   queued: "muted",
   running: "accent",
   passed: "ok",
   failed: "danger",
+  missing: "warn",
+  unavailable: "muted",
 };
 
 function AttemptItem(props: { attempt: CheckAttempt }) {
@@ -756,10 +770,17 @@ const itemTone: Record<MergeItem["state"], Tone> = {
   not_required: "muted",
 };
 
-function MergeItemRow(props: { item: MergeItem }) {
+function MergeItemRow(props: { item: MergeItem; target: string | null }) {
+  // The target branch by its name once the core resolved it (tasks.md 5.6).
+  const name = () =>
+    props.item.name === "base_contained" && props.target
+      ? detail.targetItem(props.target)
+      : detail.mergeItem[props.item.name];
   const reason = () => {
     const code = props.item.reason;
     if (!code) return null;
+    if ((code === "behind" || code === "target_unknown") && props.target)
+      return detail.targetReason[code](props.target);
     return detail.mergeReason[code as keyof typeof detail.mergeReason] ?? code;
   };
   return (
@@ -768,7 +789,7 @@ function MergeItemRow(props: { item: MergeItem }) {
       data-state={props.item.state}
       data-item={props.item.name}
     >
-      <span class="merge-item-name">{detail.mergeItem[props.item.name]}</span>
+      <span class="merge-item-name">{name()}</span>
       <Badge tone={itemTone[props.item.state]}>
         {detail.itemState[props.item.state]}
       </Badge>
@@ -779,10 +800,16 @@ function MergeItemRow(props: { item: MergeItem }) {
   );
 }
 
-function MergeItems(props: { items: MergeItem[]; label: string }) {
+function MergeItems(props: {
+  items: MergeItem[];
+  label: string;
+  target?: string | null;
+}) {
   return (
     <ul class="merge-items" aria-label={props.label}>
-      <For each={props.items}>{(item) => <MergeItemRow item={item} />}</For>
+      <For each={props.items}>
+        {(item) => <MergeItemRow item={item} target={props.target ?? null} />}
+      </For>
     </ul>
   );
 }
@@ -828,12 +855,14 @@ export function MergeBody(props: { session: TeamSession; merge: Merge }) {
             <MergeItems
               items={mergeList(props.merge)}
               label={detail.mergeItems}
+              target={props.merge.target}
             />
           }
         >
           <MergeItems
             items={props.merge.items ?? []}
             label={detail.mergeWhole}
+            target={props.merge.target}
           />
           <h5 class="team-subhead">
             {detail.stack(

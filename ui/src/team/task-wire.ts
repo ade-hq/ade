@@ -24,6 +24,7 @@ import type {
   CheckItem,
   CheckStatus,
   Checks,
+  TaskCheckStatus,
   CloseRecord,
   Coverage,
   FindingRecord,
@@ -439,13 +440,36 @@ function runName(receipt: Common_TaskCiReceipt): string {
   return receipt.run ? `#${String(receipt.run.id)}` : "";
 }
 
-/** The required checks of the head, each with every attempt (tasks.md 5.3). */
-export function checksOf(detail: Common_TaskDetail): Checks | null {
+/** The header of «Проверки»: the core's state of the head (tasks.md 5.3). */
+const ciHeader: Record<
+  Exclude<Common_TaskSummary["ci"], "none">,
+  TaskCheckStatus
+> = {
+  missing: "missing",
+  running: "running",
+  passed: "passed",
+  failed: "failed",
+  unavailable: "unavailable",
+};
+
+/**
+ * The checks of the head as the core judges them (tasks.md 5.3). The header
+ * is the core's own state, so a required job without a result keeps it
+ * `missing`. `required` names the policy's jobs: each is listed, a job
+ * without a receipt as `missing`; null lists the jobs that have receipts
+ * (policy `all`). Each job keeps its own attempts, the newest first.
+ */
+export function checksOf(
+  detail: Common_TaskDetail,
+  required: readonly string[] | null = null,
+): Checks | null {
   const head = detail.head;
-  if (!head) return null;
+  if (!head || detail.ci === "none") return null;
   const ofHead = detail.checks.filter((receipt) => receipt.head === head);
-  if (ofHead.length === 0) return null;
-  const names = [...new Set(ofHead.map((receipt) => receipt.check))];
+  const names = required
+    ? [...new Set(required)]
+    : [...new Set(ofHead.map((receipt) => receipt.check))];
+  if (names.length === 0) return null;
   const items: CheckItem[] = names.map((name) => {
     const attempts = ofHead
       .filter((receipt) => receipt.check === name)
@@ -453,6 +477,7 @@ export function checksOf(detail: Common_TaskDetail): Checks | null {
         (a, b) => b.check_id - a.check_id || b.read_at.localeCompare(a.read_at),
       );
     const deciding = attempts[0];
+    if (!deciding) return { name, status: "missing", detail: "" };
     const list: CheckAttempt[] = attempts.map((receipt) => ({
       run: runName(receipt),
       attempt: receipt.run?.attempt ?? 1,
@@ -463,25 +488,19 @@ export function checksOf(detail: Common_TaskDetail): Checks | null {
     }));
     return {
       name,
-      status: deciding ? attemptStatus(deciding) : "queued",
-      detail: deciding?.run
+      status: attemptStatus(deciding),
+      detail: deciding.run
         ? `${deciding.run.workflow} · ${deciding.run.event}`
         : "",
       attempts: list,
     };
   });
-  const deciding = [...ofHead].sort((a, b) => b.check_id - a.check_id)[0];
-  const status: CheckStatus = items.some((item) => item.status === "failed")
-    ? "failed"
-    : items.some((item) => item.status === "running")
-      ? "running"
-      : items.some((item) => item.status === "queued")
-        ? "queued"
-        : "passed";
+  const listed = ofHead.filter((receipt) => names.includes(receipt.check));
+  const deciding = [...listed].sort((a, b) => b.check_id - a.check_id)[0];
   return {
     run: deciding ? runName(deciding) : "",
     head: shortCommit(head),
-    status,
+    status: ciHeader[detail.ci],
     items,
   };
 }
@@ -523,6 +542,7 @@ export function mergeOf(
     return {
       status: "merged",
       note: null,
+      target: receipt.target,
       commit: receipt.commit ? shortCommit(receipt.commit) : null,
       items: failingFirst(receipt.items.map(itemOf)),
       members: membersOf(receipt, keys),
@@ -554,6 +574,7 @@ export function mergeOf(
   return {
     status: check.ready ? "ready" : "not_ready",
     note: null,
+    target: check.target,
     commit: null,
     items: failingFirst(check.items.map(itemOf)),
     members: membersOf(check, keys),
@@ -604,6 +625,8 @@ export function detailTask(
     events: readonly Common_TaskEvent[];
     mail: readonly Common_TaskMail[];
     check: Common_TaskMergeCheck | null;
+    /** The policy's required jobs; null when every job counts (`all`). */
+    required?: readonly string[] | null;
   },
   keys: TaskKeys,
   now: number = Date.now(),
@@ -619,7 +642,7 @@ export function detailTask(
     handoffs: handoffsOf(detail, parts.events),
     messages: threadOf(parts.mail),
     reviewLog: reviewLogOf(detail, parts.check),
-    checks: checksOf(detail),
+    checks: checksOf(detail, parts.required ?? null),
     merge: mergeOf(detail, parts.check, keys),
     request: {
       words: detail.words.map((word) => ({

@@ -4,6 +4,12 @@
 // `task.updated` replaces a row, and a task open on screen reads its whole
 // record again. With a core and no tasks the board says so; it never shows
 // demo data. A core without the feature has no team here, as before S3.
+//
+// A read that started before a newer change of its task, or on an earlier
+// connection, never replaces what the window shows now. The owner's actions
+// go out only on a connection whose reads are done: a note typed while the
+// core is away stays in its field and is sent again by the owner, to the
+// holder the window shows then.
 import { createEffect, createRoot, untrack } from "solid-js";
 import { prepareOperation, type CoreClient } from "../ipc/client";
 import type { Args, Mutation, Result } from "../ipc/wire";
@@ -16,7 +22,7 @@ import type {
   Common_TaskSummary,
   Wire,
 } from "../ipc/wire.generated";
-import type { CoreSource } from "../data/core-source";
+import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { strings } from "../strings";
 import { createDemoTeamSource } from "./demo-team-source";
 import {
@@ -72,6 +78,13 @@ function addressOf(party: Party): Common_TaskMailTo {
     : { kind: "role", role_id: party };
 }
 
+/** The policy's required jobs; null when every job counts (tasks.md 5.6). */
+function requiredOf(policy: Common_TaskPolicy): readonly string[] | null {
+  if (policy.ci.mode === "required")
+    return policy.ci.required.map((item) => item.check);
+  return policy.ci.mode === "none" ? [] : null;
+}
+
 /** The stack below a task and the task itself, in merge order (tasks.md 5.4). */
 function stackOf(
   summary: Common_TaskSummary,
@@ -105,6 +118,20 @@ interface Feed {
   ended: Map<string, string | null>;
   /** Role ids whose names the window has read. */
   named: Set<string>;
+  /** Changes seen per task id: a read started before a newer one is dropped. */
+  changes: Map<string, number>;
+  /** Connections followed: a read from an earlier one is dropped. */
+  epoch: number;
+  /** The connection whose reads are done; the owner's actions wait for it. */
+  synced: number;
+  /** The policy's required jobs for «Проверки»; null lists every job. */
+  required: readonly string[] | null;
+}
+
+/** When a read started: its connection and its task's changes. */
+interface Ticket {
+  epoch: number;
+  changes: number;
 }
 
 export function createCoreTeamSource(core: CoreSource): TeamSource {
@@ -140,6 +167,10 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         stop: null,
         ended: new Map(),
         named: new Set(),
+        changes: new Map(),
+        epoch: 0,
+        synced: -1,
+        required: null,
       };
       feeds.set(projectId, feed);
     }
@@ -154,12 +185,55 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     for (const apply of feed.watchers) apply(change);
   };
 
+  const changed = (feed: Feed, id: string) =>
+    feed.changes.set(id, (feed.changes.get(id) ?? 0) + 1);
+  const ticket = (feed: Feed, id: string): Ticket => ({
+    epoch: feed.epoch,
+    changes: feed.changes.get(id) ?? 0,
+  });
+  /** Nothing newer than the read came for its task since it started. */
+  const current = (feed: Feed, id: string, start: Ticket) =>
+    start.epoch === feed.epoch && start.changes === (feed.changes.get(id) ?? 0);
+
+  /** The tasks below one in its stack, open or not, nearest first. */
+  function below(feed: Feed, id: string): string[] {
+    const found: string[] = [];
+    let next = feed.byId.get(id)?.stacked_on ?? null;
+    while (next && found.length < 10 && !found.includes(next)) {
+      found.push(next);
+      next = feed.byId.get(next)?.stacked_on ?? null;
+    }
+    return found;
+  }
+
   /** A board row, with what the window knows of the holder's stop. */
   function row(feed: Feed, summary: Common_TaskSummary) {
     const task = summaryTask(summary, keysOf(feed));
     if (feed.ended.has(summary.id))
       task.holderEnded = feed.ended.get(summary.id) ?? null;
     return task;
+  }
+
+  /**
+   * Whether the holder of a task ended its turn without returning it (tasks.md
+   * 2.4), read from its record; the row follows when that changed.
+   */
+  async function readMarker(client: CoreClient, feed: Feed, id: string) {
+    const start = ticket(feed, id);
+    const { task } = await client.request("task.get", {
+      task: { task_id: id },
+    });
+    if (!current(feed, id, start)) return;
+    remember(feed, task);
+    const open = task.assignments.find(
+      (item) => item.id === task.holder?.assignment_id,
+    );
+    const at = open?.worker_ended
+      ? strings.team.at(open.worker_ended.at)
+      : null;
+    if (at === (feed.ended.get(id) ?? null)) return;
+    feed.ended.set(id, at);
+    emit(feed, { kind: "task", task: row(feed, task) });
   }
 
   /**
@@ -178,18 +252,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       .slice(0, ENDED_READS);
     for (const summary of working) {
       try {
-        const { task } = await client.request("task.get", {
-          task: { task_id: summary.id },
-        });
-        const open = task.assignments.find(
-          (item) => item.id === task.holder?.assignment_id,
-        );
-        const at = open?.worker_ended
-          ? strings.team.at(open.worker_ended.at)
-          : null;
-        if (at === (feed.ended.get(task.id) ?? null)) continue;
-        feed.ended.set(task.id, at);
-        emit(feed, { kind: "task", task: row(feed, task) });
+        await readMarker(client, feed, summary.id);
       } catch {
         // The row stays as the summary says.
       }
@@ -215,8 +278,19 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       if (!result.next) break;
       before = result.next;
     }
-    for (const summary of tasks) remember(feed, summary);
     return tasks;
+  }
+
+  /** The policy's required jobs, kept for «Проверки». */
+  async function readRequired(client: CoreClient, feed: Feed) {
+    try {
+      const { policy } = await client.request("task.policy.get", {
+        project_id: feed.projectId,
+      });
+      return requiredOf(policy);
+    } catch {
+      return feed.required;
+    }
   }
 
   async function readQuestions(
@@ -235,10 +309,11 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       .map((mail) => questionOf(mail, keys));
   }
 
+  /** The roles' names, removed ones too, and how many roles are not removed. */
   async function readNames(
     client: CoreClient,
     feed: Feed,
-  ): Promise<Record<Party, string>> {
+  ): Promise<{ names: Record<Party, string>; roles?: number }> {
     const names: Record<Party, string> = {};
     try {
       const { roles } = await client.request("role.list", {
@@ -249,18 +324,25 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         names[role.id] = role.title;
         feed.named.add(role.id);
       }
+      return {
+        names,
+        roles: roles.filter((role) => role.removed_at === null).length,
+      };
     } catch {
       // Without the roles a holder shows as an unknown agent.
+      return { names };
     }
-    return names;
   }
 
-  /** The whole record of an opened task, with its journal, mail and check. */
+  /**
+   * The whole record of an opened task, with its journal, mail and check;
+   * null when something newer came while it was read.
+   */
   async function readDetail(client: CoreClient, feed: Feed, id: string) {
+    const start = ticket(feed, id);
     const { task: detail } = await client.request("task.get", {
       task: { task_id: id },
     });
-    remember(feed, detail);
     const [events, mail, check] = await Promise.all([
       client
         .request("task.events", { task_id: id, limit: EVENTS })
@@ -284,7 +366,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
             .catch(() => null)
         : Promise.resolve(null),
     ]);
-    const task = detailTask(detail, { events, mail, check }, keysOf(feed));
+    if (!current(feed, id, start)) return null;
+    remember(feed, detail);
+    const task = detailTask(
+      detail,
+      { events, mail, check, required: feed.required },
+      keysOf(feed),
+    );
     feed.ended.set(id, task.holderEnded ?? null);
     return task;
   }
@@ -299,7 +387,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const client = untrack(core.currentClient);
         if (!client || !feed.opened.has(id)) return;
         readDetail(client, feed, id).then(
-          (task) => emit(feed, { kind: "task", task }),
+          (task) => {
+            if (task) emit(feed, { kind: "task", task });
+          },
           () => undefined,
         );
       }, SETTLE_MS),
@@ -308,15 +398,27 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
 
   /** Everything again: after a new connection or a lost event. */
   async function resync(client: CoreClient, feed: Feed) {
-    const [tasks, questions, names] = await Promise.all([
+    const epoch = feed.epoch;
+    const seen = new Map(feed.changes);
+    const [tasks, questions, names, required] = await Promise.all([
       readTasks(client, feed),
       readQuestions(client, feed).catch(() => null),
       readNames(client, feed),
+      readRequired(client, feed),
     ]);
-    emit(feed, { kind: "names", names });
-    for (const summary of tasks)
+    if (epoch !== feed.epoch) return;
+    feed.required = required;
+    emit(feed, { kind: "names", ...names });
+    for (const summary of tasks) {
+      // A change that came while the list was read is newer than the list.
+      if ((feed.changes.get(summary.id) ?? 0) !== (seen.get(summary.id) ?? 0))
+        continue;
+      remember(feed, summary);
       emit(feed, { kind: "task", task: row(feed, summary) });
+    }
     if (questions) emit(feed, { kind: "questions", questions });
+    // The window shows this connection's tasks: the owner may act again.
+    feed.synced = epoch;
     for (const id of feed.opened) refreshDetail(feed, id);
     await readEnded(client, feed);
   }
@@ -329,23 +431,36 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     if (event.name === "task.updated") {
       const summary = event.data.task;
       if (summary.project_id !== feed.projectId) return;
+      changed(feed, summary.id);
       remember(feed, summary);
       // A journal row after the stop means the holder went on (tasks.md 2.4).
       const journal = event.data.event;
       if (journal?.kind === "worker_ended")
         feed.ended.set(summary.id, strings.team.at(journal.at));
       else if (journal) feed.ended.set(summary.id, null);
+      else if (feed.ended.get(summary.id))
+        // The core clears the stop without a journal row when the holder
+        // goes on (tasks.md 2.4): a change of status alone reads it again.
+        void readMarker(client, feed, summary.id).catch(() => undefined);
       emit(feed, { kind: "task", task: row(feed, summary) });
       if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
+      // An open task whose stack holds this one shows its merge conditions:
+      // it reads them again (tasks.md 5.4).
+      for (const id of feed.opened)
+        if (id !== summary.id && below(feed, id).includes(summary.id)) {
+          changed(feed, id);
+          refreshDetail(feed, id);
+        }
       // A holder started after the board loaded is new to the window.
       const holder = summary.holder?.holder;
       if (holder?.kind === "role" && !feed.named.has(holder.role_id))
         void readNames(client, feed).then((names) =>
-          emit(feed, { kind: "names", names }),
+          emit(feed, { kind: "names", ...names }),
         );
     } else if (event.name === "mail.updated") {
       const mail = event.data.message;
       if (mail.project_id !== feed.projectId) return;
+      if (mail.task_id) changed(feed, mail.task_id);
       if (mail.task_id && feed.opened.has(mail.task_id))
         refreshDetail(feed, mail.task_id);
       if (mail.to.kind === "owner" || mail.from.kind === "owner")
@@ -360,6 +475,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   function follow(feed: Feed) {
     return createRoot((dispose) => {
       createEffect(core.currentClient, (client) => {
+        // Reads of the earlier connection go stale, and the owner's actions
+        // wait until this one's reads are done.
+        feed.epoch += 1;
         if (!client || !offersTasks(client)) return;
         let sub: number | undefined;
         let active = true;
@@ -387,6 +505,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           if (!("sub" in event) || sub === undefined || event.sub !== sub)
             return;
           if (event.name === "events.lagged") {
+            // Lost events: what is in flight and on screen is read again.
+            feed.epoch += 1;
             sub = undefined;
             void open();
           } else if ("ev" in event) onEvent(client, feed, event);
@@ -409,6 +529,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       readTasks(client, feed),
       readNames(client, feed),
     ]);
+    for (const summary of tasks) remember(feed, summary);
     const questions = await readQuestions(client, feed).catch(() => []);
     const keys = keysOf(feed);
     return {
@@ -417,16 +538,25 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       models: noModels,
       accounts: [],
       questions,
-      names,
+      names: names.names,
+      ...(names.roles === undefined ? {} : { roles: names.roles }),
       live: true,
     };
   }
 
+  /**
+   * The owner's action, on a connection whose reads are done. Without one it
+   * fails at once rather than going out later to whatever the window showed
+   * before: the form keeps what was typed for the owner to send again.
+   */
   async function mutate<K extends Mutation>(
+    feed: Feed,
     op: K,
     args: Args<K>,
   ): Promise<Result<K>> {
-    const client = await liveClient();
+    const client = untrack(core.currentClient);
+    if (!client || !offersTasks(client) || feed.synced !== feed.epoch)
+      throw new CoreNotReady("disconnected");
     return prepareOperation(op, args).attempt(client);
   }
 
@@ -466,7 +596,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const taskId = question.taskId
           ? feed.byKey.get(question.taskId)
           : undefined;
-        await mutate("mail.send", {
+        await mutate(feed, "mail.send", {
           project_id: projectId,
           to: addressOf(question.from),
           kind: "answer",
@@ -479,7 +609,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const id = idOf(feed, key);
         const holder = feed.byId.get(id)?.holder?.holder;
         if (!holder) return;
-        await mutate("mail.send", {
+        await mutate(feed, "mail.send", {
           project_id: projectId,
           to:
             holder.kind === "role"
@@ -494,7 +624,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const replaced = supersededBy
           ? feed.byKey.get(supersededBy)
           : undefined;
-        await mutate("task.close", {
+        await mutate(feed, "task.close", {
           task_id: idOf(feed, key),
           outcome,
           // The owner's close withdraws what is still open under the task.
@@ -504,7 +634,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         });
       },
       async reopen(key, why, regression) {
-        await mutate("task.reopen", {
+        await mutate(feed, "task.reopen", {
           task_id: idOf(feed, key),
           why,
           regression,
@@ -514,7 +644,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const id = idOf(feed, key);
         const assignment = feed.byId.get(id)?.holder?.assignment_id;
         if (!assignment) return;
-        await mutate("task.recall", { assignment_id: assignment, why });
+        await mutate(feed, "task.recall", { assignment_id: assignment, why });
       },
     };
   }
@@ -542,6 +672,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         project_id: projectId,
       });
       stored.set(projectId, policy);
+      feedOf(projectId).required = requiredOf(policy);
       return policyOf(policy);
     },
     async setPolicy(projectId, choices: MergePolicy) {
@@ -555,6 +686,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         policy: withChoices(base, choices),
       });
       stored.set(projectId, policy);
+      feedOf(projectId).required = requiredOf(policy);
       return policyOf(policy);
     },
   };

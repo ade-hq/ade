@@ -1050,15 +1050,18 @@ async function run() {
         "--findings", findings, "--report", report,
       ]);
     },
+    // The approval is a step of its own: the window sees it before the merge.
     async 8() {
       await lead(["merge", "approve", key, "--head", head]);
+    },
+    async 9() {
       git(repo, "merge", "-q", "--ff-only", head);
       await lead(["merge", "record", key, "--commit", head]);
     },
   };
   const client = await connect();
   try {
-    for (let step = 1; step <= 8; step++) {
+    for (let step = 1; step <= 9; step++) {
       const data = await asked(`tasks-${width}-step-${step}`);
       try {
         await steps[step](data);

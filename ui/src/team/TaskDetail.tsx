@@ -208,7 +208,9 @@ function ChecksBody(props: { task: Task; checks: Checks | null }) {
       {(checks) => (
         <>
           <p class="team-card-meta muted" translate="no">
-            {detail.checksRun(checks().run, checks().head)}
+            {checks().run
+              ? detail.checksRun(checks().run, checks().head)
+              : detail.checksHead(checks().head)}
           </p>
           <ul class="checks" aria-label={detail.checks}>
             <For each={checks().items}>

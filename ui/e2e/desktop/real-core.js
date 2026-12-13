@@ -356,6 +356,20 @@
         all(".ov-question").every((row) => !text(row).includes(taskQuestion)),
       );
     });
+    // The overview keeps one row for a team from the core, with its numbers.
+    await check("the overview's team row counts the core's team", async () => {
+      await projectPanel("Обзор");
+      const row = await until("the team row", () => {
+        const found = document.querySelector('.ov [data-block="pm"] .team-row');
+        return shown(found) ? found : null;
+      });
+      await until("one open task in the team row", () =>
+        text(row).includes("1 задача"),
+      );
+      if (text(row).includes("0 агентов"))
+        throw new Error(`the team row counts no agents: ${text(row)}`);
+    });
+    await shot(`tasks-${width}-overview`);
     // The page goes away here; its next ready starts this file again, and
     // `tasksResumed` takes the path up.
     sessionStorage.setItem(tasksMark, JSON.stringify({ failures, width }));
@@ -430,8 +444,18 @@
       );
     });
     await shot(`tasks-${width}-review`);
+    await check(`the lead approves the merge of ${key}`, async () => {
+      await taskStep(width, 8);
+      // The merge part names who approved before anything is merged.
+      await until("the approval in the merge part", () =>
+        text(taskPart("task-merge")).includes("слияние одобрил Лид"),
+      );
+      if (viewBadge().includes("влита"))
+        throw new Error(`${key} shows merged before the merge`);
+    });
+    await shot(`tasks-${width}-approved`);
     await check(`the lead merges ${key}`, async () => {
-      const head = await taskStep(width, 8);
+      const head = await taskStep(width, 9);
       await until("the merged task", () => viewBadge().includes("влита"));
       // The badge comes with the task's row; the merge part with its record,
       // which the window reads again a moment later (SETTLE_MS in

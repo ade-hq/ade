@@ -451,7 +451,7 @@ for (const { width, height } of [
       const items = merge.locator(".merge-item");
       await expect(items).toHaveCount(9);
       for (const reason of [
-        "основная ветка ушла вперёд",
+        "ветка main ушла вперёд",
         "проверка не прошла",
         "в ветке есть коммит новее",
         "в рабочей папке есть несохранённое",
@@ -465,6 +465,8 @@ for (const { width, height } of [
       await expect(merge.locator('.merge-item[data-state="fail"]')).toHaveCount(
         9,
       );
+      // The policy's target by its name, not «основная ветка».
+      await expect(merge).toContainText("ветка main внутри");
       expect(await horizontalOverflow(page), "merge items").toEqual([]);
       await capture(page, info, "merge-failing", merge);
 
@@ -504,6 +506,56 @@ for (const { width, height } of [
       await expect(history).toContainText("Воркер 3 продолжил за Воркер 2");
       await expect(history).toContainText("кончился лимит");
       await capture(page, info, "replaced-author", part(task, "Путь задачи"));
+    });
+
+    test("a required job without a result keeps the head from passing", async ({
+      page,
+    }, info) => {
+      await openPage(page, `${granit}&tab=tasks`);
+      const task = await openTask(page, "F-97", "Схема v2: таблицы");
+      const checks = part(task, "Проверки");
+      // The core's state, not the jobs that have a result: on a phone the
+      // folded line, on a wide screen the part's badge.
+      await expect(
+        checks.locator(
+          phone ? ".task-part-summary" : ".team-card-head .team-badge",
+        ),
+      ).toHaveText("нет результата");
+      await openPart(task, "Проверки");
+      const jobs = checks.getByRole("list", { name: "Проверки" });
+      await expect(jobs.locator(":scope > li.check")).toHaveCount(2);
+      await expect(
+        jobs.locator('li.check[data-status="passed"]'),
+      ).toContainText("gate");
+      await expect(
+        jobs.locator('li.check[data-status="missing"]'),
+      ).toContainText("e2e");
+      expect(await horizontalOverflow(page), "missing job").toEqual([]);
+      await capture(page, info, "checks-missing", checks);
+    });
+
+    test("the owner writes the first note of an empty thread", async ({
+      page,
+    }, info) => {
+      await openPage(page, `${granit}&tab=tasks`);
+      const task = await openTask(page, "F-97", "Схема v2: таблицы");
+      await openPart(task, "Переписка агентов");
+      const messages = part(task, "Переписка агентов");
+      await expect(messages).toContainText(
+        "Агенты пока не писали друг другу по этой задаче.",
+      );
+      const field = messages.getByRole("textbox", { name: "Написать Лид" });
+      await expect(field).toBeVisible();
+      await capture(page, info, "write-first", messages);
+      await field.fill("Сначала таблицы, потом перенос данных.");
+      await messages
+        .getByRole("button", { name: "Отправить", exact: true })
+        .click();
+      const thread = messages.getByRole("list", { name: "Переписка агентов" });
+      await expect(thread.getByRole("listitem")).toHaveCount(1);
+      await expect(thread).toContainText(
+        "Сначала таблицы, потом перенос данных.",
+      );
     });
 
     test("closed tasks of each outcome and the owner's actions", async ({
