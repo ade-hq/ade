@@ -931,7 +931,11 @@ impl Manager {
         {
             let _pass = enter(&service.lan.fence, &principal)?;
             match process.control.resize(pty_size(size)?) {
-                Ok(()) => process.resize_unsettled.store(false, Ordering::Release),
+                Ok(()) => {
+                    process.resize_unsettled.store(false, Ordering::Release);
+                    #[cfg(test)]
+                    tests_hook::after_platform_resize(size, &session.ring);
+                }
                 Err(cause) => {
                     if matches!(cause, ade_platform::PlatformError::Timeout { .. }) {
                         // The platform may still accept it: a later claim must
@@ -1421,6 +1425,7 @@ pub(crate) mod tests_hook {
     }
 
     static RESIZE: Mutex<Option<(u16, Arc<Gate>)>> = Mutex::new(None);
+    static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
 
@@ -1430,6 +1435,26 @@ pub(crate) mod tests_hook {
         let gate = Arc::new(Gate::default());
         *RESIZE.lock().expect("gate poisoned") = Some((cols, gate.clone()));
         gate
+    }
+
+    pub(crate) fn wait_for_resize_redraw(cols: u16, seq: u64) {
+        *REDRAW.lock().expect("redraw hook poisoned") = Some((cols, seq));
+    }
+
+    pub(super) fn after_platform_resize(size: Size, ring: &super::Ring) {
+        let seq = {
+            let mut redraw = REDRAW.lock().expect("redraw hook poisoned");
+            match *redraw {
+                Some((cols, _)) if cols == size.cols => redraw.take().map(|(_, seq)| seq),
+                _ => None,
+            }
+        };
+        if let Some(seq) = seq {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while ring.head() <= seq && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
     }
 
     /// Parks the first handover of this terminal at the point where it holds

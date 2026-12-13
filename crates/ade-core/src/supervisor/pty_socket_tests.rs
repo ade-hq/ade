@@ -494,6 +494,61 @@ fn native_terminal_size_first_control_attachment_owns_it() {
 }
 
 #[test]
+fn native_terminal_size_marks_precede_output_drawn_at_the_new_size() {
+    size_scenario_of(
+        "winch-redraw",
+        json!([
+            "-c",
+            r#"trap 'printf "redraw:"; stty size' WINCH
+printf 'waiting\n'
+while :; do sleep 0.1; done"#
+        ]),
+        |core, socket, _, id| {
+            let (stream, snap, seq, screen) = attach(core, socket, 3, id, CREDIT);
+            let mut transcript = Transcript {
+                stream,
+                snap,
+                seq,
+                bytes: screen,
+            };
+            transcript.until(core, socket, "waiting");
+            let cut = transcript.seq;
+            crate::pty::tests_hook::wait_for_resize_redraw(147, cut);
+            core.write(
+                socket,
+                &request(
+                    4,
+                    "terminal.resize",
+                    json!({"stream": stream, "expect_generation": 1, "cols": 147, "rows": 37}),
+                ),
+            );
+            let mut mark = None;
+            let mut resized = false;
+            for _ in 0..128 {
+                let packet = read(core, socket);
+                match &packet {
+                    Frame::Text(event) if event["name"] == "stream.resized" => {
+                        assert_eq!(event["data"]["cols"], 147);
+                        assert_eq!(event["data"]["rows"], 37);
+                        mark = event["data"]["seq"].as_u64();
+                    }
+                    Frame::Text(reply) if reply["id"] == 4 => {
+                        assert_eq!(reply["result"]["size"], size(147, 37));
+                        resized = true;
+                    }
+                    _ => transcript.accept(packet),
+                }
+                if resized && String::from_utf8_lossy(&transcript.bytes).contains("redraw:37 147") {
+                    assert_eq!(mark, Some(cut), "the redraw must use the new grid");
+                    return;
+                }
+            }
+            panic!("no redraw at the new PTY dimensions");
+        },
+    );
+}
+
+#[test]
 fn native_terminal_size_of_a_non_owner_does_not_reach_the_pty() {
     size_scenario("owner-fence", |core, probe, project, id| {
         let mut desktop = Seat::open(core, id, "control");
