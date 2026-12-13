@@ -176,6 +176,12 @@ impl Manager {
                 prompt: args.prompt.clone(),
                 checked: None,
             };
+            // An outside CLI approval cannot authorize a move onto a metered account.
+            if approval.request.outside()
+                && let Some(refusal) = crate::accounts::moves::metered_refusal(&target_row)
+            {
+                return Err(refusal);
+            }
             let terms = approval.terms(&db, &role, &src.row)?;
             let checked = service
                 .approvals
