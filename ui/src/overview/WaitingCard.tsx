@@ -74,11 +74,11 @@ export function WaitingCard(props: {
       ? pendingApprovals(actions.approvals(), props.projectId)
       : [];
   });
-  // A project without a team still has the approvals of role control, and a
-  // saved consent stays said while the core is out of reach.
+  // A project without a team says «Пока пусто» until an approval of role
+  // control waits in it or a consent is kept for it; then the card shows them.
   const shown = () =>
     Boolean(props.session) ||
-    Boolean(control()) ||
+    approvals().length > 0 ||
     keptConsents(props.projectId).length > 0;
   return (
     <Card
