@@ -281,8 +281,10 @@ fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::process::STAT_READS;
     use super::*;
     use crate::ProcessIdentity;
+    use std::cell::Cell;
     use std::path::PathBuf;
 
     #[test]
@@ -305,6 +307,13 @@ mod tests {
         fn new() -> Self {
             let path =
                 std::env::temp_dir().join(format!("ade-process-load-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        /// A fixture of its own, for a test that runs beside the one that uses `new`.
+        fn named(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("ade-{name}-{}", std::process::id()));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -462,5 +471,86 @@ mod tests {
         assert_eq!(load(&next.other), (4, 10, 116 * 4096));
         assert_eq!(next.ticks.get(&(400, 40)), Some(&70));
         assert!(!next.ticks.contains_key(&(401, 41)));
+    }
+
+    #[test]
+    fn a_process_sample_reads_each_stat_once_and_reuses_it_for_cgroup_members() {
+        let proc = ProcFixture::named("process-load-reads");
+        proc.write(&[
+            (
+                100,
+                "S 1 100 100 0 0 0 0 0 0 0 15 5 90 100 0 0 1 0 10 10000 10",
+            ),
+            (
+                101,
+                "R 100 101 100 0 0 0 0 0 0 0 60 20 90 100 0 0 1 0 11 10000 20",
+            ),
+            (
+                200,
+                "R 1 200 200 0 0 0 0 0 0 0 50 10 90 100 0 0 1 0 20 10000 40",
+            ),
+            (
+                500,
+                "S 1 500 500 0 0 0 0 0 0 0 30 10 90 100 0 0 1 0 50 10000 30",
+            ),
+            (
+                501,
+                "R 500 501 500 0 0 0 0 0 0 0 20 5 90 100 0 0 1 0 51 10000 7",
+            ),
+            (
+                502,
+                "S 1 502 502 0 0 0 0 0 0 0 7 1 90 100 0 0 1 0 52 10000 3",
+            ),
+            (
+                503,
+                "S 1 503 503 0 0 0 0 0 0 0 7 1 90 100 0 0 1 0 49 10000 5",
+            ),
+        ]);
+        // The unit also lists 503, which started before the tree's root and so stays in `other`.
+        let cgroup_root = proc.0.join("cgroup");
+        let unit = cgroup_root.join("ade-tree-fixture");
+        fs::create_dir_all(unit.join("child")).unwrap();
+        fs::write(unit.join("cgroup.procs"), "500\n501\n503\n").unwrap();
+        fs::write(unit.join("child").join("cgroup.procs"), "502\n").unwrap();
+        let source = ProcSource {
+            proc_root: &proc.0,
+            cgroup_path: &|path: &str| Some(cgroup_root.join(path.trim_start_matches('/'))),
+        };
+        let boot = BootId::parse("fixture-boot");
+        let root = |pid: u32, start: u64| ProcessIdentity {
+            pid,
+            started: start.to_string(),
+            boot: boot.as_str().into(),
+        };
+        let trees = [
+            RecordedTree {
+                tag: "session".into(),
+                root: root(100, 10),
+                containment: Containment::Session {
+                    sid: 100,
+                    tty: None,
+                },
+                members: vec![],
+            },
+            RecordedTree {
+                tag: "cgroup".into(),
+                root: root(500, 50),
+                containment: Containment::Cgroup {
+                    path: "/ade-tree-fixture".into(),
+                },
+                members: vec![],
+            },
+        ];
+
+        let before = STAT_READS.with(Cell::get);
+        let sample = sample_processes(&source, &boot, &trees, None, 4096, 1, None).unwrap();
+        let reads = STAT_READS.with(Cell::get) - before;
+
+        // One `stat` read for each of the seven processes; the walks and the unit add none.
+        assert_eq!(reads, 7);
+        let load = |row: &ProcessCounters| (row.count, row.rss_bytes);
+        assert_eq!(load(&sample.trees[0]), (2, 30 * 4096));
+        assert_eq!(load(&sample.trees[1]), (3, 40 * 4096));
+        assert_eq!(load(&sample.other), (2, 45 * 4096));
     }
 }
