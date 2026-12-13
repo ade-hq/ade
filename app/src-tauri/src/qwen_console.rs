@@ -302,11 +302,7 @@ async fn reconcile_profiles(app: &AppHandle) -> Option<HashSet<Uuid>> {
 
 async fn remove_identifier(app: &AppHandle, id: Uuid) -> bool {
     time::timeout(Duration::from_secs(3), async {
-        app.remove_profile(*id.as_bytes()).await.is_ok()
-            || app
-                .fetch_profile_identifiers()
-                .await
-                .is_ok_and(|profiles| !profiles.contains(id.as_bytes()))
+        ade_platform::remove_wkwebview_profile!(app, *id.as_bytes())
     })
     .await
     .unwrap_or(false)
@@ -464,7 +460,7 @@ async fn result(window: &WebviewWindow) -> Option<PageResult> {
             window,
             concat!(
                 "location.origin === 'https://modelstudio.console.alibabacloud.com' && ",
-                "location.pathname.startsWith('/ap-southeast-1/subscription/token-plan/') ",
+                "/^\\/ap-southeast-1\\/subscription\\/token-plan(?:\\/|$)/.test(location.pathname) ",
                 "? globalThis.__adeQwenRead?.result ?? null : null"
             )
             .into(),

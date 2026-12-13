@@ -30,6 +30,32 @@ pub fn webview_profile() -> WebviewProfile {
     }
 }
 
+/// Removes the desktop's named WKWebView profile or confirms it is already absent.
+/// A macro keeps the platform-specific Tauri methods out of builds without them and
+/// keeps Tauri out of the core's dependencies.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! remove_wkwebview_profile {
+    ($app:expr, $id:expr) => {{
+        let (app, id) = ($app, $id);
+        app.remove_profile(id).await.is_ok()
+            || app
+                .fetch_profile_identifiers()
+                .await
+                .is_ok_and(|profiles| !profiles.contains(&id))
+    }};
+}
+
+/// Named WKWebView profiles can only be removed on macOS.
+#[macro_export]
+#[cfg(not(target_os = "macos"))]
+macro_rules! remove_wkwebview_profile {
+    ($app:expr, $id:expr) => {{
+        let _ = ($app, $id);
+        false
+    }};
+}
+
 /// The locale the desktop window's page takes its language from, as a BCP 47 tag. On Linux,
 /// WebKitGTK derives `navigator.language` from the web process's `LC_CTYPE` and falls back to
 /// `en-US` when the C library lacks that locale (WebKit `Source/WTF/wtf/unix/LanguageUnix.cpp`),
