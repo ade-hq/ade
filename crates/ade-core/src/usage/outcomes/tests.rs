@@ -202,11 +202,13 @@ fn reopened_tasks_sample_only_the_last_close_and_its_first_review() {
         store
             .connection()
             .execute_batch(
-                "UPDATE tasks SET earlier_closes='[{}]' WHERE id='reopened';
+                "UPDATE tasks SET earlier_closes='[{},{}]' WHERE id='reopened';
              INSERT INTO task_events (task_id,project_id,kind,by_actor,at)
-             SELECT id, project_id, 'reopened', '{}', opened_at FROM tasks WHERE id='reopened';
+             SELECT id, project_id, 'reopened', '{}', opened_at FROM tasks WHERE id='reopened'
+             UNION ALL SELECT id, project_id, 'reopened', '{}', opened_at-10 FROM tasks WHERE id='reopened';
              INSERT INTO task_events (task_id,project_id,kind,by_actor,at)
-             SELECT id, project_id, 'regression', '{}', opened_at FROM tasks WHERE id='reopened';",
+             SELECT id, project_id, 'regression', '{}', opened_at FROM tasks WHERE id='reopened'
+             UNION ALL SELECT id, project_id, 'regression', '{}', opened_at-10 FROM tasks WHERE id='reopened';",
             )
             .unwrap();
         for id in ["open-again", "last-close-outside", "abandoned"] {
@@ -227,7 +229,7 @@ fn reopened_tasks_sample_only_the_last_close_and_its_first_review() {
     let sample = model(&answer, "model").tasks.as_ref().unwrap();
     assert_eq!(
         (sample.closed, sample.reopened, sample.regressions),
-        (1, 1, 1)
+        (1, 1, 2)
     );
     assert_eq!(
         (

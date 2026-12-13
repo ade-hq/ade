@@ -96,7 +96,7 @@ impl Sample {
         self.passed += u64::from(task.first_approved == Some(true));
         self.sent_back += u64::from(task.first_approved == Some(false));
         self.reopened += u64::from(task.reopened);
-        self.regressions += u64::from(task.regression);
+        self.regressions += task.regressions;
         if let Some(tokens) = tokens {
             self.with_usage += 1;
             self.tokens += tokens;

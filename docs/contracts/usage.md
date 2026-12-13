@@ -305,7 +305,7 @@ A connection without `tasks` gets `{"state": "unavailable", "reason": "no_task_j
 
 ### 4.4 Task outcomes and rating
 
-The sample includes merged tasks whose last close falls in the period, within the requested project when scoped. Each credited model and task kind carries merged, known first review, approved at first review, sent back, reopened and regression counts. First-review measures use independent review receipts from the last opening. Lead fix verifications do not change the result of that review.
+The sample includes merged tasks whose last close falls in the period, within the requested project when scoped. Each credited model and task kind carries merged, known first review, approved at first review, sent-back and reopened task counts, plus the number of recorded regression events. First-review measures use independent review receipts from the last opening. Lead fix verifications do not change the result of that review.
 
 `counted_tokens_per_task` averages all work-assignment counted tokens across the credited tasks with usage, rounded down to a whole token. With no recorded usage, the measure is null. Token counts use the same definition as 3.1.
 

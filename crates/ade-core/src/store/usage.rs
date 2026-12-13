@@ -560,7 +560,7 @@ pub(crate) struct ClosedUsageTask {
     pub kind: crate::wire::tasks::TaskKind,
     pub first_approved: Option<bool>,
     pub reopened: bool,
-    pub regression: bool,
+    pub regressions: u64,
 }
 
 pub(crate) struct TaskModelEvidence {
@@ -593,7 +593,7 @@ impl Store {
                     WHERE task_id = t.id AND at >= t.opened_at AND at <= t.closed_at
                     ORDER BY round LIMIT 1) AS first_approved,
                    EXISTS(SELECT 1 FROM task_events WHERE task_id = t.id AND kind = 'reopened') AS reopened,
-                   EXISTS(SELECT 1 FROM task_events WHERE task_id = t.id AND kind = 'regression') AS regression
+                   (SELECT count(*) FROM task_events WHERE task_id = t.id AND kind = 'regression') AS regressions
                  FROM sample t"
             ),
             params![from, to, project],
@@ -603,7 +603,7 @@ impl Store {
                     kind: from_text(row, "kind")?,
                     first_approved: row.get("first_approved")?,
                     reopened: row.get("reopened")?,
-                    regression: row.get("regression")?,
+                    regressions: unsigned(row.get("regressions")?)?,
                 })
             },
         )
