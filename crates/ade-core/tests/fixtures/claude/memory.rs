@@ -305,6 +305,8 @@ fn an_owner_basic_memory_entry_stays_and_his_ade_memory_name_wins() {
     let mut before = Vec::new();
     let (fixture, started, args) = claude_launch(|fixture| {
         set_up_bundled(fixture, Switch::On);
+        // Isolate MCP file preservation from the separate folder trust edit.
+        ok(fixture.read("core.set_folder_trust", json!({"skip_folder_trust":false})));
         for file in owner_files(fixture) {
             fs::write(
                 &file,

@@ -990,6 +990,8 @@ mod mail;
 #[test]
 fn folder_trust_updates_only_the_project_and_worktree_in_the_selected_claude_home() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account_home = fixture.account_home.with_file_name("isolated-claude");
+    fs::create_dir_all(fixture.account_home.join("projects/fixture")).unwrap();
     fixture.account();
     let trust = fixture.account_home.join(".claude.json");
     let source = "{\r\n    \"projects\": { \"/unrelated\": {\"hasTrustDialogAccepted\":false} },\r\n    \"fixture\": [1, 2]\r\n}\r\n";
@@ -1026,7 +1028,6 @@ fn folder_trust_updates_only_the_project_and_worktree_in_the_selected_claude_hom
         params![worktree_id, fixture.project, canonical.as_str()],
     ).unwrap();
     let mut args = fixture.start_args();
-    args["role"]["key"] = json!("worktree");
     args["cwd"] = json!({"kind":"worktree","worktree_id":worktree_id});
     let worktree_role = ok(fixture.write("agent.start", args));
     assert_eq!(worktree_role["terminal"]["cwd"], canonical.as_str());
@@ -1083,7 +1084,7 @@ fn folder_trust_off_persists_and_a_claude_exit_without_session_end_is_recorded()
         false
     );
 
-    let trust = fixture.account_home.join(".claude.json");
+    let trust = fixture.account_home.with_file_name(".claude.json");
     let (sent, prompt) = std::sync::mpsc::channel();
     let config = trust.clone();
     fixture.machine.register_program(
@@ -1158,7 +1159,7 @@ fn antigravity_role_trust_merges_into_its_launch_settings() {
         program,
         Arc::new(move |process, args| {
             if args == ["--version"] {
-                process.write_out(b"agy 1.5.28\n").unwrap();
+                process.write_out(b"1.5.28\n").unwrap();
             } else if args == ["usage", "--json"] {
                 process
                     .write_out(include_bytes!("../antigravity/usage/recorded.json"))
