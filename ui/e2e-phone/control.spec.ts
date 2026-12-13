@@ -1,10 +1,10 @@
 // ADE-167 (CT-7): approvals on a real core that offers role control, started
 // by ui/e2e-phone/core.mjs in a delegated scope of the runner's systemd user
 // manager. Two runs of `ade session open` outside any role tab each wait for
-// the owner (control.md 5.1, `cli_session`). On the paired phone the owner
-// approves one in «Ждёт вас» and denies the other; the first run opens its
-// session and exits 0, the second ends with exit 6 and `approval_invalid`
-// (7.2). Screens at 390 and 1440 px.
+// the owner, for `cli_write` and `cli_session` both (control.md 5.1; all that
+// apply, 5.2). On the paired phone the owner approves one in «Ждёт вас» and
+// denies the other; the first run opens its session and exits 0, the second
+// ends with exit 6 and `approval_invalid` (7.2). Screens at 390 and 1440 px.
 import { readFileSync } from "node:fs";
 import {
   expect,
@@ -71,8 +71,9 @@ for (const [width, height] of [
       items.filter({ has: page.getByText(name, { exact: true }) });
 
     await item(approved).locator(".approval-row").click();
+    // «Почему спрашивает» names both reasons in one sentence.
     await expect(item(approved)).toContainText(
-      "Доступ из командной строки на неделю",
+      "Запрос из командной строки без сеанса, доступ из командной строки на неделю",
     );
     await page.evaluate(() => document.fonts.ready);
     await card.screenshot({
