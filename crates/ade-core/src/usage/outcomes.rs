@@ -9,7 +9,7 @@ use crate::{
         accounts::AccountClient,
         tasks::TaskKind,
         usage::{
-            UsageModelOutcomes, UsageModelRow, UsageModelsArgs, UsageModelsResult,
+            UsageIntake, UsageModelOutcomes, UsageModelRow, UsageModelsArgs, UsageModelsResult,
             UsageOutcomesAvailable, UsageOutcomesAvailableState, UsageTaskKindMeasures,
             UsageTaskMeasures, UsageTaskRating,
         },
@@ -20,10 +20,11 @@ const MIN_TASKS: u64 = 10;
 const MIN_COVERAGE_PERCENT: u64 = 80;
 
 type Model = (AccountClient, String);
+type Launch = (AccountClient, Option<String>);
 
 #[derive(Default)]
 struct Evidence {
-    launches: BTreeSet<Option<Model>>,
+    launches: BTreeSet<Option<Launch>>,
     tokens: BTreeMap<Option<Model>, u128>,
 }
 
@@ -35,26 +36,27 @@ enum Credit {
 
 impl Evidence {
     fn add(&mut self, row: TaskModelEvidence) {
-        let model = row.client.zip(row.model.filter(|name| !name.is_empty()));
+        let name = row.model.filter(|name| !name.is_empty());
         if let Some(tokens) = row.counted_tokens {
-            *self.tokens.entry(model).or_default() += tokens;
+            *self.tokens.entry(row.client.zip(name)).or_default() += tokens;
         } else {
-            self.launches.insert(model);
+            self.launches
+                .insert(row.client.map(|client| (client, name)));
         }
     }
 
     fn credit(self) -> (Credit, Option<u128>) {
         if self.tokens.is_empty() {
-            let credit = if self.launches.iter().all(Option::is_none) {
-                Credit::Unattributed
-            } else if self.launches.len() == 1 {
-                self.launches
-                    .into_iter()
-                    .flatten()
-                    .next()
-                    .map_or(Credit::Unattributed, Credit::Model)
-            } else {
-                Credit::Mixed
+            let multiple = self.launches.len() > 1;
+            let known = self
+                .launches
+                .into_iter()
+                .flatten()
+                .find_map(|(client, name)| name.map(|name| (client, name)));
+            let credit = match known {
+                None => Credit::Unattributed,
+                Some(_) if multiple => Credit::Mixed,
+                Some(model) => Credit::Model(model),
             };
             return (credit, None);
         }
@@ -64,12 +66,11 @@ impl Evidence {
             if let Some(model) = model {
                 known = true;
                 if total != 0 && tokens * 100 >= total * 90 {
-                    let credit = if self
-                        .launches
-                        .iter()
-                        .flatten()
-                        .any(|launch| launch != &model)
-                    {
+                    let credit = if self.launches.iter().flatten().any(|(client, name)| {
+                        *client != model.0
+                            || (spend::intake(*client) == UsageIntake::NotBuilt
+                                && name.as_ref().is_some_and(|name| name != &model.1))
+                    }) {
                         Credit::Mixed
                     } else {
                         Credit::Model(model)

@@ -48,6 +48,28 @@ fn usage(store: &Store, assignment: &str, model: &str, tokens: i64) {
     ).unwrap();
 }
 
+fn codex_handover(store: &Store, model: Option<&str>) {
+    task(store, "handover", "implementation", OPEN, CLOSE);
+    work(store, "handover", "handover");
+    usage(store, "handover", "handover-claude", 1_000);
+    work(store, "handover", "handover-codex");
+    let handover_at = OPEN + HOUR / 2;
+    let db = store.connection();
+    db.execute(
+        "UPDATE task_assignments SET ended_at=?1 WHERE id='handover'",
+        [handover_at],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE task_assignments SET continues_id='handover', cause='limit', attempt=2,
+         role_id='successor', started_at=?1 WHERE id='handover-codex'",
+        [handover_at],
+    )
+    .unwrap();
+    launch(store, "handover", "claude_code", Some("handover-claude"));
+    launch(store, "handover-codex", "codex", model);
+}
+
 fn review(store: &Store, task_id: &str, round: u32, at: i64, verdict: &str) -> String {
     let id = format!("{task_id}-review-{round}");
     store
@@ -96,7 +118,6 @@ fn credit_uses_ninety_percent_or_agreeing_launches_and_counts_unassigned_credit(
             "replaced",
             "unknown",
             "outside",
-            "handover",
             "same-model",
         ] {
             task(store, id, "implementation", OPEN, CLOSE);
@@ -114,24 +135,7 @@ fn credit_uses_ninety_percent_or_agreeing_launches_and_counts_unassigned_credit(
         launch(store, "outside", "codex", Some("codex-model"));
         // A launch alias on a generation with recorded usage does not compete with that usage.
         launch(store, "90", "claude_code", Some("primary-alias"));
-        // Claude's 100% of recorded usage can't claim the successor's unmetered Codex work.
-        usage(store, "handover", "handover-claude", 1_000);
-        work(store, "handover", "handover-codex");
-        let handover_at = OPEN + HOUR / 2;
-        let db = store.connection();
-        db.execute(
-            "UPDATE task_assignments SET ended_at=?1 WHERE id='handover'",
-            [handover_at],
-        )
-        .unwrap();
-        db.execute(
-            "UPDATE task_assignments SET continues_id='handover', cause='limit', attempt=2,
-             role_id='successor', started_at=?1 WHERE id='handover-codex'",
-            [handover_at],
-        )
-        .unwrap();
-        launch(store, "handover", "claude_code", Some("handover-claude"));
-        launch(store, "handover-codex", "codex", Some("handover-codex"));
+        codex_handover(store, Some("handover-codex"));
         // A successor on the same model keeps the task attributed to that model.
         usage(store, "same-model", "primary", 300);
         work(store, "same-model", "primary-continuation");
@@ -165,6 +169,63 @@ fn credit_uses_ninety_percent_or_agreeing_launches_and_counts_unassigned_credit(
     assert_eq!(codex.measures.sessions, 0);
     let sample = codex.tasks.as_ref().unwrap();
     assert_eq!((sample.closed, sample.counted_tokens_per_task), (1, None));
+}
+
+#[test]
+fn a_codex_successor_without_a_model_makes_claude_work_mixed() {
+    let fixture = Fixture::new();
+    fixture.project("project", 0, false);
+    fixture.with(|store| codex_handover(store, None));
+
+    let answer = result(&fixture, "project");
+    let UsageModelOutcomes::Available(outcomes) = &answer.outcomes else {
+        panic!()
+    };
+    assert_eq!(
+        (outcomes.closed, outcomes.mixed, outcomes.unattributed),
+        (1, 1, 0)
+    );
+    assert!(answer.models.is_empty());
+}
+
+#[test]
+fn a_failed_claude_start_under_an_alias_preserves_credit_for_the_retry() {
+    let fixture = Fixture::new();
+    fixture.project("project", 0, false);
+    fixture.with(|store| {
+        task(store, "task", "implementation", OPEN, CLOSE);
+        work(store, "task", "failed");
+        work(store, "task", "retry");
+        let db = store.connection();
+        db.execute(
+            "UPDATE task_assignments SET ended_at=?1,
+             end=json_object('reason','start_failed','at',?2) WHERE id='failed'",
+            params![OPEN + 1, crate::supervisor::timestamp(OPEN + 1)],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE task_assignments SET attempt=2, started_at=?1 WHERE id='retry'",
+            [OPEN + 2],
+        )
+        .unwrap();
+        launch(store, "failed", "claude_code", Some("opus"));
+        launch(store, "retry", "claude_code", Some("opus"));
+        usage(store, "retry", "claude-opus-5-5", 1_000);
+    });
+
+    let answer = result(&fixture, "project");
+    let UsageModelOutcomes::Available(outcomes) = &answer.outcomes else {
+        panic!()
+    };
+    assert_eq!(
+        (outcomes.closed, outcomes.mixed, outcomes.unattributed),
+        (1, 0, 0)
+    );
+    let sample = model(&answer, "claude-opus-5-5").tasks.as_ref().unwrap();
+    assert_eq!(
+        (sample.closed, sample.counted_tokens_per_task),
+        (1, Some(1_000))
+    );
 }
 
 #[test]

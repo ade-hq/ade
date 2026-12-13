@@ -319,7 +319,7 @@ The rating is `passed_first_review / known_first_review`, shown from 10 merged t
 
 The usage transaction attributes each new record using its exact timestamp. It adds the tokens to `task_usage` under the role's newest `work` or `review` assignment started by that time (tasks.md 8.1). Records after return belong to that assignment until another starts. PMs, leads and standing roles are excluded. The task totals follow the task's retention, including when hourly usage buckets expire.
 
-A model earns task credit with at least 90% of the counted tokens of the task's work assignments. If a work generation has no usage records and names a different launch model, the task is mixed. With no usage records for the entire task, all work generations must agree on a known launch model. Mixed and unattributed tasks contribute to the outcome totals separately (tasks.md 8.2).
+A model earns task credit with at least 90% of the counted tokens of the task's work assignments. A work generation without usage on another client makes the task mixed, even if its launch model is unset. For clients without usage intake, a different known launch model on the same client also makes the task mixed. With no usage records for the entire task, all work generations must agree on a known launch model. Mixed and unattributed tasks contribute to the outcome totals separately (tasks.md 8.2).
 
 ## 5. Wire
 
