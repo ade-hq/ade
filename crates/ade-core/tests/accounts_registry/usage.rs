@@ -641,7 +641,8 @@ fn models_preserves_legacy_bytes_and_reports_outcomes_only_with_tasks() {
         &mut *legacy,
         &json!({"t":"req","id":2,"op":"usage.models","args":args.clone()}),
     );
-    let reply = String::from_utf8(fx.core.read_bytes(&mut *legacy, Duration::from_secs(5))).unwrap();
+    let reply =
+        String::from_utf8(fx.core.read_bytes(&mut *legacy, Duration::from_secs(5))).unwrap();
     let frame: Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(frame["ok"], true, "{reply}");
     let as_of = frame["result"]["as_of"].as_str().unwrap();
