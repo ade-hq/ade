@@ -437,6 +437,11 @@ export const ru = {
       title: "Агент",
       resume: "Продолжить",
       newSession: "Новый сеанс",
+      start: "Запустить",
+      changeAccount: "Сменить аккаунт",
+      limitLine: (account: string | null, reset: string | null) =>
+        `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      limitStart: "Если запустить сейчас, агент будет ждать сброса лимита.",
       restart: "Параметры перезапуска",
       closeOptions: "Закрыть параметры",
       applyRestart: "Перезапустить",

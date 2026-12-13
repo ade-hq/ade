@@ -8,6 +8,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import {
   ModelPicker,
@@ -18,7 +19,13 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
+import {
+  ChatIcon,
+  ChevronRight,
+  MoreIcon,
+  PlayIcon,
+  UsersIcon,
+} from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
 import {
   LaunchNotice,
@@ -272,11 +279,45 @@ export function RoleTabHeader(props: {
   };
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () => roleGateLine(agent().gate_stop, gates(), clock());
+  /** The role account's reading, as the core last published it or listed it. */
+  const readingAccount = () =>
+    liveAccount() ??
+    accounts().find((account) => account.id === currentAccount());
+  /** The resets of the limits the session and the account's reading report. */
+  const limitResets = () => [
+    agent().limit?.resets_at,
+    ...(readingAccount()?.limits?.windows ?? [])
+      .filter((window) => window.reached)
+      .map((window) => window.resets_at),
+  ];
+  // ADE-183: the account at its limit, from the session's own stop or a
+  // reached window of the reading, until that reset passes. The account has
+  // room again once every reached window has reset, so the latest reset shows.
+  const reachedLimit = () => {
+    const now = clock();
+    const current = (at: string | null | undefined) =>
+      !at || Date.parse(at) > now;
+    const own = agent().limit;
+    const resets = [
+      ...(own && current(own.resets_at) ? [own.resets_at] : []),
+      ...(readingAccount()?.limits?.windows ?? [])
+        .filter((window) => window.reached && current(window.resets_at))
+        .map((window) => window.resets_at),
+    ];
+    if (resets.length === 0) return undefined;
+    const known = resets
+      .filter((at): at is string => at != null)
+      .sort((a, b) => Date.parse(b) - Date.parse(a));
+    return { resetsAt: known[0] ?? null };
+  };
   createEffect(
     () => {
       const gate = nextGateReset(agent().gate_stop, gates(), clock());
       const reset = restoreResumeAt();
-      return [gate, reset]
+      const limits = limitResets()
+        .filter((at): at is string => at != null)
+        .map((at) => Date.parse(at));
+      return [gate, reset, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
@@ -418,29 +459,46 @@ export function RoleTabHeader(props: {
       : count;
   };
   const limit = () => {
-    if (agent().limit) return text.limitReached;
-    const windows =
-      (
-        liveAccount() ??
-        accounts().find((account) => account.id === currentAccount())
-      )?.limits?.windows ?? [];
-    const current = windows.filter(
+    if (reachedLimit()) return text.limitReached;
+    const current = (readingAccount()?.limits?.windows ?? []).filter(
       (window) => !window.resets_at || Date.parse(window.resets_at) > clock(),
     );
-    if (current.some((window) => window.reached)) return text.limitReached;
     const usage = current.flatMap((window) => window.used_percent ?? []);
     return usage.length
       ? strings.overview.percent(Math.max(...usage))
       : undefined;
   };
 
-  // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». The one
-  // shown stops a working agent; else it resumes, if it can, or starts anew.
-  const lead = (): "stop" | "resume" | "new" => {
-    if (props.terminal.state === "running") return "stop";
-    if (restoreLimit() || (!props.sandbox && !resumeReason())) return "resume";
-    return "new";
+  // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». ADE-183:
+  // the one shown stops a working agent, else «Запустить» starts it.
+  const lead = (): "stop" | "start" =>
+    props.terminal.state === "running" ? "stop" : "start";
+  /** «Запустить» resumes the session when it can, else starts a new one. */
+  const startsResume = () =>
+    Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
+  // ADE-183: the account at its limit in plain words, the reset time, and
+  // whether «Запустить» would wait for it. A role restored at its limit keeps
+  // the restore's own line (core-ipc 13).
+  const limitNoteId = createUniqueId();
+  const limitNote = () => {
+    if (props.sandbox) return undefined;
+    if (restoreLimit())
+      return { line: restoreLimitReason(), restore: true, waits: false };
+    const reached = reachedLimit();
+    if (!reached) return undefined;
+    return {
+      line: text.limitLine(currentAccountLabel(), reached.resetsAt),
+      restore: false,
+      waits: props.terminal.state !== "running",
+    };
   };
+  /**
+   * «Сменить аккаунт» opens the move when the session can move now (it keeps
+   * the session, accounts.md 5.2); otherwise the restart options, whose
+   * account field it focuses.
+   */
+  const accountPanel = (): "move" | "restart" =>
+    moveReason() ? "restart" : "move";
   const [menu, setMenu] = createSignal<{
     lead: ReturnType<typeof lead>;
     busyReason?: string;
@@ -460,12 +518,16 @@ export function RoleTabHeader(props: {
     setPending(undefined);
     menuButton?.focus();
   };
-  const focusOptions = () => {
+  /** Focuses the field with `id`, else the options' first field. */
+  const focusOptions = (id?: string) => {
     onSettled(() =>
-      optionsForm?.querySelector<HTMLElement>('[role="combobox"]')?.focus(),
+      (id
+        ? document.getElementById(id)
+        : optionsForm?.querySelector<HTMLElement>('[role="combobox"]')
+      )?.focus(),
     );
   };
-  const toggleOptions = (kind: "restart" | "move") => {
+  const toggleOptions = (kind: "restart" | "move", field?: string) => {
     if (panel() === kind) {
       closeOptions();
       return;
@@ -478,7 +540,7 @@ export function RoleTabHeader(props: {
       setMoveTo("");
     }
     setPanel(kind);
-    focusOptions();
+    focusOptions(field);
   };
   const toggleMenu = () => {
     if (panel()) {
@@ -525,24 +587,44 @@ export function RoleTabHeader(props: {
     setMenu(undefined);
     run();
   };
-  const resumeAction = (place: Place) => (
+  // ADE-183: Resume and New session stay under «⋯» as the two ways to start.
+  const resumeAction = () => (
     <RoleAction
       label={text.resume}
       reason={resumeReason()}
-      openingReason={place === "menu" ? menu()?.resumeReason : undefined}
+      openingReason={menu()?.resumeReason}
       run={closeThen(guarded(text.resume, (at) => relaunch(at, "resume")))}
-      primary={place === "lead" && props.terminal.state !== "running"}
-      compact={place === "lead"}
     />
   );
-  const newAction = (place: Place) => (
+  const newAction = () => (
     <RoleAction
       label={text.newSession}
       reason={busyReason()}
-      openingReason={place === "menu" ? menu()?.busyReason : undefined}
+      openingReason={menu()?.busyReason}
       run={closeThen(guarded(text.newSession, (at) => relaunch(at, "new")))}
-      compact={place === "lead"}
     />
+  );
+  const startAction = () => (
+    <RoleAction
+      label={text.start}
+      icon={<PlayIcon />}
+      reason={startsResume() ? resumeReason() : busyReason()}
+      describedBy={limitNote()?.waits ? limitNoteId : undefined}
+      run={closeThen(() => {
+        const session = startsResume() ? "resume" : "new";
+        guarded(session === "resume" ? text.resume : text.newSession, (at) =>
+          relaunch(at, session),
+        )();
+      })}
+      primary
+      compact
+    />
+  );
+  const changeAccount = closeThen(() =>
+    toggleOptions(
+      accountPanel(),
+      accountPanel() === "restart" ? restartToId : undefined,
+    ),
   );
   const stopAction = (place: Place) => (
     <RoleAction
@@ -565,11 +647,6 @@ export function RoleTabHeader(props: {
     >
       <Show when={restored()}>
         {(entry) => <RestoreTabNote entry={entry()} />}
-      </Show>
-      <Show when={restoreLimit()}>
-        <p class="restore-tab-note muted" role="status">
-          {restoreLimitReason()}
-        </p>
       </Show>
       <div class="role-tab-row">
         <Show when={props.single}>
@@ -662,6 +739,13 @@ export function RoleTabHeader(props: {
               setMenu(undefined);
           }}
         >
+          {/* ADE-183: the lead action comes first, then «Диалог» and «⋯». */}
+          <div class="role-tab-lead">
+            <Switch>
+              <Match when={shownLead() === "stop"}>{stopAction("lead")}</Match>
+              <Match when={shownLead() === "start"}>{startAction()}</Match>
+            </Switch>
+          </div>
           <Show when={props.onDialog}>
             {(open) => (
               <button
@@ -674,15 +758,6 @@ export function RoleTabHeader(props: {
               </button>
             )}
           </Show>
-          <div class="role-tab-lead">
-            <Switch>
-              <Match when={shownLead() === "stop"}>{stopAction("lead")}</Match>
-              <Match when={shownLead() === "resume"}>
-                {resumeAction("lead")}
-              </Match>
-              <Match when={shownLead() === "new"}>{newAction("lead")}</Match>
-            </Switch>
-          </div>
           <button
             type="button"
             class="icon-button role-tab-more"
@@ -703,10 +778,8 @@ export function RoleTabHeader(props: {
             hidden={!menuOpen()}
           >
             {/* ADE-23b N8: Resume is not promised for the sandbox. */}
-            <Show when={!props.sandbox && shownLead() !== "resume"}>
-              {resumeAction("menu")}
-            </Show>
-            <Show when={shownLead() !== "new"}>{newAction("menu")}</Show>
+            <Show when={!props.sandbox}>{resumeAction()}</Show>
+            {newAction()}
             <Show when={!props.sandbox}>
               <RoleAction
                 label={text.restart}
@@ -755,6 +828,23 @@ export function RoleTabHeader(props: {
           </div>
         </div>
       </div>
+      <Show when={limitNote()}>
+        {(note) => (
+          <div class="role-tab-limit">
+            <p id={limitNoteId} role={note().restore ? "status" : undefined}>
+              {note().line}
+              <Show when={note().waits}> {text.limitStart}</Show>
+            </p>
+            <RoleAction
+              label={text.changeAccount}
+              reason={busyReason()}
+              run={changeAccount}
+              expanded={panel() === accountPanel()}
+              compact
+            />
+          </div>
+        )}
+      </Show>
       <Show when={setForm() && control()}>
         {(current) => (
           <RoleSetForm
@@ -1019,8 +1109,16 @@ export function RoleAction(props: {
   expanded?: boolean;
   /** Shown as a button: the reason is its tooltip, read as its description. */
   compact?: boolean;
+  /** Drawn before the label. */
+  icon?: JSX.Element;
+  /** An element on the page that also describes the action. */
+  describedBy?: string;
 }) {
   const reason = createUniqueId();
+  const description = () =>
+    [props.reason ? reason : undefined, props.describedBy]
+      .filter(Boolean)
+      .join(" ") || undefined;
   return (
     <div class="role-tab-action">
       <button
@@ -1028,7 +1126,7 @@ export function RoleAction(props: {
         class={props.primary ? "primary" : "quiet"}
         title={props.compact ? props.reason : undefined}
         disabled={Boolean(props.reason)}
-        aria-describedby={props.reason ? reason : undefined}
+        aria-describedby={description()}
         aria-expanded={
           props.expanded === undefined
             ? undefined
@@ -1040,6 +1138,7 @@ export function RoleAction(props: {
           if (!props.reason) props.run?.();
         }}
       >
+        {props.icon}
         {props.label}
       </button>
       <Show when={props.reason || props.openingReason}>

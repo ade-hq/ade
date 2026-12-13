@@ -709,8 +709,10 @@
   overflow-wrap: anywhere;
 }
 
-/* ADE-75: a subscription ceiling or project share that holds the role. */
-.role-tab-gate {
+/* ADE-75: a subscription ceiling or project share that holds the role.
+   ADE-183: the role's account at its limit, the same strip with its button. */
+.role-tab-gate,
+.role-tab-limit {
   margin: 0;
   padding: var(--space-2) var(--space-3);
   border-inline-start: 3px solid var(--warn);
@@ -718,6 +720,27 @@
   background: color-mix(in srgb, var(--warn) 10%, transparent);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
+}
+
+.role-tab-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.role-tab-limit > p {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+/* ADE-183: «Запустить» with its icon, as the project header's. */
+.role-tab-lead > .role-tab-action > button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 /* Single-agent mode (ADE-65, ADE-73 as v3-single): the agent's card beside

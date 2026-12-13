@@ -442,6 +442,11 @@ export const en = {
       title: "Agent",
       resume: "Resume",
       newSession: "New session",
+      start: "Start",
+      changeAccount: "Switch account",
+      limitLine: (account: string | null, reset: string | null) =>
+        `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+      limitStart: "If you start it now, the agent waits for the reset.",
       restart: "Restart options",
       closeOptions: "Close options",
       applyRestart: "Restart",

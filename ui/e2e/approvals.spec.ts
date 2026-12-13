@@ -638,6 +638,33 @@ for (const width of widths) {
     const mode = page.getByRole("combobox", { name: "Режим проекта" });
     await expect(mode).toContainText("Команда");
     await noSideScroll(page, width);
+    // ADE-183: the card's title lies inside the card, at the inset of the
+    // project mode card's title; on build 221 it sat on the top border.
+    const titleInset = (card: Locator) =>
+      card.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const title = element.firstElementChild!.getBoundingClientRect();
+        return {
+          inside:
+            title.left >= box.left &&
+            title.right <= box.right &&
+            title.top >= box.top &&
+            title.bottom <= box.bottom,
+          top: Math.round(title.top - box.top),
+          left: Math.round(title.left - box.left),
+        };
+      });
+    const consentsTitle = await titleInset(group);
+    expect(consentsTitle.inside).toBe(true);
+    expect(consentsTitle).toEqual(
+      await titleInset(page.locator(".control-project-mode")),
+    );
+    await group.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`settings-overspend-${String(width)}.png`),
+      animations: "disabled",
+    });
     await shot(group, {
       path: info.outputPath(`consents-full-${String(width)}.png`),
       animations: "disabled",

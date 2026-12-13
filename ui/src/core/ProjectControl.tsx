@@ -169,7 +169,7 @@ export function ProjectConsents(props: {
   const [retry, setRetry] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
-  let title: HTMLSpanElement | undefined;
+  let title: HTMLHeadingElement | undefined;
   let list: HTMLUListElement | undefined;
 
   createEffect(
@@ -220,15 +220,16 @@ export function ProjectConsents(props: {
   };
 
   return (
-    <fieldset
+    // ADE-183: a card like «Слияние», its title inside it: WebKit drew a
+    // fieldset's legend on the card's top border. A group, as the fieldset was.
+    <section
       class="settings-section control-consents"
+      role="group"
       aria-labelledby={heading}
     >
-      <legend id={heading}>
-        <span ref={(element) => (title = element)} tabindex="-1">
-          {text.consents.title}
-        </span>
-      </legend>
+      <h4 id={heading} ref={(element) => (title = element)} tabindex="-1">
+        {text.consents.title}
+      </h4>
       <p class="muted control-hint">{text.consents.hint}</p>
       <Show when={failed()}>
         <p class="muted" role="status">
@@ -274,6 +275,6 @@ export function ProjectConsents(props: {
       <Show when={error()}>
         {(failure) => <ErrorMessage error={failure().cause} />}
       </Show>
-    </fieldset>
+    </section>
   );
 }

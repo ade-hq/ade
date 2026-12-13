@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
@@ -656,7 +656,10 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
-    await header.getByRole("button", { name: "Новый сеанс" }).click();
+    // ADE-183: «Запустить» starts a new session when Resume is unavailable.
+    await header
+      .getByRole("button", { name: "Запустить", exact: true })
+      .click();
     await expect
       .poll(() =>
         page.evaluate(
@@ -857,6 +860,189 @@ test.describe("role menu during a state change", () => {
         );
       });
     }
+  }
+});
+
+// ADE-183: a stopped role leads with «Запустить», which resumes it when it
+// can; at its account's limit the header says so, with the reset time and
+// «Сменить аккаунт». The reset reads the local clock, so both are fixed.
+test.describe("starting a stopped role", () => {
+  test.use({ timezoneId: "UTC" });
+  const now = new Date("2026-12-10T10:00:00.000Z");
+  const stopped: Common_Terminal = {
+    ...terminal,
+    agent: {
+      ...terminal.agent!,
+      session: { ...terminal.agent!.session, resumable: true },
+      notes: [],
+    },
+  };
+  const second: Common_Account = {
+    ...subscription,
+    id: secondAccountId,
+    label: "Резервная подписка",
+    is_default: false,
+  };
+  // The role's account with its five-hour window used up until 14:00.
+  const spent: Common_Account = {
+    ...subscription,
+    limits: {
+      source: "claude_usage_command",
+      read_at: "2026-12-10T09:58:00.000Z",
+      verdict: "full",
+      windows: [
+        {
+          name: "five_hour",
+          used_percent: 100,
+          resets_at: "2026-12-10T14:00:00.000Z",
+          window_minutes: 300,
+          reached: true,
+        },
+        {
+          name: "seven_day",
+          used_percent: 64,
+          resets_at: "2026-12-14T09:00:00.000Z",
+          window_minutes: 10080,
+          reached: false,
+        },
+      ],
+    },
+  };
+  const roleRequests = (page: Page) =>
+    page.evaluate(() => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown);
+
+  for (const width of [390, 1440]) {
+    test(`a stopped role leads with «Запустить», which resumes it, at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      const start = header.getByRole("button", {
+        name: "Запустить",
+        exact: true,
+      });
+      await expect(header.getByRole("button").first()).toHaveAccessibleName(
+        "Запустить",
+      );
+      await expect(start).toBeEnabled();
+      await expect(start).toHaveClass(/\bprimary\b/);
+      await expect(header.locator(".role-tab-limit")).toHaveCount(0);
+      // Resume and New session stay under «⋯» as the two ways to start.
+      const more = header.getByRole("button", { name: "Ещё действия" });
+      const menu = header.getByRole("group", { name: "Ещё действия" });
+      await more.click();
+      await expect(
+        menu.getByRole("button", { name: "Продолжить" }),
+      ).toBeEnabled();
+      await expect(
+        menu.getByRole("button", { name: "Новый сеанс" }),
+      ).toBeEnabled();
+      await more.click();
+      await expect(menu).toBeHidden();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`role-tab-stopped-${width}.png`),
+        animations: "disabled",
+      });
+
+      await start.click();
+      await expect
+        .poll(() => roleRequests(page))
+        .toEqual([
+          { role_id: roleId, expect_generation: 1, session: "resume" },
+        ]);
+      await expect(header.getByRole("button").first()).toHaveAccessibleName(
+        "Остановить",
+      );
+    });
+
+    test(`a stopped role at its account's limit says when it resets and offers «Сменить аккаунт» at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [spent, second],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      const line =
+        "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Если запустить сейчас, агент будет ждать сброса лимита.";
+      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      await expect(
+        header.getByText("Достигнут", { exact: true }),
+      ).toBeVisible();
+      // «Запустить» stays first and available, and says it would wait.
+      const start = header.getByRole("button", {
+        name: "Запустить",
+        exact: true,
+      });
+      await expect(header.getByRole("button").first()).toHaveAccessibleName(
+        "Запустить",
+      );
+      await expect(start).toBeEnabled();
+      await expect(start).toHaveAccessibleDescription(line);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`role-tab-limit-${width}.png`),
+        animations: "disabled",
+      });
+
+      // A stopped session cannot move, so the account choice is the
+      // restart's, with its account field focused.
+      const change = header.getByRole("button", { name: "Сменить аккаунт" });
+      await change.click();
+      const form = header.getByRole("form", { name: "Параметры перезапуска" });
+      const account = form.getByRole("combobox", { name: "Аккаунт" });
+      await expect(account).toBeFocused();
+      await expect(change).toHaveAttribute("aria-expanded", "true");
+      await account.click();
+      await header
+        .getByRole("option", { name: "Резервная подписка", exact: true })
+        .click();
+      await expect(account).toHaveText("Резервная подписка");
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`role-tab-limit-account-${width}.png`),
+        animations: "disabled",
+      });
+      await form
+        .getByRole("button", { name: "Перезапустить", exact: true })
+        .click();
+      await expect
+        .poll(() => roleRequests(page))
+        .toEqual([
+          expect.objectContaining({
+            role_id: roleId,
+            expect_generation: 1,
+            session: "new",
+            account_id: secondAccountId,
+          }),
+        ]);
+    });
   }
 });
 
