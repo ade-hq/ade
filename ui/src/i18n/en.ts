@@ -2107,7 +2107,6 @@ export const en = {
     },
     limits: {
       title: "Project limits",
-      period: "Limit window",
       periods: { fiveHour: "5h", week: "week", month: "month" },
       none: "No accounts",
       noneText: "Usage limits will appear once the project has agents.",
@@ -2436,7 +2435,7 @@ export const en = {
       relations: {
         allowed: "on the project's list",
         bound: "running now",
-        saved: "saved for a role",
+        saved: "saved for a role or selected by default",
         used: "usage in 30d",
       },
       ceiling: (limit: string, state: string) =>

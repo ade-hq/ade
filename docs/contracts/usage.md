@@ -96,11 +96,11 @@ The `headline` is the `name` of the `current` window that ranks highest: a `reac
 
 ### 2.4 Relations and order
 
-An account relates to a project in up to four ways, each from one store fact at `as_of`. They are independent, and an account carries every one that holds:
+An account relates to a project in up to four ways at `as_of`. An account carries every relation that holds:
 
 - `allowed`: in the project's allowed list (`project_accounts`, accounts 3.4), with its position there.
 - `bound`: a role tab of the project runs on it now: a terminal of the project with a `role_id`, in state `starting` or `running`, whose current generation's `launch.account_id` is the account. This is the reader's live-session test of 2.2, scoped to the project. A tab in any other state, or a binding stored for a tab's next launch (`terminal_accounts`), is not `bound`.
-- `saved`: a live role of the project (`removed_at` null) has the account saved for its client (`role_accounts`). A start or restart saves the chosen account and a completed move updates it (accounts 3.4, 5.4); a removed role's saved account does not count. `saved` and `bound` differ when a start chose another account than the saved one, or before the saved one starts.
+- `saved`: a live role of the project (`removed_at` null) has the account saved for its client (`role_accounts`), or the role would resolve to this client default because it has neither a saved account for its client nor a project preference (accounts 3.1). A project preference is already covered by `allowed`. A start or restart saves the chosen account and a completed move updates it (accounts 3.4, 5.4). The relation also applies before a role starts.
 - `used`: the project has a bucket on the account with `hour` at or after `H − 719 h`, where `H` is the start of the UTC hour that holds `as_of` (the 720 bucket hours of 3.1's `30d`).
 
 With a project (`project_id`), each account has a `place`: the first relation to that project that holds, in the order `allowed`, `bound`, `saved`, `used`; `other` when none holds. Accounts go by `place` in that order. Within `allowed`, they go by allowed-list position. Within every other place, and in the global view, they go by client in the order `claude_code`, `codex`, `qwen_code`, `antigravity`, the client's default account first, then in `account.list` order (creation time, then id). The order is total: the project's accounts always come before the others, and the id settles any tie. The global view has no `place`.
@@ -982,7 +982,7 @@ Taps: a row opens in place, one at a time: every window with its class name, bar
 
 At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
-The project overview's «Лимиты проекта» card (`LimitsCard`) reads `usage.limits` with the project: the accounts whose `place` is not `other`, at most three rows with «ещё N», and a switch between «5 ч» and «Неделя» (the month window goes: no client reports one). A row with no current window of the chosen class shows the 2.2 or 2.3 text in muted type, never an empty bar. «Все лимиты» opens the rail section with the project's scope.
+The project overview's «Лимиты проекта» card (`LimitsCard`) reads `usage.limits` with the project. It previews up to three rows for the accounts whose `place` is not `other`, with «ещё N» and a control to expand the list. Each row shows the reported «5 ч» and «Неделя» windows with their percent and reset information when available. If neither class is reported, the row shows the headline window or the first reported window. A missing reading or unavailable percentage shows the text of 2.2 or 2.3. «Все лимиты» opens the rail section with the project's scope.
 
 ### 6.3 «Ресурсы»: «Расход» and «Модели»
 

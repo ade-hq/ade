@@ -557,6 +557,83 @@ fn relations(account: &UsageLimitsAccount, project: &str) -> Vec<UsageRelation> 
 }
 
 #[test]
+fn an_unbound_codex_role_includes_its_next_launch_account() {
+    let fixture = Fixture::new();
+    for (index, project) in ["default", "preferred", "saved", "removed"]
+        .into_iter()
+        .enumerate()
+    {
+        fixture.project(project, index as i64, false);
+        fixture.role(
+            project,
+            project,
+            "development",
+            "Development",
+            project == "removed",
+        );
+    }
+    fixture.with(|store| {
+        store
+            .connection()
+            .execute("UPDATE roles SET client = 'codex'", [])
+            .unwrap();
+    });
+    fixture.account(AccountSpec {
+        is_default: true,
+        ..codex("codex-default", 2)
+    });
+    fixture.account(codex("codex-pinned", 1));
+    fixture.allow("preferred", "codex-pinned", 0);
+    fixture.role_account("saved", AccountClient::Codex, "codex-pinned");
+
+    for (project, account, other, place) in [
+        (
+            "default",
+            "codex-default",
+            "codex-pinned",
+            UsagePlace::Saved,
+        ),
+        (
+            "preferred",
+            "codex-pinned",
+            "codex-default",
+            UsagePlace::Allowed,
+        ),
+        ("saved", "codex-pinned", "codex-default", UsagePlace::Saved),
+    ] {
+        let resolved = fixture.with(|store| {
+            crate::accounts::select(
+                store,
+                &crate::wire::accounts::ResolveArgs {
+                    client: AccountClient::Codex,
+                    account_id: None,
+                    project_id: Some(project.into()),
+                    role_id: Some(project.into()),
+                },
+            )
+            .unwrap()
+            .0
+        });
+        assert_eq!(resolved, account);
+        let result = at(&fixture, Some(project), AS_OF);
+        assert_eq!(order(&result), [account, other]);
+        assert_eq!(find(&result, account).place, Some(place));
+        assert_eq!(find(&result, other).place, Some(UsagePlace::Other));
+    }
+
+    let removed = at(&fixture, Some("removed"), AS_OF);
+    assert_eq!(
+        find(&removed, "codex-default").place,
+        Some(UsagePlace::Other)
+    );
+    let global = at(&fixture, None, AS_OF);
+    assert_eq!(
+        relations(find(&global, "codex-default"), "default"),
+        vec![UsageRelation::Saved],
+    );
+}
+
+#[test]
 fn each_relation_alone_and_all_four_together_and_the_order_of_a_projects_accounts() {
     let fixture = Fixture::new();
     seed_relations(&fixture);

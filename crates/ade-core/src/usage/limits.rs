@@ -408,16 +408,38 @@ pub(super) fn compute(
     let hour = as_of.div_euclid(HOUR_MS) * HOUR_MS;
 
     let mut allowed: HashMap<(&str, String), usize> = HashMap::new();
+    let mut preferred_clients = HashSet::new();
     let mut share_limits: HashMap<&str, Option<u8>> = HashMap::new();
     for project in &projects {
         let settings = store.project_accounts(&project.id)?;
         share_limits.insert(&project.id, settings.limit_share_percent);
         for (position, entry) in settings.allowed.iter().enumerate() {
             allowed.insert((&project.id, entry.account_id.clone()), position);
+            if let Some(client) = entry.client {
+                preferred_clients.insert((project.id.as_str(), client));
+            }
         }
     }
     let bound: HashSet<(String, String)> = store.usage_bound_pairs()?.into_iter().collect();
-    let saved: HashSet<(String, String)> = store.usage_saved_pairs()?.into_iter().collect();
+    let mut saved: HashSet<(String, String)> = store.usage_saved_pairs()?.into_iter().collect();
+    let defaults: HashMap<_, _> = accounts
+        .iter()
+        .filter(|row| row.account.is_default)
+        .map(|row| (row.account.client, &row.account.id))
+        .collect();
+    if !defaults.is_empty() {
+        // The preferred account already belongs to the project as `allowed`.
+        // Only a role that reaches the last rule of accounts.md 3.1 adds a pair.
+        for role in store.roles(None, false)? {
+            if let Some(default) = defaults.get(&role.client)
+                && share_limits.contains_key(role.project_id.as_str())
+                && !preferred_clients.contains(&(role.project_id.as_str(), role.client))
+                && store.role_account(&role.id, role.client)?.is_none()
+            {
+                saved.insert((role.project_id, (*default).clone()));
+            }
+        }
+    }
     let used: HashMap<(String, String), i64> = store
         .usage_used_pairs(hour - (USED_HOURS - 1) * HOUR_MS)?
         .into_iter()

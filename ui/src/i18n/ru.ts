@@ -2108,7 +2108,6 @@ export const ru = {
     },
     limits: {
       title: "Лимиты проекта",
-      period: "Окно лимита",
       periods: { fiveHour: "5 ч", week: "неделя", month: "месяц" },
       none: "Аккаунтов нет",
       noneText: "Лимиты появятся, когда у проекта будут агенты.",
@@ -2437,7 +2436,7 @@ export const ru = {
       relations: {
         allowed: "в списке проекта",
         bound: "работает сейчас",
-        saved: "сохранён у роли",
+        saved: "сохранён у роли или выбран по умолчанию",
         used: "расход за 30 д",
       },
       ceiling: (limit: string, state: string) =>

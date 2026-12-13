@@ -1,12 +1,24 @@
-// «Лимиты проекта»: the accounts the project draws on, in the window the
-// switch picks (docs/contracts/usage.md 6.2). The arrow opens «Лимиты»
-// for the project.
-import { For, Show, createSignal, createUniqueId, useContext } from "solid-js";
+// «Лимиты проекта»: the accounts the project draws on and their limit windows
+// (docs/contracts/usage.md 6.2). The arrow opens «Лимиты» for the project.
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  useContext,
+} from "solid-js";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
-import { classWindow, readingText, windowView } from "../usage/texts";
+import {
+  classWindow,
+  readingText,
+  rowWindow,
+  windowName,
+  windowView,
+} from "../usage/texts";
 import {
   UsageSourceContext,
   type LimitsAccount,
@@ -18,52 +30,58 @@ const text = strings.overview.limits;
 const usage = strings.usage;
 
 const windows = ["five_hour", "week"] as const;
-type LimitWindow = (typeof windows)[number];
+type LimitWindow = NonNullable<ReturnType<typeof classWindow>>;
 
 /** Rows the card has room for. */
 const accountsShown = 3;
 
-function AccountRow(props: {
-  account: LimitsAccount;
-  window: LimitWindow;
-  watch: LimitsWatch;
-}) {
-  const view = () => {
-    const current = classWindow(props.account.reading, props.window);
-    return current ? windowView(current) : null;
-  };
-  /** What stands in the bar's place: never an empty bar. */
-  const said = () => {
-    if (props.watch.reading(props.account.account_id))
-      return usage.limits.reading;
-    const why = readingText(props.account.reading);
-    if (why) return why.text;
-    const current = view();
-    return current
-      ? usage.list([current.note, current.end].filter((part) => part !== null))
-      : usage.limits.noWindow;
-  };
-  const percent = () =>
+function WindowRow(props: { window: LimitWindow }) {
+  const view = createMemo(() => windowView(props.window));
+  const percent = () => view().percent;
+  const detail = () =>
+    usage.list([view().note, view().end].filter((part) => part !== null));
+  return (
+    <div class="ov-limit-window">
+      <span>{windowName(props.window)}</span>
+      <Show when={percent() !== null}>
+        <Bar value={percent() ?? 0} tone={usageTone(percent() ?? 0)} />
+        <span class="ov-limit-value">{strings.percentOf(percent() ?? 0)}</span>
+      </Show>
+      <Show when={detail()}>
+        {(label) => <span class="ov-limit-detail muted">{label()}</span>}
+      </Show>
+    </div>
+  );
+}
+
+function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
+  const readings = createMemo(() => {
+    if (props.watch.reading(props.account.account_id)) return [];
+    const reading = props.account.reading;
+    const main = windows
+      .map((name) => classWindow(reading, name))
+      .filter((window) => window !== null);
+    const headline = rowWindow(reading);
+    return main.length > 0 ? main : headline ? [headline] : [];
+  });
+  const status = () =>
     props.watch.reading(props.account.account_id)
-      ? null
-      : (view()?.percent ?? null);
+      ? usage.limits.reading
+      : (readingText(props.account.reading)?.text ?? usage.limits.noWindow);
   return (
     <li class="ov-limit" data-account={props.account.account_id}>
       <span class="ov-limit-name" translate="no" title={props.account.label}>
         {props.account.label}
       </span>
       <Show
-        when={percent() !== null}
-        fallback={
-          <span class="ov-limit-text muted" title={said()}>
-            {said()}
-          </span>
-        }
+        when={readings().length > 0}
+        fallback={<span class="ov-limit-text muted">{status()}</span>}
       >
-        <Bar value={percent() ?? 0} tone={usageTone(percent() ?? 0)} />
-        <span class="ov-limit-value" title={said()}>
-          {strings.percentOf(percent() ?? 0)}
-        </span>
+        <div class="ov-limit-windows">
+          <For each={readings()}>
+            {(window) => <WindowRow window={window} />}
+          </For>
+        </div>
       </Show>
     </li>
   );
@@ -82,7 +100,6 @@ export function LimitsCard(props: {
   const watch = source.watchLimits(() =>
     props.open ? { projectId: props.projectId, reads: "project" } : null,
   );
-  const [window, setWindow] = createSignal<LimitWindow>("five_hour");
   const [all, setAll] = createSignal(false);
   const listId = createUniqueId();
   const accounts = () =>
@@ -98,30 +115,15 @@ export function LimitsCard(props: {
       area="limits"
       title={props.title ?? text.title}
       head={
-        <>
-          <div class="ov-switch" role="group" aria-label={text.period}>
-            <For each={windows}>
-              {(name) => (
-                <button
-                  type="button"
-                  aria-pressed={window() === name ? "true" : "false"}
-                  onClick={() => setWindow(name)}
-                >
-                  {usage.limits.classes[name]}
-                </button>
-              )}
-            </For>
-          </div>
-          <a
-            class="icon-button"
-            href={href()}
-            aria-label={usage.card.allLimits}
-            title={usage.card.allLimits}
-            onClick={(event) => followInApp(event, href())}
-          >
-            <ArrowRight />
-          </a>
-        </>
+        <a
+          class="icon-button"
+          href={href()}
+          aria-label={usage.card.allLimits}
+          title={usage.card.allLimits}
+          onClick={(event) => followInApp(event, href())}
+        >
+          <ArrowRight />
+        </a>
       }
     >
       <Show
@@ -142,13 +144,7 @@ export function LimitsCard(props: {
           >
             <ul class="ov-limit-list" id={listId}>
               <For each={shown()} keyed={(account) => account.account_id}>
-                {(account) => (
-                  <AccountRow
-                    account={account()}
-                    window={window()}
-                    watch={watch}
-                  />
-                )}
+                {(account) => <AccountRow account={account()} watch={watch} />}
               </For>
               <Show when={!props.showAll && hidden() > 0}>
                 <li class="ov-limit ov-limit-more muted">

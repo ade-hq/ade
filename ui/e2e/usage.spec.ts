@@ -15,10 +15,13 @@ import {
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
+  Common_AdapterRole,
   Common_Project,
+  Common_Terminal,
   Common_usage_limits_result,
   Common_usage_models_result,
   Common_usage_spend_result,
+  Common_UsageLimitWindow,
   Common_UsageNoneWhy,
 } from "../src/ipc/wire.generated";
 
@@ -702,9 +705,10 @@ for (const viewport of sizes) {
       await overview();
       await expect(limits.locator("[data-account]")).toHaveCount(2);
       await expect(limits).toContainText("ещё 3");
-      await limits.getByRole("button", { name: "Неделя" }).click();
       await expect(
-        limits.locator('[data-account="demo-account-codex-1"]'),
+        limits
+          .locator('[data-account="demo-account-codex-1"] .ov-limit-window')
+          .filter({ hasText: "Неделя" }),
       ).toContainText(/70\s%/);
       await expect(page.locator(".ov-spend")).toContainText(
         /7 д: .+ токенов · от .+ по ценам API/,
@@ -916,6 +920,8 @@ const models: Omit<Common_usage_models_result, "period"> = {
 
 type Setup = {
   project: Common_Project;
+  roles?: Common_AdapterRole[];
+  terminals?: Common_Terminal[];
   accounts: Common_Account[];
   limits: Common_usage_limits_result;
   spend: typeof spend;
@@ -1065,10 +1071,11 @@ function coreBridge(setup: Setup) {
           snapshot: {
             core: status,
             projects: [setup.project],
-            terminals: [],
+            terminals: setup.terminals ?? [],
             operations: [],
             worktrees: [],
             accounts: setup.accounts,
+            ...(setup.roles ? { roles: setup.roles } : {}),
           },
         });
       }
@@ -1076,9 +1083,17 @@ function coreBridge(setup: Setup) {
         subscriptions.set(args.sub as number, []);
         return reply(id, {});
       case "terminal.list":
-        return reply(id, { terminals: [] });
+        return reply(id, { terminals: setup.terminals ?? [] });
       case "worktree.list":
         return reply(id, { worktrees: [] });
+      case "role.list":
+        return setup.roles
+          ? reply(id, { roles: setup.roles })
+          : refuse(id, "unsupported");
+      case "task.list":
+        return reply(id, { tasks: [], next: null });
+      case "mail.list":
+        return reply(id, { messages: [], next: null });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
       case "account.detect":
@@ -1197,6 +1212,191 @@ async function openCore(
     ...setup,
   });
   await open(page, query);
+}
+
+function overviewWindow(
+  kind: "five_hour" | "week",
+  percent: number,
+): Common_UsageLimitWindow {
+  const minutes = kind === "five_hour" ? 300 : 10_080;
+  const reset = new Date(Date.parse(now) + minutes * 30_000).toISOString();
+  return {
+    name: kind === "five_hour" ? "five_hour" : "seven_day",
+    class: kind,
+    used_percent: percent,
+    reached: percent === 100,
+    resets_at: reset,
+    window_minutes: minutes,
+    ends_at: reset,
+    ends_by: "reset",
+    state: "current",
+  };
+}
+
+function overviewFixture(): Omit<Setup, keyof FixtureBuild> {
+  const claudeId = "01a254bc-f780-7004-8004-133000000004";
+  const terminalId = "01a254bc-f780-7002-8002-133000000005";
+  const role = (
+    suffix: string,
+    key: string,
+    title: string,
+    client: Common_AdapterRole["client"],
+  ): Common_AdapterRole => ({
+    id: `01a254bc-f780-7003-8003-13300000000${suffix}`,
+    project_id: projectId,
+    key,
+    title,
+    client,
+    model: null,
+    effort: null,
+    worktree_id: null,
+    terminal_id: null,
+    session: null,
+    history: [],
+    state: "never_started",
+    created_at: now,
+    updated_at: now,
+    removed_at: null,
+  });
+  const pm = role("6", "pm", "ПМ", "claude_code");
+  const accounts = [
+    account(claudeId, "claude_code", "Claude Code 1"),
+    account(codexId, "codex", "Codex 2"),
+  ];
+  return {
+    project: { ...project, name: "Sample Game" },
+    roles: [
+      { ...pm, terminal_id: terminalId, state: "ended" },
+      role("7", "dev", "Разработка", "codex"),
+      role("8", "review", "Ревью", "claude_code"),
+    ],
+    terminals: [
+      {
+        id: terminalId,
+        project_id: projectId,
+        worktree_id: null,
+        cwd: project.path,
+        shell: { program: "claude", args: [] },
+        title: pm.title,
+        title_user: pm.title,
+        title_program: null,
+        size: { cols: 80, rows: 24 },
+        state: "exited",
+        generation: 1,
+        process: null,
+        exit: null,
+        survivors: "none",
+        output_epoch: epoch,
+        seq_head: 0,
+        attached: 0,
+        position: 0,
+        created_at: now,
+        accounts: [
+          { client: "claude_code", account_id: claudeId, resolved_by: "role" },
+        ],
+        agent: {
+          role_id: pm.id,
+          client: pm.client,
+          session_mode: "new",
+          model: null,
+          effort: null,
+          session: {
+            client: pm.client,
+            id: null,
+            bound_by: null,
+            verification: "unverified",
+            resumable: false,
+          },
+          state: "ended",
+          state_since: now,
+          idle_confirmed_at: null,
+          limit: null,
+          last_error: null,
+          usage: null,
+          notes: [],
+        },
+      },
+    ],
+    accounts,
+    limits: {
+      ...limits,
+      accounts: accounts.map(({ id, client, label }) => {
+        const claude = client === "claude_code";
+        return {
+          account_id: id,
+          client,
+          label,
+          kind: "subscription",
+          is_default: true,
+          sign_in: "configured",
+          place: "saved",
+          projects: [],
+          reading: {
+            state: "fresh",
+            source: claude ? "claude_statusline" : "codex_app_server",
+            read_at: now,
+            completeness: "complete",
+            headline: "seven_day",
+            windows: claude
+              ? [overviewWindow("week", 100)]
+              : [overviewWindow("five_hour", 42), overviewWindow("week", 75)],
+          },
+        };
+      }),
+    },
+    spend: { ...spend, rows: [] },
+    models,
+    features: ["agents", "accounts", "usage", "tasks"],
+    spendError: null,
+    day: {},
+    epoch,
+    now,
+  };
+}
+
+for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
+  test.describe(`Overview limits at ${String(viewport.width)}px`, () => {
+    test.use({ viewport });
+
+    test("shows the PM's week and both development windows on first open", async ({
+      page,
+    }, info) => {
+      await addCoreBridge(page, coreBridge, overviewFixture());
+      await page.goto(`/?project=${projectId}`);
+      const card = page.getByRole("region", { name: "Лимиты проекта" });
+      const claude = card.locator("[data-account]").filter({
+        hasText: "Claude Code 1",
+      });
+      const codex = card
+        .locator("[data-account]")
+        .filter({ hasText: "Codex 2" });
+      await expect(claude.locator(".ov-limit-window")).toHaveCount(1);
+      await expect(claude).toContainText(/Неделя.*100\s%.*сброс/);
+      await expect(codex.locator(".ov-limit-window")).toHaveCount(2);
+      await expect(codex).toContainText(/5 ч.*42\s%.*сброс/);
+      await expect(codex).toContainText(/Неделя.*75\s%.*сброс/);
+      await expect(card).not.toContainText("такого окна нет");
+
+      await expect(page.locator(".ov-pm")).toContainText("Остановлен");
+      const waiting = page.locator(".ov-waiting");
+      const team = page.locator(".team-row");
+      await expect(waiting).toContainText("Ничего не ждёт");
+      await expect(team).toContainText("3 агента");
+      if (viewport.width >= 1440) {
+        await expect
+          .poll(async () => {
+            const teamBox = await team.boundingBox();
+            const waitingBox = await waiting.boundingBox();
+            if (!teamBox || !waitingBox) return Infinity;
+            return Math.abs(
+              teamBox.y + teamBox.height - waitingBox.y - waitingBox.height,
+            );
+          })
+          .toBeLessThanOrEqual(1);
+      }
+      await capture(page, info, "overview-limits");
+    });
+  });
 }
 
 const asked = (page: Page, op: string) =>
