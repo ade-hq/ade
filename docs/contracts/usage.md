@@ -49,8 +49,10 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 
 `why` for `none`, first match wins. Each case rests on a fact the store or the reader's own check holds at `as_of`:
 
+For a Qwen subscription, the console state of 2.6 supplies `why` when neither the console nor the CLI has a reading.
+
 1. `signed_out`: the account's `sign_in.state` is `signed_out` or `expired`. A changed sign-in deletes the reading (accounts 4.3).
-2. `quota_only`: a Qwen Code account. Its only reader is the quota error (accounts 4.1), so without one stored the account has not hit its quota since the last successful turn, or ADE has not seen it.
+2. `quota_only`: a Qwen Code account outside the console subscription path. The CLI quota error is its available source (accounts 4.1).
 3. For Claude Code without a live session on Windows, `claude_platform_unsupported` describes the missing piped process support (accounts 4.1). On supported platforms the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
 4. `probe_not_eligible`: a Claude Code account with no live session on Linux or macOS for which the idle reader requires a subscription signed in through `claude.ai`, a usable home, and no managed settings files (accounts 4.1). The core runs the same check; it reads file existence and nothing else. The reader deletes the stored reading in this case too.
 5. `agy_no_windows`: an Antigravity account whose `sign_in.state` is `unknown` with a `checked_at`. Its sign-in check tries `agy usage --json` and sets `signed_in` and stores the windows only when that gives a complete report; anything else sets `unknown` with `checked_at` and deletes the reading (`accounts/sign_in.rs` `agy_probe`, `agy_usage::read`, accounts 1.5). So a check was tried at `checked_at` and no usable window came back. That covers a client that is missing or older than the reader's minimum, a home the reader does not accept, a run that did not start or failed, and an incomplete report; in several of these `agy usage` never ran. The store does not tell them apart. `checked_at` is returned, and the source is `agy_usage` by the client.
@@ -134,10 +136,13 @@ Under the windows the detail says that a vendor's limit counts everything the ac
 
 When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
 
+Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_console` reading shows the monthly window, reset and read time. It is fresh for one hour. When the console has no reading, `qwen_console_closed`, `qwen_console_loading`, `qwen_console_sign_in` and `qwen_console_unavailable` tell the user what to do. The desktop opens or restores that account's console from the row.
+
 ### 2.7 Updates and `next_change_at`
 
 `next_change_at` is the earliest of these instants, null when there is none:
 
+- the deadline of each live Qwen console report and, for its monthly reading, `read_at + 1 hour + 1 ms`;
 - `read_at + limit_fresh_ms + 1 ms` of each `fresh` reading other than a Qwen quota error: a reading is still `fresh` at exactly `read_at + limit_fresh_ms` and `stale` 1 ms later;
 - `ends_at` of each `current` window whose `ends_by` is `reset` or `length`: the window becomes `reset` or `ended` and its gates drop it;
 - for each `used` relation the result shows, whatever other relations the pair has, the end of the 720-hour span of the pair's newest bucket (`hour + 720 h`), when the flag disappears from the account's `projects` (and the `place` may change).
@@ -1030,6 +1035,10 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».» |
 | `none`, `agy_no_windows` | «Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».»; detail «Проверка {время} через agy usage: окон нет» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
 | `none`, `no_reading` | «Ожидается первое чтение лимитов» |
+| `none`, `qwen_console_closed` | «Окно Qwen закрыто» |
+| `none`, `qwen_console_loading` | «Загружается окно Qwen» |
+| `none`, `qwen_console_sign_in` | «Войдите в Qwen» |
+| `none`, `qwen_console_unavailable` | «Лимит Qwen не прочитан» |
 | completeness `incomplete` | «Прочитаны не все окна» |
 | completeness `unknown` (detail only) | «Неизвестно, все ли окна прочитаны» |
 | window `reset` | «окно сброшено в {время}, новых данных нет» |

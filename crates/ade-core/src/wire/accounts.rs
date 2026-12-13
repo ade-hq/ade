@@ -96,8 +96,30 @@ wire_enum!(LimitSource {
     ClaudeUsageControl,
     CodexAppServer,
     AgyUsage,
-    QwenQuotaError
+    QwenQuotaError,
+    QwenConsole
 });
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QwenConsoleReport {
+    Closed,
+    Loading,
+    SignIn,
+    Unavailable,
+    Month {
+        used_percent: serde_json::Number,
+        resets_at_ms: i64,
+        read_at_ms: i64,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QwenConsoleArgs {
+    pub account_id: Uuid7,
+    pub report: QwenConsoleReport,
+}
 wire_enum!(LimitVerdict {
     Room,
     Full,

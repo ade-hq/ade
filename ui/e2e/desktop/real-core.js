@@ -477,9 +477,11 @@
             ),
           30_000,
         );
-        const qwen = text(usageRow("account", "Qwen e2e"));
-        if (!qwen.includes("Qwen Code сообщает лимит, только когда квота"))
-          throw new Error(`the Qwen Code row says «${qwen}»`);
+        const qwen = usageRow("account", "Qwen e2e");
+        if (!text(qwen).includes("Окно Qwen закрыто"))
+          throw new Error(`the Qwen Code row says «${text(qwen)}»`);
+        if (!button("Открыть окно Qwen", qwen))
+          throw new Error("the Qwen Code row has no console button");
         if (
           usageAccounts.some(([, , label]) =>
             usageRow("account", label).querySelector(".ov-bar"),

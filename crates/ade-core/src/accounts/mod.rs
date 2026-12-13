@@ -16,6 +16,7 @@ pub(crate) mod limits;
 pub(crate) mod moves;
 pub(crate) mod probe;
 mod projection;
+pub(crate) mod qwen_console;
 pub mod scan;
 use probe::vendor_output;
 mod sign_in;

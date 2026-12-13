@@ -8,6 +8,7 @@ compile_error!("the e2e feature cannot be enabled in a release build");
 #[cfg(feature = "e2e")]
 mod e2e;
 mod frames;
+mod qwen_console;
 mod repositories;
 mod upgrade;
 #[cfg(not(feature = "e2e"))]
@@ -54,6 +55,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         window_close::window_close_response,
         window_close::window_finish_close,
         upgrade::desktop_build,
+        qwen_console::open_qwen_console,
+        qwen_console::refresh_qwen_consoles,
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
@@ -69,6 +72,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         bridge::core_close,
         // No core_restart: an e2e window never stops the script's test core.
         upgrade::desktop_build,
+        qwen_console::open_qwen_console,
+        qwen_console::refresh_qwen_consoles,
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
@@ -89,18 +94,27 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Bridge::new(platform_config()))
+        .manage(qwen_console::Consoles::default())
         .invoke_handler(handlers())
-        .setup(|app| window_frame::open(app.handle()))
+        .setup(|app| {
+            window_frame::open(app.handle())?;
+            qwen_console::start(app.handle());
+            Ok(())
+        })
         .on_window_event(|window, event| match event {
-            WindowEvent::Destroyed => window.state::<Bridge>().close_label(window.label()),
+            WindowEvent::Destroyed => {
+                window.state::<Bridge>().close_label(window.label());
+                qwen_console::window_destroyed(window);
+            }
             #[cfg(not(feature = "e2e"))]
             WindowEvent::CloseRequested { api, .. }
-                if window.state::<window_close::CloseRequests>().ask_webview(
-                    window
-                        .state::<Bridge>()
-                        .closing_core
-                        .load(std::sync::atomic::Ordering::Acquire),
-                ) =>
+                if window.label() == "main"
+                    && window.state::<window_close::CloseRequests>().ask_webview(
+                        window
+                            .state::<Bridge>()
+                            .closing_core
+                            .load(std::sync::atomic::Ordering::Acquire),
+                    ) =>
             {
                 api.prevent_close();
             }

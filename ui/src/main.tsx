@@ -75,7 +75,18 @@ function showApp() {
       coreSource ? (
         <ProjectsSourceContext value={coreSource}>
           <OverviewSourceContext value={createCoreOverviewSource(coreSource)}>
-            <UsageSourceContext value={createCoreUsageSource(coreSource)}>
+            <UsageSourceContext
+              value={createCoreUsageSource(
+                coreSource,
+                desktop
+                  ? () => {
+                      void invoke("refresh_qwen_consoles").catch(
+                        () => undefined,
+                      );
+                    }
+                  : undefined,
+              )}
+            >
               <App demo={choice} showDemoSwitch />
             </UsageSourceContext>
           </OverviewSourceContext>

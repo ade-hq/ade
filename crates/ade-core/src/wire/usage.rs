@@ -70,7 +70,11 @@ wire_enum!(UsageNoneWhy {
     ClaudeCaptureIncomplete,
     CodexNoWindows,
     AgyNoWindows,
-    NoReading
+    NoReading,
+    QwenConsoleClosed,
+    QwenConsoleLoading,
+    QwenConsoleSignIn,
+    QwenConsoleUnavailable
 });
 wire_enum!(UsageCompleteness {
     Complete,

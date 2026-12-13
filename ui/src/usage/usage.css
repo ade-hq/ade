@@ -93,6 +93,17 @@
   border-block-end: 1px solid var(--border);
 }
 
+.usage-qwen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.usage-item > .usage-qwen {
+  padding-block: var(--space-1) var(--space-2);
+}
+
 .usage-row {
   display: flex;
   align-items: center;

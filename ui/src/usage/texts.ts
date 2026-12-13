@@ -80,7 +80,11 @@ export function windowName(
       ? `${name} (${window.name})`
       : name;
   }
-  if (window.name === "quota" || window.name === "spend_limit")
+  if (
+    window.name === "quota" ||
+    window.name === "spend_limit" ||
+    window.name === "month"
+  )
     return limits.names[window.name];
   return window.name;
 }

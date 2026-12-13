@@ -3,6 +3,7 @@
 // before «Ещё N»; a table on a wide window. A row opens in place, one at a
 // time, with every window, where the reading came from, the ceiling and the
 // projects that draw on the account.
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   For,
   Show,
@@ -54,6 +55,55 @@ const labelRoom = { bar: 10, reason: 17 };
 /** The same beside the chip of an outdated reading. */
 const staleRoom = { bar: 8, reason: 13 };
 
+function needsQwenConsole(account: LimitsAccount): boolean {
+  return (
+    account.reading.state === "none" &&
+    account.reading.why.startsWith("qwen_console_")
+  );
+}
+
+function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
+  const desktop = isTauri();
+  const [opening, setOpening] = createSignal(false);
+  const [problem, setProblem] = createSignal<string>();
+  async function open() {
+    setOpening(true);
+    setProblem(undefined);
+    try {
+      await invoke("open_qwen_console", {
+        accountId: props.account.account_id,
+        title: text.qwenTitle(props.account.label),
+      });
+    } catch (error) {
+      setProblem(
+        error === "qwen_requires_macos_14" ? text.qwenMac : text.qwenOpenFailed,
+      );
+    } finally {
+      setOpening(false);
+    }
+  }
+  return (
+    <div class="usage-qwen">
+      <Show when={props.hint}>
+        <span class="muted">{desktop ? text.qwenHint : text.qwenPhone}</span>
+      </Show>
+      <Show when={desktop}>
+        <button
+          type="button"
+          class="ov-button"
+          disabled={opening()}
+          onClick={open}
+        >
+          {text.qwenOpen}
+        </button>
+        <Show when={problem()}>
+          <span role="alert">{problem()}</span>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
 function StaleChip(props: { account: LimitsAccount }) {
   return (
     <Show when={props.account.reading.state === "stale"}>
@@ -78,6 +128,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const hidden = () => props.account.projects.length - shown().length;
   const busy = () => props.watch.reading(props.account.account_id);
   const bar = () => readBar(props.account);
+  const qwen = () => windows()?.source === "qwen_console";
   return (
     <div class="usage-detail usage-account-detail">
       <p class="usage-detail-name" translate="no">
@@ -177,28 +228,35 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       <Show when={props.watch.readFailed(props.account.account_id)}>
         <p role="alert">{text.readFailed}</p>
       </Show>
-      <div class="usage-read">
-        <button
-          type="button"
-          class="ov-button"
-          aria-label={busy() ? undefined : text.readLabel(props.account.label)}
-          aria-describedby={bar() ? "usage-read-bar" : undefined}
-          aria-disabled={busy() ? "true" : undefined}
-          disabled={bar() !== null}
-          onClick={() => {
-            if (!busy()) props.watch.read(props.account.account_id);
-          }}
-        >
-          {busy() ? text.reading : text.read}
-        </button>
-        <Show when={bar()}>
-          {(why) => (
-            <span class="muted" id="usage-read-bar">
-              {text.readBar[why()]}
-            </span>
-          )}
-        </Show>
-      </div>
+      <Show when={qwen()}>
+        <QwenConsoleAction account={props.account} />
+      </Show>
+      <Show when={!qwen() && !needsQwenConsole(props.account)}>
+        <div class="usage-read">
+          <button
+            type="button"
+            class="ov-button"
+            aria-label={
+              busy() ? undefined : text.readLabel(props.account.label)
+            }
+            aria-describedby={bar() ? "usage-read-bar" : undefined}
+            aria-disabled={busy() ? "true" : undefined}
+            disabled={bar() !== null}
+            onClick={() => {
+              if (!busy()) props.watch.read(props.account.account_id);
+            }}
+          >
+            {busy() ? text.reading : text.read}
+          </button>
+          <Show when={bar()}>
+            {(why) => (
+              <span class="muted" id="usage-read-bar">
+                {text.readBar[why()]}
+              </span>
+            )}
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }
@@ -227,6 +285,8 @@ function AccountLine(props: RowProps & { cut: Cut }) {
     ];
   const said = () => {
     const current = view();
+    const primary = window();
+    if (primary?.name === "month") return windowName(primary);
     return (
       readingText(props.account.reading)?.text ??
       strings.usage.list(
@@ -272,6 +332,9 @@ function AccountLine(props: RowProps & { cut: Cut }) {
         </span>
         <StaleChip account={props.account} />
       </button>
+      <Show when={needsQwenConsole(props.account)}>
+        <QwenConsoleAction account={props.account} hint />
+      </Show>
       <Show when={props.open}>
         <AccountDetail account={props.account} watch={props.watch} />
       </Show>
@@ -445,6 +508,9 @@ function AccountCells(props: RowProps) {
           {(said) => (
             <td colspan="3" class="muted">
               {said().text}
+              <Show when={needsQwenConsole(props.account)}>
+                <QwenConsoleAction account={props.account} hint />
+              </Show>
             </td>
           )}
         </Show>

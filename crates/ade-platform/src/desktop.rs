@@ -4,6 +4,32 @@
 /// Windows (snap layouts) and macOS (traffic lights) keep the system frame until their own work.
 pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
 
+/// How the desktop WebView can persist each account in its own browser profile.
+pub enum WebviewProfile {
+    Directory,
+    Identifier,
+    Unsupported,
+}
+
+pub fn webview_profile() -> WebviewProfile {
+    if !cfg!(target_os = "macos") {
+        return WebviewProfile::Directory;
+    }
+    // WKWebView silently uses its default data store before macOS 14.
+    let major = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|version| version.trim().split('.').next()?.parse::<u32>().ok());
+    if major.is_some_and(|version| version >= 14) {
+        WebviewProfile::Identifier
+    } else {
+        WebviewProfile::Unsupported
+    }
+}
+
 /// The locale the desktop window's page takes its language from, as a BCP 47 tag. On Linux,
 /// WebKitGTK derives `navigator.language` from the web process's `LC_CTYPE` and falls back to
 /// `en-US` when the C library lacks that locale (WebKit `Source/WTF/wtf/unix/LanguageUnix.cpp`),

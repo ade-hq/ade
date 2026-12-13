@@ -885,6 +885,10 @@ impl Service {
                 );
                 object(result)
             }
+            Request::AccountQwenConsoleReport(call) => {
+                self.report_qwen_console(&call.args)?;
+                object(json!({}))
+            }
             Request::DialogueRead(call) => object(self.read_dialogue(&call.args)?),
             Request::AgentHandoverPack(call) => object(self.handover_pack(&call.args)?),
             Request::RoleList(call) => {

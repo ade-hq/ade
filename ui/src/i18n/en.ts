@@ -1943,6 +1943,13 @@ export const en = {
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
       readFailed: "Could not read this account's limits.",
+      qwenOpen: "Open Qwen window",
+      qwenTitle: (account: string) => `Qwen: ${account}`,
+      qwenHint: "Sign in in the Qwen window and leave it open.",
+      qwenPhone:
+        "Open the Qwen window in adehq on your computer, sign in, and leave it open.",
+      qwenOpenFailed: "Could not open the Qwen window. Try again.",
+      qwenMac: "The Qwen window requires macOS 14 or later.",
       /** Beside "Refresh" that can bring nothing. */
       readBar: {
         quota_only: "Qwen Code does not report its limit on request",
@@ -1960,6 +1967,7 @@ export const en = {
         codex_app_server: "Codex app-server",
         agy_usage: "agy usage",
         qwen_quota_error: "Qwen Code quota error",
+        qwen_console: "Qwen console",
       } satisfies Record<Common_AccountLimitSource, string>,
       /** The sources after "through". */
       through: {
@@ -1969,6 +1977,7 @@ export const en = {
         codex_app_server: "the Codex app-server",
         agy_usage: "agy usage",
         qwen_quota_error: "the Qwen Code quota error",
+        qwen_console: "the Qwen console",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Read ${at(time)}`,
       empty: (time: string, source: string) =>
@@ -2003,6 +2012,10 @@ export const en = {
         agy_no_windows:
           "No limits. Check that agy is installed and signed in, then select Refresh.",
         no_reading: "Waiting for the first limits reading",
+        qwen_console_closed: "Qwen window closed",
+        qwen_console_loading: "Qwen window loading",
+        qwen_console_sign_in: "Sign in to Qwen",
+        qwen_console_unavailable: "Could not read the Qwen limit",
       } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>
         `Checked ${at(time)} through agy usage: no windows`,
@@ -2011,7 +2024,7 @@ export const en = {
       incomplete: "Not all windows were read",
       completenessUnknown: "Unknown whether all windows were read",
       classes: { five_hour: "5h", week: "Week" },
-      names: { quota: "Quota", spend_limit: "Spend limit" },
+      names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `by ${moment(time)}`,
       wasReset: (time: string) => `window reset ${at(time)}, no new data`,

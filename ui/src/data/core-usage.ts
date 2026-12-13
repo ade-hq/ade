@@ -130,7 +130,10 @@ interface Plan<A, T> {
 const selectionOf = (args: object) =>
   JSON.stringify({ ...args, limit: undefined });
 
-export function createCoreUsageSource(core: CoreSource): UsageSource {
+export function createCoreUsageSource(
+  core: CoreSource,
+  refreshQwen?: () => void,
+): UsageSource {
   function watch<A extends object, T>(plan: Plan<A, T>): UsageWatch<T> {
     // The arguments as text: an equal object is no change.
     const key = createMemo(() => {
@@ -311,6 +314,9 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
         rule: createLimitsRule,
         next: (result) => delayUntil(result.as_of, result.next_change_at),
         opened(client, { reads: which }, result, active) {
+          if (result.accounts.some(({ client }) => client === "qwen_code")) {
+            refreshQwen?.();
+          }
           for (const account of result.accounts) {
             if (which === "project" && account.place === "other") continue;
             if (readsOnOpen(account)) queue(client, account.account_id, active);

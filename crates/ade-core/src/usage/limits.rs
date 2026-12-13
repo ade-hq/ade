@@ -9,7 +9,7 @@ use serde_json::Number;
 
 use super::{Fail, client_rank};
 use crate::{
-    accounts::{gate, limits as account_limits},
+    accounts::{gate, limits as account_limits, qwen_console},
     store::{AccountRecord, Store, StoreError, WeightRow, weighted_sums},
     supervisor::timestamp,
     wire::{
@@ -259,7 +259,6 @@ pub(super) fn reading_view(
     as_of: i64,
     fresh_ms: i64,
 ) -> Result<(UsageLimitsReading, Vec<i64>), Fail> {
-    let mut changes = Vec::new();
     let Some(reading) = &row.account.limits else {
         let live_claude = row.account.client == AccountClient::ClaudeCode
             && store.has_live_claude_account(&row.account.id)?;
@@ -267,10 +266,19 @@ pub(super) fn reading_view(
         let checked_at = (why == UsageNoneWhy::AgyNoWindows)
             .then(|| row.account.sign_in.checked_at.clone())
             .flatten();
-        return Ok((UsageLimitsReading::None { why, checked_at }, changes));
+        return Ok((UsageLimitsReading::None { why, checked_at }, Vec::new()));
     };
+    Ok(render_reading(reading, as_of, fresh_ms))
+}
+
+fn render_reading(
+    reading: &AccountLimitReading,
+    as_of: i64,
+    fresh_ms: i64,
+) -> (UsageLimitsReading, Vec<i64>) {
+    let mut changes = Vec::new();
     if reading.windows.is_empty() {
-        return Ok((
+        return (
             UsageLimitsReading::Empty {
                 source: reading.source,
                 read_at: reading.read_at.clone(),
@@ -278,7 +286,7 @@ pub(super) fn reading_view(
                     .then_some(UsageNoneWhy::CodexNoWindows),
             },
             changes,
-        ));
+        );
     }
     let read_at = parse_limit_timestamp(&reading.read_at);
     let quota_error = reading.source == LimitSource::QwenQuotaError;
@@ -315,7 +323,7 @@ pub(super) fn reading_view(
     } else {
         UsageLimitsReading::Stale(body)
     };
-    Ok((view, changes))
+    (view, changes)
 }
 
 /// An owner's limit with its gate and what the gate's percent rests on (usage.md 2.5).
@@ -386,6 +394,7 @@ pub(super) fn compute(
     project: Option<&str>,
     as_of: i64,
     fresh_ms: i64,
+    qwen: Option<&qwen_console::Readings>,
 ) -> Result<UsageLimitsResult, Fail> {
     if let Some(id) = project
         && !store
@@ -421,8 +430,30 @@ pub(super) fn compute(
     for (index, row) in accounts.iter().enumerate() {
         let account = &row.account;
         let reading = account.limits.as_ref();
-        let (view, mut reading_changes) = reading_view(store, row, as_of, fresh_ms)?;
-        changes.append(&mut reading_changes);
+        let (view, deadlines) = match qwen {
+            Some(qwen)
+                if account.client == AccountClient::QwenCode
+                    && account.kind == AccountKind::Subscription =>
+            {
+                let (display, deadline) = qwen.display(&account.id, as_of);
+                changes.extend(deadline);
+                match display {
+                    qwen_console::Display::Month(month) => {
+                        render_reading(&month, as_of, qwen_console::FRESH_MS)
+                    }
+                    qwen_console::Display::Missing(why) if reading.is_none() => (
+                        UsageLimitsReading::None {
+                            why,
+                            checked_at: None,
+                        },
+                        Vec::new(),
+                    ),
+                    qwen_console::Display::Missing(_) => reading_view(store, row, as_of, fresh_ms)?,
+                }
+            }
+            _ => reading_view(store, row, as_of, fresh_ms)?,
+        };
+        changes.extend(deadlines);
         let subscription = account.kind == AccountKind::Subscription;
         let ceiling = gate::ceiling(account.limit_ceiling_percent, reading, as_of)
             .map(|gate| share_view(account.limit_ceiling_percent, gate, reading));

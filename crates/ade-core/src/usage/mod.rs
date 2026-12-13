@@ -87,7 +87,13 @@ impl Service {
         let fresh_ms = self.accounts.limits.fresh_ms;
         store
             .read_snapshot(|store: &Store| {
-                limits::compute(store, args.project_id.as_deref(), as_of, fresh_ms)
+                limits::compute(
+                    store,
+                    args.project_id.as_deref(),
+                    as_of,
+                    fresh_ms,
+                    Some(&self.accounts.limits.qwen_console),
+                )
             })
             .map_err(Fail::into_error)
     }

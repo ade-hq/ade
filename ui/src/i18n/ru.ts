@@ -1942,6 +1942,13 @@ export const ru = {
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
+      qwenOpen: "Открыть окно Qwen",
+      qwenTitle: (account: string) => `Qwen: ${account}`,
+      qwenHint: "Войдите в аккаунт в окне Qwen и оставьте окно открытым.",
+      qwenPhone:
+        "Откройте окно Qwen в adehq на компьютере, войдите и оставьте его открытым.",
+      qwenOpenFailed: "Не удалось открыть окно Qwen. Попробуйте ещё раз.",
+      qwenMac: "Для окна Qwen нужна macOS 14 или новее.",
       /** Beside «Обновить» that can bring nothing. */
       readBar: {
         quota_only: "Qwen Code не отдаёт лимит по запросу",
@@ -1958,6 +1965,7 @@ export const ru = {
         codex_app_server: "app-server Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "ошибка квоты Qwen Code",
+        qwen_console: "консоль Qwen",
       } satisfies Record<Common_AccountLimitSource, string>,
       /** The sources in the accusative, after «через». */
       through: {
@@ -1967,6 +1975,7 @@ export const ru = {
         codex_app_server: "app-server Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "ошибку квоты Qwen Code",
+        qwen_console: "консоль Qwen",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Прочитано ${moment(time)}`,
       empty: (time: string, source: string) =>
@@ -2002,6 +2011,10 @@ export const ru = {
         agy_no_windows:
           "Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».",
         no_reading: "Ожидается первое чтение лимитов",
+        qwen_console_closed: "Окно Qwen закрыто",
+        qwen_console_loading: "Загружается окно Qwen",
+        qwen_console_sign_in: "Войдите в Qwen",
+        qwen_console_unavailable: "Лимит Qwen не прочитан",
       } satisfies Record<Common_UsageNoneWhy, string>,
       agyChecked: (time: string) =>
         `Проверка ${moment(time)} через agy usage: окон нет`,
@@ -2010,7 +2023,7 @@ export const ru = {
       incomplete: "Прочитаны не все окна",
       completenessUnknown: "Неизвестно, все ли окна прочитаны",
       classes: { five_hour: "5 ч", week: "Неделя" },
-      names: { quota: "Квота", spend_limit: "Лимит расходов" },
+      names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
       notLater: (time: string) => `не позже ${moment(time)}`,
       wasReset: (time: string) => `окно сброшено ${at(time)}, новых данных нет`,

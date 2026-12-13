@@ -192,6 +192,7 @@ export function createLedgerRule(): EventRule<{ from: string; to: string }> {
 
 /** Opening the view reads this account's limits (2.6). */
 export function readsOnOpen(account: LimitsAccount): boolean {
+  if (account.client === "qwen_code") return false;
   const { reading } = account;
   switch (reading.state) {
     case "stale":
@@ -212,8 +213,8 @@ type ReadBar =
 
 /**
  * Why «Обновить» would bring nothing for this account, or null where it can.
- * Qwen Code's only reader is the quota error, and for a signed out account or
- * a probe that may not run the reader reads nothing.
+ * Qwen's console has its own window control. The CLI's quota error and the
+ * sign-in or eligibility states cannot be refreshed by this button.
  */
 export function readBar(account: LimitsAccount): ReadBar | null {
   if (account.client === "qwen_code") return "quota_only";

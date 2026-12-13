@@ -325,6 +325,99 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
 }
 
 #[test]
+fn codex_and_antigravity_read_limits_without_any_terminal() {
+    let mut fx = Fixture::new();
+    let codex_home = fx.dir("idle-codex");
+    let agy_home = fx.dir(".gemini/antigravity-cli");
+    let codex = fx.register("codex", &codex_home);
+    let agy = fx.register("antigravity", &agy_home);
+    fx.fake_codex(|ctx, args| {
+        assert_eq!(args, ["app-server"]);
+        assert_eq!(codex_request(&ctx)["method"], "account/rateLimits/read");
+        codex_reply(
+            &ctx,
+            json!({
+                "rateLimits": {
+                    "limitId": "codex",
+                    "primary": {"usedPercent": 17, "windowDurationMins": 300, "resetsAt": 4102444800_i64},
+                    "secondary": {"usedPercent": 32, "windowDurationMins": 10080, "resetsAt": 4102444800_i64}
+                }
+            }),
+        );
+    });
+    let runs = agy_answering(&fx, "agy 1.5.28", &agy_answer(0, AGY_USAGE_RECORDED));
+    let (mut connection, _) = connect_with(&fx, &WELCOME_ALL);
+    for (id, record, source) in [(2, &codex, "codex_app_server"), (3, &agy, "agy_usage")] {
+        let read = ok(fx.core.request(
+            &mut *connection,
+            id,
+            "account.read_limits",
+            json!({"account_id": record["id"]}),
+        ));
+        let reading = &limits_of(&fx, &mut *connection, account_id(record))["reading"];
+        assert_eq!(reading["state"], "fresh", "{reading}");
+        assert_eq!(reading["source"], source);
+        assert_eq!(reading["read_at"], read["reading"]["read_at"]);
+        assert!(reading["read_at"].as_str().is_some());
+        assert!(reading["windows"].as_array().unwrap().len() >= 2);
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(fx.launches.lock().unwrap().is_empty());
+}
+
+#[test]
+fn qwen_console_month_and_reasons_follow_the_window_without_updating_cli_limits() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("qwen-console-home");
+    let qwen = fx.register("qwen_code", &home);
+    let account_id = account_id(&qwen);
+    let (mut connection, _) = connect_with(&fx, &WELCOME_ALL);
+    let initial = limits_of(&fx, &mut *connection, account_id);
+    assert_eq!(initial["reading"]["why"], "qwen_console_closed");
+
+    let read_at_ms = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let month = json!({
+        "state": "month", "used_percent": 42.5,
+        "read_at_ms": read_at_ms, "resets_at_ms": read_at_ms + 86_400_000,
+    });
+    for (index, (report, why)) in [
+        (month, None),
+        (json!({"state":"sign_in"}), Some("qwen_console_sign_in")),
+        (json!({"state":"closed"}), Some("qwen_console_closed")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ok(fx.core.request(
+            &mut *connection,
+            index as u32 + 2,
+            "account.qwen_console_report",
+            json!({"account_id": account_id, "report": report}),
+        ));
+        let view = limits_of(&fx, &mut *connection, account_id);
+        let reading = &view["reading"];
+        if let Some(why) = why {
+            assert_eq!(reading["why"], why, "{reading}");
+        } else {
+            assert_eq!(reading["source"], "qwen_console", "{reading}");
+            assert_eq!(reading["windows"][0]["name"], "month");
+            assert_eq!(reading["windows"][0]["used_percent"], 42.5);
+            assert!(reading["read_at"].is_string());
+        }
+        assert!(
+            ok(fx.read("account.read_limits", json!({"account_id": account_id})))["reading"]
+                .is_null()
+        );
+    }
+}
+
+#[test]
 fn claude_status_lines_with_dropped_windows_give_empty_incomplete_and_unknown() {
     let mut fx = Fixture::new();
     let cwd = fx.dir("usage-statusline-work");

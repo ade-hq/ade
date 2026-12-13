@@ -938,6 +938,9 @@ type Bridge = {
   /** The operation whose next request is refused. */
   failing: string | null;
   emit: (topic: string, name: string, data: object) => void;
+  qwenReading: (
+    reading: Common_usage_limits_result["accounts"][number]["reading"],
+  ) => void;
 };
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
@@ -1019,6 +1022,16 @@ function coreBridge(setup: Setup) {
       ev += 1;
       for (const [sub, topics] of subscriptions)
         if (topics.includes(topic)) send({ t: "evt", sub, ev, name, data });
+    },
+    qwenReading(reading) {
+      const row = setup.limits.accounts.find(
+        (item) => item.client === "qwen_code",
+      );
+      if (!row) throw new Error("Missing Qwen fixture");
+      row.reading = reading;
+      bridge.emit("accounts", "account.updated", {
+        account: setup.accounts.find(({ id }) => id === row.account_id),
+      });
     },
   };
   type Frame = { t: string; id: number; op: string } & Pick<Asked, "args">;
@@ -1131,6 +1144,9 @@ function coreBridge(setup: Setup) {
             return setup.desktop;
           case "list_repositories":
             return [];
+          case "open_qwen_console":
+            bridge.asked.push({ op: command, args: args as Asked["args"] });
+            return null;
           case "core_send": {
             const frame = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
@@ -1212,6 +1228,69 @@ for (const viewport of sizes) {
 
   test.describe(`the requests at ${String(viewport.width)}px`, () => {
     test.use({ viewport });
+
+    test("Qwen's console action and monthly reading", async ({
+      page,
+    }, info) => {
+      const qwen = limits.accounts.find(({ client }) => client === "qwen_code");
+      if (!qwen) throw new Error("Missing Qwen fixture");
+      await openCore(page, "section=limits", {
+        limits: {
+          ...limits,
+          accounts: [
+            { ...qwen, reading: { state: "none", why: "qwen_console_closed" } },
+          ],
+        },
+      });
+      const row = page.locator(`[data-account="${qwenId}"]`);
+      await expect(row).toContainText("Окно Qwen закрыто");
+      await expect(row).toContainText("оставьте окно открытым");
+      const openWindow = row.getByRole("button", { name: "Открыть окно Qwen" });
+      await expect(openWindow).toBeVisible();
+      await capture(page, info, "ade-176-qwen-closed");
+      await openWindow.click();
+      expect(await asked(page, "open_qwen_console")).toEqual([
+        { accountId: qwenId, title: "Qwen: Qwen рабочий" },
+      ]);
+
+      const setReading = (reading: typeof qwen.reading) =>
+        page.evaluate((next) => {
+          (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.qwenReading(
+            next,
+          );
+        }, reading);
+      await setReading({ state: "none", why: "qwen_console_sign_in" });
+      await expect(row).toContainText("Войдите в Qwen");
+      await expect(openWindow).toBeVisible();
+      const reset = new Date(Date.parse(now) + 86_400_000).toISOString();
+      await setReading({
+        state: "fresh",
+        source: "qwen_console",
+        read_at: now,
+        completeness: "complete",
+        headline: "month",
+        windows: [
+          {
+            name: "month",
+            class: "other",
+            state: "current",
+            used_percent: 42.5,
+            reached: false,
+            resets_at: reset,
+            window_minutes: null,
+            ends_at: reset,
+            ends_by: "reset",
+          },
+        ],
+      });
+      await expect(row).toContainText("Месяц");
+      await expect(row).toContainText(/42,5\s?%/);
+      await opener(row).click();
+      await expect(page.locator(".usage-account-detail")).toContainText(
+        "Прочитано",
+      );
+      await capture(page, info, "ade-176-qwen-month");
+    });
 
     test("«Лимиты» reads an account without a reading once, and no Qwen Code", async ({
       page,

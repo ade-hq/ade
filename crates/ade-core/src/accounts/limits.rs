@@ -35,6 +35,7 @@ pub(crate) struct Policy {
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    pub(crate) qwen_console: super::qwen_console::Readings,
 }
 
 impl Default for Policy {
@@ -44,6 +45,7 @@ impl Default for Policy {
             fresh_ms: 300_000,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
+            qwen_console: super::qwen_console::Readings::default(),
         }
     }
 }

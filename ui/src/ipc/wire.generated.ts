@@ -550,6 +550,23 @@ export type Wire = {
       result: Common_account_read_limits_result;
       idempotent: false;
     };
+    "account.qwen_console_report": {
+      args: {
+        account_id: Common_Uuid7;
+        report:
+          | {
+              state: "closed" | "loading" | "sign_in" | "unavailable";
+            }
+          | {
+              state: "month";
+              used_percent: number;
+              resets_at_ms: number;
+              read_at_ms: number;
+            };
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
     "account.sign_in": {
       args: Common_account_sign_in_args;
       result: Common_account_sign_in_result;
@@ -4244,7 +4261,8 @@ export type Common_AccountLimitSource =
   | "claude_usage_control"
   | "codex_app_server"
   | "agy_usage"
-  | "qwen_quota_error";
+  | "qwen_quota_error"
+  | "qwen_console";
 
 export type Common_AccountLimitWindow = {
   name: string;
@@ -4982,7 +5000,11 @@ export type Common_UsageNoneWhy =
   | "claude_capture_incomplete"
   | "codex_no_windows"
   | "agy_no_windows"
-  | "no_reading";
+  | "no_reading"
+  | "qwen_console_closed"
+  | "qwen_console_loading"
+  | "qwen_console_sign_in"
+  | "qwen_console_unavailable";
 
 export type Common_UsageLimitWindow = {
   name: string;

@@ -34,7 +34,7 @@ fn raw(
 
 fn at(fixture: &Fixture, project: Option<&str>, as_of: i64) -> UsageLimitsResult {
     fixture
-        .with(|store| compute(store, project, as_of, FRESH))
+        .with(|store| compute(store, project, as_of, FRESH, None))
         .expect("usage.limits")
 }
 
@@ -661,7 +661,7 @@ fn an_unknown_or_removed_project_is_not_found() {
     fixture.project("p1", 10, true);
     for id in ["p1", "nobody"] {
         let error = fixture
-            .with(|store| compute(store, Some(id), AS_OF, FRESH))
+            .with(|store| compute(store, Some(id), AS_OF, FRESH, None))
             .expect_err("not found");
         assert!(matches!(error, Fail::NotFound("project", _)), "{id}");
     }
@@ -838,7 +838,7 @@ fn an_out_of_range_weight_is_a_store_error_on_both_paths_and_never_a_panic() {
         )
     });
     // `usage.limits`: the share needs the weights, which do not fit.
-    let failed = fixture.with(|store| compute(store, None, AS_OF, FRESH));
+    let failed = fixture.with(|store| compute(store, None, AS_OF, FRESH, None));
     assert!(matches!(failed, Err(Fail::Store)), "{failed:?}");
     // The gate of `account.project.get` adds the same rows and fails the same way.
     let gate = fixture.with(|store| store.account_usage_weights("k1", "p1", (BASE, BASE), 100));
@@ -852,7 +852,7 @@ fn an_out_of_range_weight_is_a_store_error_on_both_paths_and_never_a_panic() {
     });
     assert!(
         fixture
-            .with(|store| compute(store, None, AS_OF, FRESH))
+            .with(|store| compute(store, None, AS_OF, FRESH, None))
             .is_ok()
     );
     assert_eq!(
