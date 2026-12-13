@@ -16,7 +16,7 @@ pub enum PlatformError {
     NotFound { what: &'static str, detail: String },
     #[error("permission denied: {what}: {detail}")]
     PermissionDenied { what: &'static str, detail: String },
-    #[error("another ADE core is running (pid {pid:?}, endpoint {endpoint:?})")]
+    #[error("another adehq core is running (pid {pid:?}, endpoint {endpoint:?})")]
     AlreadyRunning {
         pid: Option<u32>,
         endpoint: EndpointAddress,
