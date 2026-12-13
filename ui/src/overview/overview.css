@@ -9,16 +9,21 @@
   min-block-size: 0;
 }
 
+/* ADE-171: the rows keep their content's height and the pane's spare height
+   stays below the grid. Main's rows shared it (layout.ts) while the cards
+   sat at the top of their rows (ADE-147), which left an empty band under
+   each full row at 1440. */
 .ov-grid {
   display: grid;
   flex: 1 0 auto;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   align-items: start;
   gap: 0.5rem;
 }
 
 /* From a 44rem pane each block takes the place the layout gives it
-   (layout.ts), and the rows share the free height as before. */
+   (layout.ts). */
 @container (min-width: 44rem) {
   .ov-grid {
     grid-template-rows: var(--ov-rows);

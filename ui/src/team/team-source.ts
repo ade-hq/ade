@@ -250,6 +250,11 @@ export interface CheckItem {
   name: string;
   status: TaskCheckStatus;
   detail: string;
+  /**
+   * A required job with no run the rules count, whose commit has only
+   * pull-request runs of it: the row says a run of the branch is needed.
+   */
+  pullRequestOnly?: boolean;
   /** Every attempt, the newest first; demo checks have none. */
   attempts?: CheckAttempt[];
 }

@@ -2152,11 +2152,14 @@ textarea.role-input {
     margin-inline-end: calc(var(--touch-target) + var(--space-2));
   }
 
+  /* ADE-171: at 1440 the client and model column fits «Antigravity · Gemini
+     Pro» whole (about 11.5rem with its mark); the name and the account give
+     it the room, and a long task title still ends in an ellipsis. */
   .roster-columns,
   .agent-row {
     grid-template-columns:
-      2.5rem minmax(8rem, 1.1fr) minmax(7rem, 1fr) minmax(6rem, 0.8fr)
-      minmax(7rem, 0.9fr) minmax(10rem, 1.6fr) 1.25rem;
+      2.5rem minmax(5.5rem, 0.7fr) minmax(9rem, 1.4fr) minmax(3.5rem, 0.45fr)
+      minmax(7rem, 0.75fr) minmax(7rem, 1.45fr) 1.25rem;
   }
 
   .role-form-grid {

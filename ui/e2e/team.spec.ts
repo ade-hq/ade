@@ -376,6 +376,18 @@ for (const { width, height } of [
       await expect(
         roster(page).getByRole("button", { name: "Воркер 3", exact: true }),
       ).toHaveAccessibleDescription(/Antigravity · Gemini Pro.*свободен/);
+      // ADE-171: in the table every client and model shows whole.
+      if (width === 1440)
+        expect(
+          await roster(page)
+            .locator(".agent-row-model")
+            .evaluateAll((cells) =>
+              cells
+                .filter((cell) => cell.scrollWidth > cell.clientWidth + 1)
+                .map((cell) => cell.textContent ?? ""),
+            ),
+          "models cut in the roster",
+        ).toEqual([]);
       expect(await horizontalOverflow(page), "agents").toEqual([]);
       await capture(page, info, "agents", tabBar(page), true);
       expect(errors, "browser console errors and uncaught exceptions").toEqual(
@@ -426,6 +438,32 @@ for (const { width, height } of [
         overview(page).getByRole("list", { name: "Агенты", exact: true }),
       ).toHaveCount(0);
       expect(await horizontalOverflow(page), "overview").toEqual([]);
+      // ADE-171: each row of cards is as tall as its tallest card, with no
+      // empty band before the next row.
+      expect(
+        await page.locator(".ov-grid").evaluate((grid) => {
+          const gap = parseFloat(getComputedStyle(grid).rowGap) || 0;
+          const boxes = [...grid.querySelectorAll(":scope > .ov-cell")].map(
+            (cell) => cell.getBoundingClientRect(),
+          );
+          const tops = [
+            ...new Set(boxes.map((box) => Math.round(box.top))),
+          ].sort((a, b) => a - b);
+          const bands: number[] = [];
+          for (const [index, top] of tops.entries()) {
+            const next = tops[index + 1];
+            if (next === undefined) break;
+            const bottom = Math.max(
+              ...boxes
+                .filter((box) => Math.round(box.top) === top)
+                .map((box) => box.bottom),
+            );
+            if (next - bottom - gap > 1) bands.push(Math.round(next - bottom));
+          }
+          return bands;
+        }),
+        "empty bands between overview rows",
+      ).toEqual([]);
       await capture(page, info, "overview", tabBar(page), true);
 
       await waiting

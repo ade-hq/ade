@@ -208,7 +208,9 @@ function CheckList(props: { label: string; items: CheckItem[] }) {
             <Badge tone={checkTone[item.status]}>
               {detail.checkItem[item.status]}
             </Badge>
-            <span class="check-detail">{item.detail}</span>
+            <span class="check-detail">
+              {item.pullRequestOnly ? detail.pullRequestOnly : item.detail}
+            </span>
             <Show when={item.attempts}>
               {(attempts) => <AttemptList attempts={attempts()} />}
             </Show>

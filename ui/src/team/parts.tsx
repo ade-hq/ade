@@ -222,9 +222,12 @@ export function PathSteps(props: {
           >
             <span class="stepper-dot" aria-hidden="true" />
             <span class="stepper-label">{text.steps[step]}</span>
+            {/* Under «Лид» the lead's own name would only repeat it. */}
             <Show
               when={
-                stepState(props.task, step) !== "next" && holders().get(step)
+                stepState(props.task, step) !== "next" &&
+                holders().get(step) !== text.steps[step] &&
+                holders().get(step)
               }
             >
               {(name) => <span class="stepper-holder">{name()}</span>}

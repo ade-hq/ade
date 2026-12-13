@@ -994,7 +994,10 @@ export const en = {
       attempt: (run: string, attempt: number) =>
         `run ${run}, attempt ${numbers.format(attempt)}`,
       superseded: "superseded by a rerun",
-      pullRequest: "a pull request run, which the rules do not count",
+      pullRequest:
+        "this run was for a pull request; merging needs a run of the branch",
+      pullRequestOnly:
+        "needs a run of the branch; the pull request run does not count",
       doesNotCount: (why: string) => `does not count: ${why}`,
       refused: {
         conclusion: "did not pass",
@@ -1028,7 +1031,7 @@ export const en = {
       memberItems: (key: string) => `Conditions of task ${key}`,
       stack: (keys: string) => `Stack: ${keys}`,
       mergeItem: {
-        base_contained: "target branch included",
+        base_contained: "branch has the latest target branch",
         ci_passed: "checks passed",
         head_is_tip: "commit is the branch tip",
         worktree_clean: "everything saved in the working folder",
@@ -1212,7 +1215,7 @@ export const en = {
         unavailable: "GitHub not answering",
       } satisfies Record<TaskCheckStatus, string>,
       checksHead: (head: string) => `commit ${head}`,
-      targetItem: (target: string) => `${target} included`,
+      targetItem: (target: string) => `branch has the latest ${target}`,
       targetReason: {
         behind: (target: string) => `${target} moved ahead`,
         target_unknown: (target: string) => `${target} not found`,

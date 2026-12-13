@@ -532,7 +532,16 @@ export function checksOf(
           status: attemptStatus(receipt),
           detail: runDetail(receipt),
         }
-      : { name: rule.check, status: "missing", detail: "" },
+      : {
+          name: rule.check,
+          status: "missing",
+          detail: "",
+          // Its runs on the head are all pull-request runs the rule leaves
+          // out (`counted`), so the row says what the merge needs instead.
+          ...(ofHead.some((item) => item.check === rule.check)
+            ? { pullRequestOnly: true }
+            : {}),
+        },
   );
   if (items.length === 0 && !rows) return null;
   // The run named in the header: the newest the core decides by.

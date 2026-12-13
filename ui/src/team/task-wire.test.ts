@@ -103,6 +103,8 @@ describe("checksOf", () => {
       ["gate", "passed"],
       ["e2e", "missing"],
     ]);
+    // With no run of e2e at all, the row gives no pull-request reason.
+    expect(checks?.required?.[1]?.pullRequestOnly).toBeUndefined();
     // The history has the job that ran, with its attempt.
     expect(checks?.items.map((item) => item.name)).toEqual(["gate"]);
     expect(checks?.items[0]?.attempts).toHaveLength(1);
@@ -120,6 +122,8 @@ describe("checksOf", () => {
       ["gate", "passed"],
       ["e2e", "missing"],
     ]);
+    // The missing row says only a pull-request run is there.
+    expect(checks?.required?.[1]?.pullRequestOnly).toBe(true);
     // The run is in the history, marked as one the rules do not count.
     const e2e = checks?.items.find((item) => item.name === "e2e");
     expect(e2e?.attempts?.[0]?.pullRequest).toBe(true);

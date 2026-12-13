@@ -466,7 +466,7 @@ for (const { width, height } of [
         9,
       );
       // The policy's target by its name, not «основная ветка».
-      await expect(merge).toContainText("ветка main внутри");
+      await expect(merge).toContainText("ветка содержит свежий main");
       expect(await horizontalOverflow(page), "merge items").toEqual([]);
       await capture(page, info, "merge-failing", merge);
 
@@ -481,6 +481,7 @@ for (const { width, height } of [
       await expect(stack).toContainText("Стопка: F-97 → F-98");
       await expect(stack.locator(".merge-member")).toHaveCount(2);
       await expect(stack).toContainText("проверки ещё идут");
+      await expect(stack).toContainText("ветка содержит свежий main");
       await capture(page, info, "merge-stack", stack);
 
       await page
@@ -502,6 +503,16 @@ for (const { width, height } of [
 
       // The author changed in mid-task: Воркер 3 went on for Воркер 2.
       await openPart(task, "Путь задачи");
+      // A step names its holder only where that adds a name: «Лид» once.
+      await expect(
+        task.getByRole("list", { name: "Путь задачи" }).getByRole("listitem"),
+      ).toHaveText([
+        /^ПМ$/,
+        /^Лид$/,
+        /^Воркер\s*Воркер 3$/,
+        /^Ревью\s*Ревьюер 1$/,
+        /^Слияние$/,
+      ]);
       const history = task.getByRole("list", { name: "Кто кому передал" });
       await expect(history).toContainText("Воркер 3 продолжил за Воркер 2");
       await expect(history).toContainText("кончился лимит");
@@ -531,6 +542,10 @@ for (const { width, height } of [
       await expect(
         jobs.locator('li.check[data-status="missing"]'),
       ).toContainText("e2e");
+      // Why it has no result, where it says so.
+      await expect(
+        jobs.locator('li.check[data-status="missing"]'),
+      ).toContainText("нужен прогон ветки: прогон для pull request не в счёт");
       // Every run stays in its own list: e2e's pull-request run is there,
       // and it says the rules do not count it.
       const history = checks.getByRole("list", {
@@ -538,7 +553,7 @@ for (const { width, height } of [
       });
       await expect(history.locator(":scope > li.check")).toHaveCount(2);
       await expect(history.locator(".check-attempt").last()).toContainText(
-        "не считается: прогон pull request, а правила его не считают",
+        "не считается: этот прогон был для pull request, а для слияния нужен прогон ветки",
       );
       expect(await horizontalOverflow(page), "missing job").toEqual([]);
       await capture(page, info, "checks-missing", checks);

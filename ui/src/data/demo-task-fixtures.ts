@@ -461,6 +461,7 @@ const stack: Merge = {
   status: "not_ready",
   note: null,
   commit: null,
+  target: "main",
   items: wholeItems({ ci_passed: ["pending", "running"] }),
   members: [
     { task: "F-97", items: itemsOf(memberItems, {}) },
@@ -585,6 +586,7 @@ export const granitTasks: Task[] = [
       status: "not_ready",
       note: null,
       commit: null,
+      target: "main",
       items: wholeItems(),
       members: [
         {
@@ -616,6 +618,7 @@ export const granitTasks: Task[] = [
       status: "ready",
       note: null,
       commit: null,
+      target: "main",
       items: wholeItems(),
       members: [{ task: "F-94", items: itemsOf(memberItems, {}) }],
       approval: { by: "lead", at: "11:20" },
@@ -654,6 +657,7 @@ export const granitTasks: Task[] = [
       status: "ready",
       note: null,
       commit: null,
+      target: "main",
       items: wholeItems(),
       members: [{ task: "F-95", items: itemsOf(memberItems, {}) }],
       approval: null,
@@ -694,7 +698,12 @@ export const granitTasks: Task[] = [
       status: "missing",
       required: [
         { name: "gate", status: "passed", detail: "все задания прошли" },
-        { name: "e2e", status: "missing", detail: "" },
+        {
+          name: "e2e",
+          status: "missing",
+          detail: "",
+          pullRequestOnly: true,
+        },
       ],
       items: [
         {
@@ -784,6 +793,7 @@ export const granitTasks: Task[] = [
       status: "merged",
       note: null,
       commit: "a17c3e0",
+      target: "main",
       items: wholeItems(),
       members: [{ task: "F-99", items: itemsOf(memberItems, {}) }],
       approval: null,

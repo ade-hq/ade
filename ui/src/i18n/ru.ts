@@ -991,7 +991,9 @@ export const ru = {
       attempt: (run: string, attempt: number) =>
         `прогон ${run}, попытка ${numbers.format(attempt)}`,
       superseded: "заменена перезапуском",
-      pullRequest: "прогон pull request, а правила его не считают",
+      pullRequest:
+        "этот прогон был для pull request, а для слияния нужен прогон ветки",
+      pullRequestOnly: "нужен прогон ветки: прогон для pull request не в счёт",
       doesNotCount: (why: string) => `не считается: ${why}`,
       refused: {
         conclusion: "не прошла",
@@ -1025,7 +1027,7 @@ export const ru = {
       memberItems: (key: string) => `Условия задачи ${key}`,
       stack: (keys: string) => `Стопка: ${keys}`,
       mergeItem: {
-        base_contained: "целевая ветка внутри",
+        base_contained: "ветка содержит свежую целевую ветку",
         ci_passed: "проверки прошли",
         head_is_tip: "коммит последний в ветке",
         worktree_clean: "в рабочей папке всё сохранено",
@@ -1209,7 +1211,7 @@ export const ru = {
         unavailable: "GitHub не отвечает",
       } satisfies Record<TaskCheckStatus, string>,
       checksHead: (head: string) => `коммит ${head}`,
-      targetItem: (target: string) => `ветка ${target} внутри`,
+      targetItem: (target: string) => `ветка содержит свежий ${target}`,
       targetReason: {
         behind: (target: string) => `ветка ${target} ушла вперёд`,
         target_unknown: (target: string) => `ветка ${target} не найдена`,
