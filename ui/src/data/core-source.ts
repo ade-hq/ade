@@ -603,6 +603,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
       setRoot(projects_root);
     },
+    skipFolderTrust: () => store.core()?.skip_folder_trust,
+    async setFolderTrust(skip) {
+      await live().request("core.set_folder_trust", {
+        skip_folder_trust: skip,
+      });
+    },
     buildCheck() {
       const build = desktop();
       if (build === null || connection().state !== "live") return null;

@@ -158,6 +158,17 @@ pub struct SetProjectsRootResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetFolderTrustArgs {
+    pub skip_folder_trust: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetFolderTrustResult {
+    pub skip_folder_trust: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReloadEnvironmentResult {
     pub environment: EnvInfo,
 }
@@ -224,6 +235,7 @@ pub struct OperationGetResult {
 
 pub type StatusResponse = Success<StatusResult>;
 pub type SetProjectsRootResponse = Success<SetProjectsRootResult>;
+pub type SetFolderTrustResponse = Success<SetFolderTrustResult>;
 pub type ReloadEnvironmentResponse = Success<ReloadEnvironmentResult>;
 pub type SubscribeResponse = Success<SubscribeResult>;
 pub type UnsubscribeResponse = Success<UnsubscribeResult>;

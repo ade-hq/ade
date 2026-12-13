@@ -273,6 +273,8 @@ export interface CoreActions {
   restoreSummary(): readonly Session_RestoreEntry[];
   restoredRoles(): readonly Session_RestoreEntry[];
   dismissRestoreSummary(): Promise<void>;
+  skipFolderTrust(): boolean | undefined;
+  setFolderTrust(skip: boolean): Promise<void>;
   /**
    * ADE-10r: the live core is from another build than this window, and what
    * the window can do about it; null when they match or the window has no

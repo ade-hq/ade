@@ -15,20 +15,26 @@ use crate::{
     wire::{
         common::{Error, ErrorCode},
         events::SubscriptionData,
-        session::SetProjectsRootResult,
+        session::{SetFolderTrustResult, SetProjectsRootResult},
     },
 };
 
 type RootError = Error<ErrorCode>;
-const OP: &str = "core.set_projects_root";
+const ROOT_OP: &str = "core.set_projects_root";
+const TRUST_OP: &str = "core.set_folder_trust";
 
 impl Service {
     pub(crate) fn set_projects_root(&self, path: &str) -> Result<SetProjectsRootResult, RootError> {
-        let _change = self.projects_root_change.lock().map_err(|_| internal())?;
+        let _change = self.settings_change.lock().map_err(|_| internal())?;
         let path = normalize_projects_root(path, self.platform.paths.home());
         let root = self.validate_projects_root(&path)?;
         if root != self.projects_root() {
-            self.save_projects_root(&root)?;
+            self.save_setting(
+                "projects_root",
+                root.to_string().into(),
+                ROOT_OP,
+                "Could not save the projects folder",
+            )?;
             let mut state = self.state.lock().map_err(|_| internal())?;
             state.projects_root = Some(root.clone());
             self.hub
@@ -36,6 +42,25 @@ impl Service {
         }
         Ok(SetProjectsRootResult {
             projects_root: root.to_string(),
+        })
+    }
+
+    pub(crate) fn set_folder_trust(&self, skip: bool) -> Result<SetFolderTrustResult, RootError> {
+        let _change = self.settings_change.lock().map_err(|_| internal())?;
+        if skip != self.skip_folder_trust() {
+            self.save_setting(
+                "skip_folder_trust",
+                skip.into(),
+                TRUST_OP,
+                "Could not save the folder trust setting",
+            )?;
+            let mut state = self.state.lock().map_err(|_| internal())?;
+            state.skip_folder_trust = Some(skip);
+            self.hub
+                .publish(SubscriptionData::CoreUpdated(state.clone()), None);
+        }
+        Ok(SetFolderTrustResult {
+            skip_folder_trust: skip,
         })
     }
 
@@ -90,19 +115,25 @@ impl Service {
         Ok(root)
     }
 
-    fn save_projects_root(&self, root: &CanonicalPath) -> Result<(), RootError> {
+    fn save_setting(
+        &self,
+        key: &str,
+        value: toml::Value,
+        op: &str,
+        message: &str,
+    ) -> Result<(), RootError> {
         let paths = self.platform.paths.as_ref();
         let path = paths.dirs().config.join("config.toml");
         let save_error = || {
             error(
                 ErrorCode::OsError,
-                "Could not save the projects folder",
+                message,
                 false,
-                json!({"op": OP, "platform_code": "config_write"}),
+                json!({"op": op, "platform_code": "config_write"}),
             )
         };
         let mut file = Config::read_file(&path).map_err(|_| save_error())?;
-        file.insert("projects_root".into(), root.to_string().into());
+        file.insert(key.into(), value);
         Config::read_table(&self.platform, &file, |_| super::StartError::internal())
             .map_err(|_| save_error())?;
         let body = toml::to_string(&file).map_err(|_| save_error())?;
@@ -175,7 +206,7 @@ fn path_error(cause: PlatformError, path: &Path) -> RootError {
             ErrorCode::OsError,
             "Could not inspect the projects folder",
             false,
-            json!({"op": OP, "platform_code": cause.code()}),
+            json!({"op": ROOT_OP, "platform_code": cause.code()}),
         ),
     }
 }

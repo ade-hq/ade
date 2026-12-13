@@ -453,6 +453,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `core.cancel_window_close` | session | control | none (local owner only) | by state | `cancel_window_close_request` / `cancel_window_close_response` |
 | `core.dismiss_restore_summary` | session | write | none (owner only) | by value | `dismiss_restore_summary_request` / `dismiss_restore_summary_response` |
 | `core.set_projects_root` | session | write | none (owner only) | by value | `set_projects_root_request` / `set_projects_root_response` |
+| `core.set_folder_trust` | session | write | none (owner only) | by value | `set_folder_trust_request` / `set_folder_trust_response` |
 | `core.reload_environment` | session | control | none | by value | `reload_env_request` / `reload_env_response` |
 | `events.subscribe` | session | read | topics, project | connection | `subscribe_request` / `subscribe_response` |
 | `events.unsubscribe` | session | read | subscription | connection | `unsubscribe_request` / `unsubscribe_response` |
@@ -499,6 +500,8 @@ Each operation below lists its arguments, its result, its errors beyond those an
 **`operation.get`** `{op_id}` returns `{operation}`: `op_id`, `op`, `state` (`running`, `succeeded`, `failed`), `phase` (the last recorded phase, for progress), `result` or `error`, `created_at`, `updated_at`. Errors: `not_found` (never admitted; safe to send), `op_id_expired` (2.8).
 
 ### 4.3 Projects family (`projects.schema.json`)
+
+**`core.set_folder_trust`** takes and returns `{skip_folder_trust}`. It saves the boolean in the core's `config.toml`, defaulting to `true` when the key is absent. A change publishes `core.updated`. Supporting cores include the boolean in `core.status` and the core snapshot. The next ADE role launch reads the saved value (adapters.md 2.2).
 
 The projects root is one directory, by default `Paths::projects_root_default()` (`~/project`; `%USERPROFILE%\project` on Windows). The core reads `config.toml` at startup and takes runtime changes through `core.set_projects_root`. Newly registered projects must be Git main worktrees inside the root, at any depth, outside `<root>/.worktrees`. Registered projects elsewhere stay usable and the UI marks them as outside the current projects folder.
 

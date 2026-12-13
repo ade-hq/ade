@@ -127,7 +127,13 @@ pub(crate) fn launch(
         model: request.model.map(str::to_owned),
         effort: request.effort.map(str::to_owned),
         session,
-        state: AdapterState::Starting,
+        // Codex emits SessionStart on its first turn. A successful PTY spawn
+        // without a first prompt proves neither an idle session nor a binding.
+        state: if request.prompt.is_some() {
+            AdapterState::Starting
+        } else {
+            AdapterState::Unknown
+        },
         state_since: timestamp(at),
         idle_confirmed_at: None,
         limit: None,

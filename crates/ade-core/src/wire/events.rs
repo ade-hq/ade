@@ -25,6 +25,8 @@ pub struct CoreData {
     pub environment: EnvInfo,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projects_root: Option<CanonicalPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_folder_trust: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

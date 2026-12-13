@@ -56,7 +56,7 @@
     "OpName": {
       "description": "Operations of protocol 1 without optional features (section 4.1).",
       "enum": [
-        "core.status", "core.set_projects_root", "core.reload_environment", "events.subscribe", "events.unsubscribe", "operation.get", "project.list",
+        "core.status", "core.set_projects_root", "core.set_folder_trust", "core.reload_environment", "events.subscribe", "events.unsubscribe", "operation.get", "project.list",
         "project.ci", "project.register", "project.remove",
         "worktree.list", "worktree.create", "worktree.remove", "terminal.list", "terminal.create",
         "terminal.attach", "terminal.detach", "terminal.input", "terminal.resize", "terminal.signal", "terminal.rename", "terminal.close",

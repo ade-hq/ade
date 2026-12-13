@@ -34,6 +34,7 @@ pub(super) struct RoleLaunch {
     pub(super) role: AdapterRole,
     pub(super) row: TerminalRecord,
     pub(super) plan: LaunchPlan,
+    trust_project: Option<CanonicalPath>,
     pub(super) account: Option<AccountBinding>,
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
@@ -1039,6 +1040,7 @@ impl Manager {
             mut role,
             row,
             plan,
+            trust_project,
             account,
             task,
             task_cause,
@@ -1275,6 +1277,7 @@ impl Manager {
                 generation,
                 spec,
                 role: Some(plan),
+                trust_project,
                 sign_in_account: None,
                 assignment_id,
                 handover: handover.map(|row| super::handovers::SpawnCommit {
@@ -1691,6 +1694,8 @@ pub(super) fn plan_role(
         role,
         row,
         plan,
+        trust_project: (scenario.is_none() && location.checkout_root)
+            .then(|| project.canonical_path.clone()),
         account,
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,

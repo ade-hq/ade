@@ -15,6 +15,7 @@ pub(crate) mod antigravity;
 pub mod claude;
 pub(crate) mod codex;
 pub(crate) mod codex_binding;
+pub(crate) mod folder_trust;
 pub mod mcp;
 pub mod memory;
 pub(crate) mod qwen;

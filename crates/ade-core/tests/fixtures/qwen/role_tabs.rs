@@ -213,3 +213,23 @@ fn a_qwen_start_with_another_clients_account_probes_nothing() {
     assert_eq!(checked, "2020-01-01T00:00:00Z");
     // A changed sign-in is written before it is published, so no `account.updated` followed.
 }
+
+#[test]
+fn role_trust_uses_a_generation_file_and_preserves_the_qwen_home() {
+    let (mut fixture, home) = qwen_fixture();
+    let original = "{\n  // existing trust rule\n  \"/other\": \"DO_NOT_TRUST\"\n}\n";
+    let trust = home.join("trustedFolders.json");
+    fs::write(&trust, original).unwrap();
+    let account = register(&mut fixture, &home);
+    let start = ok(start_qwen_role(&mut fixture, &account));
+    let cwd = start["terminal"]["cwd"].as_str().unwrap();
+    let settings = fixture
+        .settings(&start)
+        .with_file_name("qwen-trusted-folders.json");
+    let effective: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(effective[cwd], "TRUST_FOLDER");
+    assert_eq!(effective["/other"], "DO_NOT_TRUST");
+    assert_eq!(fs::read_to_string(&trust).unwrap(), original);
+    ok(fixture.write("agent.stop", target(&start)));
+    assert!(!settings.exists());
+}

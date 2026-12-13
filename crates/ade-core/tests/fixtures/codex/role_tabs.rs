@@ -122,9 +122,22 @@ fn codex_role_pins_no_daemon_and_legacy_overrides() {
         .filter(|pair| pair[0] == "-c")
         .map(|pair| toml::from_str(&pair[1]).unwrap())
         .collect();
-    assert_eq!(overrides.len(), 2);
-    assert_eq!(overrides[1]["model_reasoning_effort"].as_str(), Some("low"));
-    let notify = overrides[0]["notify"].as_array().unwrap();
+    assert_eq!(overrides.len(), 3);
+    let project = result["terminal"]["cwd"].as_str().unwrap();
+    let trust = overrides[0]["projects"].as_table().unwrap();
+    let key = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        project.to_ascii_lowercase()
+    } else {
+        project.to_owned()
+    };
+    assert_eq!(trust.len(), 1);
+    assert_eq!(trust[&key]["trust_level"].as_str(), Some("trusted"));
+    assert_eq!(overrides[2]["model_reasoning_effort"].as_str(), Some("low"));
+    let notify = overrides[1]["notify"].as_array().unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("config.toml")).unwrap(),
+        "notify = ['fixture program', 'two words']\n"
+    );
     assert_eq!(notify[1].as_str(), Some("--ade-hook"));
     assert_eq!(notify[2].as_str(), Some("codex_notify"));
     assert_eq!(notify[3].as_str(), Some("fixture program"));

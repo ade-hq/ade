@@ -507,10 +507,13 @@ fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {
         .iter()
         .map(|event| {
             let hook = format!("{command} --ade-hook claude_hook {event}");
-            (
-                (*event).into(),
-                json!([{ "hooks": [{ "type": "command", "command": hook }] }]),
-            )
+            let mut group = json!({ "hooks": [{ "type": "command", "command": hook }] });
+            // Process exits are settled by the PTY. These reasons switch sessions
+            // within the same process and still need ordered reports.
+            if *event == "SessionEnd" {
+                group["matcher"] = json!("clear|resume|fork|background");
+            }
+            ((*event).into(), json!([group]))
         })
         .collect::<Map<_, _>>();
     let mut line =

@@ -40,6 +40,11 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "core.set_folder_trust": {
+      args: Session_folder_trust_setting;
+      result: Session_folder_trust_setting;
+      idempotent: false;
+    };
     "core.reload_environment": {
       args: Session_Empty;
       result: {
@@ -851,6 +856,7 @@ export type Session_status_result = {
   git: Common_GitInfo;
   environment: Common_EnvInfo;
   projects_root: Common_AbsPath;
+  skip_folder_trust?: boolean;
   limits: Session_Limits;
   close_behavior?: Session_CloseBehavior;
   restore_summary?: Session_RestoreEntry[];
@@ -860,6 +866,10 @@ export type Session_status_result = {
 export type Common_PathArg = string;
 
 export type Common_AbsPath = string;
+
+export type Session_folder_trust_setting = {
+  skip_folder_trust: boolean;
+};
 
 export type Common_EnvInfo = {
   source: "login_shell" | "user_profile_block" | "inherited";
@@ -2363,6 +2373,7 @@ export type Events_core_data = {
   git: Common_GitInfo;
   environment: Common_EnvInfo;
   projects_root?: Common_AbsPath;
+  skip_folder_trust?: boolean;
 };
 
 export type Events_machine_load =
@@ -5146,6 +5157,7 @@ export type Common_AccountMoveSkip = {
 export type Common_OpName =
   | "core.status"
   | "core.set_projects_root"
+  | "core.set_folder_trust"
   | "core.reload_environment"
   | "events.subscribe"
   | "events.unsubscribe"

@@ -68,6 +68,7 @@ type SharedStore = Arc<Mutex<Store>>;
 
 struct Location {
     cwd: CanonicalPath,
+    checkout_root: bool,
     project: Option<String>,
     worktree: Option<String>,
     task: Option<String>,
@@ -98,6 +99,7 @@ struct Spawn {
     generation: GenerationRecord,
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
+    trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
@@ -422,6 +424,7 @@ impl Manager {
                 generation,
                 spec,
                 role: None,
+                trust_project: None,
                 assignment_id: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
@@ -440,7 +443,8 @@ impl Manager {
             mut row,
             mut generation,
             mut spec,
-            role,
+            mut role,
+            trust_project,
             assignment_id,
             sign_in_account,
             mut handover,
@@ -525,9 +529,23 @@ impl Manager {
             cli_environment(&service.platform.paths.dirs().data, &mut spec.env);
         }
         let child = role
-            .as_ref()
+            .as_mut()
             .map_or(Ok(()), |plan| {
-                plan.write_settings(&service.platform, &generation_directory(service, &row))
+                let directory = generation_directory(service, &row);
+                if service.skip_folder_trust()
+                    && let Some(project) = trust_project.as_ref()
+                    && crate::agents::folder_trust::prepare(
+                        service.platform.paths.as_ref(),
+                        plan,
+                        &mut spec,
+                        &directory,
+                        project.as_path(),
+                    )
+                    .is_err()
+                {
+                    service.trace("adapter.folder_trust_unavailable");
+                }
+                plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
                         error(
                             ErrorCode::SpawnFailed,
@@ -1737,6 +1755,7 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
     }
     let mut location = Location {
         cwd: canonical,
+        checkout_root: false,
         project: None,
         worktree: None,
         task: None,
@@ -1752,6 +1771,7 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
             continue;
         }
         if location.project.is_none() && paths.is_within(&project.canonical_path, &location.cwd) {
+            location.checkout_root = project.canonical_path == location.cwd;
             location.project = Some(project.id.clone());
             location.common_dir = Some(project.common_dir.clone());
         }
@@ -1768,6 +1788,7 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
             let length = path.as_str().len();
             if length > specificity && paths.is_within(path, &location.cwd) {
                 specificity = length;
+                location.checkout_root = path == &location.cwd;
                 location.project = Some(project.id.clone());
                 location.common_dir = Some(project.common_dir.clone());
                 location.worktree = Some(tree.id);

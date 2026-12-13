@@ -986,3 +986,205 @@ mod wait;
 
 #[path = "mail.rs"]
 mod mail;
+
+#[test]
+fn folder_trust_updates_only_the_project_and_worktree_in_the_selected_claude_home() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let trust = fixture.account_home.join(".claude.json");
+    let source = "{\r\n    \"projects\": { \"/unrelated\": {\"hasTrustDialogAccepted\":false} },\r\n    \"fixture\": [1, 2]\r\n}\r\n";
+    fs::write(&trust, source).unwrap();
+    let first = fixture.start();
+    let project = first["terminal"]["cwd"].as_str().unwrap();
+    let first_text = fs::read_to_string(&trust).unwrap();
+    let first_config: Value = serde_json::from_str(&first_text).unwrap();
+    assert_eq!(
+        first_config["projects"][project]["hasTrustDialogAccepted"],
+        true
+    );
+    assert!(first_text.contains("\"/unrelated\": {\"hasTrustDialogAccepted\":false}"));
+    assert!(first_text.ends_with(",\r\n    \"fixture\": [1, 2]\r\n}\r\n"));
+    fixture.verify(&first, "startup");
+    assert_eq!(fixture.listed()[0]["agent"]["state"], "waiting_input");
+    let stopped = ok(fixture.write("agent.stop", target(&first)));
+    let restarted = ok(fixture.relaunch(&stopped, "new", json!({})));
+    assert_eq!(fs::read_to_string(&trust).unwrap(), first_text);
+    ok(fixture.write("agent.stop", target(&restarted)));
+
+    let worktree = fixture
+        .account_home
+        .parent()
+        .unwrap()
+        .join(".worktrees/fixture/branch");
+    fs::create_dir_all(&worktree).unwrap();
+    let worktree_id = Uuid::now_v7().to_string();
+    let machine = fixture.machine.another_instance();
+    let canonical = machine.paths.canonicalize(&worktree).unwrap();
+    fixture.db().execute(
+        "INSERT INTO worktrees (id, project_id, path, canonical_path, location, origin, state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?3, 'sibling', 'ade', 'ready', 1, 1)",
+        params![worktree_id, fixture.project, canonical.as_str()],
+    ).unwrap();
+    let mut args = fixture.start_args();
+    args["role"]["key"] = json!("worktree");
+    args["cwd"] = json!({"kind":"worktree","worktree_id":worktree_id});
+    let worktree_role = ok(fixture.write("agent.start", args));
+    assert_eq!(worktree_role["terminal"]["cwd"], canonical.as_str());
+    let after_worktree = fs::read_to_string(&trust).unwrap();
+    let config: Value = serde_json::from_str(&after_worktree).unwrap();
+    assert_eq!(
+        config["projects"][canonical.as_str()]["hasTrustDialogAccepted"],
+        true
+    );
+    assert_eq!(
+        config["projects"][project],
+        first_config["projects"][project]
+    );
+
+    let outside = fixture.account_home.parent().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    ok(fixture.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"path","path":outside}}),
+    ));
+    assert_eq!(fs::read_to_string(&trust).unwrap(), after_worktree);
+    assert!(
+        !fixture
+            .account_home
+            .parent()
+            .unwrap()
+            .join(".claude.json")
+            .exists()
+    );
+}
+
+#[test]
+fn folder_trust_off_persists_and_a_claude_exit_without_session_end_is_recorded() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    assert_eq!(
+        ok(fixture.read("core.status", json!({})))["skip_folder_trust"],
+        true
+    );
+    assert_eq!(
+        ok(fixture.read("core.set_folder_trust", json!({"skip_folder_trust":false})))["skip_folder_trust"],
+        false
+    );
+    fixture.core.stop(&mut *fixture.connection);
+    let (core, connection) = connect(
+        fixture.machine.another_instance(),
+        &fixture.machine,
+        &fixture.bin,
+    );
+    fixture.core = core;
+    fixture.connection = connection;
+    assert_eq!(
+        ok(fixture.read("core.status", json!({})))["skip_folder_trust"],
+        false
+    );
+
+    let trust = fixture.account_home.join(".claude.json");
+    let (sent, prompt) = std::sync::mpsc::channel();
+    let config = trust.clone();
+    fixture.machine.register_program(
+        fixture.bin.join("claude"),
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                return;
+            }
+            let untrusted = !config.exists();
+            sent.send(untrusted).unwrap();
+            if untrusted {
+                process
+                    .write_out(b"Trust this folder?\nHook cancelled\n")
+                    .unwrap();
+                process.exit(23);
+            }
+        }),
+    );
+    let start = fixture.start();
+    assert!(
+        prompt.recv_timeout(BOUND).unwrap(),
+        "ADE suppressed the fake trust prompt"
+    );
+    assert!(!trust.exists());
+    let terminal = start["terminal"]["id"].as_str().unwrap();
+    let deadline = Instant::now() + BOUND;
+    let exited = loop {
+        if let Some(tab) = fixture
+            .listed()
+            .into_iter()
+            .find(|tab| tab["id"] == terminal && tab["state"] == "exited")
+        {
+            break tab;
+        }
+        assert!(Instant::now() < deadline, "PTY exit was not recorded");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(exited["agent"]["state"], "ended");
+    assert_eq!(exited["exit"]["reason"], "exited");
+    assert_eq!(exited["exit"]["status"]["code"], 23);
+    let ended: (String, i64) = fixture
+        .db()
+        .query_row(
+            "SELECT end_reason, ended_at FROM generations WHERE terminal_id=?1 AND n=1",
+            [terminal],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ended.0, "exited");
+    assert!(ended.1 > 0);
+}
+
+#[test]
+fn antigravity_role_trust_merges_into_its_launch_settings() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let home = fixture
+        .account_home
+        .parent()
+        .unwrap()
+        .join(".gemini/antigravity-cli");
+    fs::create_dir_all(&home).unwrap();
+    let settings = home.join("settings.json");
+    let other_workspace = home.join("other-workspace");
+    let original = json!({"trustedWorkspaces":[other_workspace],"fixture":42});
+    fs::write(&settings, original.to_string()).unwrap();
+    let program = fixture.bin.join("agy");
+    fs::create_dir_all(&fixture.bin).unwrap();
+    fs::write(&program, "").unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    fixture.machine.register_program(
+        program,
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process.write_out(b"agy 1.5.28\n").unwrap();
+            } else if args == ["usage", "--json"] {
+                process
+                    .write_out(include_bytes!("../antigravity/usage/recorded.json"))
+                    .unwrap();
+            } else if let Some(pair) = args.windows(2).find(|pair| pair[0] == "--settings") {
+                send.send(fs::read_to_string(&pair[1]).unwrap()).unwrap();
+                let _ = process.sleep(Duration::from_secs(60));
+            }
+        }),
+    );
+    let account = ok(fixture.write(
+        "account.register",
+        json!({
+            "client":"antigravity","path":home,"kind":"subscription","label":"Fixture",
+        }),
+    ))["account"]["id"]
+        .clone();
+    let mut args = fixture.start_args();
+    args["client"] = json!("antigravity");
+    args["account_id"] = account;
+    let role = ok(fixture.write("agent.start", args));
+    let launch: Value = serde_json::from_str(&receive.recv_timeout(BOUND).unwrap()).unwrap();
+    assert_eq!(
+        launch["trustedWorkspaces"],
+        json!([other_workspace, role["terminal"]["cwd"]])
+    );
+    assert!(launch["statusLine"].is_object());
+    assert_eq!(fs::read_to_string(settings).unwrap(), original.to_string());
+}

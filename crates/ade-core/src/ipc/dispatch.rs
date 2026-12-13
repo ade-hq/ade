@@ -127,6 +127,7 @@ impl Call {
                 | Request::CoreSetProjectsRoot(_)
                 | Request::CorePrepareWindowClose(_)
                 | Request::CoreCancelWindowClose(_)
+                | Request::CoreSetFolderTrust(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
@@ -700,6 +701,9 @@ impl Service {
                 object(json!({}))
             }
             Request::CoreSetProjectsRoot(call) => object(self.set_projects_root(&call.args.path)?),
+            Request::CoreSetFolderTrust(call) => {
+                object(self.set_folder_trust(call.args.skip_folder_trust)?)
+            }
             Request::CoreReloadEnvironment(_) => {
                 let environment = self.reload_environment(true).map_err(|cause| match cause {
                     ade_platform::PlatformError::Timeout { after, .. } => error(

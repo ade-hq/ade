@@ -38,7 +38,10 @@ pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> b
         {
             if let Some(id) = text("session_id").filter(|id| !id.is_empty()) {
                 state.bind(id, AdapterBoundBy::Launch, at);
-                if state.binding.state == AdapterState::Starting {
+                if matches!(
+                    state.binding.state,
+                    AdapterState::Starting | AdapterState::Unknown
+                ) {
                     state.state(AdapterState::WaitingInput, at);
                 }
             }
@@ -65,7 +68,10 @@ pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> b
             if confirmed {
                 state.confirmation = Some(Confirmation::Confirmed(evidence));
                 state.bind(id, AdapterBoundBy::Launch, at);
-                if state.binding.state == AdapterState::Starting {
+                if matches!(
+                    state.binding.state,
+                    AdapterState::Starting | AdapterState::Unknown
+                ) {
                     state.state(AdapterState::WaitingInput, at);
                 }
             } else {

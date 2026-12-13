@@ -146,6 +146,7 @@ requests! {
     CoreCancelWindowClose(Call<EmptyArgs>) => "core.cancel_window_close", "session", "cancel_window_close_request";
     CoreDismissRestoreSummary(Call<EmptyArgs>) => "core.dismiss_restore_summary", "session", "dismiss_restore_summary_request";
     CoreSetProjectsRoot(Call<session::SetProjectsRootArgs>) => "core.set_projects_root", "session", "set_projects_root_request";
+    CoreSetFolderTrust(Call<session::SetFolderTrustArgs>) => "core.set_folder_trust", "session", "set_folder_trust_request";
     CoreReloadEnvironment(Call<EmptyArgs>) => "core.reload_environment", "session", "reload_env_request";
     EventsSubscribe(Call<session::SubscribeArgs>) => "events.subscribe", "session", "subscribe_request";
     EventsUnsubscribe(Call<session::UnsubscribeArgs>) => "events.unsubscribe", "session", "unsubscribe_request";

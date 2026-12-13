@@ -667,6 +667,7 @@ impl Store {
         let _ = std::fs::remove_file(dir.join("control"));
         let _ = std::fs::remove_file(dir.join("control.tmp"));
         let _ = std::fs::remove_file(dir.join("claude-settings.json"));
+        let _ = std::fs::remove_file(dir.join(crate::agents::folder_trust::QWEN_TRUST_FILE));
         let _ = std::fs::remove_file(dir.join("handover-note.md"));
         for file in crate::agents::antigravity::generated_files() {
             let _ = std::fs::remove_file(dir.join(file));

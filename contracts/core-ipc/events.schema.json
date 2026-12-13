@@ -12,7 +12,8 @@
         "store": { "$ref": "common.schema.json#/$defs/StoreInfo" },
         "git": { "$ref": "common.schema.json#/$defs/GitInfo" },
         "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" },
-        "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" }
+        "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" },
+        "skip_folder_trust": { "type": "boolean" }
       }
     },
     "machine_load": {

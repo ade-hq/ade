@@ -16,10 +16,13 @@ import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { CliSessions } from "../core/CliSessions";
 import { NotificationSettings } from "../core/NotificationSettings";
-import { useCore } from "../core/parts";
-import { WindowCloseSetting } from "../core/WindowClose";
+import { createAction, ErrorMessage, useCore } from "../core/parts";
 import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
-import { ProjectsSourceContext } from "../data/projects-source";
+import { WindowCloseSetting } from "../core/WindowClose";
+import {
+  ProjectsSourceContext,
+  type CoreActions,
+} from "../data/projects-source";
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, languages, setLanguage, strings } from "../strings";
@@ -127,6 +130,7 @@ function Switch(props: {
   hint?: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
+  disabled?: boolean;
   class?: string;
 }) {
   return (
@@ -141,9 +145,39 @@ function Switch(props: {
         type="checkbox"
         role="switch"
         checked={props.checked}
-        onChange={(event) => props.onChange(event.currentTarget.checked)}
+        disabled={props.disabled}
+        onChange={(event) => {
+          const next = event.currentTarget.checked;
+          event.currentTarget.checked = props.checked;
+          props.onChange(next);
+        }}
       />
     </label>
+  );
+}
+
+function FolderTrust(props: { core: CoreActions }) {
+  const action = createAction(props.core);
+  return (
+    <Show when={props.core.skipFolderTrust() !== undefined}>
+      <div>
+        <Switch
+          label={text.settings.skipFolderTrust}
+          hint={text.settings.skipFolderTrustHint}
+          checked={props.core.skipFolderTrust() === true}
+          disabled={
+            action.running() ||
+            props.core.terminalClient()?.welcome.principal.kind !== "owner"
+          }
+          onChange={(checked) =>
+            void action.run(() => props.core.setFolderTrust(checked))
+          }
+        />
+        <Show when={action.error()}>
+          {(error) => <ErrorMessage error={error()} plain />}
+        </Show>
+      </div>
+    </Show>
   );
 }
 
@@ -175,6 +209,9 @@ function General(props: { offerDeveloper: boolean }) {
           checked={screenReaderMode()}
           onChange={setScreenReaderMode}
         />
+        <Show when={core} keyed>
+          {(actions) => <FolderTrust core={actions} />}
+        </Show>
         <Show when={props.offerDeveloper}>
           <Switch
             label={text.settings.developerMode}

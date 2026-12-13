@@ -363,6 +363,9 @@ fn response(example: &Example) -> Value {
         | "session.schema.json#/$defs/dismiss_restore_summary_response" => {
             round_trip::<Success<ade_core::wire::requests::EmptyArgs>>(example)
         }
+        "session.schema.json#/$defs/set_folder_trust_response" => {
+            round_trip::<session::SetFolderTrustResponse>(example)
+        }
         "session.schema.json#/$defs/set_projects_root_response" => {
             round_trip::<session::SetProjectsRootResponse>(example)
         }

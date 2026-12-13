@@ -128,7 +128,7 @@ pub(crate) struct Service {
     pub(crate) store: RwLock<Option<Arc<Mutex<Store>>>>,
     // Dispatchers share read permits. The supervisor drains them after setting Stopping.
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
-    projects_root_change: Mutex<()>,
+    settings_change: Mutex<()>,
     window_close_pending: Mutex<Option<crate::events::ConnectionId>>,
     pub(crate) sandbox_operations: Mutex<()>,
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
@@ -241,6 +241,7 @@ impl Service {
                 version: None,
             },
             projects_root: Some(projects_root),
+            skip_folder_trust: Some(true),
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
@@ -278,7 +279,7 @@ impl Service {
             limits,
             store: RwLock::new(None),
             active_requests: Arc::default(),
-            projects_root_change: Mutex::new(()),
+            settings_change: Mutex::new(()),
             window_close_pending: Default::default(),
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
@@ -346,6 +347,10 @@ impl Service {
 
     pub(crate) fn projects_root(&self) -> CanonicalPath {
         self.with_core_state(|state| state.projects_root.clone().expect("projects root set"))
+    }
+
+    pub(crate) fn skip_folder_trust(&self) -> bool {
+        self.with_core_state(|state| state.skip_folder_trust == Some(true))
     }
 
     pub(crate) fn with_core_state<T>(&self, read: impl FnOnce(&CoreData) -> T) -> T {
@@ -531,6 +536,7 @@ impl Service {
 
 struct Config {
     projects_root: CanonicalPath,
+    skip_folder_trust: bool,
     stop_grace: Duration,
     vendor_timeout: Duration,
     limit_room_percent: u8,
@@ -554,6 +560,7 @@ struct Config {
 const CONFIG_KEYS: &[&str] = &[
     "config_version",
     "projects_root",
+    "skip_folder_trust",
     "stop_grace_ms",
     "vendor_command_timeout_ms",
     "limit_room_percent",
@@ -677,8 +684,15 @@ impl Config {
             text("app_url", crate::remote::DEFAULT_APP_URL)?,
         )
         .map_err(&invalid)?;
+        let skip_folder_trust = match file.get("skip_folder_trust") {
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| invalid("skip_folder_trust must be a boolean".into()))?,
+            None => true,
+        };
         Ok(Self {
             projects_root,
+            skip_folder_trust,
             stop_grace: Duration::from_millis(number("stop_grace_ms", 3_000, 0, 10_000)? as u64),
             vendor_timeout: Duration::from_millis(number(
                 "vendor_command_timeout_ms",
@@ -863,6 +877,11 @@ pub(crate) fn run_service(
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
     let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
+    service
+        .state
+        .get_mut()
+        .expect("core state poisoned")
+        .skip_folder_trust = Some(config.skip_folder_trust);
     if crate::cli::install(&service.platform.paths.dirs().data).is_err() {
         service.trace("cli.install_failed");
     }
