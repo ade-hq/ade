@@ -126,6 +126,8 @@ impl Call {
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
                 | Request::TaskDispatch(_)
+                | Request::TaskClose(_)
+                | Request::MergeRecord(_)
                 | Request::ReviewSubmit(_)
                 | Request::ReviewResolve(_)
                 | Request::ReviewVerifyFix(_)

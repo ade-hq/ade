@@ -34,6 +34,7 @@ pub(super) fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
     let mut command = root.core_command(cli());
     command
         .env("HOME", &home)
+        .env("ADE_PLATFORM_TRACE", root.temp.path().join("trace.jsonl"))
         .env(
             "PATH",
             std::env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap(),
@@ -112,6 +113,260 @@ fn cli_tab(root: &Root, name: &str, args: &[&str], code: i32) -> Value {
     assert_eq!(reply["status"], code, "{args:?}: {reply}");
     let output = if code == 0 { "stdout" } else { "stderr" };
     serde_json::from_str(reply[output].as_str().unwrap().lines().last().unwrap()).unwrap()
+}
+
+#[test]
+fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
+    use rusqlite::{Connection, params};
+    use std::collections::BTreeMap;
+
+    if !waiting::in_delegated_scope(
+        "writes::journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "planner", "pm");
+    let db = Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    db.busy_timeout(BOUND).unwrap();
+    let start = |key, seat| {
+        cli_tab(
+            &root,
+            "planner",
+            &[
+                "role",
+                "start",
+                key,
+                "--as",
+                seat,
+                "--main",
+                "--client",
+                "claude_code",
+                "--brief",
+                brief.to_str().unwrap(),
+                "--json",
+            ],
+            0,
+        )
+    };
+    let role_id = |role: Value| role["role"]["id"].as_str().unwrap().to_owned();
+    let wait_at_rest = |key| {
+        cli_tab(
+            &root,
+            "planner",
+            &[
+                "terminal",
+                "wait",
+                key,
+                "--until",
+                "at_rest",
+                "--timeout",
+                "5",
+                "--json",
+            ],
+            0,
+        );
+    };
+    // The journal fixtures include roles with no tab, whose protection does not depend on rest.
+    let seed = |key: &str, seat: &str, starter: &str| {
+        let id = Uuid::now_v7().to_string();
+        db.execute(
+            "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at, seat, started_by)
+             VALUES (?1, ?2, ?3, ?3, 'claude_code', 'never_started', 1, 1, ?4, ?5)",
+            params![id, project.as_str().unwrap(), key, seat, json!({"kind":starter}).to_string()],
+        ).unwrap();
+        id
+    };
+    let mut task = |title: &str| {
+        owner.call(
+            "task.create",
+            json!({"project_id":project,"kind":"research","title":title}),
+            Some(Uuid::now_v7()),
+        )["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let closing = task("Main task");
+    let in_review = task("Author's task in review");
+    let other_open = task("Other task");
+    let manual_close = task("Available to manual reap");
+    let current = |role: &str| -> bool {
+        db.query_row(
+            "SELECT removed_at IS NULL FROM roles WHERE id = ?1",
+            [role],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let worked_on = |task: &str, role: &str, purpose: &str, open: bool| {
+        let end = json!({"reason":"returned","at":"2026-01-02T12:00:00.000Z"}).to_string();
+        db.execute(
+            "INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor, started_at, ended_at, end)
+             VALUES (?1, ?2, ?3, ?4, 1, '{\"kind\":\"owner\"}', 1, ?5, ?6)",
+            params![Uuid::now_v7().to_string(), task, role, purpose, (!open).then_some(2), (!open).then_some(end)],
+        ).unwrap();
+    };
+
+    let ended = role_id(start("ended", "worker"));
+    cli_tab(&root, "planner", &["role", "stop", "ended", "--json"], 0);
+    let reviewer = role_id(start("reviewer", "reviewer"));
+    wait_at_rest("reviewer");
+    let author = role_id(start("author", "worker"));
+    wait_at_rest("author");
+    let working = role_id(start_owner(
+        &mut owner, &project, &account, "working", "worker",
+    ));
+    db.execute(
+        "UPDATE roles SET started_by = '{\"kind\":\"cli\"}' WHERE id = ?1",
+        [&working],
+    )
+    .unwrap();
+    let failed = start("failed", "worker");
+    wait_at_rest("failed");
+    let failed_terminal = failed["terminal"]["id"].as_str().unwrap().to_owned();
+    let failed = role_id(failed);
+    let designer = seed("designer", "worker", "cli");
+    db.execute(
+        "UPDATE roles SET standing = '{\"area\":\"design\",\"reason\":\"queue\"}' WHERE id = ?1",
+        [&designer],
+    )
+    .unwrap();
+    let owner_worker = seed("owner-worker", "worker", "owner");
+    let busy_worker = seed("busy-worker", "worker", "cli");
+    let kept = seed("kept", "worker", "cli");
+    let manual = seed("manual", "worker", "cli");
+    let lead = seed("lead", "lead", "owner");
+    let no_task = seed("no-task", "worker", "cli");
+    for role in [&kept, &manual] {
+        owner.call("role.keep", json!({"role_id":role,"keep":true}), None);
+    }
+    worked_on(&in_review, &author, "work", false);
+    let review_holder = seed("review-holder", "reviewer", "cli");
+    worked_on(&in_review, &review_holder, "review", true);
+    worked_on(&other_open, &busy_worker, "work", true);
+    worked_on(&manual_close, &manual, "work", false);
+    worked_on(&closing, &reviewer, "review", false);
+    for role in [
+        &ended,
+        &author,
+        &designer,
+        &owner_worker,
+        &busy_worker,
+        &kept,
+        &working,
+        &failed,
+    ] {
+        worked_on(&closing, role, "work", false);
+    }
+    worked_on(&closing, &lead, "lead", false);
+
+    let reap = |dry_run| {
+        let mut args = vec!["role", "reap", "--json"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        cli_tab(&root, "planner", &args, 0)
+    };
+    let before = reap(true);
+    assert_eq!(
+        before["kept"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["role_id"] == author)
+            .unwrap()["reason"],
+        "task_open"
+    );
+    db.execute_batch(&format!(
+        "CREATE TRIGGER fixture_stop_failure BEFORE UPDATE ON generations
+         WHEN NEW.terminal_id = '{failed_terminal}' AND NEW.end_reason = 'closed'
+         BEGIN SELECT RAISE(ABORT, 'fixture stop failure'); END;"
+    ))
+    .unwrap();
+    let closed = owner.call(
+        "task.close",
+        json!({"task_id":closing,"outcome":"abandoned"}),
+        Some(Uuid::now_v7()),
+    );
+    assert_eq!(closed["task"]["status"], "closed");
+    db.execute_batch("DROP TRIGGER fixture_stop_failure")
+        .unwrap();
+    assert!(!current(&ended));
+    assert!(!current(&reviewer));
+    assert!(current(&lead));
+    assert!(current(&failed));
+    let protected = [
+        (&author, "task_open"),
+        (&designer, "standing"),
+        (&owner_worker, "owner_started"),
+        (&busy_worker, "task_open"),
+        (&kept, "kept"),
+        (&working, "working"),
+    ];
+    let mut expected_trace: BTreeMap<_, _> = protected
+        .into_iter()
+        .map(|(role, reason)| (role.clone(), reason.to_owned()))
+        .collect();
+    expected_trace.insert(failed.clone(), "failed".into());
+    let trace = root.temp.path().join("trace.jsonl");
+    let recorded = poll(|| {
+        let lines = fs::read_to_string(&trace).ok()?;
+        let roles: BTreeMap<String, String> = lines
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["stage"] == "role.reap.kept" && event["task_id"] == closing)
+            .map(|event| {
+                (
+                    event["role_id"].as_str().unwrap().into(),
+                    event["reason"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        (roles.contains_key(&failed) && roles.len() >= expected_trace.len()).then_some(roles)
+    });
+    assert_eq!(recorded, expected_trace);
+
+    owner.call("role.keep", json!({"role_id":failed,"keep":true}), None);
+    owner.call(
+        "task.close",
+        json!({"task_id":manual_close,"outcome":"abandoned"}),
+        Some(Uuid::now_v7()),
+    );
+    owner.call("role.keep", json!({"role_id":manual,"keep":false}), None);
+    let preview = reap(true);
+    assert_eq!(preview["reaped"][0]["role_id"], manual);
+    assert!(current(&manual));
+    let result = reap(false);
+    assert_eq!(result, preview);
+    assert!(!current(&manual));
+    assert!(current(&lead));
+    let reasons = result["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|role| {
+            (
+                role["role_id"].as_str().unwrap(),
+                role["reason"].as_str().unwrap(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for (role, reason) in protected.into_iter().chain([(&no_task, "no_task")]) {
+        assert_eq!(reasons[role.as_str()], reason);
+        assert!(current(role));
+    }
+    assert!(!reasons.contains_key(lead.as_str()));
+    for index in 0..20 {
+        seed(&format!("extra-{index}"), "worker", "cli");
+    }
+    let limited = reap(true);
+    assert_eq!(limited["reaped"], json!([]));
+    assert_eq!(limited["kept"].as_array().unwrap().len(), 20);
+    assert_eq!(limited["more"], true);
 }
 
 #[test]
@@ -195,10 +450,10 @@ fn lead_tab_writes_worker_tab_refuses_and_named_reap_leaves_other_roles() {
         1,
     );
     assert_eq!(wrong_generation["code"], "generation_mismatch");
-    assert_eq!(
-        cli_tab(&root, "lead", &["role", "reap", "--json"], 1)["details"]["what"],
-        "reap_without_role_ids"
-    );
+    let unnamed = cli_tab(&root, "lead", &["role", "reap", "--json"], 0);
+    assert_eq!(unnamed["reaped"], json!([]));
+    assert_eq!(unnamed["kept"][0]["role_id"], launched["role"]["id"]);
+    assert_eq!(unnamed["kept"][0]["reason"], "no_task");
 
     cli_tab(&root, "lead", &["role", "keep", "worker", "--json"], 0);
     assert_eq!(

@@ -923,3 +923,50 @@ fn merge_records_a_fast_forward_from_an_intervening_local_target() {
         );
     });
 }
+
+#[test]
+fn merge_record_reaps_roles_from_the_committed_journal() {
+    run(async {
+        let repo = Repo::new().await;
+        let head = repo.commit("feature.txt", "ready", "feature");
+        let (task, _) = repo.task(None);
+        repo.policy("$.target", json!({"branch":"main","remote":null}));
+        repo.no_ci();
+        repo.review(&task, &head, "approve", "Read feature.txt");
+        let approval = repo.approve(&[(&task, &head)]).unwrap();
+        let role_ids = [&repo.worker, &repo.reviewer].map(|caller| {
+            let Some(TaskHolder::Role { role_id }) = crate::tasks::caller_holder(caller) else {
+                unreachable!();
+            };
+            repo.db
+                .execute(
+                    "UPDATE roles SET started_by = '{\"kind\":\"cli\"}' WHERE id = ?1",
+                    [&role_id],
+                )
+                .unwrap();
+            repo.db
+                .execute(
+                    "UPDATE terminals SET state = 'exited' WHERE role_id = ?1",
+                    [&role_id],
+                )
+                .unwrap();
+            role_id
+        });
+        repo.git(&["update-ref", "refs/heads/main", &head]);
+        let result = repo
+            .record(&approval["receipt"]["id"], &head, false)
+            .unwrap();
+        assert_eq!(result["tasks"][0]["state"], "closed");
+        for role_id in role_ids {
+            assert!(
+                repo.db
+                    .query_row(
+                        "SELECT removed_at IS NOT NULL FROM roles WHERE id = ?1",
+                        [&role_id],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .unwrap()
+            );
+        }
+    });
+}
