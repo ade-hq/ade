@@ -127,6 +127,20 @@ export function handoffsOf(
   events: readonly Common_TaskEvent[],
 ): Handoff[] {
   const byId = new Map(detail.assignments.map((item) => [item.id, item]));
+  // Work that comes back lands on the step its receiver holds: a worker's
+  // return puts the task on the lead's step, so the path names the worker
+  // under «Воркер» and the lead under «Лид».
+  const stepOf = (party: Party, before: string, otherwise: TaskStep) => {
+    let found: (typeof detail.assignments)[number] | undefined;
+    for (const item of detail.assignments)
+      if (
+        partyOf(item.holder) === party &&
+        item.started_at <= before &&
+        (!found || item.started_at >= found.started_at)
+      )
+        found = item;
+    return found ? purposeStep[found.purpose] : otherwise;
+  };
   const lines: Handoff[] = [];
   for (const event of [...events].sort((a, b) => a.n - b.n)) {
     const assignment = event.data.assignment_id
@@ -154,7 +168,11 @@ export function handoffsOf(
           at: time,
           from: partyOf(assignment.holder),
           to: partyOf(assignment.by),
-          step: purposeStep[assignment.purpose],
+          step: stepOf(
+            partyOf(assignment.by),
+            event.at,
+            purposeStep[assignment.purpose],
+          ),
           kind: "return",
           note: assignment.end?.summary ?? event.data.note ?? "",
         });
@@ -165,7 +183,11 @@ export function handoffsOf(
           at: time,
           from: partyOf(assignment.holder),
           to: partyOf(event.by),
-          step: purposeStep[assignment.purpose],
+          step: stepOf(
+            partyOf(event.by),
+            event.at,
+            purposeStep[assignment.purpose],
+          ),
           kind: "recall",
           note: event.data.note ?? "",
         });

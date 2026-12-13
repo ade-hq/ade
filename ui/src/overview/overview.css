@@ -470,6 +470,11 @@
 
 /* A question to the owner opens in place with its answer field (tasks.md 9.2). */
 
+/* Icon, question, time and chevron in one line, as an approval row. */
+.ov-question .ov-row {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
 .ov-question .chevron {
   display: inline-flex;
   transition: transform var(--press);
