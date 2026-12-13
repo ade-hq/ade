@@ -12,6 +12,7 @@ import {
   onSettled,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
 import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
 import { PlusIcon } from "../shell/icons";
@@ -63,7 +64,7 @@ function AgentRow(props: {
         {props.agent.name}
       </span>
       <span id={detailsId} class="agent-row-details">
-        <span class="agent-row-model">
+        <span class="agent-row-model" {...modelIdAttributes(props.agent.model)}>
           <ClientName client={teamClientIcon[props.agent.client]}>
             {clientModel(props.agent)}
           </ClientName>
@@ -319,7 +320,10 @@ function RoleConfirm(props: {
             <Show when={outlook()}>
               {(seen) => (
                 <>
-                  <p class="role-cost-model">
+                  <p
+                    class="role-cost-model"
+                    {...modelIdAttributes(current().model)}
+                  >
                     <span class="role-cost-strong">
                       <ClientName client={teamClientIcon[current().client]}>
                         {clientModel(current())}
@@ -439,7 +443,10 @@ function RemovedRoles(props: {
                     {entry.agent.name}
                   </span>
                   <span id={detailsId} class="agent-row-details">
-                    <span class="agent-row-model">
+                    <span
+                      class="agent-row-model"
+                      {...modelIdAttributes(entry.agent.model)}
+                    >
                       <ClientName client={teamClientIcon[entry.agent.client]}>
                         {clientModel(entry.agent)}
                       </ClientName>

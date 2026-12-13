@@ -575,11 +575,11 @@ for (const width of [390, 1440]) {
     const lead = list.getByRole("button", { name: /Лид разработки/ });
     await expect(lead).toBeVisible();
     // Name, client and model, account, state: from the role's terminal.
-    await expect(lead).toContainText("Claude · opus");
+    await expect(lead).toContainText("Claude Opus");
     await expect(lead).toContainText("Claude рабочий");
     await expect(lead).toContainText("Работает");
     const worker = list.getByRole("button", { name: /Воркер 1/ });
-    await expect(worker).toContainText("Codex · gpt-5");
+    await expect(worker).toContainText("Codex · GPT-5");
     await expect(worker).toContainText("Codex рабочий");
     // Nothing of the demo teams stands in for the core's roles.
     await expect(panel.getByText("Пока пусто")).toHaveCount(0);

@@ -18,6 +18,7 @@ import type {
   Common_Error,
 } from "../ipc/wire.generated";
 import { describeError } from "../core/errors";
+import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import { roleAreas, type RoleArea } from "../team/team-source";
 import type { AddedRole, AgentKey, Draft } from "./draft";
@@ -158,14 +159,14 @@ function accountName(
   return accounts.find((account) => account.id === id)?.label ?? id;
 }
 
-/** «Claude Code, opus, Рабочий» for a role line. */
+/** «Claude Code, Claude Opus, Рабочий» for a role line. */
 export function roleDetail(
   role: Common_ProjectCreatePlanRole,
   accounts: readonly Common_Account[],
 ): string {
   const line = [
     strings.accounts.clients[role.client],
-    role.model ?? text.modelDefault,
+    modelName(role.model ?? "") || text.modelDefault,
     accountName(accounts, role.account_id),
     role.start === "now" ? text.startsNow : text.waits,
   ].join(", ");

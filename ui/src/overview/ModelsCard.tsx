@@ -2,6 +2,7 @@
 // the first three; opened, their sessions and tokens and why there is no
 // rating (docs/contracts/usage.md 6.4). No places: the order is by sessions.
 import { For, Show, createSignal, useContext } from "solid-js";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import { ChevronRight, SparkIcon } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
@@ -25,11 +26,14 @@ export function ModelsCard(props: { projectId: string; open: boolean }) {
   );
   const models = () => (watch.problem() ? [] : (watch.result()?.models ?? []));
   const name = (model: { model: string | null }) =>
-    model.model ?? usage.models.unknown;
+    model.model === null ? usage.models.unknown : modelName(model.model);
+  const namesShown = () => models().slice(0, modelsShown);
+  const modelIds = () =>
+    namesShown()
+      .flatMap(({ model }) => model ?? [])
+      .join(" · ") || undefined;
   const summary = () =>
-    models().length > 0
-      ? models().slice(0, modelsShown).map(name).join(" · ")
-      : noValue;
+    models().length > 0 ? namesShown().map(name).join(" · ") : noValue;
   const without = () => {
     const problem = watch.problem();
     if (problem) return usage.problems[problem];
@@ -43,6 +47,7 @@ export function ModelsCard(props: { projectId: string; open: boolean }) {
       icon={<SparkIcon />}
       title={text.title}
       summary={summary()}
+      summaryDescription={modelIds()}
       literal
       expanded={expanded()}
       onToggle={() => setExpanded((open) => !open)}
@@ -67,7 +72,7 @@ export function ModelsCard(props: { projectId: string; open: boolean }) {
                     <span
                       class="ov-model-name"
                       translate={model.model === null ? undefined : "no"}
-                      title={name(model)}
+                      {...modelIdAttributes(model.model)}
                     >
                       {name(model)}
                     </span>

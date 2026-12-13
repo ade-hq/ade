@@ -17,6 +17,7 @@ import {
 import { ceilingText } from "../accounts/gates";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import { ErrorMessage } from "../core/parts";
 import type {
   AccountActions,
@@ -150,11 +151,14 @@ function AgentRow(props: {
     <li class="wizard-member wizard-member-core" data-agent={props.agent}>
       <span class="wizard-member-name">{props.name}</span>
       <span class="wizard-member-hint">{props.hint}</span>
-      <span class="wizard-member-model">
+      <span
+        class="wizard-member-model"
+        {...modelIdAttributes(props.pick.model.trim())}
+      >
         <ClientName client={props.pick.client}>
           <span>
             {`${strings.accounts.clients[props.pick.client]}, ${
-              props.pick.model.trim() || text.modelDefault
+              modelName(props.pick.model.trim()) || text.modelDefault
             }, ${accountLabel()}`}
           </span>
         </ClientName>
@@ -613,7 +617,15 @@ function PlanCard(props: {
         <For each={props.planned.plan.writes}>
           {(write) => (
             <li data-state={write.state}>
-              <span>
+              <span
+                {...modelIdAttributes(
+                  write.what === "role"
+                    ? props.planned.plan.roles.find(
+                        (role) => role.key === write.key,
+                      )?.model
+                    : undefined,
+                )}
+              >
                 {writeLine(write, props.planned.plan, props.accounts)}
               </span>
               <Show when={write.state === "done"}>

@@ -26,6 +26,8 @@ export interface DropdownOption<T extends string> {
   /** A second line, such as why the option is unavailable. */
   hint?: string;
   title?: string;
+  /** Detail for the label itself, also read on the selected value. */
+  description?: string;
   disabled?: boolean;
   /** The label's language, when it differs from the page's. */
   lang?: string;
@@ -60,6 +62,7 @@ export function Dropdown<T extends string>(props: {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
   const listId = createUniqueId();
+  const descriptionId = createUniqueId();
   const optionId = (index: number) => `${listId}-${String(index)}`;
   const [open, setOpen] = createSignal(false);
   const [active, setActive] = createSignal(0);
@@ -77,6 +80,11 @@ export function Dropdown<T extends string>(props: {
     ),
   );
   const selected = () => props.options[selectedIndex()];
+  const description = () => selected()?.description;
+  const describedBy = () =>
+    [props.describedBy, description() ? descriptionId : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const groups = createMemo(() => {
     const result: Group<T>[] = [];
     props.options.forEach((option, index) => {
@@ -315,7 +323,8 @@ export function Dropdown<T extends string>(props: {
         aria-controls={listId}
         aria-labelledby={props.labelledBy}
         aria-label={props.labelledBy ? undefined : props.label}
-        aria-describedby={props.describedBy}
+        aria-describedby={describedBy()}
+        title={description()}
         aria-activedescendant={open() ? optionId(active()) : undefined}
         disabled={props.disabled}
         onClick={() => (open() ? close() : show())}
@@ -333,6 +342,13 @@ export function Dropdown<T extends string>(props: {
         </span>
         <ChevronDown />
       </button>
+      <Show when={description()}>
+        {(value) => (
+          <span id={descriptionId} hidden>
+            {value()}
+          </span>
+        )}
+      </Show>
       <Show when={props.name}>
         {(name) => <input type="hidden" name={name()} value={props.value} />}
       </Show>
@@ -365,7 +381,8 @@ export function Dropdown<T extends string>(props: {
                       id={optionId(index)}
                       class="dropdown-option"
                       role="option"
-                      title={option.title}
+                      title={option.title ?? option.description}
+                      aria-description={option.description}
                       aria-selected={
                         index === selectedIndex() ? "true" : "false"
                       }
@@ -386,7 +403,10 @@ export function Dropdown<T extends string>(props: {
                         )}
                       </Show>
                       <span class="dropdown-option-text">
-                        <span class="dropdown-option-label">
+                        <span
+                          class="dropdown-option-label"
+                          title={option.description}
+                        >
                           {option.label}
                         </span>
                         <Show when={option.hint}>

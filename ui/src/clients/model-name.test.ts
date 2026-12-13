@@ -1,5 +1,4 @@
-// The picker and the approval card name a model the way the vendor does; an
-// id the helper does not know must stay exactly as the client gave it.
+// The display label uses the vendor's name and preserves unrecognized IDs.
 import { describe, expect, test } from "vitest";
 import { modelName } from "./model-name";
 
@@ -12,12 +11,38 @@ describe("model names", () => {
     expect(modelName("claude-fable-5")).toBe("Claude Fable 5");
   });
 
+  test.each([
+    ["claude-opus-4-8", "Claude Opus 4.8"],
+    ["claude-opus-5-5-20261101", "Claude Opus 5.5"],
+    ["claude-haiku-5-20261101", "Claude Haiku 5"],
+    ["claude-sonnet-5-5[1m]", "Claude Sonnet 5.5 (1M)"],
+    ["opus", "Claude Opus"],
+    ["sonnet", "Claude Sonnet"],
+    ["haiku", "Claude Haiku"],
+    ["opus[1m]", "Claude Opus (1M)"],
+    ["opusplan[1m]", "Claude Opus Plan (1M)"],
+    ["gpt-6.2-sol", "GPT-6.2 Sol"],
+    ["gpt-6.3-astra", "GPT-6.3 Astra"],
+    ["gpt-5.2-codex", "GPT-5.2-Codex"],
+    ["gpt-5.2-2025-12-11", "GPT-5.2"],
+    ["qwen3-coder-plus", "Qwen3-Coder-Plus"],
+    ["qwen3-coder-flash", "Qwen3-Coder-Flash"],
+    ["qwen3.7-plus", "Qwen3.7-Plus"],
+    ["gemini-3-pro", "Gemini 3 Pro"],
+    ["gemini-3.1-pro-low", "Gemini 3.1 Pro"],
+    ["gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview"],
+    ["gemini-3.8-flash", "Gemini 3.8 Flash"],
+  ])("names %s as %s", (id, label) => {
+    expect(modelName(id)).toBe(label);
+  });
+
   test("leave every other id as it is", () => {
     for (const id of [
-      "gpt-6.2-sol",
-      "gemini-3-pro",
-      "qwen3-coder-plus",
-      "claude-opus-5-5-20261101",
+      "default",
+      "gpt-6.2-private",
+      "provider/claude-opus-4-8",
+      "gemini-3-custom",
+      "qwen3-coder-custom",
       "claude-3-opus",
       "claude-unknown-5-5",
       "Opus 5.5",

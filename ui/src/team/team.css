@@ -2198,21 +2198,21 @@ textarea.role-input {
   }
 }
 
-/* ADE-82: the core's roles have a folder where the team's table has a task,
-   so the account and the model get the room the short folder name does not
-   need. */
+/* The live roster shows folders. Give both the model and the folder room
+   at desktop widths, and wrap long names in their columns. */
 @container (min-width: 52rem) {
   .roster-table[data-live] :is(.roster-columns, .agent-row) {
     grid-template-columns:
-      2.5rem minmax(7rem, 1fr) minmax(9rem, 1.2fr) minmax(9rem, 1.2fr)
-      minmax(7rem, 0.8fr) minmax(5rem, 0.6fr) 1.25rem;
+      2.5rem minmax(7rem, 1fr) minmax(10rem, 1.35fr) minmax(7rem, 0.9fr)
+      minmax(7rem, 0.8fr) minmax(5rem, 1fr) 1.25rem;
   }
 
   .roster-table[data-live] .agent-row-identity {
     grid-area: auto;
   }
 
-  .roster-table[data-live] .agent-row-account {
+  .roster-table[data-live]
+    :is(.agent-row-model, .agent-row-account, .agent-row-task) {
     white-space: normal;
     overflow-wrap: anywhere;
   }

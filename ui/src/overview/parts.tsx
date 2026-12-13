@@ -107,6 +107,8 @@ export function RowBlock(props: {
   qualifier?: string;
   /** One line; `noValue` when there is nothing to show. */
   summary: string;
+  /** Raw identifier for the summary, shown on hover and read with it. */
+  summaryDescription?: string;
   /** Shown where the row is too narrow for the summary, which is read out. */
   brief?: string;
   /** The summary is a name, such as a server's: not translated, in mono. */
@@ -122,6 +124,7 @@ export function RowBlock(props: {
 }) {
   const titleId = createUniqueId();
   const summaryId = createUniqueId();
+  const descriptionId = createUniqueId();
   const panelId = createUniqueId();
   return (
     <section
@@ -135,7 +138,10 @@ export function RowBlock(props: {
         aria-expanded={props.expanded ? "true" : "false"}
         aria-controls={panelId}
         aria-labelledby={titleId}
-        aria-describedby={summaryId}
+        aria-describedby={
+          props.summaryDescription ? `${summaryId} ${descriptionId}` : summaryId
+        }
+        title={props.summaryDescription}
         onClick={() => props.onToggle()}
       />
       <div class="ov-row-head">
@@ -159,7 +165,7 @@ export function RowBlock(props: {
             { literal: props.literal },
           ]}
           translate={props.literal ? "no" : undefined}
-          title={props.summary}
+          title={props.summaryDescription ?? props.summary}
         >
           <Show when={props.brief} fallback={props.summary}>
             {(brief) => (
@@ -175,6 +181,13 @@ export function RowBlock(props: {
             )}
           </Show>
         </span>
+        <Show when={props.summaryDescription}>
+          {(description) => (
+            <span id={descriptionId} hidden>
+              {description()}
+            </span>
+          )}
+        </Show>
         <Show when={props.end}>
           <span class="ov-row-end">{props.end}</span>
         </Show>

@@ -158,18 +158,21 @@ export function ModelPicker(props: {
                 ? text.namedDefault(modelName(props.options.default_model))
                 : text.default,
               title: priceTitle(defaultPrice()),
+              description: defaultModel() ?? undefined,
             },
             ...models().map((model) => ({
               value: listed(model.id),
               label: modelName(model.id),
               hint: priceHint(model.id, model.output_micros_per_mtok),
               title: priceTitle(model.output_micros_per_mtok),
+              description: model.id,
             })),
             ...(props.model && !editing() && !current()
               ? [
                   {
                     value: listed(props.model),
                     label: modelName(props.model),
+                    description: props.model,
                     disabled: true,
                   },
                 ]

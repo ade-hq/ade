@@ -12,6 +12,8 @@ import {
   createUniqueId,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
+import { clientModel } from "../team/session";
 import type {
   Common_AdapterRole,
   Common_Terminal,
@@ -58,10 +60,10 @@ export function rosterTone(terminal: Common_Terminal): Tone {
 export function rosterModel(
   roleInfo: Pick<Common_AdapterRole, "client" | "model">,
 ) {
-  return text.clientModel(
-    text.clients[teamClient[roleInfo.client]],
-    roleInfo.model ?? role.default,
-  );
+  return clientModel({
+    client: teamClient[roleInfo.client],
+    model: roleInfo.model ?? role.default,
+  });
 }
 
 function folder(path: string): string {
@@ -107,6 +109,7 @@ function RoleRow(props: {
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
   const controlId = createUniqueId();
+  const modelId = createUniqueId();
   const agent = () => props.terminal.agent!;
   const { bound, account } = createRoleAccount(
     props.controls,
@@ -119,7 +122,7 @@ function RoleRow(props: {
       data-opener={`roster:${props.terminal.id}`}
       data-state={agent().state}
       aria-labelledby={nameId}
-      aria-describedby={`${controlId} ${detailsId}`}
+      aria-describedby={`${controlId} ${detailsId}${agent().model ? ` ${modelId}` : ""}`}
       onClick={() => props.onOpen(props.terminal.id)}
     >
       <span
@@ -136,7 +139,7 @@ function RoleRow(props: {
         <RosterRole roleId={agent().role_id} id={controlId} />
       </span>
       <span id={detailsId} class="agent-row-details">
-        <span class="agent-row-model">
+        <span class="agent-row-model" {...modelIdAttributes(agent().model)}>
           <ClientName client={agent().client}>
             {rosterModel(agent())}
           </ClientName>
@@ -154,13 +157,20 @@ function RoleRow(props: {
             <span>{roleStateLabel(props.terminal)}</span>
           </span>
         </span>
-        <span class="agent-row-task" translate="no">
+        <span class="agent-row-task" translate="no" title={props.terminal.cwd}>
           {folder(props.terminal.cwd)}
         </span>
       </span>
       <span class="agent-row-open">
         <ChevronRight />
       </span>
+      <Show when={agent().model}>
+        {(model) => (
+          <span id={modelId} hidden>
+            {model()}
+          </span>
+        )}
+      </Show>
     </button>
   );
 }
@@ -208,6 +218,7 @@ function WaitingRow(props: {
   role: Common_AdapterRole;
 }) {
   const nameId = createUniqueId();
+  const modelId = createUniqueId();
   const live = text.roster.live;
   const start = () => {
     const role = props.role;
@@ -227,6 +238,7 @@ function WaitingRow(props: {
       data-role-key={props.role.key}
       role="group"
       aria-labelledby={nameId}
+      aria-describedby={props.role.model ? modelId : undefined}
     >
       <span class="agent-mark" data-tone="muted" aria-hidden="true">
         {agentShort(props.role.title)}
@@ -238,7 +250,7 @@ function WaitingRow(props: {
         <RosterRole roleId={props.role.id} />
       </span>
       <span class="agent-row-details">
-        <span class="agent-row-model">
+        <span class="agent-row-model" {...modelIdAttributes(props.role.model)}>
           <ClientName client={props.role.client}>
             {rosterModel(props.role)}
           </ClientName>
@@ -277,6 +289,13 @@ function WaitingRow(props: {
           {live.removeShort}
         </button>
       </span>
+      <Show when={props.role.model}>
+        {(model) => (
+          <span id={modelId} hidden>
+            {model()}
+          </span>
+        )}
+      </Show>
     </div>
   );
 }

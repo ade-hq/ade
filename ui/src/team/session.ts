@@ -4,6 +4,7 @@
 // team from the core (S3-T6) sends the owner's task actions to the core
 // through its link, and the core's changes come back into the same store.
 import { createStore, onCleanup, snapshot } from "solid-js";
+import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import type { RoleChoice } from "./roles";
 import type {
@@ -52,7 +53,11 @@ export function canRemove(agent: Pick<Agent, "role">): boolean {
 }
 
 export function clientModel(agent: Pick<Agent, "client" | "model">): string {
-  return text.clientModel(text.clients[agent.client], agent.model);
+  const name = modelName(agent.model);
+  const client = text.clients[agent.client];
+  return name !== agent.model && name.startsWith(client)
+    ? name
+    : text.clientModel(client, name);
 }
 
 /** An account whose five-hour or weekly window is used up. */
@@ -499,7 +504,7 @@ export function createTeamSession(
       const agent = find(agentId);
       if (!agent) return;
       const before = clientModel(agent);
-      const after = text.clientModel(text.clients[client], model);
+      const after = clientModel({ client, model });
       const ofClient = team.accounts.filter((item) => item.client === client);
       const account =
         agent.client === client
@@ -543,13 +548,13 @@ export function createTeamSession(
       if (agent.model === model && !effortChanged) return;
       print(agentId, {
         kind: "dim",
-        text: text.events.model(agent.model, model),
+        text: text.events.model(modelName(agent.model), modelName(model)),
       });
       update(agentId, (draft) => {
         draft.model = model;
         if (effortChanged) draft.effort = effort || undefined;
       });
-      tell(agentId, text.done.model(agent.name, model));
+      tell(agentId, text.done.model(agent.name, modelName(model)));
     },
 
     setAccount(agentId, account) {

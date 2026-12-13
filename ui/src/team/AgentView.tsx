@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
 import { teamClientIcon } from "../clients/marks";
 import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { Dropdown } from "../shell/Dropdown";
@@ -369,7 +370,7 @@ function AgentPanel(props: {
         <dl class="team-facts agent-facts">
           <div>
             <dt>{text.agent.model}</dt>
-            <dd>
+            <dd {...modelIdAttributes(props.agent.model)}>
               <ClientName client={teamClientIcon[props.agent.client]}>
                 {clientModel(props.agent)}
               </ClientName>

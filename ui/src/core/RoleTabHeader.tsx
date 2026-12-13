@@ -15,6 +15,7 @@ import {
   effortLabel,
 } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
@@ -598,7 +599,9 @@ export function RoleTabHeader(props: {
             </Show>
             <div>
               <dt>{text.model}</dt>
-              <dd>{agent().model ?? text.default}</dd>
+              <dd {...modelIdAttributes(agent().model)}>
+                {modelName(agent().model ?? "") || text.default}
+              </dd>
             </div>
             {/* ADE-23b N8: the stand-in has no effort to show. */}
             <Show when={!props.sandbox}>

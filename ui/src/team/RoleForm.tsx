@@ -5,6 +5,7 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
 import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
@@ -481,7 +482,9 @@ export function RoleForm(props: {
                 <span class="role-step-by">{by()}</span>
               </li>
               <li>
-                <span>{text.steps.launch(modelLabel(), draft().account)}</span>
+                <span {...modelIdAttributes(plannedDraft().model)}>
+                  {text.steps.launch(modelLabel(), draft().account)}
+                </span>
                 <span class="role-step-by">{text.by.ade}</span>
               </li>
               <li>
@@ -508,7 +511,10 @@ export function RoleForm(props: {
           <section class="role-cost" aria-label={text.cost}>
             <Heading level={props.level}>{text.cost}</Heading>
             <p class="role-cost-model">
-              <span class="role-cost-strong">
+              <span
+                class="role-cost-strong"
+                {...modelIdAttributes(plannedDraft().model)}
+              >
                 <ClientName client={teamClientIcon[draft().client]}>
                   {modelLabel()}
                 </ClientName>

@@ -277,10 +277,15 @@
         );
         const model = pm()?.querySelector(".ov-picker-value");
         if (
-          !text(model).includes("Claude · claude-opus-4-8") ||
+          text(model) !== "Claude Opus 4.8" ||
           model.scrollWidth > model.clientWidth + 1
         )
           throw new Error(`PM model is missing or clipped: ${text(model)}`);
+        if (
+          model.title !== "claude-opus-4-8" ||
+          model.getAttribute("aria-description") !== "claude-opus-4-8"
+        )
+          throw new Error("the PM model does not expose its raw ID");
         if (
           !text(panel.querySelector('[data-block="pm"]')).includes("Команда 3")
         )
@@ -318,7 +323,7 @@
         }
       },
     );
-    await shot(`ade-177-overview-${width}`);
+    await shot(`ade-178-overview-${width}`);
     await check(`the PM card opens the same roster at ${width}px`, async () => {
       panel.querySelector('[data-block="pm"] .ov-link').click();
       const roster = await until("three roster rows", () => {
@@ -345,8 +350,46 @@
         throw new Error(
           "the planned roles do not explain account selection at launch",
         );
+      await document.fonts.ready;
+      const models = [
+        ["Claude Opus 4.8", "claude-opus-4-8", started],
+        [
+          "Codex · GPT-6.2 Sol",
+          "gpt-6.2-sol",
+          planned.find((row) => row.dataset.roleKey === "lead"),
+        ],
+        [
+          "Qwen3-Coder-Plus",
+          "qwen3-coder-plus",
+          planned.find((row) => row.dataset.roleKey === "design"),
+        ],
+      ];
+      for (const [name, id, row] of models) {
+        const model = row?.querySelector(".agent-row-model");
+        if (
+          !shown(model) ||
+          text(model) !== name ||
+          model.title !== id ||
+          model.getAttribute("aria-description") !== id
+        )
+          throw new Error(
+            `Roster model ${id} displays as ${text(model)} or lacks its raw ID`,
+          );
+        if (width === 1440 && model.scrollWidth > model.clientWidth + 1)
+          throw new Error(`Roster model clips at ${width}px: ${name}`);
+      }
+      if (width === 1440) {
+        const folder = started.querySelector(".agent-row-task");
+        if (
+          !shown(folder) ||
+          text(folder) !== "overview-team" ||
+          folder.scrollWidth > folder.clientWidth + 1
+        )
+          throw new Error(
+            `Roster folder is missing or clipped: ${text(folder)}`,
+          );
+      }
       if (width === 390) {
-        await document.fonts.ready;
         for (const row of roster) {
           const name = row.querySelector(".agent-row-name");
           const nameBox = name?.getBoundingClientRect();
@@ -365,7 +408,7 @@
         }
       }
     });
-    await shot(`ade-177-agents-${width}`);
+    await shot(`ade-178-agents-${width}`);
     await check(`the wait opens the PM terminal at ${width}px`, async () => {
       await projectPanel("Обзор");
       await press("ПМ ждёт вашего ответа Открыть терминал", panel);

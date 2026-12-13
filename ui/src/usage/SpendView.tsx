@@ -4,6 +4,7 @@
 // window. A row opens in place and asks for its own breakdown.
 import { For, Show, createSignal, useContext } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
 import { strings } from "../strings";
 import {
   Answer,
@@ -27,6 +28,7 @@ import {
   detailOf,
   keyId,
   keyLabel,
+  keyModelId,
   missingLaunches,
   priceText,
 } from "./texts";
@@ -74,7 +76,8 @@ function KeyName(props: {
       <span
         class={["usage-name", { "usage-model": key().kind === "model" }]}
         translate={literal() ? "no" : undefined}
-        title={keyLabel(key())}
+        title={keyModelId(key()) ?? keyLabel(key())}
+        aria-description={keyModelId(key())}
       >
         <CutName name={keyLabel(key())} cut={props.cut} />
       </span>
@@ -232,7 +235,12 @@ function RowDetail(props: {
 }) {
   return (
     <div class="usage-detail">
-      <p class="usage-detail-name">{keyLabel(props.row.key)}</p>
+      <p
+        class="usage-detail-name"
+        {...modelIdAttributes(keyModelId(props.row.key))}
+      >
+        {keyLabel(props.row.key)}
+      </p>
       <Show when={!props.wide}>
         <TokenKinds tokens={props.row.tokens} />
       </Show>

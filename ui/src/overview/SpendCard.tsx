@@ -4,10 +4,11 @@
 import { For, Show, createSignal, createUniqueId, useContext } from "solid-js";
 import { ChevronRight, DatabaseIcon } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
+import { modelIdAttributes } from "../clients/model-name";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
 import { TokenKinds } from "../usage/parts";
-import { keyLabel, priceShort, priceText } from "../usage/texts";
+import { keyLabel, keyModelId, priceShort, priceText } from "../usage/texts";
 import { UsageSourceContext } from "../usage/usage-source";
 import { NoData, RowBlock, ShowAll, noValue } from "./parts";
 
@@ -95,7 +96,7 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
                     <span
                       class="ov-model-name"
                       translate="no"
-                      title={keyLabel(row.key)}
+                      {...modelIdAttributes(keyModelId(row.key))}
                     >
                       {keyLabel(row.key)}
                     </span>

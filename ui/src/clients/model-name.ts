@@ -1,21 +1,70 @@
-// The name a person reads for a model id, in the model picker and on an
-// approval card: `claude-opus-5-5` reads «Claude Opus 5.5». Only ids in
-// Anthropic's own scheme, a known family and a version, are named; any other
-// id, a dated one included, shows as it is.
+// Only recognize model families and suffixes that have a clear product name.
+// A Claude alias identifies a family, since its version can vary by account.
+const claudeFamilies = new Map([
+  ["opus", "Opus"],
+  ["sonnet", "Sonnet"],
+  ["haiku", "Haiku"],
+  ["fable", "Fable"],
+]);
 
-const claudeFamilies: Readonly<Record<string, string>> = {
-  opus: "Opus",
-  sonnet: "Sonnet",
-  haiku: "Haiku",
-  fable: "Fable",
-};
+const claudeId = /^claude-([a-z]+)-(\d+)(?:-(\d))?(?:-\d{8})?(\[1m\])?$/;
+const claudeAlias = /^(?:claude-)?(opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/;
+const gptId =
+  /^gpt-(\d+(?:\.\d+)?o?)(?:-(?:(astra|luna|sol|terra|mini|nano|pro)|(codex)(?:-(mini|max))?))?(?:-\d{4}-\d{2}-\d{2})?$/;
+const qwenId =
+  /^qwen(\d+(?:\.\d+)?)(?:-(coder)(?:-(plus|flash))?|-(plus|flash|max|turbo))(?:-\d{4}-\d{2}-\d{2})?$/;
+const geminiId =
+  /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?)(?:-(preview|low|medium|high))?(?:-\d{2}-\d{2})?$/;
 
-const claudeId = /^claude-([a-z]+)-(\d+)(?:-(\d))?$/;
+function capitalize(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
 
 export function modelName(id: string): string {
-  const found = claudeId.exec(id);
-  const family = found?.[1] && claudeFamilies[found[1]];
-  if (!found || !family) return id;
-  const [, , major, minor] = found;
-  return `Claude ${family} ${minor === undefined ? major : `${major}.${minor}`}`;
+  const claude = claudeId.exec(id);
+  if (claude) {
+    const [, key = "", major, minor, context] = claude;
+    const family = claudeFamilies.get(key);
+    if (!family) return id;
+    const version = minor === undefined ? major : `${major}.${minor}`;
+    return `Claude ${family} ${version}${context ? " (1M)" : ""}`;
+  }
+
+  const alias = claudeAlias.exec(id);
+  if (alias) {
+    const [, key = "", context] = alias;
+    const family = key === "opusplan" ? "Opus Plan" : claudeFamilies.get(key);
+    return `Claude ${family}${context ? " (1M)" : ""}`;
+  }
+
+  const gpt = gptId.exec(id);
+  if (gpt) {
+    const [, version, variant, codex, size] = gpt;
+    const suffix = codex ? "-Codex" : variant ? ` ${capitalize(variant)}` : "";
+    return `GPT-${version}${suffix}${size ? `-${capitalize(size)}` : ""}`;
+  }
+
+  const qwen = qwenId.exec(id);
+  if (qwen) {
+    const [, version, family, tier, standalone] = qwen;
+    return [
+      `Qwen${version}`,
+      ...[family, tier, standalone].flatMap((word) =>
+        word ? [capitalize(word)] : [],
+      ),
+    ].join("-");
+  }
+
+  const gemini = geminiId.exec(id);
+  if (gemini) {
+    const [, version, family = "", channel] = gemini;
+    const tier = family === "flash-lite" ? "Flash-Lite" : capitalize(family);
+    return `Gemini ${version} ${tier}${channel === "preview" ? " Preview" : ""}`;
+  }
+
+  return id;
+}
+
+export function modelIdAttributes(id: string | null | undefined) {
+  return { title: id || undefined, "aria-description": id || undefined };
 }

@@ -969,10 +969,10 @@ async function setup() {
       code: { kind: "folder", path: join(dirname(repo), "overview-team") },
       agent_mode: "team",
       roles: [
-        { key: "pm", title: "ПМ", model: "claude-opus-4-8" },
-        { key: "lead", title: "Разработка" },
-        { key: "design", title: "Дизайн" },
-      ].map((role) => ({ ...role, client: "claude_code", start: "later" })),
+        { key: "pm", title: "ПМ", client: "claude_code", model: "claude-opus-4-8" },
+        { key: "lead", title: "Разработка", client: "codex", model: "gpt-6.2-sol" },
+        { key: "design", title: "Дизайн", client: "qwen_code", model: "qwen3-coder-plus" },
+      ].map((role) => ({ ...role, start: "later" })),
     };
     const { plan_hash } = await client.request("project.plan", { args: overview });
     const created = await client.request("project.create", { args: overview, plan_hash }, true);

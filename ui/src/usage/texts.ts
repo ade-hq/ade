@@ -6,6 +6,7 @@ import type {
   Common_UsageLimitShare,
   Common_UsageLimitWindow,
 } from "../ipc/wire.generated";
+import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import type {
   LimitsAccount,
@@ -282,6 +283,10 @@ export function keyId(key: SpendKey): string {
   }
 }
 
+export function keyModelId(key: SpendKey): string | undefined {
+  return key.kind === "model" ? key.model : undefined;
+}
+
 export function keyLabel(key: SpendKey): string {
   switch (key.kind) {
     case "project":
@@ -289,7 +294,7 @@ export function keyLabel(key: SpendKey): string {
     case "role":
       return key.label;
     case "model":
-      return key.model;
+      return modelName(key.model);
     case "no_account":
       return spend.noAccount(clientName(key.client));
     case "no_model":

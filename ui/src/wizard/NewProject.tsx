@@ -20,6 +20,7 @@ import {
   useContext,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
 import { useCore } from "../core/parts";
 import { teamClientIcon } from "../clients/marks";
 import type { Project } from "../data/projects-source";
@@ -675,7 +676,10 @@ function TeamStep(props: {
               <li class="wizard-member">
                 <span class="wizard-member-name">{role.name}</span>
                 <span class="wizard-member-hint">{role.hint}</span>
-                <span class="wizard-member-model">
+                <span
+                  class="wizard-member-model"
+                  {...modelIdAttributes(role.model)}
+                >
                   <ClientName client={teamClientIcon[role.client]}>
                     {clientModel(role)}
                   </ClientName>
@@ -704,7 +708,10 @@ function TeamStep(props: {
                 <span class="wizard-member-hint">
                   {strings.team.roleForm.reasons[role.reason]}
                 </span>
-                <span class="wizard-member-model">
+                <span
+                  class="wizard-member-model"
+                  {...modelIdAttributes(role.model)}
+                >
                   <ClientName client={teamClientIcon[role.client]}>
                     {clientModel(role)}
                   </ClientName>

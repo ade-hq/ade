@@ -5,6 +5,7 @@
 import { Errored, For, Loading, Show, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
 import { teamClientIcon } from "../clients/marks";
 import { strings } from "../strings";
 import { TasksIcon } from "./icons";
@@ -90,7 +91,7 @@ function PmCard(props: { session: TeamSession }) {
       >
         {(agent) => (
           <>
-            <p class="team-summary-value">
+            <p class="team-summary-value" {...modelIdAttributes(agent().model)}>
               <ClientName client={teamClientIcon[agent().client]}>
                 {clientModel(agent())}
               </ClientName>

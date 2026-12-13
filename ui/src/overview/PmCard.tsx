@@ -15,6 +15,7 @@ import { ClientMark } from "../clients/ClientMark";
 import { teamClientIcon } from "../clients/marks";
 import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes } from "../clients/model-name";
 import {
   createRoleAccount,
   rosterModel,
@@ -54,6 +55,7 @@ function PmModel(props: { session: TeamSession; agent: Agent }) {
       <button
         type="button"
         class="ov-picker-button"
+        {...modelIdAttributes(props.agent.model)}
         aria-label={text.modelLabel(clientModel(props.agent))}
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panel}
@@ -284,7 +286,10 @@ export function CorePmCard(props: {
             <div class="ov-pm-text">
               <p class="ov-pm-model">
                 <ClientName client={terminal()?.agent?.client ?? role().client}>
-                  <span class="ov-picker-value">
+                  <span
+                    class="ov-picker-value"
+                    {...modelIdAttributes((terminal()?.agent ?? role()).model)}
+                  >
                     {rosterModel(terminal()?.agent ?? role())}
                   </span>
                 </ClientName>

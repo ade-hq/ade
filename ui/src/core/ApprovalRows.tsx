@@ -19,7 +19,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
-import { modelName } from "../clients/model-name";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import { effortLabel } from "../clients/ModelPicker";
 import { CoreNotReady } from "../data/core-source";
 import {
@@ -296,7 +296,7 @@ function ApprovalFacts(props: {
       </Show>
       <Show when={"model" in terms()}>
         <Fact label={facts.model}>
-          <span translate="no">
+          <span translate="no" {...modelIdAttributes(terms().model)}>
             {(() => {
               const model = terms().model;
               return model ? modelName(model) : text.byClient;

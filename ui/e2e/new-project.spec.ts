@@ -2113,11 +2113,13 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · Claude Opus 5.5");
   await page.keyboard.press("Enter");
-  const opus = box.getByRole("option", { name: /^opus.*В 2 раза дороже/ });
+  const opus = box.getByRole("option", {
+    name: /^Claude Opus.*В 2 раза дороже/,
+  });
   await expect(opus).toBeVisible();
   await expect(opus).toHaveAttribute("title", /40.*1 млн токенов/);
   await expect(
-    box.getByRole("option", { name: /^sonnet.*В 2 раза дешевле/ }),
+    box.getByRole("option", { name: /^Claude Sonnet.*В 2 раза дешевле/ }),
   ).toBeVisible();
   await expect(
     box.getByRole("option", { name: /^equal-fixture.*Та же цена/ }),
@@ -2130,11 +2132,11 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(model).toHaveText("opus");
+  await expect(model).toHaveText("Claude Opus");
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(
-    box.getByText(/Роль «ПМ»: Claude Code, opus, Рабочий/),
+    box.getByText(/Роль «ПМ»: Claude Code, Claude Opus, Рабочий/),
   ).toBeVisible();
   const yes = box.getByRole("button", { name: "Да, создать", exact: true });
   await expect(yes).toBeEnabled();
