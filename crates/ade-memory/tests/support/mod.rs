@@ -24,21 +24,7 @@ pub const FAKE_PY: &str = include_str!("fake-python.sh");
 
 pub fn write_script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // The writer lives in a separate process, so another test's fork cannot inherit it.
-    let mut writer = Command::new("sh")
-        .args(["-c", "cat > \"$1\"", "ade-fixture"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writer
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
-    assert!(writer.wait().unwrap().success());
-    ade_platform::fixture_fs::set_file_mode(path, 0o755).unwrap();
+    ade_platform::fixture_fs::write_script(path, text, 0o755).unwrap();
 }
 
 /// Make everything under `path` writable again, so a temporary folder can be removed.

@@ -6,7 +6,6 @@ mod suite;
 
 #[test]
 fn native_startup_reaps_fixture_that_never_serves() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     use suite::harness::{WAIT, native};
@@ -15,13 +14,12 @@ fn native_startup_reaps_fixture_that_never_serves() {
     env.fixture = env.dir.join("never-serves");
     // The helper passes --marker first. exec retains the PID and gives the red run a
     // separate fail-safe deadline if the cleanup assertion fails.
-    std::fs::write(
+    ade_platform::fixture_fs::write_script(
         &env.fixture,
         "#!/bin/sh\nprintf '%s\\n' \"$$\" > fixture.pid\nprintf 'locked\\n' > \"$3\"\nexec /usr/bin/sleep 35\n",
+        0o700,
     )
     .expect("write the startup fixture");
-    std::fs::set_permissions(&env.fixture, std::fs::Permissions::from_mode(0o700))
-        .expect("make the startup fixture executable");
 
     let started = Instant::now();
     let result =
@@ -251,9 +249,8 @@ impl Unit {
         std::os::unix::fs::symlink(&self.env.fixture, self.env.dir.join("fixture"))
             .expect("link to the fixture binary");
         let path = self.env.dir.join("service-fixture");
-        std::fs::write(&path, script).expect("write the fixture wrapper");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
-            .expect("make the fixture wrapper executable");
+        ade_platform::fixture_fs::write_script(&path, script, 0o700)
+            .expect("write the executable fixture wrapper");
         path
     }
 }

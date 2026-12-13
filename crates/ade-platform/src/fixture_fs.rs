@@ -3,6 +3,32 @@
 
 use std::{io, path::Path, process::Command};
 
+/// Write executable test scripts outside the test process, so concurrent forks cannot inherit a writer.
+pub fn write_script(path: &Path, text: &str, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::{io::Write, process::Stdio};
+
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$1\"", "ade-fixture"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let result = writer.stdin.take().unwrap().write_all(text.as_bytes());
+        let status = writer.wait()?;
+        result?;
+        if !status.success() {
+            return Err(io::Error::other("fixture script writer failed"));
+        }
+        set_file_mode(path, mode)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (path, text, mode);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Make `link` a symbolic link to the directory `target`.
 pub fn link_directory(target: &Path, link: &Path) -> io::Result<()> {
     #[cfg(unix)]

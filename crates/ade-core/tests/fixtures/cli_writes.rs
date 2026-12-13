@@ -15,16 +15,16 @@ pub(super) fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
     let node = String::from_utf8(node.stdout).unwrap();
     for vendor in ["claude", "codex"] {
         let client = bin.join(vendor);
-        fs::write(
+        ade_platform::fixture_fs::write_script(
             &client,
-            format!(
+            &format!(
                 "#!/bin/sh\nexport ADE_CT5_VENDOR={vendor}\nexec {:?} {:?} \"$@\"\n",
                 node.trim(),
                 script
             ),
+            0o700,
         )
         .unwrap();
-        ade_platform::fixture_fs::set_file_mode(&client, 0o700).unwrap();
     }
     let profile = "export PATH=\"$HOME/bin:$PATH\"\n";
     for name in [".bash_profile", ".bashrc", ".profile"] {
