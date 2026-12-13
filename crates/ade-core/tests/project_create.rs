@@ -759,9 +759,10 @@ fn clone_authentication_fails_without_running_askpass_and_stderr_keeps_only_the_
     let (scratch, server, _) = https_git();
     let askpass = scratch.path().join("askpass");
     let ran = scratch.path().join("askpass-ran");
-    fs::write(
+    ade_platform::fixture_fs::write_script(
         &askpass,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display()),
+        &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display()),
+        0o700,
     )
     .unwrap();
     assert!(
