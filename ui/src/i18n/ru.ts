@@ -925,7 +925,8 @@ export const ru = {
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
       },
       write: {
-        label: (holder: string) => `Написать ${holder}`,
+        // A role's name cannot be declined after a verb, so it is addressed.
+        label: (holder: string) => `Кому: ${holder}`,
         send: "Отправить",
         sent: (holder: string) => `Сообщение для ${holder} сохранено.`,
         offline:

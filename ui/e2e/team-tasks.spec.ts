@@ -342,7 +342,7 @@ for (const { width, height } of [
 
       // The owner writes to the holder; it waits until the agent reads mail.
       await part(task, "Переписка агентов")
-        .getByRole("textbox", { name: "Написать Воркер 2" })
+        .getByRole("textbox", { name: "Кому: Воркер 2" })
         .fill("Проверь ещё адреса за NAT.");
       await part(task, "Переписка агентов")
         .getByRole("button", { name: "Отправить", exact: true })
@@ -554,7 +554,7 @@ for (const { width, height } of [
       await expect(messages).toContainText(
         "Агенты пока не писали друг другу по этой задаче.",
       );
-      const field = messages.getByRole("textbox", { name: "Написать Лид" });
+      const field = messages.getByRole("textbox", { name: "Кому: Лид" });
       await expect(field).toBeVisible();
       await capture(page, info, "write-first", messages);
       await field.fill("Сначала таблицы, потом перенос данных.");
