@@ -12,7 +12,7 @@ import {
   onSettled,
   useContext,
 } from "solid-js";
-import { ClientMark, ClientName } from "../clients/ClientMark";
+import { ClientMark } from "../clients/ClientMark";
 import { Bar, usageTone } from "../overview/parts";
 import { strings } from "../strings";
 import {
@@ -625,15 +625,13 @@ function AccountTable(props: {
       <For each={groups()} keyed={(group) => group.id}>
         {(group) => (
           <tbody>
+            {/* ADE-183: a section label, not a row: no mark, so a client's
+                group does not read as one of its accounts. */}
             <Show when={group().title}>
               {(title) => (
                 <tr class="usage-group-line">
                   <th colspan={columns} scope="rowgroup">
-                    <Show when={group().client} fallback={title()}>
-                      {(client) => (
-                        <ClientName client={client()}>{title()}</ClientName>
-                      )}
-                    </Show>
+                    {title()}
                   </th>
                 </tr>
               )}

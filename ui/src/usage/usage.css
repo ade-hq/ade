@@ -559,9 +559,16 @@
   inline-size: 20%;
 }
 
-.usage-group-line th {
-  padding-block-start: var(--space-4);
-  font-weight: 650;
+/* ADE-183: a client's group is a small muted label above its accounts, with
+   no row height or border of its own; the accounts are the rows. */
+.usage-table .usage-group-line th {
+  padding-block: var(--space-4) var(--space-1);
+  border-block-end: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .usage-line {
