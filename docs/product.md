@@ -133,3 +133,11 @@ Each point belongs in the implementation plan.
 14. Installing, signing in and setting up agents when the user has none.
 15. Rulesync and Basic Memory out of the box; a skills pack holding only skills the owner names one by one; onboarding that picks from it and explains our tools.
 16. The decisions listed under "Decisions since the first plan".
+17. One settings registry that people and agents both read and change; agents change any setting except the ones that can lock a person out.
+18. Git hosts beyond GitHub: the person picks the host when adding a project (GitHub first, then GitLab, SourceCraft, Gitea and Forgejo, Bitbucket).
+19. Repository and environment secrets and variables managed in adehq, values kept encrypted, agents write them without seeing them; team access with shared projects.
+20. OpenCode 2 and OpenCode 1, each with a one-line note on what it is for, then more agent clients through one client registry.
+21. Everything from the owner's limits-and-teams page: forecast, months, spend by project, account and task kind, budgets and API balance, the team tree and a map; adehq-started paid API runs only after the owner's card.
+22. Local models: download from a reviewed catalogue, try, make a team role, compare on a task.
+23. Team meetings: import a call or hold one in adehq, a transcript that names who spoke, a summary and task drafts a person approves.
+24. A document base per project, private or shared with the team, readable by agents.
