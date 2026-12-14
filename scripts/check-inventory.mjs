@@ -265,6 +265,12 @@ export function checkInventory(root) {
 
   const cargo = cargoPackages(readText("Cargo.lock") ?? "");
   const bun = bunPackages(readText("bun.lock") ?? "");
+  const shippedRows = new Map();
+  for (const ecosystem of ["cargo", "npm"]) {
+    const table = inventory.shipped?.[ecosystem]?.table;
+    const text = isText(table) ? readText(table) : undefined;
+    if (text !== undefined) shippedRows.set(ecosystem, readTable(text));
+  }
 
   for (const component of components) {
     if (!isText(component?.id)) continue;
@@ -322,6 +328,39 @@ export function checkInventory(root) {
           lock.ecosystem === "npm" ? "bun.lock" : "Cargo.lock",
           `${id}: ${lock.name} ${wanted} is not locked`,
         );
+
+      // Additional locks can be wrappers or dependencies with their own
+      // licences. Compare only the package named by the component itself.
+      const normalize = (value) => value.toLowerCase().replaceAll("_", "-");
+      if (
+        component.delivery !== "embedded" ||
+        !isText(name) ||
+        !isText(lock.name) ||
+        normalize(name) !== normalize(lock.name) ||
+        !["cargo", "npm"].includes(lock.ecosystem)
+      )
+        continue;
+      const table = inventory.shipped?.[lock.ecosystem]?.table;
+      const rows = shippedRows.get(lock.ecosystem);
+      if (!rows) continue; // checkShipped reports a missing table.
+      for (const [, lockedVersion] of packages.filter(
+        ([found, have]) => found === lock.name && versionMatches(have, wanted),
+      )) {
+        const matches = rows.filter(
+          ([pkg, ver]) => pkg === normalize(lock.name) && ver === lockedVersion,
+        );
+        if (matches.length === 0)
+          fail(
+            INVENTORY,
+            `${lock.name}@${lockedVersion}: ${INVENTORY} licence "${licence}"; no row in ${table}`,
+          );
+        for (const [, , listedLicence] of matches)
+          if (licence !== listedLicence)
+            fail(
+              INVENTORY,
+              `${lock.name}@${lockedVersion}: ${INVENTORY} licence "${licence}" differs from ${table} licence "${listedLicence}"`,
+            );
+      }
     }
 
     if (component.closure) checkClosure(component);
