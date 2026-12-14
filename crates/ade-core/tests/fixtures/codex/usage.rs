@@ -334,12 +334,21 @@ fn codex_usage_deduplicates_a_carried_response_across_homes() {
         &resumed.replace("response-4", "response-before-target-spawn"),
     );
     let mut next = ledger.launch(&mut store, 2, "target", Some(&state.binding.session));
-    assert_eq!(
-        ledger.boundary(2, &target),
-        fs::metadata(&target).unwrap().len()
-    );
+    let boundary = fs::metadata(&target).unwrap().len();
+    assert_eq!(ledger.boundary(2, &target), boundary);
     verify(&mut next, SESSION);
     append(&target, first.split_inclusive('\n').nth(2).unwrap());
+    store.sync_claude_usage("tab", &mut next, false).unwrap();
+    assert_eq!(ledger.count("usage_records"), 1);
+    let stored: i64 = ledger
+        .db
+        .query_row(
+            "SELECT read_bytes FROM adapter_cursors WHERE terminal_id='tab' AND generation=2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(u64::try_from(stored).unwrap(), boundary);
     append(&target, resumed);
     drain(&mut store, &mut next);
 

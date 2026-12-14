@@ -32,12 +32,13 @@ pub(crate) fn decode(
         .filter(|id| !id.is_empty())
         .ok_or(())?;
     let usage = &payload["usage"];
-    let required = |key| usage[key].as_u64().ok_or(());
+    let token_count = |value: &Value| u64::try_from(value.as_i64().ok_or(())?).map_err(|_| ());
+    let required = |key| token_count(&usage[key]);
     let cached = required("cached_input_tokens")?;
     let input = required("input_tokens")?.checked_sub(cached).ok_or(())?;
     let cache_write = usage
         .get("cache_write_input_tokens")
-        .map_or(Ok(0), |count| count.as_u64().ok_or(()))?;
+        .map_or(Ok(0), token_count)?;
     let at = row["timestamp"]
         .as_str()
         .and_then(parse_limit_timestamp)

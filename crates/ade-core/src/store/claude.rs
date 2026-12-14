@@ -564,15 +564,9 @@ impl Store {
                 Ok(batch) => batch,
                 Err(_) => return Ok(true),
             };
-            if batch.read_bytes != cursor && batch.records.is_empty() {
-                self.pending_cursors
-                    .entry(key.clone())
-                    .and_modify(|(read, _)| *read = batch.read_bytes)
-                    .or_insert_with(|| (batch.read_bytes, Instant::now()));
-                cursor = batch.read_bytes;
-            } else if batch.read_bytes != cursor {
+            let mut changed_hours = Vec::new();
+            if batch.read_bytes != cursor && !batch.records.is_empty() {
                 let tx = self.connection.transaction()?;
-                let mut changed_hours: Vec<i64> = Vec::new();
                 let (client, source) = match state.binding.client {
                     AccountClient::ClaudeCode => ("claude_code", "transcript"),
                     AccountClient::Codex => ("codex", "session_file"),
@@ -615,11 +609,23 @@ impl Store {
                         super::usage::count_task_usage(&tx, terminal, generation, client, &record)?;
                     }
                 }
-                tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
-                    params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
-                tx.commit()?;
-                self.notify_usage_commit(terminal, generation, &changed_hours);
-                self.pending_cursors.remove(key);
+                if changed_hours.is_empty() {
+                    tx.rollback()?;
+                } else {
+                    tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
+                        params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
+                    tx.commit()?;
+                    self.notify_usage_commit(terminal, generation, &changed_hours);
+                    self.pending_cursors.remove(key);
+                }
+            }
+            if batch.read_bytes != cursor {
+                if changed_hours.is_empty() {
+                    self.pending_cursors
+                        .entry(key.clone())
+                        .and_modify(|(read, _)| *read = batch.read_bytes)
+                        .or_insert_with(|| (batch.read_bytes, Instant::now()));
+                }
                 cursor = batch.read_bytes;
             }
             if batch.unreadable || !drain || !batch.more {
