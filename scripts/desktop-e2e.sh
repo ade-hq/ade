@@ -1297,6 +1297,10 @@ EOF
     autostart_systemctl start "$autostart_unit" &&
     check_autostart disabled active &&
     autostart_window enable 1440 900 &&
+    check_autostart enabled-runtime active &&
+    # The e2e window omits the native close command. Use the same systemd
+    # stop operation as the Linux close path, and wait for it here.
+    autostart_systemctl stop "$autostart_unit" &&
     check_autostart enabled-runtime inactive &&
     rm -f -- "$autostart_root/port.json" &&
     autostart_systemctl start "$autostart_unit" &&

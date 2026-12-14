@@ -3395,16 +3395,9 @@
     ) {
       await enableTerminalScreenReader();
     }
-    if (globalThis.ADE_E2E_AUTOSTART) {
+    if (globalThis.ADE_E2E_AUTOSTART)
       await startAtLogin(globalThis.ADE_E2E_AUTOSTART);
-      if (globalThis.ADE_E2E_AUTOSTART === "enable" && failures === 0) {
-        // The native close destroys the window. The shell verifies that it
-        // stopped the fixture unit and left its start-at-login link enabled.
-        await log("finished failures=0");
-        await call("window_finish_close", { stopCore: true });
-        return;
-      }
-    } else if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
+    else if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
       await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);
