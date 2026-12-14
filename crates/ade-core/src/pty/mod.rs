@@ -493,8 +493,9 @@ impl Manager {
         }
     }
 
-    /// Takes every live project's terminal history from the store as it
-    /// opens, before recovery restores a terminal (core-ipc 20.2).
+    /// Takes every project's terminal history from the store as it opens,
+    /// removed projects included, before recovery restores a terminal
+    /// (core-ipc 20.2).
     pub(crate) fn set_histories(&self, histories: Vec<(String, u32)>) {
         let histories: HashMap<_, _> = histories
             .into_iter()

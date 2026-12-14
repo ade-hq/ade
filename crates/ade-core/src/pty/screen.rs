@@ -82,7 +82,7 @@ impl Screen {
     }
 
     pub fn new_generation(&mut self, seq: u64, size: Size) {
-        *self = Self::new(size);
+        *self = Self::new(size, self.history);
         self.scan = seq;
         self.cut = seq;
     }
