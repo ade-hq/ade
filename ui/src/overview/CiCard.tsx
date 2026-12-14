@@ -1,7 +1,14 @@
 // «CI»: the latest run of the default branch and how many other runs are
 // going now. The block opens in place to that run's jobs and the live runs. Each
 // list previews its first five items, and «Все прогоны» opens the «CI» tab.
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Show,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onSettled,
+} from "solid-js";
 import {
   ArrowRight,
   BranchIcon,
@@ -26,25 +33,50 @@ export function CiBadge(props: { status: CiStatus }) {
   );
 }
 
-function Stage(props: { stage: CiStage }) {
+function Stage(props: {
+  stage: CiStage;
+  strip?: boolean;
+  measuring?: boolean;
+}) {
+  const status = () => text.status[props.stage.status];
   return (
-    <li class="ov-stage" data-status={props.stage.status}>
+    <li
+      class={props.measuring ? "ov-stage-probe" : "ov-stage"}
+      data-status={props.stage.status}
+      title={props.strip ? status() : undefined}
+    >
       <StatusGlyph status={props.stage.status} />
-      <span class="ov-stage-name" translate="no" title={props.stage.name}>
+      <span
+        class={props.measuring ? "ov-stage-probe-name" : "ov-stage-name"}
+        translate="no"
+        title={props.stage.name}
+      >
         {props.stage.name}
       </span>
       <span class="ov-stage-result">
-        <span>{text.status[props.stage.status]}</span>
+        <span
+          class={
+            props.strip && props.stage.detail ? "visually-hidden" : undefined
+          }
+        >
+          {status()}
+        </span>
         <Show when={props.stage.detail}>
           {" "}
-          <span class="ov-stage-detail">{props.stage.detail}</span>
+          <span
+            class={
+              props.measuring ? "ov-stage-probe-detail" : "ov-stage-detail"
+            }
+          >
+            {props.stage.detail}
+          </span>
         </Show>
       </span>
     </li>
   );
 }
 
-function CiStages(props: { stages: readonly CiStage[] }) {
+function CiStageList(props: { stages: readonly CiStage[] }) {
   return (
     <ListPreview count={props.stages.length} initial={stagesShown}>
       {(limit, id) => (
@@ -55,6 +87,60 @@ function CiStages(props: { stages: readonly CiStage[] }) {
         </ul>
       )}
     </ListPreview>
+  );
+}
+
+function CiStages(props: { stages: readonly CiStage[] }) {
+  const [fits, setFits] = createSignal(false);
+  let slot!: HTMLDivElement;
+  let strip!: HTMLUListElement;
+
+  onSettled(() => {
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      setFits(
+        strip.getBoundingClientRect().width <=
+          slot.getBoundingClientRect().width,
+      );
+    };
+    const observer = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    });
+    observer.observe(slot);
+    observer.observe(strip);
+    measure();
+    onCleanup(() => {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    });
+  });
+
+  return (
+    <div class="ov-stage-fit" ref={(element) => (slot = element)}>
+      <ul
+        ref={(element) => (strip = element)}
+        class="ov-stages ov-stages-strip"
+        aria-label={text.stagesLabel}
+        aria-hidden={fits() ? undefined : "true"}
+      >
+        <For each={props.stages}>
+          {(stage, index) => (
+            <>
+              <Show when={index() > 0}>
+                <li class="ov-stage-arrow" aria-hidden="true">
+                  <ArrowRight />
+                </li>
+              </Show>
+              <Stage stage={stage} strip measuring={!fits()} />
+            </>
+          )}
+        </For>
+      </ul>
+      <Show when={!fits()}>
+        <CiStageList stages={props.stages} />
+      </Show>
+    </div>
   );
 }
 

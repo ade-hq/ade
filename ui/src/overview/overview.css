@@ -563,7 +563,8 @@
   column-gap: var(--space-2);
 }
 
-.ov-stage-name {
+.ov-stage-name,
+.ov-stage-probe-name {
   overflow: hidden;
   font-size: var(--text-sm);
   font-weight: 600;
@@ -583,9 +584,60 @@
   overflow-wrap: anywhere;
 }
 
-.ov-stage-detail {
+.ov-stage-detail,
+.ov-stage-probe-detail {
   flex: none;
   inline-size: max-content;
+}
+
+.ov-stage-fit {
+  position: relative;
+  min-inline-size: 0;
+  overflow: clip;
+}
+
+.ov-stages-strip {
+  display: flex;
+  align-items: center;
+  inline-size: max-content;
+  min-inline-size: 100%;
+}
+
+/* Measure the same strip the card shows, even while the rows are in use. */
+.ov-stages-strip[aria-hidden="true"] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  visibility: hidden;
+}
+
+.ov-stages-strip :is(.ov-stage, .ov-stage-probe) {
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: auto;
+  justify-items: center;
+  gap: 0.125rem;
+}
+
+.ov-stages-strip :is(.ov-stage-name, .ov-stage-probe-name) {
+  inline-size: max-content;
+  overflow: visible;
+}
+
+.ov-stages-strip .ov-stage-result {
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ov-stage-arrow {
+  flex: none;
+}
+
+.ov-stage-arrow .icon {
+  display: block;
+  inline-size: 1rem;
+  block-size: 1rem;
 }
 
 .ov-ci-line {
@@ -726,12 +778,12 @@
 }
 
 @container (min-width: 44rem) {
-  .ov-ci-panel .ov-stage > .status-glyph {
+  .ov-ci-panel :is(.ov-stage, .ov-stage-probe) > .status-glyph {
     inline-size: 1rem;
     block-size: 1rem;
   }
 
-  .ov-ci-panel .ov-stage-name {
+  .ov-ci-panel :is(.ov-stage-name, .ov-stage-probe-name) {
     line-height: 1.25rem;
   }
 

@@ -552,25 +552,24 @@ for (const width of [390, 1440]) {
       })),
     ];
     const url = `/?project=${projectId}`;
-    await open(page, width, url, {
-      ciRuns: [
-        {
-          number: 42,
-          workflow: "Full gate",
-          branch: "main",
-          head_sha: "a".repeat(40),
-          status: "running",
-          started_at: at,
-          duration_seconds: null,
-          jobs,
-        },
-      ],
-    });
+    const run: Projects_ci_run = {
+      number: 42,
+      workflow: "Full gate",
+      branch: "main",
+      head_sha: "a".repeat(40),
+      status: "running",
+      started_at: at,
+      duration_seconds: null,
+      jobs,
+    };
+    await open(page, width, url, { ciRuns: [run] });
     await expect(card).toContainText("#42");
     await expand.click();
     await expect(expand).toHaveAttribute("aria-expanded", "true");
-    await shot(card, {
-      path: info.outputPath(`ci-card-${width}.png`),
+    await expect(card.locator(".ov-stages-strip")).toBeHidden();
+    await card.scrollIntoViewIfNeeded();
+    await shot(width === 1440 ? page : card, {
+      path: info.outputPath(`ci-card-list-${width}.png`),
       animations: "disabled",
     });
 
@@ -624,6 +623,51 @@ for (const width of [390, 1440]) {
     ).toBeLessThanOrEqual(
       await card.evaluate((element) => element.clientWidth + 1),
     );
+
+    if (width === 1440) {
+      const shortRun: Projects_ci_run = {
+        ...run,
+        number: 43,
+        status: "passed",
+        duration_seconds: 460,
+        jobs: [
+          { name: "Build", status: "passed", duration_seconds: 134 },
+          { name: "Test", status: "passed", duration_seconds: 207 },
+          { name: "Package", status: "passed", duration_seconds: 51 },
+          { name: "Deploy", status: "passed", duration_seconds: 68 },
+        ],
+      };
+      await page.evaluate(
+        ({ projectId, shortRun }) => {
+          const bridge = (
+            window as unknown as {
+              ADE_BRIDGE: { emit(name: string, data: object): void };
+            }
+          ).ADE_BRIDGE;
+          bridge.emit("project.ci.updated", {
+            project_id: projectId,
+            ci: { state: "ready", runs: [shortRun] },
+          });
+        },
+        { projectId, shortRun },
+      );
+      await expect(card).toContainText("#43");
+      const strip = card.locator(".ov-stages-strip");
+      await expect(strip).toBeVisible();
+      await expect(strip.locator(".ov-stage-arrow")).toHaveCount(3);
+      await expect(strip.locator(".ov-stage-detail").first()).toHaveText(
+        "2 мин 14 с",
+      );
+      await card.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath("ci-card-strip-1440.png"),
+        animations: "disabled",
+      });
+
+      await page.setViewportSize({ width: 320, height: 844 });
+      await expect(strip).toBeHidden();
+      await expect(card.locator(".ov-stage")).toHaveCount(4);
+    }
   });
 
   test(`Worktree shows the known list while Git is read at ${width}px`, async ({
