@@ -115,7 +115,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 21
     env:
       PLAYWRIGHT_PROJECT: webkit
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
@@ -143,6 +143,7 @@ jobs:
 
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
+        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 10 || 6 }}
         run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)"
 
       - name: Upload browser screenshots
@@ -159,7 +160,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 17
     env:
       PLAYWRIGHT_PROJECT: chromium
       ADE_PLAYWRIGHT_CONTAINER: "1"
@@ -173,7 +174,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -189,6 +190,7 @@ jobs:
       # phone e2e through the local relay for both Chromium and WebKit, so one
       # shared job covers both browsers without building twice.
       - name: Build phone wasm and run phone e2e through a local relay
+        timeout-minutes: 19
         shell: bash
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
@@ -199,7 +201,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.suite == 'workspace' && 21 || 22 }}
     strategy:
       fail-fast: false
       matrix:
@@ -227,13 +229,16 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Run Vitest
         if: matrix.suite == 'workspace'
+        timeout-minutes: 1
         run: bun run test:ui
       - *build-web
       - name: Run Rust workspace tests
         if: matrix.suite == 'workspace'
+        timeout-minutes: 17
         run: bun run test:rust
       - name: Run Rust loopback and desktop tests
         if: matrix.suite == 'features'
+        timeout-minutes: 20
         run: |
           bun run test:rust:loopback
           bun run test:rust:desktop-e2e
@@ -241,6 +246,7 @@ jobs:
       # every test entry point refuses, and the escape lets through one named script or spec.
       - name: Prove the local-test guard
         if: matrix.suite == 'workspace'
+        timeout-minutes: 1
         run: bash scripts/ci/check-local-test-guard.sh
       - name: Save the Cargo download cache from main
         if: matrix.suite == 'workspace' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -295,7 +301,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 24
     env: &desktop-env
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -312,6 +318,7 @@ jobs:
       - *restore-cargo
       - *build-web
       - name: Run desktop smoke test
+        timeout-minutes: 11
         run: bun run e2e:desktop
       - name: Upload smoke logs and screenshots
         if: always()
@@ -327,7 +334,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     env: *desktop-env
     steps:
       - *checkout
@@ -339,6 +346,7 @@ jobs:
       - *build-web
       - *pull-playwright
       - name: Run desktop real-core e2e
+        timeout-minutes: 11
         run: bun run e2e:core
       - name: Upload real-core logs and screenshots
         if: always()
@@ -396,7 +404,7 @@ jobs:
           - name: macOS
             os: macos-15
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 45 || 30 }}
+    timeout-minutes: ${{ matrix.name == 'macOS' && 47 || 23 }}
     defaults:
       run:
         shell: bash
@@ -419,6 +427,7 @@ jobs:
         run: bun run lint:rust
       - name: Run unit tests
         id: unit-tests
+        timeout-minutes: ${{ matrix.name == 'macOS' && 40 || 15 }}
         # Only a row with required: false (ADE-49 above) lets its unit tests fail without
         # failing the job; types, the web build and Clippy stay blocking. toJSON tells an explicit
         # false from a missing field, which `==` would count as false too.
