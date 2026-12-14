@@ -769,6 +769,38 @@ for (const viewport of sizes) {
       ).toBeVisible();
     });
 
+    test("a full ring's «100 %» keeps clear of the ring", async ({ page }) => {
+      // At the ring's usual size «100 %» was as wide as the ring's inside
+      // and ran into the stroke (ADE-206). Its box must leave a pixel clear
+      // on each side of the inner circle.
+      await page.goto("/?project=demo-granit");
+      const dial = page
+        .getByRole("region", { name: "Лимиты проекта" })
+        .locator('[data-account="demo-account-codex-5"] .ov-limit-window')
+        .filter({ hasText: "Неделя" })
+        .locator(".ov-limit-dial");
+      await expect(dial.locator(".ov-limit-value")).toHaveText(/^100\s%$/);
+      const fit = await dial.evaluate((element) => {
+        const svg = element.querySelector("svg");
+        const track =
+          element.querySelector<SVGCircleElement>(".ov-limit-track");
+        const value = element.querySelector(".ov-limit-value");
+        if (!svg || !track || !value) return null;
+        const scale =
+          svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+        const stroke = Number.parseFloat(getComputedStyle(track).strokeWidth);
+        return {
+          inner: (2 * track.r.baseVal.value - stroke) * scale,
+          value: value.getBoundingClientRect().width,
+        };
+      });
+      if (!fit) throw new Error("the week ring has no dial");
+      expect(
+        fit.value,
+        `«100 %» inside the ring's ${String(fit.inner)} px inner circle`,
+      ).toBeLessThanOrEqual(fit.inner - 2);
+    });
+
     test("the keyboard reaches and opens a row with a visible ring", async ({
       page,
     }) => {

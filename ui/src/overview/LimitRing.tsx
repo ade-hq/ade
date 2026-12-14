@@ -75,7 +75,12 @@ export function LimitRing(props: Ring) {
             />
           </Show>
         </svg>
-        <span class="ov-limit-value">{value()}</span>
+        <span
+          class="ov-limit-value"
+          data-full={(props.percent ?? 0) >= 100 ? "" : undefined}
+        >
+          {value()}
+        </span>
       </span>
       <Show
         when={left()}

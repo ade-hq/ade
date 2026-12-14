@@ -1024,6 +1024,13 @@
   white-space: nowrap;
 }
 
+/* «100 %» at that size is as wide as the ring's inside (33 px) and runs
+   into the stroke; a step smaller and a little tighter it keeps clear. */
+.ov-limit-value[data-full] {
+  font-size: 0.625rem;
+  letter-spacing: -0.03em;
+}
+
 .ov-limit-window[data-level="warn"] .ov-limit-value {
   color: var(--warn);
 }
