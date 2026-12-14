@@ -94,6 +94,15 @@ pub struct CiRun {
     pub status: CiStatus,
     pub started_at: Timestamp,
     pub duration_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Vec<CiJob>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiJob {
+    pub name: String,
+    pub status: CiStatus,
+    pub duration_seconds: Option<u64>,
 }
 
 pub type ProjectCiResponse = Success<ProjectCi>;

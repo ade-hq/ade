@@ -10,6 +10,7 @@ import type {
   Common_Project,
   Common_Terminal,
   Common_Worktree,
+  Projects_ci_run,
 } from "../src/ipc/wire.generated";
 
 const projectId = "01a254bc-f780-7001-8001-82000000001a";
@@ -208,6 +209,7 @@ type Setup = {
   listDelayMs: number;
   /** The reason `account.sign_in` refuses with, when it does. */
   signInRefusal: string | null;
+  ciRuns?: Projects_ci_run[];
   epoch: string;
   at: string;
 } & FixtureBuild;
@@ -385,6 +387,9 @@ function coreBridge(setup: Setup) {
               case "terminal.list":
                 reply(frame.id, { terminals: setup.terminals });
                 break;
+              case "project.ci":
+                reply(frame.id, { state: "ready", runs: setup.ciRuns ?? [] });
+                break;
               case "worktree.list": {
                 state.listAsked++;
                 setTimeout(() => {
@@ -513,6 +518,98 @@ async function open(
 }
 
 for (const width of [390, 1440]) {
+  test(`CI card and tab show workflow jobs at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const card = page.getByRole("region", { name: "CI", exact: true });
+    const expand = card.getByRole("button", { name: "CI", exact: true });
+    const openCi = card.getByRole("link", { name: "Открыть CI", exact: true });
+    const latest = page.locator(".ci-latest");
+
+    await page.goto("/?data=demo&project=demo-lotos");
+    await expand.click();
+    await expect(card.locator(".ov-stage")).toHaveCount(4);
+    await openCi.click();
+    await expect(latest.locator(".ci-step")).toHaveCount(4);
+
+    const longName =
+      "CrossCompileForEverySupportedPlatformAndPublishArtifactsForEachArchitecture";
+    const jobs: NonNullable<Projects_ci_run["jobs"]> = [
+      { name: "Quick checks", status: "passed", duration_seconds: 11 },
+      { name: longName, status: "running", duration_seconds: 38 },
+      { name: "Unit tests", status: "failed", duration_seconds: 83 },
+      { name: "Deploy", status: "skipped", duration_seconds: null },
+      { name: "Package", status: "queued", duration_seconds: null },
+      ...Array.from({ length: 15 }, (_, index) => ({
+        name: `${longName}-${index + 1}`,
+        status: "passed" as const,
+        duration_seconds: 19,
+      })),
+    ];
+    const url = `/?project=${projectId}`;
+    await open(page, width, url, {
+      ciRuns: [
+        {
+          number: 42,
+          workflow: "Full gate",
+          branch: "main",
+          head_sha: "a".repeat(40),
+          status: "running",
+          started_at: at,
+          duration_seconds: null,
+          jobs,
+        },
+      ],
+    });
+    await expect(card).toContainText("#42");
+    await expand.click();
+    await expect(expand).toHaveAttribute("aria-expanded", "true");
+    await shot(card, {
+      path: info.outputPath(`ci-card-${width}.png`),
+      animations: "disabled",
+    });
+
+    await openCi.click();
+    await expect(latest).toContainText("#42");
+    await shot(latest, {
+      path: info.outputPath(`ci-tab-${width}.png`),
+      animations: "disabled",
+    });
+    await expect(latest.locator(".ci-step")).toHaveCount(jobs.length);
+    await expect(latest.getByText(longName, { exact: true })).toBeVisible();
+    await expect(
+      latest.locator('[data-status="failed"].ci-step'),
+    ).toContainText("1 мин 23 с");
+    await expect(
+      latest.locator('[data-status="skipped"].ci-step'),
+    ).toContainText("Пропущен");
+    expect(
+      await latest.evaluate((element) => element.scrollWidth),
+    ).toBeLessThanOrEqual(
+      await latest.evaluate((element) => element.clientWidth + 1),
+    );
+
+    await page.goto(url);
+    await expand.click();
+    const preview = card.locator(".ov-stage");
+    await expect(preview).toHaveCount(5);
+    await expect(preview.filter({ hasText: "Deploy" })).toContainText(
+      "Пропущен",
+    );
+    await expect(preview.filter({ hasText: "Package" })).toContainText(
+      "В очереди",
+    );
+    await expect(preview.filter({ hasText: longName })).toContainText("38 с");
+    await card.getByRole("button", { name: "Показать все (20)" }).click();
+    await expect(preview).toHaveCount(jobs.length);
+    expect(
+      await card.evaluate((element) => element.scrollWidth),
+    ).toBeLessThanOrEqual(
+      await card.evaluate((element) => element.clientWidth + 1),
+    );
+  });
+
   test(`Worktree shows the known list while Git is read at ${width}px`, async ({
     page,
   }, info) => {

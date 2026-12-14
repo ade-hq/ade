@@ -28,6 +28,16 @@
         "head_sha": { "type": "string" },
         "status": { "enum": ["queued", "running", "passed", "failed", "skipped", "cancelled", "neutral", "unknown"] },
         "started_at": { "type": "string", "format": "date-time" },
+        "duration_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/ci_job" } }
+      }
+    },
+    "ci_job": {
+      "type": "object",
+      "required": ["name", "status", "duration_seconds"],
+      "properties": {
+        "name": { "type": "string" },
+        "status": { "enum": ["queued", "running", "passed", "failed", "skipped", "cancelled", "neutral", "unknown"] },
         "duration_seconds": { "type": ["integer", "null"], "minimum": 0 }
       }
     },

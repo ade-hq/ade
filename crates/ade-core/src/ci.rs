@@ -10,7 +10,7 @@ use std::{
 };
 
 use ade_platform::{Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, Signal};
-use chrono::{DateTime, SecondsFormat};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
     supervisor::Service,
     wire::{
         events::SubscriptionData,
-        telemetry::{CiRun, CiStatus, ProjectCi},
+        telemetry::{CiJob, CiRun, CiStatus, ProjectCi},
     },
 };
 
@@ -259,7 +259,12 @@ fn read_branches(gh: &Gh<'_>, repository: &str, branches: Vec<&str>) -> ProjectC
         };
         runs.extend(latest);
     }
-    ProjectCi::Ready { runs }
+    if let Some((Some(id), run)) = runs.first_mut() {
+        run.jobs = read_jobs(gh, repository, *id);
+    }
+    ProjectCi::Ready {
+        runs: runs.into_iter().map(|(_, run)| run).collect(),
+    }
 }
 
 fn branches_to_query<'a>(default_branch: Option<&'a str>, head: Option<&'a str>) -> Vec<&'a str> {
@@ -466,6 +471,7 @@ struct Response {
 
 #[derive(Deserialize)]
 struct WorkflowRun {
+    id: Option<u64>,
     run_number: u64,
     name: String,
     head_branch: Option<String>,
@@ -477,26 +483,30 @@ struct WorkflowRun {
     updated_at: String,
 }
 
-fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<CiRun>, serde_json::Error> {
+fn ci_status(status: &str, conclusion: Option<&str>) -> CiStatus {
+    match (status, conclusion) {
+        ("in_progress", _) => CiStatus::Running,
+        ("queued" | "requested" | "pending" | "waiting", _) => CiStatus::Queued,
+        ("completed", Some("success")) => CiStatus::Passed,
+        (
+            "completed",
+            Some("failure" | "timed_out" | "action_required" | "startup_failure" | "stale"),
+        ) => CiStatus::Failed,
+        ("completed", Some("skipped")) => CiStatus::Skipped,
+        ("completed", Some("cancelled")) => CiStatus::Cancelled,
+        ("completed", Some("neutral")) => CiStatus::Neutral,
+        _ => CiStatus::Unknown,
+    }
+}
+
+fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<(Option<u64>, CiRun)>, serde_json::Error> {
     let response: Response = serde_json::from_slice(bytes)?;
     let mut runs: Vec<_> = response
         .workflow_runs
         .into_iter()
         .filter(|run| run.head_branch.as_deref() == Some(branch))
         .filter_map(|run| {
-            let status = match (run.status.as_str(), run.conclusion.as_deref()) {
-                ("in_progress", _) => CiStatus::Running,
-                ("queued" | "requested" | "pending" | "waiting", _) => CiStatus::Queued,
-                ("completed", Some("success")) => CiStatus::Passed,
-                (
-                    "completed",
-                    Some("failure" | "timed_out" | "action_required" | "startup_failure" | "stale"),
-                ) => CiStatus::Failed,
-                ("completed", Some("skipped")) => CiStatus::Skipped,
-                ("completed", Some("cancelled")) => CiStatus::Cancelled,
-                ("completed", Some("neutral")) => CiStatus::Neutral,
-                _ => CiStatus::Unknown,
-            };
+            let status = ci_status(&run.status, run.conclusion.as_deref());
             let started = DateTime::parse_from_rfc3339(
                 run.run_started_at.as_deref().unwrap_or(&run.created_at),
             )
@@ -508,20 +518,76 @@ fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<CiRun>, serde_json::Error>
             } else {
                 None
             };
-            Some(CiRun {
-                number: run.run_number,
-                workflow: run.name,
-                branch: branch.to_owned(),
-                head_sha: run.head_sha,
-                status,
-                started_at: started.to_utc().to_rfc3339_opts(SecondsFormat::Secs, true),
-                duration_seconds,
-            })
+            Some((
+                run.id,
+                CiRun {
+                    number: run.run_number,
+                    workflow: run.name,
+                    branch: branch.to_owned(),
+                    head_sha: run.head_sha,
+                    status,
+                    started_at: started.to_utc().to_rfc3339_opts(SecondsFormat::Secs, true),
+                    duration_seconds,
+                    jobs: None,
+                },
+            ))
         })
         .collect();
-    runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    runs.sort_by(|a, b| b.1.started_at.cmp(&a.1.started_at));
     runs.truncate(5);
     Ok(runs)
+}
+
+#[derive(Deserialize)]
+struct JobsPage {
+    jobs: Vec<WorkflowJob>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowJob {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+}
+
+fn jobs_endpoint(repository: &str, run_id: u64) -> String {
+    format!("repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
+}
+
+fn read_jobs(gh: &Gh<'_>, repository: &str, run_id: u64) -> Option<Vec<CiJob>> {
+    let pages: Vec<JobsPage> = gh
+        .api(
+            &jobs_endpoint(repository, run_id),
+            &["--paginate", "--slurp"],
+        )
+        .ok()?;
+    let now = Utc::now().fixed_offset();
+    Some(
+        pages
+            .into_iter()
+            .flat_map(|page| page.jobs)
+            .skip(1)
+            .map(|job| {
+                let status = ci_status(&job.status, job.conclusion.as_deref());
+                let timestamp = |value: Option<&str>| DateTime::parse_from_rfc3339(value?).ok();
+                let started = timestamp(job.started_at.as_deref());
+                let ended = match status {
+                    CiStatus::Running => Some(now),
+                    CiStatus::Queued | CiStatus::Skipped => None,
+                    _ => timestamp(job.completed_at.as_deref()),
+                };
+                CiJob {
+                    name: job.name,
+                    status,
+                    duration_seconds: ended
+                        .zip(started)
+                        .and_then(|(end, start)| u64::try_from((end - start).num_seconds()).ok()),
+                }
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -638,16 +704,48 @@ mod tests {
         let current = include_bytes!("../tests/fixtures/project-ci/current.json");
 
         let runs = map_runs(main, "main").unwrap();
-        assert_eq!(runs[0].number, 42);
-        assert_eq!(runs[0].status, CiStatus::Running);
-        assert_eq!(runs[0].duration_seconds, None);
-        assert_eq!(runs[1].number, 40);
-        assert_eq!(runs[1].status, CiStatus::Passed);
-        assert_eq!(runs[1].duration_seconds, Some(1470));
+        assert_eq!(runs[0].1.number, 42);
+        assert_eq!(runs[0].1.status, CiStatus::Running);
+        assert_eq!(runs[0].1.duration_seconds, None);
+        assert_eq!(runs[1].1.number, 40);
+        assert_eq!(runs[1].1.status, CiStatus::Passed);
+        assert_eq!(runs[1].1.duration_seconds, Some(1470));
         assert!(map_runs(current, "main").unwrap().is_empty());
         let runs = map_runs(current, "team/ci-overview").unwrap();
-        assert_eq!(runs[0].number, 41);
-        assert_eq!(runs[1].status, CiStatus::Failed);
-        assert_eq!(runs[1].started_at, "2026-03-02T09:51:23Z");
+        assert_eq!(runs[0].1.number, 41);
+        assert_eq!(runs[1].1.status, CiStatus::Failed);
+        assert_eq!(runs[1].1.started_at, "2026-03-02T09:51:23Z");
+    }
+
+    #[test]
+    fn project_ci_reads_jobs_for_the_latest_run_across_pages() {
+        use crate::tasks::ci_receipts::tests::{FakeGh, REPOSITORY};
+
+        let fixture = FakeGh::new([
+            (
+                format!("repos/{REPOSITORY}/actions/runs"),
+                include_str!("../tests/fixtures/project-ci/main.json").into(),
+            ),
+            (
+                jobs_endpoint(REPOSITORY, 4200),
+                include_str!("../tests/fixtures/project-ci/jobs.json").into(),
+            ),
+        ]);
+        let gh = Gh::connect(&fixture.platform).unwrap();
+        let ProjectCi::Ready { runs } = read_branches(&gh, REPOSITORY, vec!["main"]) else {
+            panic!("overview unavailable");
+        };
+        let jobs = runs[0].jobs.as_ref().expect("jobs on the latest run");
+        assert_eq!(jobs.len(), 4);
+        assert_eq!(jobs[0].name, "Check");
+        assert_eq!(jobs[0].status, CiStatus::Running);
+        assert!(jobs[0].duration_seconds.is_some());
+        assert_eq!(jobs[1].status, CiStatus::Failed);
+        assert_eq!(jobs[1].duration_seconds, Some(259));
+        assert_eq!(jobs[2].status, CiStatus::Skipped);
+        assert_eq!(jobs[2].duration_seconds, None);
+        assert_eq!(jobs[3].status, CiStatus::Passed);
+        assert_eq!(jobs[3].duration_seconds, Some(30));
+        assert!(runs[1..].iter().all(|run| run.jobs.is_none()));
     }
 }

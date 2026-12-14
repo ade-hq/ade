@@ -2446,6 +2446,7 @@ export type Projects_ci_run = {
     | "unknown";
   started_at: string;
   duration_seconds: number | null;
+  jobs?: Projects_ci_job[];
 };
 
 export type Common_BranchName = string;
@@ -3962,6 +3963,20 @@ export type Common_AccountLimitGate = {
   percent: number | null;
   window: string | null;
   resets_at: Common_Timestamp | null;
+};
+
+export type Projects_ci_job = {
+  name: string;
+  status:
+    | "queued"
+    | "running"
+    | "passed"
+    | "failed"
+    | "skipped"
+    | "cancelled"
+    | "neutral"
+    | "unknown";
+  duration_seconds: number | null;
 };
 
 export type Common_ProjectCreationStepName =

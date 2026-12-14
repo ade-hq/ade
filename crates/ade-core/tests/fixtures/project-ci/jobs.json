@@ -1,0 +1,38 @@
+[
+  {
+    "jobs": [
+      {
+        "completed_at": null,
+        "conclusion": null,
+        "name": "Check",
+        "started_at": "2026-12-14T10:47:48Z",
+        "status": "in_progress"
+      },
+      {
+        "completed_at": "2026-12-14T04:29:24Z",
+        "conclusion": "failure",
+        "name": "Browser e2e (Chromium)",
+        "started_at": "2026-12-14T04:25:05Z",
+        "status": "completed"
+      }
+    ]
+  },
+  {
+    "jobs": [
+      {
+        "completed_at": "2026-12-14T10:40:34Z",
+        "conclusion": "skipped",
+        "name": "Browser e2e (Chromium)",
+        "started_at": "2026-12-14T10:40:34Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-14T10:47:45Z",
+        "conclusion": "success",
+        "name": "Plan and quick checks",
+        "started_at": "2026-12-14T10:47:15Z",
+        "status": "completed"
+      }
+    ]
+  }
+]
