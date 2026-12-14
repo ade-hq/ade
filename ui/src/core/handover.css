@@ -369,6 +369,11 @@
     background: var(--canvas);
   }
 
+  /* Below macOS's traffic lights, as every surface at that corner (ADE-199). */
+  :root[data-traffic-lights] .handover-pack {
+    padding-block-start: var(--traffic-lights-block);
+  }
+
   .handover-pack-head {
     padding: var(--space-2) var(--space-3);
     border-block-end: 1px solid var(--border);

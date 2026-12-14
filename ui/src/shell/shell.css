@@ -490,6 +490,17 @@ button.primary .icon {
   color: var(--text);
 }
 
+/* ADE-199: macOS draws its traffic lights over the window's top start corner,
+   above every surface. A surface that reaches that corner starts below the
+   band they take: their 21 px inset and 14 px height, with room to spare. */
+:root[data-traffic-lights] {
+  --traffic-lights-block: 2.75rem;
+}
+
+:root[data-traffic-lights] .drawer-body {
+  padding-block-start: calc(var(--traffic-lights-block) + var(--space-3));
+}
+
 .drawer::backdrop {
   background: var(--overlay);
 }
