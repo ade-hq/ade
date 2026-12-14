@@ -683,6 +683,9 @@ mod local_forwarder {
 
 mod service_helpers;
 
+#[path = "fixtures/codex/usage.rs"]
+mod codex_usage;
+
 #[path = "fixtures/claude/role_tabs.rs"]
 mod role_tabs;
 

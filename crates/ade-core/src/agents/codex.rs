@@ -1,5 +1,7 @@
 //! Codex interactive launches. A pending session cannot authorize rollout reads.
 
+pub(crate) mod usage;
+
 use std::{
     ffi::OsStr,
     io,

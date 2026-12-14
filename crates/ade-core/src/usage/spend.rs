@@ -165,12 +165,8 @@ pub(super) fn period_bounds(period: UsagePeriod, as_of: i64) -> (i64, i64) {
     (to - period.hours() * HOUR_MS, to)
 }
 
-pub(super) fn intake(client: AccountClient) -> UsageIntake {
-    // Codex writes no usage: its intake is not built (adapters.md 7 rule 1).
-    match client {
-        AccountClient::Codex => UsageIntake::NotBuilt,
-        _ => UsageIntake::Supported,
-    }
+pub(super) fn intake(_client: AccountClient) -> UsageIntake {
+    UsageIntake::Supported
 }
 
 /// Launches in scope and how many have recorded usage, per client (usage.md 3.6).

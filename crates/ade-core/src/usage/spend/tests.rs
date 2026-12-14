@@ -798,7 +798,7 @@ fn coverage_fixture() -> Fixture {
 }
 
 #[test]
-fn a_launch_with_no_bucket_is_counted_and_a_codex_launch_is_not_built() {
+fn a_codex_launch_without_a_bucket_counts_toward_supported_coverage() {
     let fixture = coverage_fixture();
     tab(&fixture, "tc", ("p1", "r1"), Codex, None, (0, None));
     let result = run(
@@ -808,7 +808,7 @@ fn a_launch_with_no_bucket_is_counted_and_a_codex_launch_is_not_built() {
     );
     assert_eq!(
         launch_counts(&result.coverage),
-        [(Codex, UsageIntake::NotBuilt, 1, 0)]
+        [(Codex, UsageIntake::Supported, 1, 0)]
     );
     assert!(!result.coverage.model_filter_ignored);
 }
@@ -913,7 +913,7 @@ fn client_project_role_and_a_null_account_narrow_the_launches_and_a_model_filter
         launch_counts(&coverage(UsageSpendFilter::default())),
         [
             (ClaudeCode, UsageIntake::Supported, 3, 0),
-            (Codex, UsageIntake::NotBuilt, 1, 0),
+            (Codex, UsageIntake::Supported, 1, 0),
         ]
     );
     assert_eq!(
@@ -921,7 +921,7 @@ fn client_project_role_and_a_null_account_narrow_the_launches_and_a_model_filter
             client: Some(Codex),
             ..UsageSpendFilter::default()
         })),
-        [(Codex, UsageIntake::NotBuilt, 1, 0)]
+        [(Codex, UsageIntake::Supported, 1, 0)]
     );
     assert_eq!(
         launch_counts(&coverage(UsageSpendFilter {
@@ -944,7 +944,7 @@ fn client_project_role_and_a_null_account_narrow_the_launches_and_a_model_filter
         })),
         [
             (ClaudeCode, UsageIntake::Supported, 1, 0),
-            (Codex, UsageIntake::NotBuilt, 1, 0),
+            (Codex, UsageIntake::Supported, 1, 0),
         ]
     );
     let by_model = coverage(UsageSpendFilter {

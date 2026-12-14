@@ -28,9 +28,6 @@ pub struct Transcript {
     pub session_id: String,
 }
 
-/// One session file line to a usage record: the format of one agent CLI.
-pub(crate) type DecodeLine = fn(&[u8], Option<&str>, i64) -> Result<Option<UsageRecord>, ()>;
-
 pub struct Batch {
     pub records: Vec<UsageRecord>,
     pub read_bytes: u64,
@@ -234,7 +231,10 @@ impl Transcript {
         }
     }
 
-    pub(crate) fn subagents(&self) -> io::Result<Vec<Self>> {
+    pub(crate) fn subagents(&self, client: AccountClient) -> io::Result<Vec<Self>> {
+        if client == AccountClient::Codex {
+            return Ok(Vec::new());
+        }
         let dir = self.path.with_extension("").join("subagents");
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -324,7 +324,7 @@ impl Transcript {
         model: Option<&str>,
         at: i64,
     ) -> io::Result<Batch> {
-        self.batch_with(start, end, model, at, decode)
+        self.batch_with(start, end, |line| decode(line, model, at))
     }
 
     /// `batch` for the file format of the generation's agent CLI.
@@ -336,21 +336,21 @@ impl Transcript {
         model: Option<&str>,
         at: i64,
     ) -> io::Result<Batch> {
-        let decode: DecodeLine = match client {
-            AccountClient::QwenCode => crate::agents::qwen::decode,
-            AccountClient::Antigravity => crate::agents::antigravity::decode,
-            _ => decode,
-        };
-        self.batch_with(start, end, model, at, decode)
+        self.batch_with(start, end, |line| match client {
+            AccountClient::ClaudeCode => decode(line, model, at),
+            AccountClient::Codex => {
+                crate::agents::codex::usage::decode(line, &self.session_id, model, at)
+            }
+            AccountClient::QwenCode => crate::agents::qwen::decode(line, model, at),
+            AccountClient::Antigravity => crate::agents::antigravity::decode(line, model, at),
+        })
     }
 
     fn batch_with(
         &self,
         start: u64,
         end: Option<u64>,
-        model: Option<&str>,
-        at: i64,
-        decode: DecodeLine,
+        decode: impl Fn(&[u8]) -> Result<Option<UsageRecord>, ()>,
     ) -> io::Result<Batch> {
         let mut file = File::open(&self.path)?;
         let end = end.unwrap_or(file.metadata()?.len());
@@ -378,7 +378,7 @@ impl Transcript {
             if line.last() != Some(&b'\n') {
                 return Ok(batch);
             }
-            match decode(&line, model, at) {
+            match decode(&line) {
                 Ok(record) => batch.records.extend(record),
                 Err(()) => {
                     batch.unreadable = true;

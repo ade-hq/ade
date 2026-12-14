@@ -116,7 +116,7 @@ impl Store {
                 .ok_or(StoreError::InvalidData("missing Claude resume id"))?;
             let transcript = Transcript::find_for(state.binding.client, &state.home, id)?
                 .ok_or(StoreError::InvalidData("missing Claude resume transcript"))?;
-            let mut paths = transcript.subagents()?;
+            let mut paths = transcript.subagents(state.binding.client)?;
             paths.push(transcript);
             let mut previous = BTreeSet::new();
             for transcript in &paths {
@@ -300,17 +300,19 @@ impl Store {
             return Ok(());
         }
         let cursors = self.claude_cursor_paths(terminal, state.generation)?;
+        let client = state.binding.client;
         let id = state.binding.session.id.as_deref().unwrap_or_default();
         let cached = cursors.iter().find(|path| {
-            Transcript::session_id_of(state.binding.client, path) == Some(id)
-                && Transcript::session_path(path).as_ref() == Some(path)
+            client == AccountClient::Codex
+                || (Transcript::session_id_of(client, path) == Some(id)
+                    && Transcript::session_path(path).as_ref() == Some(path))
         });
         let (discovered, mut unreadable) = match state.transcript() {
             Ok(Some(main)) if cached.is_none_or(|path| *path == main.path) => {
                 // The mark says the Resume preflight will find the file, so it holds only for
                 // a file under the root the preflight looks in.
                 state.binding.session.resumable = state.resumes_from(&main);
-                let (mut paths, failed) = match main.subagents() {
+                let (mut paths, failed) = match main.subagents(client) {
                     Ok(paths) => (paths, false),
                     Err(_) => (Vec::new(), true),
                 };
@@ -319,7 +321,7 @@ impl Store {
             }
             Ok(None) => {
                 state.binding.session.resumable = false;
-                (Vec::new(), false)
+                (Vec::new(), client == AccountClient::Codex)
             }
             Ok(Some(_)) | Err(_) => {
                 state.binding.session.resumable = false;
@@ -396,7 +398,10 @@ impl Store {
                 "SELECT MAX(c.generation) FROM adapter_cursors c
              JOIN generations g ON g.terminal_id = c.terminal_id AND g.n = c.generation
              WHERE c.terminal_id = ?1 AND c.generation < ?2 AND c.path = ?3
-               AND json_type(g.launch, '$.adapter.confirmation.Confirmed') = 'object'",
+               AND CASE json_extract(g.launch, '$.adapter.binding.client')
+                 WHEN 'codex' THEN json_extract(g.launch, '$.adapter.binding.session.verification') = 'verified'
+                 ELSE json_type(g.launch, '$.adapter.confirmation.Confirmed') = 'object'
+               END",
                 params![terminal, sqlite_integer(next)?, path_text(path)?],
                 |row| row.get::<_, Option<i64>>(0),
             )?
@@ -411,11 +416,19 @@ impl Store {
         drain: bool,
     ) -> Result<bool, StoreError> {
         let mut unreadable = false;
+        let client = state.binding.client;
         for (path, end) in &state.usage_ends {
-            let Some(session_path) = Transcript::session_path(path) else {
-                continue;
+            // A Codex rollout's filename can name a different id than its bound thread.
+            let session_path;
+            let id = if client == AccountClient::Codex {
+                state.binding.session.id.as_deref()
+            } else {
+                session_path = Transcript::session_path(path);
+                session_path
+                    .as_deref()
+                    .and_then(|path| Transcript::session_id_of(client, path))
             };
-            let Some(id) = Transcript::session_id_of(state.binding.client, &session_path) else {
+            let Some(id) = id else {
                 continue;
             };
             let transcript = Transcript {
@@ -431,9 +444,12 @@ impl Store {
         let Some(mut state) = self.claude_generation(terminal, generation)? else {
             return Ok(());
         };
-        if !state.usage_ends.is_empty()
-            && matches!(&state.confirmation, Some(Confirmation::Confirmed(_)))
-        {
+        let verified = if state.binding.client == AccountClient::Codex {
+            state.binding.session.verification == AdapterVerification::Verified
+        } else {
+            matches!(&state.confirmation, Some(Confirmation::Confirmed(_)))
+        };
+        if !state.usage_ends.is_empty() && verified {
             let unreadable =
                 self.drain_observed_usage(terminal, &state, true)? || state.transcript().is_err();
             let before = state.binding.notes.clone();
@@ -557,12 +573,13 @@ impl Store {
             } else if batch.read_bytes != cursor {
                 let tx = self.connection.transaction()?;
                 let mut changed_hours: Vec<i64> = Vec::new();
+                let (client, source) = match state.binding.client {
+                    AccountClient::ClaudeCode => ("claude_code", "transcript"),
+                    AccountClient::Codex => ("codex", "session_file"),
+                    AccountClient::QwenCode => ("qwen_code", "session_file"),
+                    AccountClient::Antigravity => ("antigravity", "session_file"),
+                };
                 for record in batch.records {
-                    let (client, source) = match state.binding.client {
-                        AccountClient::QwenCode => ("qwen_code", "session_file"),
-                        AccountClient::Antigravity => ("antigravity", "session_file"),
-                        _ => ("claude_code", "transcript"),
-                    };
                     let inserted = tx.execute(
                         "INSERT INTO usage_records (client, session_id, record_id, counted_at)
                          VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
@@ -690,7 +707,7 @@ fn has_unobserved_usage(state: &Generation) -> bool {
         || state.transcript().ok().flatten().is_some_and(|main| {
             grew(&main.path)
                 || main
-                    .subagents()
+                    .subagents(state.binding.client)
                     .is_ok_and(|paths| paths.iter().any(|transcript| grew(&transcript.path)))
         })
 }

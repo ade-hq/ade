@@ -12,6 +12,14 @@ read, 0 cache write, 14 output, and 4 reasoning tokens. The regression for
 unverified roles presents these same records to a running role, with one and then
 two candidate files in the selected home. The ledger stays empty in both cases.
 
+ADE-195 splits the same recording after the first completion and appends the
+remaining turns after resume. Replacement reuses those turns with a different
+thread id. The interrupted batch fixture stops after recording the observed
+length, then reopens the store with the complete response still at its old
+cursor. The carry fixture copies the recorded prefix into another home and
+replays a response after the target boundary. Each counted response contributes
+18 uncached input, 5 cache read, 0 cache write, 7 output, and 2 reasoning tokens.
+
 `notify.json` came from a separate interactive `--no-daemon` launch with
 `-c model_reasoning_effort` and `-c notify` against the same loopback mock. The
 configured notifier recorded its actual environment and JSON argument. Only
