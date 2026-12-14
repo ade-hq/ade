@@ -2139,6 +2139,7 @@ export const ru = {
       pendingCpu: "Измеряем",
       project: "(проект)",
       machine: "Нагрузка ПК",
+      machineBrief: "ПК",
       projects: "Проекты",
       noTerminals: "В проекте нет запущенных терминалов.",
       terminal: "Терминал",

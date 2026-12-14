@@ -2138,6 +2138,7 @@ export const en = {
       pendingCpu: "Measuring",
       project: "(project)",
       machine: "Computer load",
+      machineBrief: "Computer",
       projects: "Projects",
       noTerminals: "No running terminals in this project.",
       terminal: "Terminal",
