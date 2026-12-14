@@ -1301,7 +1301,10 @@ setInterval(() => {}, 30_000);
         let output = result(&mut start(&root, "Fixture"), 0);
         operation_id(&output);
         let launch = read_json(&output.stdout);
-        assert_eq!(launch["role"]["control"]["launch"]["state"], "spawned");
+        assert_eq!(
+            launch["role"]["control"]["launch"]["state"],
+            "brief_running"
+        );
         assert_eq!(launch["terminal"]["cwd"], path.to_str().unwrap());
         report(&root, &path, &project, &launch);
         wait_for(&root, "at_rest");
@@ -1325,7 +1328,7 @@ setInterval(() => {}, 30_000);
         let id = lose_reply(&root, &mut start(&root, "Fixture"), "agent.start");
         check_operation_cannot_answer(&root, &id);
         let receipt = read(&root, &["operation", &id]);
-        assert_eq!(receipt["operation"]["state"], "running");
+        assert_eq!(receipt["operation"]["state"], "succeeded");
         let launch = &receipt["operation"]["result"];
         let settled = wait_for(&root, "launch_settled");
         assert_eq!(settled["tabs"][0]["terminal_id"], launch["terminal"]["id"]);
@@ -1353,7 +1356,7 @@ setInterval(() => {}, 30_000);
         let (_core, path, project) = setup(&root, "trust", None);
         let launch = read_json(&result(&mut start(&root, "Fixture"), 5).stdout);
         assert_eq!(launch["outcome"], "unverified");
-        assert_eq!(launch["role"]["control"]["launch"]["reason"], "no_source");
+        assert_eq!(launch["role"]["control"]["launch"]["reason"], "no_report");
         let screen = read(&root, &["terminal", "read", ROLE]);
         assert!(
             screen["lines"]
@@ -1382,7 +1385,7 @@ setInterval(() => {}, 30_000);
             return;
         }
         for (mode, exit, state, message) in [
-            ("exit", 1, "spawned", "Fixture exited before the brief"),
+            ("exit", 1, "exited", "Fixture exited before the brief"),
             ("stalled", 5, "unverified", "Fixture startup stalled"),
         ] {
             let root = Root::new();
@@ -1422,7 +1425,7 @@ setInterval(() => {}, 30_000);
         assert_eq!(error["code"], "spawn_failed");
         assert_eq!(error["admitted"], true);
         let receipt = read(&root, &["operation", &id]);
-        assert_eq!(receipt["operation"]["state"], "succeeded");
+        assert_eq!(receipt["operation"]["state"], "failed");
         assert_eq!(receipt["operation"]["error"]["code"], "spawn_failed");
         let launch = show(&root);
         let generation = &launch["terminal"]["generation"];
@@ -1442,7 +1445,7 @@ setInterval(() => {}, 30_000);
         let (_core, _, _) = setup(&root, "ready", None);
         let missing = result(&mut start(&root, "Missing fixture"), 1);
         let error = cli_error(&missing);
-        assert_eq!(error["code"], "permission_denied");
+        assert_eq!(error["code"], "not_found");
         assert_eq!(error["admitted"], false);
         assert_eq!(read(&root, &["role", "list"])["roles"], json!([]));
         assert!(!root.temp.path().join("worker.report").exists());
@@ -1492,7 +1495,7 @@ setInterval(() => {}, 30_000);
         assert_eq!(receipt["operation"]["state"], "succeeded");
         let proof = &receipt["operation"]["result"];
         assert_eq!(proof["terminal"]["generation"], *generation);
-        assert_eq!(proof["terminal"]["survivors"], "possible");
+        assert_eq!(proof["terminal"]["survivors"], "none");
         report(&root, &path, &project, &launch);
         assert_eq!(show(&root)["role"]["id"], launch["role"]["id"]);
     }
@@ -1535,7 +1538,7 @@ setInterval(() => {}, 30_000);
         assert_eq!(cli_error(&uncertain)["code"], "survivors");
         assert_eq!(
             read_json(&uncertain.stdout)["terminal"]["survivors"],
-            "none"
+            "possible"
         );
         assert!(path.is_dir());
         read(&root, &["worktree", "list"]);
