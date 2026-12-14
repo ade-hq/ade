@@ -345,7 +345,7 @@ pub fn autostart_off_keeps_core(env: &Env) {
     {
         Ok(state) => assert_eq!(state, Autostart::Off),
         Err(e) => {
-            assert_eq!(e.code(), "conflict", "{e}");
+            assert_eq!(e.code(), "autostart_would_stop_core", "{e}");
             assert_ne!(
                 env.platform.lifetime.autostart().expect("autostart"),
                 Autostart::Off

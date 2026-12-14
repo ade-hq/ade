@@ -2288,7 +2288,7 @@ export const en = {
         readError: "Could not check start at login.",
         writeError: "Could not change start at login.",
         wouldStopCore:
-          "Turning off start at login would stop the running adehq core.",
+          "Turning off start at login would make macOS stop the running adehq core. When you’re ready, turn off adehq in the background apps list under System Settings › General › Login Items (Login Items & Extensions on macOS 15 or later). The core won’t start at the next login.",
         retry: "Check again",
       },
       developerModeHint: "Shows demo data and the demo terminal in Settings.",
