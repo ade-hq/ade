@@ -2269,9 +2269,9 @@ export const en = {
         accounts: "Agent clients and their accounts",
         catalogue: "Skills, rules, MCP and memory",
         notifications: "Where agents' questions arrive",
-        access: "A browser on your network and your phone",
+        access: "A browser on your home network and your phone",
         folder: "Where projects and their worktrees live",
-        developer: "Demo data, worst case, terminal",
+        developer: "Demo data, long names, terminal",
       },
       needsCore:
         "These settings are in the desktop app while it is connected to its core.",
@@ -3056,7 +3056,7 @@ export const en = {
     confirmEffect: (port: number) =>
       `Allow paired browsers to connect on port ${port}.`,
     portHint: "From 1024 to 65535, 8740 by default.",
-    off: "Off.",
+    off: "Currently off.",
     open: "Open in a browser:",
     failure: (code: string, port: number) =>
       (
@@ -4152,7 +4152,7 @@ export const en = {
       ended: (name: string) => `The session “${name}” has ended.`,
       unavailable: {
         no_containment:
-          "Role control is off: without a systemd user manager, adehq cannot tell the processes of role tabs from yours.",
+          "Command-line role control and approved sessions are unavailable in this environment. Start and manage roles in the adehq window.",
         platform:
           "Role control is off: on this system adehq cannot yet tell the processes of role tabs from yours.",
         unknown: "Role control is off on this adehq core.",

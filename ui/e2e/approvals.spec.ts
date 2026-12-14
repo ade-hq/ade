@@ -767,7 +767,7 @@ for (const width of widths) {
     const cause = page.locator(".control-unavailable");
     await expect(cause).toHaveAttribute("data-control-cause", "no_containment");
     await expect(cause).toHaveText(
-      "Управление ролями выключено: без пользовательского systemd adehq не может отделить процессы вкладок ролей от ваших.",
+      "Управление ролями из командной строки и подтверждённые сеансы здесь недоступны. Запускайте роли и управляйте ими в окне adehq.",
     );
     await expect(page.locator(".control-list")).toHaveCount(0);
     await noSideScroll(page, width);
