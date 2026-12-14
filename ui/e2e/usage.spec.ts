@@ -750,6 +750,25 @@ for (const viewport of sizes) {
       await expect(page.locator(".usage-scope")).toContainText("Лотос");
     });
 
+    test("a spent window says «исчерпан» with its reset where it can be seen", async ({
+      page,
+    }) => {
+      // «Гранит» draws on codex-5, whose week is spent and resets in 31 h.
+      // A countdown alone, with the words left to a screen reader, reads
+      // like a busy window that is still open (ADE-206 review B1).
+      await page.goto("/?project=demo-granit");
+      const week = page
+        .getByRole("region", { name: "Лимиты проекта" })
+        .locator('[data-account="demo-account-codex-5"] .ov-limit-window')
+        .filter({ hasText: "Неделя" });
+      await expect(week).toHaveCount(1);
+      await expect(
+        week
+          .getByText(/^исчерпан, сброс \S/)
+          .and(page.locator(":not(.visually-hidden)")),
+      ).toBeVisible();
+    });
+
     test("the keyboard reaches and opens a row with a visible ring", async ({
       page,
     }) => {
