@@ -417,8 +417,8 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Accounts",
-      "ru": "Аккаунты"
+      "en": "Agent accounts",
+      "ru": "Аккаунты агентов"
     },
     "description": {
       "en": "Manage the agent clients and accounts this installation can launch. A sign-in is completed in the client.",

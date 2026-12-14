@@ -8,30 +8,6 @@ pub(crate) static REGISTRY: LazyLock<Vec<Definition>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("settings/registry.json")).expect("valid settings registry")
 });
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn every_setting_has_both_descriptions() {
-        let mut ids = HashSet::new();
-        for setting in REGISTRY.iter() {
-            assert!(ids.insert(&setting.id), "duplicate setting {}", setting.id);
-            for (language, description) in [
-                ("en", &setting.description.en),
-                ("ru", &setting.description.ru),
-            ] {
-                assert!(
-                    !description.trim().is_empty(),
-                    "{} is missing its {language} description",
-                    setting.id
-                );
-            }
-        }
-    }
-}
-
 pub(crate) fn definition(id: &str) -> Option<&'static Definition> {
     REGISTRY.iter().find(|entry| entry.id == id)
 }
@@ -69,6 +45,30 @@ impl Definition {
             ),
             "path" => "an existing writable absolute folder or a path starting with ~/".into(),
             _ => "an action in Settings".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_setting_has_both_descriptions() {
+        let mut ids = HashSet::new();
+        for setting in REGISTRY.iter() {
+            assert!(ids.insert(&setting.id), "duplicate setting {}", setting.id);
+            for (language, description) in [
+                ("en", &setting.description.en),
+                ("ru", &setting.description.ru),
+            ] {
+                assert!(
+                    !description.trim().is_empty(),
+                    "{} is missing its {language} description",
+                    setting.id
+                );
+            }
         }
     }
 }
