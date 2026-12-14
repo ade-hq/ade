@@ -47,6 +47,7 @@ import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
 import type { RestoreCounts } from "../core/RestoreSummary";
+import type { en } from "./en";
 
 const locale = "ru-RU";
 const plural = new Intl.PluralRules(locale);
@@ -89,7 +90,7 @@ const phaseNames: Partial<Record<string, string>> = {
   deleting_branch: "удаление ветки",
 };
 
-export const ru = {
+export const ru: typeof en = {
   locale,
   appName: "adehq",
   documentTitle: (project: string | null) =>

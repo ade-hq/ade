@@ -117,9 +117,12 @@ for (const language of ["ru", "en"] as const) {
         const other = language === "ru" ? "en" : "ru";
         await select.click();
         // ADE-73 review N1: the open list, a sheet on a phone.
-        await expect(
-          page.getByRole("listbox", { name: text.language }),
-        ).toBeVisible();
+        const picker = page.getByRole("listbox", { name: text.language });
+        await expect(picker).toBeVisible();
+        await expect(picker.getByRole("option")).toHaveText([
+          names.en,
+          names.ru,
+        ]);
         await capture("settings-open");
         await page.getByRole("option", { name: names[other] }).click();
         await expect(page.locator("html")).toHaveAttribute("lang", other);
@@ -135,6 +138,38 @@ for (const language of ["ru", "en"] as const) {
       });
     });
   }
+}
+
+for (const width of [1024, 1200]) {
+  test(`ADE-218 language picker at ${width}px`, async ({
+    page,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "one browser captures the picker");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/?section=settings&settings=general");
+    const select = page.getByRole("combobox", { name: /^(Language|Язык)$/ });
+    const capture = (view: string) =>
+      shot(page, {
+        path: info.outputPath(`ade-218-settings-${view}-${width}.png`),
+        animations: "disabled",
+      });
+    if (width === 1024) {
+      await page.locator(".topbar-menu").click();
+      const drawer = page.locator("dialog.drawer[open]");
+      await expect(drawer).toBeVisible();
+      await capture("drawer");
+      await page.keyboard.press("Escape");
+      await expect(drawer).toBeHidden();
+    } else {
+      await expect(page.locator(".workspace > .sections")).toBeVisible();
+    }
+    await select.click();
+    const picker = page.getByRole("listbox", { name: /^(Language|Язык)$/ });
+    await expect(picker.getByRole("option")).toHaveText([names.en, names.ru]);
+    await page.evaluate(() => document.fonts.ready);
+    await capture("language-picker");
+  });
 }
 
 test.describe("command navigation and saved registries", () => {

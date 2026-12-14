@@ -269,7 +269,7 @@ A caller never stops, relaunches, removes or reaps itself, or sends to itself: `
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `control.context` | S | S | S | S | S | S | yes |
 | `settings.list`, `settings.get` | all | all | all | all | all | all | all |
-| `settings.set`, `settings.reset` | all | all | all | all | all | all | no |
+| `settings.set`, `settings.reset` (except **agent_mode** and other **owner_only** settings) | all | all | all | all | all | all | no |
 | `control.approval.wait`, `operation.get` | own | own | own | own | own | own | own |
 | `project.list` | no | no | no | no | no | no | all |
 | `project.ci`, `role.list`, `terminal.list`, `worktree.list` | P | P | P | P | P | P | all |

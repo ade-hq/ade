@@ -7,8 +7,8 @@
     "default": "system",
     "allowed": [
       "system",
-      "ru",
-      "en"
+      "en",
+      "ru"
     ],
     "label": {
       "en": "Language",
@@ -340,7 +340,7 @@
     "section": "folder",
     "scope": "app",
     "kind": "path",
-    "default": null,
+    "default": "~/project",
     "allowed": null,
     "label": {
       "en": "Projects folder",
@@ -432,7 +432,7 @@
       "ru": "Меняет набор аккаунтов, доступных для запуска агентов."
     },
     "restart_required": false,
-    "guard": "none",
+    "guard": "owner_only",
     "summary": {
       "en": "Agent clients and their accounts",
       "ru": "Клиенты агентов и их аккаунты"
@@ -513,7 +513,7 @@
       "ru": "Проект использует эти правила при приёмке и слиянии задач."
     },
     "restart_required": false,
-    "guard": "none",
+    "guard": "owner_only",
     "managed_in": "Project Settings > Merge"
   },
   {
@@ -536,7 +536,7 @@
       "ru": "Меняет выбор аккаунтов и ограничения при работе агентов проекта."
     },
     "restart_required": false,
-    "guard": "none",
+    "guard": "owner_only",
     "managed_in": "Project Settings > Project accounts"
   },
   {
@@ -559,7 +559,7 @@
       "ru": "Согласие владельца может привести к дополнительным расходам по аккаунту."
     },
     "restart_required": false,
-    "guard": "none",
+    "guard": "owner_only",
     "managed_in": "Project Settings > Spending past the plan"
   },
   {

@@ -3,10 +3,10 @@ import { desktopWindow } from "./desktop";
 import { en } from "./i18n/en";
 import { ru } from "./i18n/ru";
 
-export type Language = "ru" | "en";
-export const languages = ["ru", "en"] as const;
+export const languages = ["en", "ru"] as const;
+export type Language = (typeof languages)[number];
 export const languageKey = "ade.ui.language.v1";
-export const catalogs: Record<Language, typeof ru> = { ru, en };
+export const catalogs: Record<Language, typeof en> = { en, ru };
 
 function isLanguage(value: unknown): value is Language {
   return value === "ru" || value === "en";
@@ -82,4 +82,4 @@ function liveCatalog<T extends object>(shape: T, selected: () => T): T {
   });
 }
 
-export const strings = liveCatalog(ru, () => catalogs[language()]);
+export const strings = liveCatalog(en, () => catalogs[language()]);

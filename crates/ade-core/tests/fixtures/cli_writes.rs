@@ -1181,15 +1181,12 @@ fn role_tab_can_read_and_change_registered_settings() {
         let blocked = run(&["reset", id], 3);
         assert_eq!(blocked["details"]["reason"], "ui_confirmation_required");
     }
-    let policy = run(&["set", "task_policy", "true"], 1);
-    assert_eq!(policy["code"], "unsupported");
-    assert!(
-        policy["message"]
-            .as_str()
-            .unwrap()
-            .contains("Project Settings")
-    );
+    let policy = run(&["explain", "task_policy"], 0);
+    assert_eq!(policy["guard"], "owner_only");
+    assert_eq!(policy["managed_in"], "Project Settings > Merge");
     for change in [
+        &["set", "task_policy", "true"][..],
+        &["reset", "task_policy"][..],
         &["set", "agent_mode", "single"][..],
         &["reset", "agent_mode"][..],
     ] {

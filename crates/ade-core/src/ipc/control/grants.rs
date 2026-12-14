@@ -163,8 +163,6 @@ fn cell(set: Option<ControlSet>, op: &str) -> Option<u8> {
 fn scoped_op<'a>(op: &'a str, request: &Request) -> &'a str {
     match request {
         Request::AgentStart(start) if start.args.task.is_some() => "agent.start with task",
-        Request::SettingsSet(set) if set.args.id == "agent_mode" => "project.set_agent_mode",
-        Request::SettingsReset(reset) if reset.args.id == "agent_mode" => "project.set_agent_mode",
         _ => op,
     }
 }
@@ -191,6 +189,17 @@ pub(in crate::ipc) fn coarse(
         {
             return Ok(());
         }
+        return Err(denied(caller.seat(), op, "owner_only"));
+    }
+    let setting_id = match request {
+        Request::SettingsSet(set) => Some(set.args.id.as_str()),
+        Request::SettingsReset(reset) => Some(reset.args.id.as_str()),
+        _ => None,
+    };
+    if setting_id
+        .and_then(crate::settings::definition)
+        .is_some_and(|setting| setting.guard == "owner_only")
+    {
         return Err(denied(caller.seat(), op, "owner_only"));
     }
     match cell(caller.seat(), scoped_op(op, request)) {
