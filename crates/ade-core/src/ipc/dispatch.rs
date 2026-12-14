@@ -1509,6 +1509,14 @@ fn autostart_result(
         Ok(Autostart::Unavailable { .. }) | Err(PlatformError::Unsupported { .. }) => {
             AutostartState::Unavailable
         }
+        Err(cause @ PlatformError::AutostartWouldStopCore) => {
+            return Err(error(
+                ErrorCode::Conflict,
+                &cause.to_string(),
+                false,
+                json!({"platform_code": cause.code()}),
+            ));
+        }
         Err(cause) => {
             let code = match cause {
                 PlatformError::Conflict { .. } => ErrorCode::Conflict,

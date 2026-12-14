@@ -367,10 +367,7 @@ impl CoreLifetime for FakeLifetime {
         if conflicts && self.live_record().is_some() {
             match if_running {
                 IfCoreRunning::Keep => {
-                    return Err(PlatformError::Conflict {
-                        what: "autostart",
-                        reason: "turning it off would end the running core (3.3)".into(),
-                    });
+                    return Err(PlatformError::AutostartWouldStopCore);
                 }
                 IfCoreRunning::StopFirst => {
                     self.stop(DEFAULT_STOP_BUDGET)?;

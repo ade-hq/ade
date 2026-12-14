@@ -1,6 +1,6 @@
 import { Show, createSignal, onSettled } from "solid-js";
 import { SettingsSwitch } from "../components/SettingsSwitch";
-import type { CoreClient } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
@@ -21,7 +21,9 @@ export function StartAtLoginSettings() {
 function StartAtLoginSwitch(props: { client: CoreClient }) {
   const [state, setState] = createSignal<Status["state"]>();
   const [busy, setBusy] = createSignal(false);
-  const [failure, setFailure] = createSignal<"read" | "write">();
+  const [failure, setFailure] = createSignal<
+    "readError" | "writeError" | "wouldStopCore"
+  >();
 
   let revision = 0;
 
@@ -36,9 +38,18 @@ function StartAtLoginSwitch(props: { client: CoreClient }) {
           ? await props.client.request("core.autostart", {})
           : await props.client.request("core.set_autostart", { enabled });
       setState(status.state);
-    } catch {
-      setState(undefined);
-      setFailure(enabled === undefined ? "read" : "write");
+    } catch (error) {
+      if (
+        enabled === false &&
+        error instanceof CoreError &&
+        error.code === "conflict" &&
+        error.payload.details.platform_code === "autostart_would_stop_core"
+      ) {
+        setFailure("wouldStopCore");
+      } else {
+        setState(undefined);
+        setFailure(enabled === undefined ? "readError" : "writeError");
+      }
     } finally {
       setBusy(false);
     }
@@ -82,11 +93,13 @@ function StartAtLoginSwitch(props: { client: CoreClient }) {
         {(kind) => (
           <>
             <div class="core-error" role="alert">
-              <p>{kind() === "read" ? text.readError : text.writeError}</p>
+              <p>{text[kind()]}</p>
             </div>
-            <button type="button" class="quiet" onClick={() => void update()}>
-              {text.retry}
-            </button>
+            <Show when={kind() !== "wouldStopCore"}>
+              <button type="button" class="quiet" onClick={() => void update()}>
+                {text.retry}
+              </button>
+            </Show>
           </>
         )}
       </Show>
