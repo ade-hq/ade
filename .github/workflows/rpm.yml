@@ -2,10 +2,13 @@ name: rpm
 
 # The Linux package (ADE-10o item 7): the desktop window with the core beside it, as an RPM
 # artifact. Kept out of the merge gate: it runs on pushes to main of ade-hq/ade, on a
-# GitHub-hosted runner, in the Fedora release the package is built for.
+# GitHub-hosted runner, in the Fedora release the package is built for. A manual run (ADE-38)
+# builds a branch's RPM, so a change to the package's checks can be shown red and green
+# before it merges.
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
