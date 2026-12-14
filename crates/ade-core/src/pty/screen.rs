@@ -58,11 +58,6 @@ pub(super) struct Screen {
 
 impl Screen {
     pub fn new(size: Size, history: usize) -> Self {
-        let history = if history == MAX_HISTORY {
-            history
-        } else {
-            history.min(2_000)
-        };
         let (rows, cols) = dimensions(size);
         Self {
             parser: vt100::Parser::new_with_callbacks(rows, cols, history, Callbacks::default()),

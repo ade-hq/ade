@@ -713,7 +713,7 @@ impl Config {
             // keeps, and by default all of them (core-ipc 5.2, 20.1).
             snapshot_lines: number(
                 "snapshot_lines",
-                crate::pty::MAX_HISTORY as i64 - 1,
+                crate::pty::MAX_HISTORY as i64,
                 0,
                 crate::pty::MAX_HISTORY as i64,
             )? as usize,
