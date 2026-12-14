@@ -1184,15 +1184,28 @@ fn role_tab_can_read_and_change_registered_settings() {
     let policy = run(&["explain", "task_policy"], 0);
     assert_eq!(policy["guard"], "owner_only");
     assert_eq!(policy["managed_in"], "Project Settings > Merge");
-    for change in [
-        &["set", "task_policy", "true"][..],
-        &["reset", "task_policy"][..],
-        &["set", "agent_mode", "single"][..],
-        &["reset", "agent_mode"][..],
+    for (change, location) in [
+        (
+            &["set", "task_policy", "true"][..],
+            "Project Settings > Merge",
+        ),
+        (&["reset", "task_policy"][..], "Project Settings > Merge"),
+        (
+            &["set", "agent_mode", "single"][..],
+            "Project Settings > Project mode",
+        ),
+        (
+            &["reset", "agent_mode"][..],
+            "Project Settings > Project mode",
+        ),
     ] {
         let blocked = run(change, 3);
         assert_eq!(blocked["code"], "permission_denied");
         assert_eq!(blocked["details"]["reason"], "owner_only");
+        let message = blocked["message"].as_str().unwrap();
+        assert!(message.contains(location), "{change:?}: {message}");
+        assert_eq!(blocked["details"]["id"], change[1]);
+        assert_eq!(blocked["details"]["managed_in"], location);
     }
     assert_eq!(run(&["get", "agent_mode"], 0)["value"], "team");
 }
