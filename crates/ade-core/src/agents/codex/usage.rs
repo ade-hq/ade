@@ -20,7 +20,7 @@ pub(crate) fn decode(
     if !row.is_object() {
         return Err(());
     }
-    if row["type"] != "disabled_token_usage_record" {
+    if row["type"] != "token_usage_record" {
         return Ok(None);
     }
     let payload = &row["payload"];
