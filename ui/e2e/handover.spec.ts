@@ -1070,7 +1070,9 @@ for (const width of [390, 1440]) {
     );
     await expect(fresh).toBeChecked();
     await expect(
-      form.getByRole("checkbox", { name: "Показать пакет перед запуском" }),
+      form.getByRole("checkbox", {
+        name: "Показать перед запуском, что получит новый агент",
+      }),
     ).toBeChecked();
     await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
       "По умолчанию · Codex рабочий",
@@ -1086,7 +1088,7 @@ for (const width of [390, 1440]) {
     const show = receives.getByRole("button", { name: "Показать" });
     await show.click();
     await expect(show).toHaveAttribute("aria-expanded", "true");
-    const pack = page.getByRole("region", { name: "Пакет для нового агента" });
+    const pack = page.getByRole("region", { name: "Файлы для нового агента" });
     await expect(pack.getByText("Экран замены агента: панель")).toBeVisible();
     await expect(pack.getByRole("button", { name: "Назад" })).toBeFocused();
     await capture(
@@ -1104,7 +1106,9 @@ for (const width of [390, 1440]) {
     await fresh.check();
     await expect(fresh).toBeChecked();
     await expect(
-      form.getByRole("checkbox", { name: "Показать пакет перед запуском" }),
+      form.getByRole("checkbox", {
+        name: "Показать перед запуском, что получит новый агент",
+      }),
     ).not.toBeChecked();
     await expect(
       form.getByRole("checkbox", {
@@ -1229,7 +1233,9 @@ for (const width of [390, 1440]) {
       }),
     ).toBeChecked();
     await expect(
-      form.getByRole("checkbox", { name: "Показать пакет перед запуском" }),
+      form.getByRole("checkbox", {
+        name: "Показать перед запуском, что получит новый агент",
+      }),
     ).toBeChecked();
     await form.getByRole("button", { name: "Заменить", exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -1329,7 +1335,7 @@ for (const width of [390, 1440]) {
       reply: true,
     });
     const ready = header.getByText(
-      "Пакет готов: 18 КБ. Проверьте его перед запуском Codex.",
+      "Собрано, что получит новый агент: 18 КБ. Проверьте перед запуском Codex.",
     );
     const review = header.getByRole("button", {
       name: "Проверить и запустить",
@@ -1344,7 +1350,7 @@ for (const width of [390, 1440]) {
 
     // «Запустить Codex»: the incoming agent starts.
     await review.click();
-    const pack = page.getByRole("region", { name: "Пакет для Codex" });
+    const pack = page.getByRole("region", { name: "Файлы для Codex" });
     await expect(
       pack.getByText("Уйдёт в OpenAI вместе с первым сообщением нового агента"),
     ).toBeVisible();
@@ -1378,7 +1384,7 @@ for (const width of [390, 1440]) {
     });
     await review.click();
     await expect(review).toHaveAttribute("aria-expanded", "true");
-    const pack = page.getByRole("region", { name: "Пакет для Codex" });
+    const pack = page.getByRole("region", { name: "Файлы для Codex" });
     await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
     await expect(
       pack.getByRole("button", { name: "Запустить Codex" }),
@@ -1418,7 +1424,9 @@ for (const width of [390, 1440]) {
       reply: true,
     });
     const result = header.locator(".handover-result");
-    await expect(result).toContainText("Передано: 6 частей, 18 КБ");
+    await expect(result).toContainText(
+      "Передано: задача, состояние ветки, конец разговора и ещё 3 (18 КБ)",
+    );
     const passed = result.getByRole("button", { name: "Что передано" });
     await expect(passed).toBeVisible();
     await capture(header, info.outputPath(`handover-done-${width}.png`));
@@ -1451,7 +1459,7 @@ for (const width of [390, 1440]) {
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(submit).toBeDisabled();
     await expect(submit).toHaveAccessibleDescription(
-      "Ждём оценки ядра для этого выбора.",
+      "ADE ещё собирает, что получит новый агент.",
     );
     expect(await requests(page)).toEqual([]);
 
@@ -1497,12 +1505,14 @@ for (const width of [390, 1440]) {
     await expect(retry).toBeVisible();
     await expect(submit).toBeDisabled();
     await expect(submit).toHaveAccessibleDescription(
-      "Без оценки ядра заменить нельзя: повторите запрос.",
+      "Заменить нельзя, пока ADE не соберёт, что получит новый агент: повторите запрос.",
     );
     // Without the answer continuing reads as unavailable, so the section
     // says what is missing.
     await expect(
-      form.getByText("Ядро не дало оценку пакета для этого выбора."),
+      form.getByText(
+        "Не удалось собрать, что получит новый агент. Повторите запрос.",
+      ),
     ).toBeVisible();
     await fitsWidth(page, width);
     await capture(
@@ -1544,7 +1554,7 @@ for (const width of [390, 1440]) {
     });
     const header = await singleAgent(page);
     await header.getByRole("button", { name: "Проверить и запустить" }).click();
-    const pack = page.getByRole("region", { name: "Пакет для Codex" });
+    const pack = page.getByRole("region", { name: "Файлы для Codex" });
     const launch = pack.getByRole("button", { name: "Запустить Codex" });
     await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
     await expect(launch).toBeEnabled();
@@ -1580,7 +1590,7 @@ for (const width of [390, 1440]) {
     });
     await expect(
       pack.getByText(
-        "Пакет изменился, ADE собрал его заново. Проверьте ещё раз.",
+        "Файлы изменились, ADE собрал их заново. Проверьте ещё раз.",
       ),
     ).toBeVisible();
     await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
@@ -1699,7 +1709,7 @@ for (const width of [390, 1440]) {
     expect(reached).toEqual(
       expect.arrayContaining([
         "Попросить агента написать записку перед остановкой",
-        "Показать пакет перед запуском",
+        "Показать перед запуском, что получит новый агент",
         "Показать",
         "Заменить",
       ]),
@@ -1732,9 +1742,9 @@ test("the estimated pack keeps the keyboard inside it on a phone", async ({
   await expect(show).toBeEnabled();
   await show.focus();
   await page.keyboard.press("Enter");
-  const pack = page.getByRole("region", { name: "Пакет для нового агента" });
+  const pack = page.getByRole("region", { name: "Файлы для нового агента" });
   const back = pack.getByRole("button", { name: "Назад" });
-  const body = pack.getByRole("group", { name: "Пакет для нового агента" });
+  const body = pack.getByRole("group", { name: "Файлы для нового агента" });
   await expect(pack.getByText("Экран замены агента: панель")).toBeVisible();
   await expect(back).toBeFocused();
   await page.keyboard.press("Shift+Tab");
@@ -1761,7 +1771,7 @@ test("the pack's check keeps the keyboard inside it on a phone", async ({
   const review = header.getByRole("button", { name: "Проверить и запустить" });
   await review.focus();
   await page.keyboard.press("Enter");
-  const pack = page.getByRole("region", { name: "Пакет для Codex" });
+  const pack = page.getByRole("region", { name: "Файлы для Codex" });
   const back = pack.getByRole("button", { name: "Назад" });
   const cancel = pack.getByRole("button", { name: "Отменить передачу" });
   await expect(

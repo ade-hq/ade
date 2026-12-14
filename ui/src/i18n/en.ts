@@ -30,6 +30,7 @@ import type {
   Common_AccountClient,
   Common_AdapterHandoverInstructionFile,
   Common_AdapterHandoverNoteReason,
+  Common_AdapterHandoverPart,
   Common_AdapterHandoverPhase,
   Common_AdapterHandoverResumeReason,
   Common_AdapterHandoverTaskSource,
@@ -450,8 +451,10 @@ export const en = {
     stopNow: "Stop and apply now",
     note: "Agent's note",
     askNote: "Ask the agent to write a note before it stops",
-    noteWaiting: "Waiting for the core.",
-    confirmFirst: "Show the pack before the start",
+    noteWaiting: "ADE is still checking whether a note can be asked for.",
+    noteFailed:
+      "Could not check whether a note can be asked for: press “Ask again”.",
+    confirmFirst: "Show what the new agent gets before it starts",
     ownerNote: "Anything else to pass on",
     ownerCount: (count: number, max: number) =>
       `${numbers.format(count)} of ${numbers.format(max)}`,
@@ -459,15 +462,16 @@ export const en = {
     estimate: "Estimate: built before the stop and without the note",
     stays: "The context stays in the session",
     loading: "Building…",
-    estimating: "Waiting for the core's estimate for this choice.",
-    previewFailed: "The core gave no estimate of the pack for this choice.",
-    estimateFailed: "Replacing needs the core's estimate: ask again.",
+    estimating: "ADE is still gathering what the new agent gets.",
+    previewFailed: "Could not gather what the new agent gets. Ask again.",
+    estimateFailed:
+      "Replacing waits until ADE gathers what the new agent gets: ask again.",
     retryEstimate: "Ask again",
     show: "Show",
     back: "Back",
-    packTitle: "Pack for the new agent",
-    packUnreadable: "The pack could not be read.",
-    packGone: "The pack is gone: ADE keeps a role's last three handovers.",
+    packTitle: "Files for the new agent",
+    packUnreadable: "The files could not be read.",
+    packGone: "These files are gone: ADE keeps a role's last three handovers.",
     submit: "Replace",
     lines: {
       cache:
@@ -488,7 +492,7 @@ export const en = {
       unverified: "The session is not confirmed.",
       missing: "The session file is unavailable.",
       lease_held:
-        "The session is busy: the core has not confirmed the previous process ended.",
+        "The session is busy: ADE has not yet confirmed that the agent's previous process ended.",
       other_client:
         "Another client's session cannot be continued: the new agent gets the context as a file.",
       not_found: "The account was not found.",
@@ -528,7 +532,7 @@ export const en = {
       empty: "the note is empty",
       timeout: "the agent did not send it within 5 minutes",
       not_kept: "the note could not be kept",
-      unknown: "the core has not answered yet",
+      unknown: "the reason is unknown",
     } satisfies Record<Common_AdapterHandoverNoteReason | "unknown", string>,
     unavailable: {
       session_pending: "the session is not confirmed yet",
@@ -650,7 +654,7 @@ export const en = {
       requesting_note: "the agent's note",
       stopping: "stopping the agent",
       building: "building the context",
-      confirming: "checking the pack",
+      confirming: "the check before the start",
       starting: "starting the new agent",
       done: "done",
       failed: "failure",
@@ -658,26 +662,43 @@ export const en = {
     } satisfies Record<Common_AdapterHandoverPhase, string>,
     confirm: {
       ready: (size: string, client: string) =>
-        `The pack is ready: ${size}. Check it before ${client} starts.`,
+        `What the new agent gets is ready: ${size}. Check it before ${client} starts.`,
       review: "Check and start",
-      title: (client: string) => `Pack for ${client}`,
+      title: (client: string) => `Files for ${client}`,
       goesTo: (vendor: string) =>
         `It goes to ${vendor} with the new agent's first message`,
       start: (client: string) => `Start ${client}`,
       cancel: "Cancel the handover",
       rebuild: "Build again",
       changed:
-        "The pack changed after it was built. Build it again and check it once more.",
-      rebuilt: "The pack changed, and ADE built it again. Check it once more.",
+        "The files changed after they were built. Build them again and check them once more.",
+      rebuilt:
+        "The files changed, and ADE built them again. Check them once more.",
     },
     result: {
-      done: (parts: number, size: string) =>
-        `Handed over: ${counted(parts, {
-          one: "part",
-          few: "parts",
-          many: "parts",
-          other: "parts",
-        })}, ${size}`,
+      done: (names: readonly string[], more: number, size: string) => {
+        const listed =
+          more > 0
+            ? `${names.join(", ")} and ${numbers.format(more)} more`
+            : names.length > 1
+              ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+              : (names[0] ?? "");
+        return listed
+          ? `Handed over: ${listed} (${size})`
+          : `Handed over: ${size}`;
+      },
+      parts: {
+        task: "the task",
+        worktree: "the branch state",
+        note: "the agent's note",
+        transcript: "the end of the conversation",
+        instructions: "the project's instructions",
+        messages: "the role's messages",
+        sessions: "the earlier sessions",
+        owner_note: "your text",
+        role: "the role's description",
+        header: "the handover details",
+      } satisfies Record<Common_AdapterHandoverPart["kind"], string>,
       accepted: "The new agent took over",
       noNote: (reason: string, excerpt: boolean) =>
         excerpt
@@ -703,7 +724,7 @@ export const en = {
       codes: {
         interrupted: "the handover was interrupted",
         not_idle: "the agent did not pause in time",
-        internal: "an internal error of the core",
+        internal: "an internal error of ADE",
         conflict: "the role changed meanwhile",
         client_not_installed: "the client is not installed",
         no_account: "the client has no account",
@@ -720,7 +741,7 @@ export const en = {
     errors: {
       handingOver: "A handover is running: wait for it to end.",
       notIgnored:
-        "Git in this repository does not ignore the .adehq folder, so the pack could end up in a commit. The handover did not start.",
+        "Git in this repository does not ignore the .adehq folder, so the files for the new agent could end up in a commit. The handover did not start.",
       notConfirming: "The handover no longer waits for a check.",
     },
     size: (bytes: number) =>
@@ -801,7 +822,7 @@ export const en = {
       notWritten:
         "The session is not saved yet: Claude Code writes it after the first message.",
       leaseHeld:
-        "The session is held. The core could not confirm the previous process exited.",
+        "The session is held. ADE has not yet confirmed that the agent's previous process exited.",
       removeConfirm:
         "Remove the role and close its tab? The client keeps the session history.",
       confirmRunning: "Interrupt the working agent?",

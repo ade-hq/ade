@@ -702,7 +702,7 @@ for (const width of [390, 1440]) {
     await header.getByRole("button", { name: "Ещё действия" }).click();
     await expect(resume).toBeDisabled();
     await expect(resume).toHaveAccessibleDescription(
-      "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",
+      "Сеанс занят. ADE ещё не убедился, что прежний процесс агента завершён.",
     );
     await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
     await expect(
@@ -894,7 +894,7 @@ test.describe("role menu during a state change", () => {
             );
             await expect(resume).toBeDisabled();
             await expect(resume).toHaveAccessibleDescription(
-              "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",
+              "Сеанс занят. ADE ещё не убедился, что прежний процесс агента завершён.",
             );
           }
           // An outside scroll notification used to place a shorter panel again.
@@ -1109,11 +1109,32 @@ test.describe("starting a stopped role", () => {
       await account.click();
       await header.getByRole("option", { name: /^Резервная подписка/ }).click();
       await expect(account).toContainText("Резервная подписка");
-      await page.evaluate(() => document.fonts.ready);
-      await shot(page, {
-        path: info.outputPath(`role-tab-limit-account-${width}.png`),
-        animations: "disabled",
+      // ADE-191: the shot shows the answered estimate, so it waits for
+      // «Заменить». At 1440 the window grows to the panel's bottom for it,
+      // since only the project's body scrolls, and gets its size back after.
+      const submit = form.getByRole("button", {
+        name: "Заменить",
+        exact: true,
       });
+      await expect(submit).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready);
+      const size = page.viewportSize();
+      try {
+        for (let attempt = 0; width === 1440 && attempt < 4; attempt++) {
+          const bottom = await form.evaluate((element) =>
+            Math.ceil(element.getBoundingClientRect().bottom),
+          );
+          const height = page.viewportSize()?.height ?? 0;
+          if (bottom <= height) break;
+          await page.setViewportSize({ width, height: bottom + 16 });
+        }
+        await shot(page, {
+          path: info.outputPath(`role-tab-limit-account-${width}.png`),
+          animations: "disabled",
+        });
+      } finally {
+        if (size) await page.setViewportSize(size);
+      }
       // The core's estimate lets the session go on on the other account
       // (handover.md 1.3, case B), which the panel then sends.
       await expect(

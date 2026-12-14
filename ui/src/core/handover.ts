@@ -245,9 +245,35 @@ export function packIsThin(
   return !carried(task) && !carried(transcript);
 }
 
-/** Parts that went into the pack, as «Передано: <n> частей» counts them. */
-export function carriedParts(handover: Common_AdapterHandover): number {
-  return handover.parts.filter(carried).length;
+/**
+ * The order «Передано» names the parts in: as «Что получит новый агент» lists
+ * them, then the owner's text, and the pack's own role and header last.
+ */
+const passedOrder: Record<Common_AdapterHandoverPart["kind"], number> = {
+  task: 0,
+  worktree: 1,
+  note: 2,
+  transcript: 3,
+  instructions: 4,
+  messages: 5,
+  sessions: 6,
+  owner_note: 7,
+  role: 8,
+  header: 9,
+};
+/** How many parts «Передано» names before «и ещё <n>». */
+const PASSED_NAMED = 3;
+
+/** «Передано: задача, состояние ветки, конец разговора и ещё 3 (18 КБ)». */
+export function passedLine(handover: Common_AdapterHandover): string {
+  const kinds = [
+    ...new Set(handover.parts.filter(carried).map((part) => part.kind)),
+  ].sort((a, b) => passedOrder[a] - passedOrder[b]);
+  return text.result.done(
+    kinds.slice(0, PASSED_NAMED).map((kind) => text.result.parts[kind]),
+    Math.max(0, kinds.length - PASSED_NAMED),
+    text.size(handover.pack_bytes ?? 0),
+  );
 }
 
 /** Why a done handover passed no note, or nothing when it passed one. */

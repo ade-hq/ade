@@ -34,10 +34,19 @@
   min-inline-size: 0;
 }
 
+/* «Модель» and «Усилие» each take the row, so a named default such as
+   «По умолчанию · GPT-6.2 Sol» shows whole at every width (ADE-191). */
 .handover-model {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-  gap: var(--space-2) var(--space-3);
+  gap: var(--space-3);
+}
+
+/* A choice longer than its field wraps inside the field, never ends in «…». */
+.handover-panel .dropdown-value {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .handover-choice {

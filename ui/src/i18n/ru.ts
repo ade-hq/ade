@@ -30,6 +30,7 @@ import type {
   Common_AccountClient,
   Common_AdapterHandoverInstructionFile,
   Common_AdapterHandoverNoteReason,
+  Common_AdapterHandoverPart,
   Common_AdapterHandoverPhase,
   Common_AdapterHandoverResumeReason,
   Common_AdapterHandoverTaskSource,
@@ -445,8 +446,10 @@ export const ru = {
     stopNow: "Остановить и применить сейчас",
     note: "Записка агента",
     askNote: "Попросить агента написать записку перед остановкой",
-    noteWaiting: "Ждём ответа ядра.",
-    confirmFirst: "Показать пакет перед запуском",
+    noteWaiting: "ADE ещё проверяет, можно ли попросить записку.",
+    noteFailed:
+      "Не удалось проверить, можно ли попросить записку: нажмите «Повторить запрос».",
+    confirmFirst: "Показать перед запуском, что получит новый агент",
     ownerNote: "Что передать дополнительно",
     ownerCount: (count: number, max: number) =>
       `${numbers.format(count)} из ${numbers.format(max)}`,
@@ -454,15 +457,17 @@ export const ru = {
     estimate: "Примерно: собрано до остановки и без записки",
     stays: "Контекст остаётся в сеансе",
     loading: "Собираем…",
-    estimating: "Ждём оценки ядра для этого выбора.",
-    previewFailed: "Ядро не дало оценку пакета для этого выбора.",
-    estimateFailed: "Без оценки ядра заменить нельзя: повторите запрос.",
+    estimating: "ADE ещё собирает, что получит новый агент.",
+    previewFailed:
+      "Не удалось собрать, что получит новый агент. Повторите запрос.",
+    estimateFailed:
+      "Заменить нельзя, пока ADE не соберёт, что получит новый агент: повторите запрос.",
     retryEstimate: "Повторить запрос",
     show: "Показать",
     back: "Назад",
-    packTitle: "Пакет для нового агента",
-    packUnreadable: "Не удалось прочитать пакет.",
-    packGone: "Пакет уже удалён: ADE хранит три последние передачи роли.",
+    packTitle: "Файлы для нового агента",
+    packUnreadable: "Не удалось прочитать файлы.",
+    packGone: "Эти файлы уже удалены: ADE хранит три последние передачи роли.",
     submit: "Заменить",
     lines: {
       cache: "Первый ответ на новой модели перечитает весь разговор без кэша",
@@ -481,7 +486,7 @@ export const ru = {
       unverified: "Сеанс не подтверждён.",
       missing: "Файл сеанса недоступен.",
       lease_held:
-        "Сеанс занят: ядро не подтвердило завершение предыдущего процесса.",
+        "Сеанс занят: ADE ещё не убедился, что прежний процесс агента завершён.",
       other_client:
         "Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом.",
       not_found: "Аккаунт не найден.",
@@ -520,7 +525,7 @@ export const ru = {
       empty: "записка пустая",
       timeout: "агент не прислал её за 5 минут",
       not_kept: "записку не удалось сохранить",
-      unknown: "ядро ещё не ответило",
+      unknown: "причина неизвестна",
     } satisfies Record<Common_AdapterHandoverNoteReason | "unknown", string>,
     unavailable: {
       session_pending: "сеанс ещё не подтверждён",
@@ -642,7 +647,7 @@ export const ru = {
       requesting_note: "записка агента",
       stopping: "остановка агента",
       building: "сборка контекста",
-      confirming: "проверка пакета",
+      confirming: "проверка перед запуском",
       starting: "запуск нового агента",
       done: "готово",
       failed: "ошибка",
@@ -650,26 +655,40 @@ export const ru = {
     } satisfies Record<Common_AdapterHandoverPhase, string>,
     confirm: {
       ready: (size: string, client: string) =>
-        `Пакет готов: ${size}. Проверьте его перед запуском ${client}.`,
+        `Собрано, что получит новый агент: ${size}. Проверьте перед запуском ${client}.`,
       review: "Проверить и запустить",
-      title: (client: string) => `Пакет для ${client}`,
+      title: (client: string) => `Файлы для ${client}`,
       goesTo: (vendor: string) =>
         `Уйдёт в ${vendor} вместе с первым сообщением нового агента`,
       start: (client: string) => `Запустить ${client}`,
       cancel: "Отменить передачу",
       rebuild: "Собрать заново",
       changed:
-        "Пакет изменился после сборки. Соберите его заново и проверьте ещё раз.",
-      rebuilt: "Пакет изменился, ADE собрал его заново. Проверьте ещё раз.",
+        "Файлы изменились после сборки. Соберите их заново и проверьте ещё раз.",
+      rebuilt: "Файлы изменились, ADE собрал их заново. Проверьте ещё раз.",
     },
     result: {
-      done: (parts: number, size: string) =>
-        `Передано: ${counted(parts, {
-          one: "часть",
-          few: "части",
-          many: "частей",
-          other: "части",
-        })}, ${size}`,
+      done: (names: readonly string[], more: number, size: string) => {
+        const listed =
+          more > 0
+            ? `${names.join(", ")} и ещё ${numbers.format(more)}`
+            : names.length > 1
+              ? `${names.slice(0, -1).join(", ")} и ${names.at(-1)}`
+              : (names[0] ?? "");
+        return listed ? `Передано: ${listed} (${size})` : `Передано: ${size}`;
+      },
+      parts: {
+        task: "задача",
+        worktree: "состояние ветки",
+        note: "записка агента",
+        transcript: "конец разговора",
+        instructions: "инструкции проекта",
+        messages: "сообщения роли",
+        sessions: "прежние сеансы",
+        owner_note: "ваш текст",
+        role: "описание роли",
+        header: "сведения о передаче",
+      } satisfies Record<Common_AdapterHandoverPart["kind"], string>,
       accepted: "Новый агент принял передачу",
       noNote: (reason: string, excerpt: boolean) =>
         excerpt
@@ -694,7 +713,7 @@ export const ru = {
       codes: {
         interrupted: "передачу прервали",
         not_idle: "агент не освободился вовремя",
-        internal: "внутренняя ошибка ядра",
+        internal: "внутренняя ошибка ADE",
         conflict: "состояние роли изменилось",
         client_not_installed: "клиент не установлен",
         no_account: "у клиента нет аккаунта",
@@ -711,7 +730,7 @@ export const ru = {
     errors: {
       handingOver: "Идёт передача агента: дождитесь её конца.",
       notIgnored:
-        "Git этого репозитория не игнорирует папку .adehq, и пакет мог бы попасть в коммит. Передача не начата.",
+        "Git этого репозитория не игнорирует папку .adehq, и файлы для нового агента могли бы попасть в коммит. Передача не начата.",
       notConfirming: "Передача уже не ждёт проверки.",
     },
     size: (bytes: number) =>
@@ -792,7 +811,7 @@ export const ru = {
       notWritten:
         "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
       leaseHeld:
-        "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",
+        "Сеанс занят. ADE ещё не убедился, что прежний процесс агента завершён.",
       removeConfirm:
         "Удалить роль и закрыть её вкладку? История сеансов сохранится у клиента.",
       confirmRunning: "Прервать работу агента?",

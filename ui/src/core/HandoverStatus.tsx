@@ -21,12 +21,12 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
-  carriedParts,
   dismissHandover,
   dismissedHandovers,
   failureLines,
   handoverErrorText,
   missingNoteLine,
+  passedLine,
   stepLine,
   unfinished,
   vendor,
@@ -265,12 +265,7 @@ export function HandoverStatus(props: {
             <div class="handover-result-lines" role="status">
               <Switch>
                 <Match when={handover().phase === "done"}>
-                  <p>
-                    {text.result.done(
-                      carriedParts(handover()),
-                      text.size(handover().pack_bytes ?? 0),
-                    )}
-                  </p>
+                  <p>{passedLine(handover())}</p>
                   <Show when={accepted()}>
                     <p>{text.result.accepted}</p>
                   </Show>

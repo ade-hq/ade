@@ -373,7 +373,11 @@ export function HandoverPanel(props: {
   };
   const noteWhy = () => {
     const answer = preview()?.note;
-    if (!answer) return text.noteWaiting;
+    // A refused estimate says so and points to «Повторить запрос».
+    if (!answer)
+      return previewed().state === "failed"
+        ? text.noteFailed
+        : text.noteWaiting;
     return noteReason(
       running() && chosenWhen() === "wait"
         ? answer.reason

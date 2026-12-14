@@ -780,9 +780,13 @@
   margin: 0;
 }
 
-/* Inside the card the header needs no second frame. */
+/* Inside the card the header needs no second frame. It spans the card's
+   inner width and keeps the card's inline padding itself, so the header and
+   the panels it opens («Заменить агента») have that padding on both sides
+   wherever they are cropped (ADE-191). The card's content does not move. */
 .single-agent-card > .role-tab-header {
-  padding: 0;
+  margin-inline: calc(-1 * var(--space-4));
+  padding: 0 var(--space-4);
   border: 0;
   background: none;
 }
