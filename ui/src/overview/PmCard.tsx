@@ -248,6 +248,16 @@ export function CorePmCard(props: {
 }) {
   const pm = props.roster.pm;
   const terminal = props.roster.pmTerminal;
+  const model = () => terminal()?.agent ?? pm();
+  const modelLabel = () => {
+    const current = model();
+    return current ? rosterModel(current) : "";
+  };
+  const modelTooltip = () => {
+    const label = modelLabel();
+    const id = model()?.model;
+    return id && !label.includes(id) ? `${label}\n${id}` : label;
+  };
   const { account } = createRoleAccount(props.controls, terminal);
   return (
     <Card
@@ -293,10 +303,11 @@ export function CorePmCard(props: {
                 <ClientName client={terminal()?.agent?.client ?? role().client}>
                   <span
                     class="ov-picker-value"
-                    {...modelIdAttributes((terminal()?.agent ?? role()).model)}
-                    title={rosterModel(terminal()?.agent ?? role())}
+                    {...modelIdAttributes(model()?.model)}
                   >
-                    {rosterModel(terminal()?.agent ?? role())}
+                    <span class="ov-picker-label" title={modelTooltip()}>
+                      {modelLabel()}
+                    </span>
                   </span>
                 </ClientName>
               </p>

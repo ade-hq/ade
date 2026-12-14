@@ -303,12 +303,17 @@
   font-weight: 600;
 }
 
-.ov-picker-value {
+.ov-picker-value,
+.ov-picker-label {
   min-inline-size: 0;
   overflow: hidden;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ov-picker-label {
+  display: block;
 }
 
 /* The button's gap already spaces the client's mark. */
