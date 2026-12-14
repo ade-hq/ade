@@ -569,7 +569,7 @@ impl Store {
                 let tx = self.connection.transaction()?;
                 let (client, source) = match state.binding.client {
                     AccountClient::ClaudeCode => ("claude_code", "transcript"),
-                    AccountClient::Codex => ("claude_code", "session_file"),
+                    AccountClient::Codex => ("codex", "session_file"),
                     AccountClient::QwenCode => ("qwen_code", "session_file"),
                     AccountClient::Antigravity => ("antigravity", "session_file"),
                 };
