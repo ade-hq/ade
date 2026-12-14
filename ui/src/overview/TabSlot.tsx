@@ -15,7 +15,7 @@ export function TabSlot(props: {
       role="tabpanel"
       id={props.tabs.ids(props.tab).panel}
       aria-labelledby={props.tabs.ids(props.tab).tab}
-      class="project-panel"
+      class={`project-panel project-panel-${props.tab}`}
       tabindex="0"
       hidden={props.tabs.selected() !== props.tab}
     >

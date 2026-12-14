@@ -1480,6 +1480,11 @@
   overflow-wrap: anywhere;
 }
 
+/* Keep all jobs in the project body's scroll flow. */
+.project-panel-ci {
+  flex-shrink: 0;
+}
+
 .ci-latest,
 .ci-going,
 .ci-history {

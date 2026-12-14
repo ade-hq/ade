@@ -213,7 +213,11 @@ export function CiCard(props: {
                 <span class="ov-ci-branch" translate="no" title={run.branch}>
                   {text.headline(run.branch, run.run)}
                 </span>
-                <span class="ov-ci-state" data-status={run.status}>
+                <span
+                  class="ov-ci-state"
+                  data-status={run.status}
+                  hidden={run.status === "running"}
+                >
                   {text.state[run.status]}
                 </span>
                 <Show when={run.workflow ?? runSummary(run)}>

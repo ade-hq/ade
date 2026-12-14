@@ -576,11 +576,9 @@ for (const width of [390, 1440]) {
 
     await openCi.click();
     await expect(latest).toContainText("#42");
-    await shot(latest, {
-      path: info.outputPath(`ci-tab-${width}.png`),
-      animations: "disabled",
-    });
-    await expect(latest.locator(".ci-step")).toHaveCount(jobs.length);
+    if (width === 1440) await page.goto(`${url}&tab=ci`);
+    const rows = latest.locator(".ci-step");
+    await expect(rows).toHaveCount(jobs.length);
     await expect(latest.getByText(longName, { exact: true })).toBeVisible();
     await expect(
       latest.locator('[data-status="failed"].ci-step'),
@@ -593,6 +591,20 @@ for (const width of [390, 1440]) {
     ).toBeLessThanOrEqual(
       await latest.evaluate((element) => element.clientWidth + 1),
     );
+    if (width === 1440) {
+      await expect(rows.first()).toBeInViewport({ ratio: 1 });
+      await shot(page, {
+        path: info.outputPath("ci-tab-window-1440.png"),
+        animations: "disabled",
+      });
+      await rows.last().scrollIntoViewIfNeeded();
+      await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    } else {
+      await shot(latest, {
+        path: info.outputPath(`ci-tab-${width}.png`),
+        animations: "disabled",
+      });
+    }
 
     await page.goto(url);
     await expand.click();
