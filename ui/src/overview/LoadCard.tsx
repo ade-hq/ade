@@ -186,13 +186,19 @@ export function LoadCard(props: {
             type="button"
             class="ov-button quiet"
             aria-haspopup="dialog"
+            aria-label={text.machine}
             onClick={() => {
               if (!dialog) return;
               dialog.showModal();
               setDialogOpen(true);
             }}
           >
-            {text.machine}
+            <span class="ov-load-machine-full" aria-hidden="true">
+              {text.machine}
+            </span>
+            <span class="ov-load-machine-brief" aria-hidden="true">
+              {text.machineBrief}
+            </span>
           </button>
         )
       }

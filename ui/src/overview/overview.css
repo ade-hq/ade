@@ -954,6 +954,23 @@
   content: "";
 }
 
+/* On a narrow row «Нагрузка ПК» does not fit beside «Нагрузка (проект)» and
+   would wrap under the title, so the button shows «ПК» there; its name stays
+   «Нагрузка ПК». */
+.ov-load-machine-brief {
+  display: none;
+}
+
+@container (max-width: 30rem) {
+  .ov-load-machine-full {
+    display: none;
+  }
+
+  .ov-load-machine-brief {
+    display: inline;
+  }
+}
+
 /* Each meter takes the width its label and value need («127,6 / 128 ГБ» is
    the longest), the rest is shared; only a column that still does not fit
    cuts its value with an ellipsis. */
