@@ -2,12 +2,14 @@
 //! bar is the header, and its buttons and drags reach the window through Tauri's window API here.
 //! Resizing needs no code: for an undecorated resizable window on Linux, tauri-runtime-wry 2.13
 //! starts the compositor's resize from a 5 px inset at every edge and corner
-//! (`undecorated_resizing.rs`, `attach_resize_handler`).
+//! (`undecorated_resizing.rs`, `attach_resize_handler`). On macOS (ADE-199) the top bar is the
+//! header too, but the window keeps its frame: the title bar is hidden over the page, the traffic
+//! lights stay the system's, and the header only drags and zooms the window through this file.
 //!
 //! The window also tells the interface the system locale before the page loads
 //! (`ade_platform::interface_locale`).
 
-use ade_platform::{EDITOR_SUPPORTED, OWN_WINDOW_FRAME, interface_locale};
+use ade_platform::{EDITOR_SUPPORTED, OWN_WINDOW_FRAME, TRAFFIC_LIGHTS, interface_locale};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, WebviewWindowBuilder};
 
@@ -18,10 +20,12 @@ struct DesktopWindow {
     locale: Option<String>,
     own_frame: bool,
     editor_supported: bool,
+    traffic_lights: bool,
 }
 
-/// Opens the window `tauri.conf.json` describes there with `create: false`: without the system
-/// frame where ADE draws its own, and with the desktop facts the interface reads first.
+/// Opens the window `tauri.conf.json` describes there with `create: false`: with the system frame
+/// this OS keeps (`ade_platform::system_window_frame!`), and with the desktop facts the interface
+/// reads first.
 pub fn open(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let config = app
         .config()
@@ -33,16 +37,14 @@ pub fn open(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         locale: interface_locale(),
         own_frame: OWN_WINDOW_FRAME,
         editor_supported: EDITOR_SUPPORTED,
+        traffic_lights: TRAFFIC_LIGHTS,
     };
     let script = format!(
         "Object.defineProperty(window, \"__ADE_DESKTOP__\", {{ value: Object.freeze({}) }});",
         serde_json::to_string(&facts)?
     );
-    let mut builder = WebviewWindowBuilder::from_config(app, config)?.initialization_script(script);
-    if OWN_WINDOW_FRAME {
-        builder = builder.decorations(false);
-    }
-    builder.build()?;
+    let builder = WebviewWindowBuilder::from_config(app, config)?.initialization_script(script);
+    ade_platform::system_window_frame!(builder).build()?;
     Ok(())
 }
 
