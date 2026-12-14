@@ -2734,6 +2734,9 @@ export const ru: typeof en = {
       developerModeHint: "Показывает в настройках демо-данные и демо-терминал.",
     },
     language: { label: "Язык", names: { ru: "Русский", en: "English" } },
+    theme: {
+      names: { dark: "Тёмная", light: "Светлая", system: "Как в системе" },
+    },
     sectionLater: "Пока нет данных",
     system: "Система: в норме",
     user: "Владелец",
