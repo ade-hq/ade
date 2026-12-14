@@ -52,6 +52,7 @@ function project(
     default_branch: "main",
     state: "ok",
     agent_mode: mode,
+    terminal_history_lines: 1000,
     summary: {
       worktrees: {
         total: 1,
@@ -632,7 +633,8 @@ function controlBridge(setup: BridgeSetup) {
     if (
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
-      op === "project.set_agent_mode"
+      op === "project.set_agent_mode" ||
+      op === "project.set_terminal_history"
     )
       requests.push({ op, args });
     switch (op) {
@@ -729,6 +731,22 @@ function controlBridge(setup: BridgeSetup) {
         const found = projects.find((item) => item.id === args.project_id);
         if (!found) return refuse(id, "not_found");
         found.agent_mode = args.mode as never;
+        publish("project.updated", { project: found });
+        return reply(id, { project: found });
+      }
+      case "project.set_terminal_history": {
+        const found = projects.find((item) => item.id === args.project_id);
+        if (!found) return refuse(id, "not_found");
+        // core-ipc 20.1: the request schema holds 0 to 10,000 lines.
+        const lines = args.lines;
+        if (
+          typeof lines !== "number" ||
+          !Number.isInteger(lines) ||
+          lines < 0 ||
+          lines > 10_000
+        )
+          return refuse(id, "invalid_argument", { pointer: "/args/lines" });
+        found.terminal_history_lines = lines;
         publish("project.updated", { project: found });
         return reply(id, { project: found });
       }
