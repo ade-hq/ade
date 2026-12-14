@@ -919,7 +919,10 @@ fn native_terminal_keeps_the_history_its_project_had_when_it_started() {
     core.write(&mut *owner, &set_history(8, &project, 60));
     success(&core, &mut *owner, 8);
     assert_eq!(history_lines(&core, id), 40);
-    core.write(&mut *owner, &create(9, &project, json!(["-c", "read -r end"])));
+    core.write(
+        &mut *owner,
+        &create(9, &project, json!(["-c", "read -r end"])),
+    );
     let later = success(&core, &mut *owner, 9)["terminal"].clone();
     assert_eq!(history_lines(&core, &later["id"]), 60);
     drop(owner);
