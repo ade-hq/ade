@@ -1176,9 +1176,14 @@ pub(crate) fn default_snapshot_lines() -> usize {
     let root = tempfile::tempdir().expect("temporary directory");
     let (platform, _) = platform(FakeConfig::new(root.path())).expect("fake platform");
     let config_dir = &platform.paths.dirs().config;
-    platform.paths.ensure_private_dir(config_dir).expect("config directory");
+    platform
+        .paths
+        .ensure_private_dir(config_dir)
+        .expect("config directory");
     std::fs::write(config_dir.join("config.toml"), "").expect("empty config");
-    Config::read(&platform).expect("default config").snapshot_lines
+    Config::read(&platform)
+        .expect("default config")
+        .snapshot_lines
 }
 
 #[cfg(test)]
