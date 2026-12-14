@@ -296,15 +296,11 @@ impl Store {
         state: &mut Generation,
         drain: bool,
     ) -> Result<(), StoreError> {
-        let client = state.binding.client;
         if state.binding.session.verification != AdapterVerification::Verified {
-            if drain && client == AccountClient::Codex && !state.usage_ends.is_empty() {
-                let unreadable = self.drain_observed_usage(terminal, state, true)?;
-                set_unreadable(state, unreadable);
-            }
             return Ok(());
         }
         let cursors = self.claude_cursor_paths(terminal, state.generation)?;
+        let client = state.binding.client;
         let id = state.binding.session.id.as_deref().unwrap_or_default();
         let cached = cursors.iter().find(|path| {
             client == AccountClient::Codex
@@ -325,11 +321,7 @@ impl Store {
             }
             Ok(None) => {
                 state.binding.session.resumable = false;
-                // Codex creates a new rollout when the first turn begins.
-                (
-                    Vec::new(),
-                    client == AccountClient::Codex && cached.is_some(),
-                )
+                (Vec::new(), client == AccountClient::Codex)
             }
             Ok(Some(_)) | Err(_) => {
                 state.binding.session.resumable = false;
@@ -407,10 +399,7 @@ impl Store {
              JOIN generations g ON g.terminal_id = c.terminal_id AND g.n = c.generation
              WHERE c.terminal_id = ?1 AND c.generation < ?2 AND c.path = ?3
                AND CASE json_extract(g.launch, '$.adapter.binding.client')
-                 WHEN 'codex' THEN EXISTS (
-                   SELECT 1 FROM json_each(g.launch, '$.adapter.usage_ends') observed
-                   WHERE observed.key = c.path
-                 )
+                 WHEN 'codex' THEN json_extract(g.launch, '$.adapter.binding.session.verification') = 'verified'
                  ELSE json_type(g.launch, '$.adapter.confirmation.Confirmed') = 'object'
                END",
                 params![terminal, sqlite_integer(next)?, path_text(path)?],
@@ -455,11 +444,12 @@ impl Store {
         let Some(mut state) = self.claude_generation(terminal, generation)? else {
             return Ok(());
         };
-        // Codex saves an observed end only while the generation owns the verified thread.
-        if !state.usage_ends.is_empty()
-            && (state.binding.client == AccountClient::Codex
-                || matches!(&state.confirmation, Some(Confirmation::Confirmed(_))))
-        {
+        let verified = if state.binding.client == AccountClient::Codex {
+            state.binding.session.verification == AdapterVerification::Verified
+        } else {
+            matches!(&state.confirmation, Some(Confirmation::Confirmed(_)))
+        };
+        if !state.usage_ends.is_empty() && verified {
             let unreadable =
                 self.drain_observed_usage(terminal, &state, true)? || state.transcript().is_err();
             let before = state.binding.notes.clone();
