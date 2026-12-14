@@ -1,6 +1,6 @@
 // Pieces the real source's controls share: an action's state while the core
 // works on it, and its error in Russian.
-import { Show, createSignal, useContext, type Accessor } from "solid-js";
+import { For, Show, createSignal, useContext, type Accessor } from "solid-js";
 import {
   ProjectsSourceContext,
   type CoreActions,
@@ -8,6 +8,19 @@ import {
 import { strings } from "../strings";
 import { describeError, type ErrorTexts } from "./errors";
 import "./core.css";
+
+export function PathSegments(props: { path: string }) {
+  return (
+    <For each={props.path.match(/[^/\\]*[/\\]|[^/\\]+/g)}>
+      {(segment) => (
+        <>
+          <span>{segment}</span>
+          <wbr />
+        </>
+      )}
+    </For>
+  );
+}
 
 /** The core's actions; undefined on the demo source. */
 export function useCore(): CoreActions | undefined {

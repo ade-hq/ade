@@ -12,7 +12,13 @@ import {
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
 import { RepositoryDiscovery } from "./FirstRun";
-import { ErrorMessage, Progress, createAction, useCore } from "./parts";
+import {
+  ErrorMessage,
+  PathSegments,
+  Progress,
+  createAction,
+  useCore,
+} from "./parts";
 
 const text = strings.core.projectsRoot;
 
@@ -128,7 +134,7 @@ export function ProjectsRootSettings() {
           <h3 id={heading}>{settingText("projects_root", "label")}</h3>
           <p class="muted">{settingText("projects_root", "description")}</p>
           <p class="path" translate="no" data-projects-root="">
-            {root()}
+            <PathSegments path={root()} />
           </p>
           <Show
             when={core.terminalClient()?.welcome.principal.kind === "owner"}

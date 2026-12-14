@@ -15,7 +15,13 @@ import type { JSX } from "@solidjs/web";
 import type { CoreActions, Project, Repository } from "../data/projects-source";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
-import { ErrorMessage, Progress, createAction, useCore } from "./parts";
+import {
+  ErrorMessage,
+  PathSegments,
+  Progress,
+  createAction,
+  useCore,
+} from "./parts";
 
 const text = strings.core.firstRun;
 
@@ -36,7 +42,7 @@ function Candidate(props: { core: CoreActions; repository: Repository }) {
           {props.repository.name}
         </span>
         <span class="path" translate="no">
-          {props.repository.path}
+          <PathSegments path={props.repository.path} />
         </span>
       </span>
       <button

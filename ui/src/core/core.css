@@ -254,6 +254,18 @@
   font-size: var(--text-sm);
 }
 
+.projects-root-settings .path,
+.projects-root-settings .candidate-name {
+  min-inline-size: 0;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.projects-root-settings .path > span,
+.projects-root-settings .candidate-name {
+  white-space: nowrap;
+}
+
 .project-terminals {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
