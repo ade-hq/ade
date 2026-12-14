@@ -479,25 +479,17 @@
 
 /* Glass, a little: the chips, the PM card, «Ждёт вас» and the limits. The
    rest of the cards stay solid, so the glass reads as glass. The chips are
-   frosted: a milky fill, a sheen and a bright edge drawn on the 36 px pill. */
+   frosted: a milky fill, a sheen and a bright edge on the 36 px pill. */
 :root[data-concept="stage"] .filter-tabs button:not([aria-pressed="true"]),
 :root[data-concept="stage"]
   .project-tabs
   > .project-tab:not([aria-selected="true"]) {
   background: var(--glass-sheen-strong), var(--glass-frost-chip);
   background-clip: padding-box;
+  /* An inset shadow is drawn inside the padding box, which is the pill. */
+  box-shadow: inset 0 0 0 1px var(--glass-edge-strong);
   -webkit-backdrop-filter: blur(18px) saturate(1.7);
   backdrop-filter: blur(18px) saturate(1.7);
-}
-
-:root[data-concept="stage"]
-  .filter-tabs
-  button:not([aria-pressed="true"]):not(:focus-visible),
-:root[data-concept="stage"]
-  .project-tabs
-  > .project-tab:not([aria-selected="true"]):not(:focus-visible) {
-  outline: 1px solid var(--glass-edge-strong);
-  outline-offset: -0.3125rem;
 }
 
 :root[data-concept="stage"] .ov-cell[data-block="waiting"] .ov-card,
