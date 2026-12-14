@@ -11,6 +11,7 @@ import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { projectLayout, resetLayout, setBlockHidden } from "./layout";
 import { MergePolicySettings } from "./MergePolicy";
+import { TerminalHistorySettings } from "./TerminalHistory";
 import "./overview.css";
 
 const text = strings.overview.settings;
@@ -110,6 +111,16 @@ export function SettingsTab(props: {
           </div>
         </div>
       </section>
+      {/* ADE-193: on a core that keeps the history per project. */}
+      <Show
+        when={props.core && props.project.terminal_history_lines !== undefined}
+      >
+        <TerminalHistorySettings
+          project={props.project}
+          core={props.core!}
+          lines={props.project.terminal_history_lines ?? 0}
+        />
+      </Show>
       <Show when={!props.project.sandbox && props.core && control()}>
         {(actions) => (
           <ProjectMode project={props.project} actions={actions()} />

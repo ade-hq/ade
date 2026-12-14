@@ -132,6 +132,16 @@ export type Wire = {
       };
       idempotent: true;
     };
+    "project.set_terminal_history": {
+      args: {
+        project_id: Common_Uuid7;
+        lines: Common_TerminalHistoryLines;
+      };
+      result: {
+        project: Common_Project;
+      };
+      idempotent: false;
+    };
     "project.create_sandbox": {
       args: Record<string, never>;
       result: {
@@ -994,6 +1004,7 @@ export type Common_Project = {
   added_at: Common_Timestamp;
   agent_mode?: Common_AdapterAgentMode;
   creation?: Common_ProjectCreationRef;
+  terminal_history_lines?: Common_TerminalHistoryLines;
 };
 
 export type Common_ProjectCreation = {
@@ -1022,6 +1033,8 @@ export type Projects_register_args = {
   key?: Common_Slug;
   name?: string;
 };
+
+export type Common_TerminalHistoryLines = number;
 
 export type Projects_plan_args =
   | {
