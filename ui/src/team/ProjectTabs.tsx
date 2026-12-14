@@ -6,6 +6,7 @@ import {
   createMemo,
   createUniqueId,
   onCleanup,
+  onSettled,
   type Accessor,
 } from "solid-js";
 import { readRegistry, type Registry } from "../registry";
@@ -137,17 +138,21 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
   // ADE-82: a row that scrolls says so with a fade on each side that has
   // more tabs. The side is measured, since the page under the row is not one
   // colour a cover could match (ADE-206's aura).
+  // Any overflow counts: a row a pixel too wide still hides part of a tab.
   const showMore = () => {
     if (!row) return;
     const start = Math.abs(row.scrollLeft);
-    row.toggleAttribute("data-more-start", start > 1);
+    row.toggleAttribute("data-more-start", start > 0.5);
     row.toggleAttribute(
       "data-more-end",
-      row.scrollWidth - row.clientWidth - start > 1,
+      row.scrollWidth - row.clientWidth - start > 0.5,
     );
   };
   const observer = new ResizeObserver(showMore);
   onCleanup(() => observer.disconnect());
+  // Measured once the row is in the page, then on every resize of the row
+  // or a tab.
+  onSettled(showMore);
 
   const onKey = (event: KeyboardEvent, from: ProjectTab) => {
     const projectTabs = props.tabs.entries.map((entry) => entry.id);
