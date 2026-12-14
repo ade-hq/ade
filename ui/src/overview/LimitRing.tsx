@@ -1,10 +1,12 @@
 // One limit window as a ring (ADE-206, the card the owner chose in ADE-201):
 // the window's name, a ring with the percent inside coloured by level, and
-// the time left to the reset after ADE's own reset mark. The exact reset
-// stays in the tooltip and is what a screen reader reads.
-import { Show, createSignal, onCleanup } from "solid-js";
+// under the name either the time left to the reset after ADE's own reset
+// mark, or, for a window that is spent or has no percent, its words with the
+// reset beside them (ringLine). Behind a countdown the exact reset stays in
+// the tooltip and is what a screen reader reads.
+import { Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { strings } from "../strings";
-import { ringLevel, untilReset } from "./limit-rings";
+import { ringLevel, ringLine, type Ring } from "./limit-rings";
 import { noValue } from "./parts";
 
 const minute = 60_000;
@@ -28,25 +30,20 @@ function ResetMark() {
   );
 }
 
-export function LimitRing(props: {
-  name: string;
-  percent: number | null;
-  reached: boolean;
-  /** When the window resets, if it resets at a known time. */
-  resetsAt: string | null;
-  /** The window's state in words: «исчерпан», «окно сброшено в 14:00»… */
-  note: string | null;
-  /** The reset in words: «сброс 14:00», «не позже 14:00». */
-  end: string | null;
-}) {
+export function LimitRing(props: Ring) {
   // The time left moves on by the minute while the card is open.
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => setNow(Date.now()), minute);
   onCleanup(() => clearInterval(timer));
-  const left = () =>
-    props.resetsAt !== null && props.percent !== null
-      ? untilReset(props.resetsAt, now())
-      : null;
+  const line = createMemo(() => ringLine(props, now()));
+  const left = () => {
+    const shown = line();
+    return shown?.kind === "left" ? shown.text : null;
+  };
+  const said = () => {
+    const shown = line();
+    return shown?.kind === "words" ? shown.text : null;
+  };
   const value = () =>
     props.percent === null ? noValue : strings.percentOf(props.percent);
   const words = (parts: readonly (string | null)[]) =>
@@ -83,8 +80,8 @@ export function LimitRing(props: {
       <Show
         when={left()}
         fallback={
-          <Show when={props.note ?? props.end}>
-            {(line) => <span class="ov-limit-note">{line()}</span>}
+          <Show when={said()}>
+            {(text) => <span class="ov-limit-note">{text()}</span>}
           </Show>
         }
       >

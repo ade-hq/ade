@@ -4,7 +4,13 @@
 // on one line. The card draws them (LimitsCard.tsx, LimitRing.tsx); these are
 // the rules it draws by.
 import { strings } from "../strings";
-import { classWindow, rowWindow, type LimitWindow } from "../usage/texts";
+import {
+  classWindow,
+  rowWindow,
+  windowName,
+  windowView,
+  type LimitWindow,
+} from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 
 const windows = ["five_hour", "week"] as const;
@@ -95,4 +101,64 @@ export function untilReset(
         : unit(Math.round(hours / 24), "day");
   }
   return text.replace(/\s/g, " ");
+}
+
+/** What a ring shows of one limit window (LimitRing.tsx). */
+export interface Ring {
+  name: string;
+  percent: number | null;
+  reached: boolean;
+  /** When the window resets, if it resets at a known time. */
+  resetsAt: string | null;
+  /** The window's state in words: «исчерпан», «окно сброшено в 14:00»… */
+  note: string | null;
+  /** The reset in words: «сброс 14:00», «не позже 14:00». */
+  end: string | null;
+}
+
+/** One window of an account's row as its ring. */
+export function windowRing(
+  window: LimitWindow,
+  among: readonly LimitWindow[],
+): Ring {
+  const view = windowView(window);
+  return {
+    name: windowName(window, among),
+    percent: view.percent,
+    reached: window.reached,
+    resetsAt:
+      window.ends_by === "reset" && window.state === "current"
+        ? window.ends_at
+        : null,
+    note: view.note,
+    end: view.end,
+  };
+}
+
+/** The time left to the reset, or the window's own words. */
+export interface RingLine {
+  kind: "left" | "words";
+  text: string;
+}
+
+/**
+ * The line under a ring's name. A window that can still be used shows the
+ * time left to its reset alone. Any other shows its words with the reset
+ * beside them («исчерпан, сброс 14:00»), so a spent window never reads like
+ * a busy one that is still open.
+ */
+export function ringLine(
+  ring: Pick<Ring, "percent" | "resetsAt" | "note" | "end">,
+  now: number,
+  locale: string = strings.locale,
+): RingLine | null {
+  const left =
+    ring.note === null && ring.percent !== null && ring.resetsAt !== null
+      ? untilReset(ring.resetsAt, now, locale)
+      : null;
+  if (left !== null) return { kind: "left", text: left };
+  const words = [ring.note, ring.end].filter((part) => part !== null);
+  return words.length > 0
+    ? { kind: "words", text: strings.usage.list(words) }
+    : null;
 }

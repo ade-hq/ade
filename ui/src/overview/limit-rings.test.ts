@@ -3,14 +3,18 @@
 // thresholds (70 % and 90 %, or spent), and the time left to a reset is short
 // and never breaks across lines.
 import { describe, expect, test } from "vitest";
+import { demoLedgerOf } from "../data/demo-usage-fixtures";
 import type { Common_UsageLimitWindow } from "../ipc/wire.generated";
+import { strings } from "../strings";
 import type { Reading } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import {
   accountWindows,
   pressure,
   ringLevel,
+  ringLine,
   untilReset,
+  windowRing,
   worstFirst,
 } from "./limit-rings";
 
@@ -178,5 +182,44 @@ describe("the time left to a reset", () => {
     expect(after(0)).toBeNull();
     expect(after(-30)).toBeNull();
     expect(untilReset("not a time", now, "ru-RU")).toBeNull();
+  });
+});
+
+describe("the line under a ring", () => {
+  const limits = strings.usage.limits;
+  const later = new Date(now + 31 * 60 * minute).toISOString();
+
+  test("a spent window says «исчерпан» with its reset, not a bare countdown", () => {
+    // «Гранит» draws on codex-5, whose week is spent and resets in 31 h.
+    const codex5 = demoLedgerOf("demo").accounts.find(
+      (item) => item.label === "codex-5",
+    );
+    const rings = codex5 ? accountWindows(codex5.reading) : [];
+    const spent = rings.find((item) => item.reached);
+    if (!spent?.ends_at) throw new Error("codex-5 has no spent week");
+    expect(ringLine(windowRing(spent, rings), Date.now())).toEqual({
+      kind: "words",
+      text: strings.usage.list([limits.reached, limits.resets(spent.ends_at)]),
+    });
+  });
+
+  test("a window that can still be used shows the time left alone", () => {
+    const usable = fiveHour(96, { resets_at: later, ends_at: later });
+    expect(ringLine(windowRing(usable, [usable]), now)).toEqual({
+      kind: "left",
+      text: untilReset(later, now),
+    });
+  });
+
+  test("a note keeps a known reset beside it, even with no percent", () => {
+    const quota = week(null, {
+      reached: true,
+      resets_at: later,
+      ends_at: later,
+    });
+    expect(ringLine(windowRing(quota, [quota]), now)).toEqual({
+      kind: "words",
+      text: strings.usage.list([limits.quotaReached, limits.resets(later)]),
+    });
   });
 });

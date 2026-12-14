@@ -15,18 +15,13 @@ import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
-import {
-  readingText,
-  windowName,
-  windowView,
-  type LimitWindow,
-} from "../usage/texts";
+import { readingText, type LimitWindow } from "../usage/texts";
 import {
   UsageSourceContext,
   type LimitsAccount,
   type LimitsWatch,
 } from "../usage/usage-source";
-import { accountWindows, worstFirst } from "./limit-rings";
+import { accountWindows, windowRing, worstFirst } from "./limit-rings";
 import { LimitRing } from "./LimitRing";
 import { Card, NoData, ShowAll } from "./parts";
 
@@ -40,19 +35,15 @@ function WindowRing(props: {
   window: LimitWindow;
   among: readonly LimitWindow[];
 }) {
-  const view = createMemo(() => windowView(props.window));
+  const ring = createMemo(() => windowRing(props.window, props.among));
   return (
     <LimitRing
-      name={windowName(props.window, props.among)}
-      percent={view().percent}
-      reached={props.window.reached}
-      resetsAt={
-        props.window.ends_by === "reset" && props.window.state === "current"
-          ? props.window.ends_at
-          : null
-      }
-      note={view().note}
-      end={view().end}
+      name={ring().name}
+      percent={ring().percent}
+      reached={ring().reached}
+      resetsAt={ring().resetsAt}
+      note={ring().note}
+      end={ring().end}
     />
   );
 }
