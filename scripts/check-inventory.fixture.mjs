@@ -194,6 +194,64 @@ test("an embedded package that is not locked at its version is a finding", () =>
   expectFinding(findings, "iroh-relay 1.6.0 is not locked");
 });
 
+test("embedded package licences match their shipped closure rows", () => {
+  for (const [id, pkg, version, table, original, wrong] of [
+    [
+      "serde-yaml-ng",
+      "serde_yaml_ng",
+      "0.10.0",
+      "third-party/rust-crates.tsv",
+      "MIT",
+      "MIT OR Apache-2.0",
+    ],
+    [
+      "jsqr",
+      "jsqr",
+      "1.4.0",
+      "third-party/ui-runtime.tsv",
+      "Apache-2.0",
+      "MIT",
+    ],
+  ]) {
+    const mismatch = plant((root) =>
+      editInventory(root, (inventory) => {
+        inventory.components.find((component) => component.id === id).licence =
+          wrong;
+      }),
+    );
+    expectFinding(
+      mismatch,
+      `third-party/inventory.json: ${pkg}@${version}: inventory licence "${wrong}" differs from ${table} licence "${original}"`,
+    );
+
+    const missing = plant((root) =>
+      edit(root, table, (text) =>
+        text
+          .split("\n")
+          .filter((line) => !line.startsWith(`${pkg}\t`))
+          .join("\n"),
+      ),
+    );
+    expectFinding(
+      missing,
+      `third-party/inventory.json: ${pkg}@${version}: inventory licence "${original}"; no row in ${table}`,
+    );
+
+    const multiple = plant((root) =>
+      edit(root, table, (text) =>
+        text.replace(`${pkg}\t${version}\t`, `${pkg}\t0.0.1,${version}\t`),
+      ),
+    );
+    assert.ok(
+      !multiple.some((finding) =>
+        finding.includes(`${pkg}@${version}: inventory licence`),
+      ),
+      multiple.join("\n"),
+    );
+    if (id === "serde-yaml-ng") assert.deepEqual(multiple, []);
+  }
+});
+
 test("a skill file in the tree needs a ship row and its licence file", () => {
   const unknown = plant((root) => {
     mkdirSync(join(root, "catalogue/skills/mystery"), { recursive: true });

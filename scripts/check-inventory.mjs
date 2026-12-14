@@ -58,6 +58,7 @@ export const anchors = [
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const isText = (value) => typeof value === "string" && value.length > 0;
+const normalize = (value) => value.toLowerCase().replaceAll("_", "-");
 
 // `have` is a locked version; `want` is the inventory's version or series.
 const versionMatches = (have, want) =>
@@ -99,7 +100,7 @@ function cargoRegistryNames(lock) {
   for (const match of lock.matchAll(
     /^name = "([^"]+)"\nversion = "[^"]+"\nsource = /gm,
   ))
-    names.add(match[1].toLowerCase().replaceAll("_", "-"));
+    names.add(normalize(match[1]));
   return names;
 }
 
@@ -170,7 +171,7 @@ const closureReaders = {
   // `name==version [; marker] \` per package of a pip requirements file.
   pip(lock) {
     return [...lock.matchAll(/^([A-Za-z0-9_.-]+)==([^\s;\\]+)/gm)].map(
-      (match) => [match[1].toLowerCase().replaceAll("_", "-"), match[2]],
+      (match) => [normalize(match[1]), match[2]],
     );
   },
 };
@@ -180,7 +181,7 @@ function readTable(text) {
   for (const line of text.split("\n")) {
     if (!line || line.startsWith("#")) continue;
     const [name = "", version = "", licence = ""] = line.split("\t");
-    rows.push([name.toLowerCase().replaceAll("_", "-"), version, licence]);
+    rows.push([normalize(name), version, licence]);
   }
   return rows;
 }
@@ -331,7 +332,6 @@ export function checkInventory(root) {
 
       // Additional locks can be wrappers or dependencies with their own
       // licences. Compare only the package named by the component itself.
-      const normalize = (value) => value.toLowerCase().replaceAll("_", "-");
       if (
         component.delivery !== "embedded" ||
         !isText(name) ||
@@ -347,18 +347,20 @@ export function checkInventory(root) {
         ([found, have]) => found === lock.name && versionMatches(have, wanted),
       )) {
         const matches = rows.filter(
-          ([pkg, ver]) => pkg === normalize(lock.name) && ver === lockedVersion,
+          ([pkg, ver]) =>
+            pkg === normalize(lock.name) &&
+            ver.split(",").includes(lockedVersion),
         );
         if (matches.length === 0)
           fail(
             INVENTORY,
-            `${lock.name}@${lockedVersion}: ${INVENTORY} licence "${licence}"; no row in ${table}`,
+            `${lock.name}@${lockedVersion}: inventory licence "${licence}"; no row in ${table}`,
           );
         for (const [, , listedLicence] of matches)
           if (licence !== listedLicence)
             fail(
               INVENTORY,
-              `${lock.name}@${lockedVersion}: ${INVENTORY} licence "${licence}" differs from ${table} licence "${listedLicence}"`,
+              `${lock.name}@${lockedVersion}: inventory licence "${licence}" differs from ${table} licence "${listedLicence}"`,
             );
       }
     }
@@ -430,7 +432,7 @@ export function checkInventory(root) {
     const listed = new Map(rows.map(([name, ver]) => [`${name}@${ver}`, true]));
     const locked = new Map(
       reader(lock.toString("utf8")).map(([n, v]) => [
-        `${n.toLowerCase().replaceAll("_", "-")}@${v}`,
+        `${normalize(n)}@${v}`,
         true,
       ]),
     );
