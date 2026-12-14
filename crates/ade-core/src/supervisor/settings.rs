@@ -288,7 +288,22 @@ mod tests {
             ("lan_port", json!(lan.port)),
             ("agent_mode", json!(store.agent_mode("project").unwrap())),
         ]);
-        for setting in REGISTRY.iter().filter(|setting| !setting.default.is_null()) {
+        for setting in REGISTRY.iter() {
+            if setting.id == "projects_root" {
+                let path = setting
+                    .default
+                    .as_str()
+                    .expect("the registry must name the projects folder default");
+                assert_eq!(
+                    normalize_projects_root(path, platform.paths.home()),
+                    platform.paths.projects_root_default(),
+                    "projects_root default"
+                );
+                continue;
+            }
+            if setting.default.is_null() {
+                continue;
+            }
             let actual = defaults
                 .get(setting.id.as_str())
                 .unwrap_or_else(|| panic!("{} has no default comparison", setting.id));

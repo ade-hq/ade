@@ -71,4 +71,20 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn managed_owner_settings_explain_their_guard() {
+        for id in [
+            "accounts",
+            "project_accounts",
+            "project_overage",
+            "task_policy",
+        ] {
+            let setting = definition(id).expect("registered setting");
+            assert_eq!(
+                setting.guard, "owner_only",
+                "{id} guard in settings explain"
+            );
+        }
+    }
 }

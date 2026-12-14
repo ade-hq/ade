@@ -1055,6 +1055,51 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn settings_writes_to_managed_policy_are_owner_only_for_every_seat() {
+        use crate::wire::common::PrincipalKind;
+
+        for (op, args) in [
+            ("settings.set", json!({"id": "task_policy", "value": null})),
+            ("settings.reset", json!({"id": "task_policy"})),
+        ] {
+            let request = serde_json::from_value(json!({
+                "t": "req",
+                "id": 1,
+                "op": op,
+                "args": args,
+            }))
+            .unwrap();
+            let owner = crate::ipc::owner_principal(AuthScheme::Peer);
+            assert!(coarse(&Caller::Owner, &owner, op, &request, true).is_ok());
+
+            for seat in [
+                Some(ControlSet::Pm),
+                Some(ControlSet::Lead),
+                Some(ControlSet::Duty),
+                Some(ControlSet::Worker),
+                Some(ControlSet::Reviewer),
+                Some(ControlSet::Agent),
+                None,
+            ] {
+                let caller = Caller::Cli {
+                    project_id: None,
+                    seat,
+                    session: None,
+                };
+                let principal = Principal {
+                    kind: PrincipalKind::Cli,
+                    set: seat,
+                    ..owner.clone()
+                };
+                let error = coarse(&caller, &principal, op, &request, true)
+                    .expect_err("task_policy writes must require the owner");
+                assert_eq!(error.code, ErrorCode::PermissionDenied);
+                assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+            }
+        }
+    }
+
     pub(in crate::ipc::control) fn contract_rows() -> BTreeMap<String, Vec<u8>> {
         let control = include_str!("../../../../../docs/contracts/control.md");
         let tasks = include_str!("../../../../../docs/contracts/tasks.md");
