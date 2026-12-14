@@ -1,8 +1,9 @@
 // ADE-201 concept «stage»: «Лимиты проекта» as one row per account, the most
-// used account first, a ring per window with its percent inside, and the reset
-// as a short relative time («через 1 ч 35 мин»); the exact time stays in the
-// ring's tooltip. Only the `?concept=stage` flag shows it (LimitsCard.tsx).
-import { For, Show, createMemo, createUniqueId } from "solid-js";
+// used account first, a ring per window coloured by how close it is to the
+// limit, and the time left to its reset («2 ч 50 мин»); the exact time stays in
+// the tooltip and for screen readers. Only the `?concept=stage` flag shows it
+// (LimitsCard.tsx).
+import { For, Show, createMemo } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import { strings } from "../strings";
 import {
@@ -14,7 +15,6 @@ import {
   type LimitWindow,
 } from "../usage/texts";
 import type { LimitsAccount, LimitsWatch } from "../usage/usage-source";
-import { usageTone } from "./parts";
 
 const usage = strings.usage;
 const windows = ["five_hour", "week"] as const;
@@ -48,12 +48,7 @@ export function worstFirst(
     .map((entry) => entry.account);
 }
 
-const relative = new Intl.RelativeTimeFormat(strings.locale, {
-  style: "short",
-  numeric: "always",
-});
-
-function unit(value: number, name: "minute" | "hour"): string {
+function unit(value: number, name: "minute" | "hour" | "day"): string {
   return new Intl.NumberFormat(strings.locale, {
     style: "unit",
     unit: name,
@@ -61,36 +56,75 @@ function unit(value: number, name: "minute" | "hour"): string {
   }).format(value);
 }
 
-/** «через 25 мин.», «через 1 ч 35 мин», «через 2 дн. 4 ч», «через 5 дн.». */
-function resetIn(iso: string, now: number): string | null {
+/** «25 мин», «2 ч 50 мин», «2 дн. 4 ч», «5 дн.», with no line break inside. */
+function untilReset(iso: string, now: number): string | null {
   const minutes = Math.round((Date.parse(iso) - now) / minute);
   if (!Number.isFinite(minutes) || minutes <= 0) return null;
-  if (minutes < 60) return relative.format(minutes, "minute");
-  if (minutes < 24 * 60) {
+  let text: string;
+  if (minutes < 60) text = unit(minutes, "minute");
+  else if (minutes < 24 * 60) {
     const hours = Math.floor(minutes / 60);
     const rest = minutes % 60;
-    const head = relative.format(hours, "hour");
-    return rest >= 5 ? `${head} ${unit(rest, "minute")}` : head;
+    text =
+      rest >= 5
+        ? `${unit(hours, "hour")} ${unit(rest, "minute")}`
+        : unit(hours, "hour");
+  } else {
+    const days = Math.floor(minutes / (24 * 60));
+    const hours = Math.round((minutes % (24 * 60)) / 60);
+    text =
+      days < 3 && hours >= 1
+        ? `${unit(days, "day")} ${unit(hours, "hour")}`
+        : unit(days, "day");
   }
-  const days = Math.floor(minutes / (24 * 60));
-  const hours = Math.round((minutes % (24 * 60)) / 60);
-  const head = relative.format(days, "day");
-  return days < 3 && hours >= 1 ? `${head} ${unit(hours, "hour")}` : head;
+  return text.replace(/\s/g, "\u00a0");
+}
+
+type Level = "calm" | "warn" | "danger" | "none";
+
+/** Calm below 70 %, amber from 70 %, red from 90 % or once spent. */
+function level(window: LimitWindow, percent: number | null): Level {
+  if (window.reached) return "danger";
+  if (percent === null) return "none";
+  if (percent >= 90) return "danger";
+  return percent >= 70 ? "warn" : "calm";
+}
+
+/** ADE's own reset mark: a circle that turns back on itself. */
+function ResetGlyph() {
+  return (
+    <svg
+      class="stage-ring-glyph"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M13 8a5 5 0 1 1-1.46-3.54" />
+      <path d="M13 2.5v3h-3" />
+    </svg>
+  );
 }
 
 function Ring(props: { window: LimitWindow; among: readonly LimitWindow[] }) {
-  const gradient = createUniqueId();
   const view = createMemo(() => windowView(props.window));
   const percent = () => view().percent;
   const name = () => windowName(props.window, props.among);
-  const below = () => {
+  // The time left to the reset when the window resets; otherwise the view's
+  // own words («исчерпан», «не позже 14:00»…).
+  const left = () => {
     const ends = props.window.ends_at;
-    const relativeReset =
-      ends !== null && props.window.ends_by === "reset" && percent() !== null
-        ? resetIn(ends, Date.now())
-        : null;
-    return view().note ?? relativeReset ?? view().end;
+    return view().note === null &&
+      ends !== null &&
+      props.window.ends_by === "reset" &&
+      percent() !== null
+      ? untilReset(ends, Date.now())
+      : null;
   };
+  const words = () => view().note ?? view().end;
   const tooltip = () =>
     usage.list(
       [
@@ -104,26 +138,19 @@ function Ring(props: { window: LimitWindow; among: readonly LimitWindow[] }) {
   return (
     <div
       class="stage-ring"
-      data-tone={percent() === null ? "none" : usageTone(percent() ?? 0)}
+      data-level={level(props.window, percent())}
       title={tooltip()}
     >
       <span class="stage-ring-dial">
-        <svg viewBox="0 0 40 40" aria-hidden="true">
-          <defs>
-            <linearGradient id={gradient} x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" class="stage-ring-stop-start" />
-              <stop offset="1" class="stage-ring-stop-end" />
-            </linearGradient>
-          </defs>
-          <circle class="stage-ring-track" cx="20" cy="20" r="16.5" />
+        <svg viewBox="0 0 44 44" aria-hidden="true">
+          <circle class="stage-ring-track" cx="22" cy="22" r="18.5" />
           <Show when={filled() > 0}>
             <circle
               class="stage-ring-fill"
-              cx="20"
-              cy="20"
-              r="16.5"
+              cx="22"
+              cy="22"
+              r="18.5"
               pathLength="100"
-              stroke={`url(#${gradient})`}
               stroke-dasharray={`${String(filled())} 100`}
             />
           </Show>
@@ -133,8 +160,21 @@ function Ring(props: { window: LimitWindow; among: readonly LimitWindow[] }) {
         </span>
       </span>
       <span class="stage-ring-name">{name()}</span>
-      <Show when={below()}>
-        {(line) => <span class="stage-ring-reset">{line()}</span>}
+      <Show
+        when={left()}
+        fallback={
+          <Show when={words()}>
+            {(line) => <span class="stage-ring-note">{line()}</span>}
+          </Show>
+        }
+      >
+        {(time) => (
+          <span class="stage-ring-reset">
+            <ResetGlyph />
+            <span aria-hidden="true">{time()}</span>
+            <span class="visually-hidden">{view().end ?? ""}</span>
+          </span>
+        )}
       </Show>
     </div>
   );
