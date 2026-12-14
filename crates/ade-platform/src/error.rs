@@ -35,8 +35,6 @@ pub enum PlatformError {
     Closed { what: &'static str },
     #[error("{what}: {reason}")]
     Conflict { what: &'static str, reason: String },
-    #[error("Turning off start at login would stop the running adehq core.")]
-    AutostartWouldStopCore,
     #[error("{what} did not finish within {after:?}")]
     Timeout { what: &'static str, after: Duration },
     #[error("connection refused: {reason:?}")]
@@ -111,7 +109,6 @@ impl PlatformError {
             PlatformError::Containment { .. } => "containment",
             PlatformError::Closed { .. } => "closed",
             PlatformError::Conflict { .. } => "conflict",
-            PlatformError::AutostartWouldStopCore => "autostart_would_stop_core",
             PlatformError::Timeout { .. } => "timeout",
             PlatformError::PeerRejected { .. } => "peer_rejected",
             PlatformError::SecretStore { .. } => "secret_store",

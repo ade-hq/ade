@@ -1,6 +1,6 @@
 import { Show, createSignal, onSettled } from "solid-js";
 import { SettingsSwitch } from "../components/SettingsSwitch";
-import { CoreError, type CoreClient } from "../ipc/client";
+import type { CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
@@ -21,9 +21,7 @@ export function StartAtLoginSettings() {
 function StartAtLoginSwitch(props: { client: CoreClient }) {
   const [state, setState] = createSignal<Status["state"]>();
   const [busy, setBusy] = createSignal(false);
-  const [failure, setFailure] = createSignal<
-    "readError" | "writeError" | "wouldStopCore"
-  >();
+  const [failure, setFailure] = createSignal<"read" | "write">();
 
   let revision = 0;
 
@@ -38,18 +36,9 @@ function StartAtLoginSwitch(props: { client: CoreClient }) {
           ? await props.client.request("core.autostart", {})
           : await props.client.request("core.set_autostart", { enabled });
       setState(status.state);
-    } catch (error) {
-      if (
-        enabled === false &&
-        error instanceof CoreError &&
-        error.code === "conflict" &&
-        error.payload.details.platform_code === "autostart_would_stop_core"
-      ) {
-        setFailure("wouldStopCore");
-      } else {
-        setState(undefined);
-        setFailure(enabled === undefined ? "readError" : "writeError");
-      }
+    } catch {
+      setState(undefined);
+      setFailure(enabled === undefined ? "read" : "write");
     } finally {
       setBusy(false);
     }
@@ -93,13 +82,11 @@ function StartAtLoginSwitch(props: { client: CoreClient }) {
         {(kind) => (
           <>
             <div class="core-error" role="alert">
-              <p>{text[kind()]}</p>
+              <p>{kind() === "read" ? text.readError : text.writeError}</p>
             </div>
-            <Show when={kind() !== "wouldStopCore"}>
-              <button type="button" class="quiet" onClick={() => void update()}>
-                {text.retry}
-              </button>
-            </Show>
+            <button type="button" class="quiet" onClick={() => void update()}>
+              {text.retry}
+            </button>
           </>
         )}
       </Show>
