@@ -13,6 +13,7 @@ import { utf8 } from "../ipc/wire";
 import { OutputActions } from "../output/OutputActions";
 import type { OutputAction } from "../output/detect";
 import { ListIcon, UnplugIcon } from "../shell/icons";
+import { activeTheme } from "../shell/themes";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
@@ -607,6 +608,11 @@ export function TerminalView(props: {
       attachWhileLoading = undefined;
     },
   );
+  // ADE-204: a running terminal takes the new theme's colours at once.
+  createEffect(activeTheme, () => {
+    const emulator = mounted();
+    if (emulator) emulator.terminal.options.theme = terminalTheme();
+  });
   createEffect(screenReaderMode, (enabled) => {
     const emulator = mounted();
     if (emulator) emulator.terminal.options.screenReaderMode = enabled;
