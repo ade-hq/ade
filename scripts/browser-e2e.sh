@@ -5,6 +5,15 @@ set -euo pipefail
 bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURCE[0]}" || exit $?
 export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
 
+# Playwright 1.65.2 on Ubuntu Noble supplies Chromium, WebKit and their system libraries.
+image=mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
+if [[ ${1:-} == --pull-image ]]; then
+  case ${ADE_CONTAINER_ENGINE:-podman} in
+    podman|docker) exec "${ADE_CONTAINER_ENGINE:-podman}" pull "$image" ;;
+    *) echo "ADE_CONTAINER_ENGINE must be podman or docker" >&2; exit 1 ;;
+  esac
+fi
+
 # ADE_PLAYWRIGHT_CONFIG picks another suite: scripts/desktop-e2e.sh runs the second browser of its
 # LAN run (ui/e2e-lan) through this script.
 config=${ADE_PLAYWRIGHT_CONFIG:-ui/playwright.config.ts}
@@ -15,8 +24,6 @@ fi
 # core's listener on the runner's home-network address.
 network=${ADE_PLAYWRIGHT_NETWORK:-none}
 
-# Playwright 1.65.2 on Ubuntu Noble supplies Chromium, WebKit and their system libraries.
-image=mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
 mkdir -p artifacts/browser
 case ${ADE_CONTAINER_ENGINE:-podman} in
   podman)

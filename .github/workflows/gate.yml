@@ -137,6 +137,10 @@ jobs:
         name: Build web assets
         run: bun run build
 
+      - &pull-playwright
+        name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
         run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)"
@@ -333,6 +337,7 @@ jobs:
       - *install
       - *restore-cargo
       - *build-web
+      - *pull-playwright
       - name: Run desktop real-core e2e
         run: bun run e2e:core
       - name: Upload real-core logs and screenshots
