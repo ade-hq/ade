@@ -1205,28 +1205,6 @@ setInterval(() => {}, 30_000);
         stop
     }
 
-    // Move only this fixture's socket out of its published path. Restoring it
-    // lets the same session query the real core without fabricating a receipt.
-    struct HiddenSocket {
-        endpoint: PathBuf,
-        hidden: PathBuf,
-    }
-
-    impl HiddenSocket {
-        fn new(root: &Root) -> Self {
-            let endpoint = root.endpoint();
-            let hidden = endpoint.with_file_name("held.sock");
-            fs::rename(&endpoint, &hidden).unwrap();
-            Self { endpoint, hidden }
-        }
-    }
-
-    impl Drop for HiddenSocket {
-        fn drop(&mut self) {
-            fs::rename(&self.hidden, &self.endpoint).unwrap();
-        }
-    }
-
     fn frame(stream: &mut UnixStream) -> Vec<u8> {
         let mut length = [0; 4];
         stream.read_exact(&mut length).unwrap();
@@ -1239,11 +1217,18 @@ setInterval(() => {}, 30_000);
         frame
     }
 
-    fn lose_reply(root: &Root, command: &mut Command, operation: &str) -> String {
-        let socket = HiddenSocket::new(root);
-        let listener = UnixListener::bind(&socket.endpoint).unwrap();
+    fn lose_reply(root: &Root, request: &mut Command, operation: &str) -> String {
+        // Only the outside CLI uses the relay socket. It still uses the original
+        // session proof, and the client hooks keep their direct core connection.
+        let relay = Root::new();
+        let dirs = relay.platform.paths.dirs();
+        fs::create_dir(&dirs.runtime).unwrap();
+        std::os::unix::fs::symlink(root.platform.paths.dirs().state, dirs.state).unwrap();
+        let endpoint = relay.endpoint();
+        let listener = UnixListener::bind(&endpoint).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let child = command
+        let child = request
+            .env("ADE_TEST_HOOK_ROOT", relay.temp.path())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -1254,8 +1239,8 @@ setInterval(() => {}, 30_000);
             Err(error) => panic!("forwarder accept: {error}"),
         });
         drop(listener);
-        fs::remove_file(&socket.endpoint).unwrap();
-        let mut core = UnixStream::connect(&socket.hidden).unwrap();
+        fs::remove_file(&endpoint).unwrap();
+        let mut core = UnixStream::connect(root.endpoint()).unwrap();
         for stream in [&client, &core] {
             stream.set_read_timeout(Some(BOUND)).unwrap();
             stream.set_write_timeout(Some(BOUND)).unwrap();
@@ -1282,13 +1267,13 @@ setInterval(() => {}, 30_000);
         assert_eq!(error["outcome"], "unknown");
         assert_eq!(error["details"]["op_id"], id);
         assert!(output.stdout.is_empty());
-        id
-    }
 
-    fn check_operation_cannot_answer(root: &Root, id: &str) {
-        let _hidden = HiddenSocket::new(root);
-        let absent = result(&mut command(root, &["operation", id]), 7);
+        let absent = result(
+            command(root, &["operation", &id]).env("ADE_TEST_HOOK_ROOT", relay.temp.path()),
+            7,
+        );
         assert_eq!(cli_error(&absent)["code"], "core_not_running");
+        id
     }
 
     #[test]
@@ -1326,7 +1311,6 @@ setInterval(() => {}, 30_000);
         let root = Root::new();
         let (_core, _, _) = setup(&root, "ready", None);
         let id = lose_reply(&root, &mut start(&root, "Fixture"), "agent.start");
-        check_operation_cannot_answer(&root, &id);
         let receipt = read(&root, &["operation", &id]);
         assert_eq!(receipt["operation"]["state"], "succeeded");
         let launch = &receipt["operation"]["result"];
@@ -1490,7 +1474,6 @@ setInterval(() => {}, 30_000);
                 .then_some(())
         });
         let stop_id = lose_reply(&root, &mut stop(&root, generation), "agent.stop");
-        check_operation_cannot_answer(&root, &stop_id);
         let receipt = read(&root, &["operation", &stop_id]);
         assert_eq!(receipt["operation"]["state"], "succeeded");
         let proof = &receipt["operation"]["result"];
