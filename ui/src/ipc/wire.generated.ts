@@ -2452,7 +2452,7 @@ export type Session_setting_definition = {
   description: Session_setting_text;
   effect: Session_setting_text;
   restart_required: boolean;
-  guard: "none" | "ui_confirmation";
+  guard: "none" | "owner_only" | "ui_confirmation";
   summary?: Session_setting_text;
   managed_in?: string;
 };

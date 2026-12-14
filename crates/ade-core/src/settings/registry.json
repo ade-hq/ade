@@ -63,7 +63,7 @@
     "section": "general",
     "scope": "app",
     "kind": "boolean",
-    "default": false,
+    "default": true,
     "allowed": [
       false,
       true
@@ -244,15 +244,16 @@
       "ru": "Разрешает привязанным браузерам подключаться к ADE по локальной сети."
     },
     "effect": {
-      "en": "Starts or stops the local-network listener.",
-      "ru": "Запускает или останавливает приём подключений по локальной сети."
+      "en": "Starts or stops the local-network listener. Confirm in Settings when turning it on.",
+      "ru": "Запускает или останавливает приём подключений по локальной сети. При включении нужно подтверждение в настройках."
     },
     "restart_required": false,
     "guard": "ui_confirmation",
     "summary": {
       "en": "Local browser",
       "ru": "Браузер в локальной сети"
-    }
+    },
+    "managed_in": "Settings > Access"
   },
   {
     "id": "lan_port",
@@ -273,11 +274,12 @@
       "ru": "TCP-порт доступа из браузера в локальной сети. Выберите свободный порт от 1024 до 65535."
     },
     "effect": {
-      "en": "Changes the address paired browsers use to reach ADE.",
-      "ru": "Меняет адрес, по которому привязанные браузеры подключаются к ADE."
+      "en": "Changes the address paired browsers use to reach ADE. Confirm in Settings if browser access is on.",
+      "ru": "Меняет адрес, по которому привязанные браузеры подключаются к ADE. Если доступ включён, подтвердите изменение в настройках."
     },
     "restart_required": false,
-    "guard": "ui_confirmation"
+    "guard": "ui_confirmation",
+    "managed_in": "Settings > Access"
   },
   {
     "id": "phone_access",
@@ -399,15 +401,16 @@
       "ru": "Режим проекта"
     },
     "description": {
-      "en": "Choose whether ADE runs a team of roles or a single agent for this project.",
-      "ru": "Выберите, работает ли над проектом команда ролей или один агент."
+      "en": "The owner chooses whether ADE runs a team of roles or a single agent for this project.",
+      "ru": "Владелец выбирает, работает ли над проектом команда ролей или один агент."
     },
     "effect": {
       "en": "Changes how ADE presents and launches roles for this project.",
       "ru": "Меняет отображение и запуск ролей проекта."
     },
     "restart_required": false,
-    "guard": "none"
+    "guard": "owner_only",
+    "managed_in": "Project Settings > Project mode"
   },
   {
     "id": "accounts",

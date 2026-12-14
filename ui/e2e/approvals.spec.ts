@@ -29,6 +29,46 @@ import {
 
 const widths = [390, 1440] as const;
 
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`ADE-208 project settings at ${width}px`, async ({
+    page,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "one browser draws the comparison");
+    await open(page, width, `/?project=${teamId}&tab=settings`);
+    const settings = page.locator(".project-settings");
+    const overview = settings.getByRole("switch").first();
+    const mode = settings.getByRole("combobox", { name: "Режим проекта" });
+    const projects = page.locator("#projects .project-list");
+    const rail = page.locator(".workspace > .sections");
+    await expect(overview).toBeVisible();
+    await expect(mode).toContainText("Команда");
+    if (width >= 1024) await expect(projects).toBeVisible();
+    if (width >= 1200) await expect(rail).toBeVisible();
+    if (width === 1024) await expect(rail).toBeHidden();
+    await noSideScroll(page, width);
+    await page.evaluate(() => document.fonts.ready);
+    await overview.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-208-settings-project-${width}.png`),
+      animations: "disabled",
+    });
+    await mode.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-208-settings-project-mode-${width}.png`),
+      animations: "disabled",
+    });
+    if (width === 1024) {
+      await page.locator(".topbar-menu").click();
+      await expect(page.locator("dialog.drawer[open]")).toBeVisible();
+      await shot(page, {
+        path: info.outputPath("ade-208-settings-project-1024-drawer.png"),
+        animations: "disabled",
+      });
+    }
+  });
+}
+
 async function open(
   page: Page,
   width: number,

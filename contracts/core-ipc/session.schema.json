@@ -435,6 +435,7 @@
         "guard": {
           "enum": [
             "none",
+            "owner_only",
             "ui_confirmation"
           ]
         },

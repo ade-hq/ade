@@ -2915,14 +2915,33 @@
         if (!shown(section) || section.scrollWidth > section.clientWidth + 1)
           throw new Error("the Settings section overflows its column");
         if (
-          width >= 1024 &&
+          width >= 1200 &&
           !shown(document.querySelector(".workspace > .sections"))
         )
           throw new Error("the left rail is hidden");
+        if (
+          width === 1024 &&
+          shown(document.querySelector(".workspace > .sections"))
+        )
+          throw new Error("the left rail did not fold");
       });
       document.querySelector(".shell")?.scrollTo(0, 0);
       window.scrollTo(0, 0);
       await shot("ade-208-settings-" + id + "-" + width);
+      if (width === 1024) {
+        const menu = document.querySelector(".topbar-menu");
+        if (!shown(menu)) throw new Error("the sections menu is hidden");
+        menu.click();
+        const drawer = await until("the open sections drawer", () =>
+          document.querySelector("dialog.drawer[open]"),
+        );
+        await shot("ade-208-settings-" + id + "-1024-drawer");
+        drawer.close();
+        await until(
+          "the closed sections drawer",
+          () => menu.getAttribute("aria-expanded") === "false",
+        );
+      }
     }
   }
 
@@ -3341,7 +3360,8 @@
       const port = section.querySelector(".lan-port input");
       fill(port, lanPort);
       await press("Сохранить порт", section);
-      await press("Подтвердить изменение доступа", section);
+      if (button("Подтвердить изменение доступа", section))
+        throw new Error("saving the port while access is off asked to confirm");
       // Saved once the core answered: the switch is enabled again and the
       // field shows the stored port.
       await until(`port ${lanPort} saved`, () =>
@@ -3368,6 +3388,22 @@
         20_000,
       );
     });
+    await check(
+      "changing the port while listening asks to confirm",
+      async () => {
+        const section = lanSection();
+        const port = section.querySelector(".lan-port input");
+        const otherPort =
+          Number(lanPort) === 65535 ? 65534 : Number(lanPort) + 1;
+        fill(port, String(otherPort));
+        await press("Сохранить порт", section);
+        await until("a confirmation for the new listener port", () =>
+          button("Подтвердить изменение доступа", section),
+        );
+        await press("Отмена", section);
+        fill(port, lanPort);
+      },
+    );
     await check("show a one-time pairing code", async () => {
       await press("Показать код", lanSection());
       const code = await until("the pairing code", () => {
@@ -3412,6 +3448,16 @@
         if (outcome.trim() !== "ok") throw new Error(`the browser: ${outcome}`);
       },
     );
+    await check("turn off browser access without confirmation", async () => {
+      const section = lanSection();
+      section.querySelector('input[role="switch"]').click();
+      if (button("Подтвердить изменение доступа", section))
+        throw new Error("turning off browser access asked to confirm");
+      await until("the listener to be off", () => {
+        const state = section.querySelector(".lan-state");
+        return state?.dataset.lan === "off";
+      });
+    });
   }
 
   if (await usageResumed()) {

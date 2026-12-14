@@ -1848,10 +1848,15 @@ available in English and Russian.
   authenticated project. An explicitly supplied project must match it. The
   local owner can supply a project ID. An outside CLI without a session can
   discover settings and read app preferences.
-- LAN listener changes require confirmation in the desktop Settings UI. Phone
-  pairing and external CLI session approval use their existing flows.
+- Enabling the LAN listener or changing its port while active requires
+  confirmation in desktop Settings. Disabling the listener or saving its port
+  while off applies immediately in Settings. Phone pairing and external CLI
+  session approval use their existing flows.
   `settings.set` and `settings.reset` refuse the guarded entries with
   `permission_denied` and the reason `ui_confirmation_required`.
+- Setting or resetting project mode requires the owner, as with
+  `project.set_agent_mode`. Other seats can read it within their project and
+  receive `permission_denied` with `owner_only` when they try to change it.
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.

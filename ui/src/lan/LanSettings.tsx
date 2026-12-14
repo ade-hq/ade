@@ -63,10 +63,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
   );
   const [busy, setBusy] = createSignal(false);
   const [draft, setDraft] = createSignal<string | null>(null);
-  const [confirmation, setConfirmation] = createSignal<{
-    enabled: boolean;
-    port: number;
-  }>();
+  const [confirmation, setConfirmation] = createSignal<number>();
   const titleId = createUniqueId();
   const switchId = createUniqueId();
   const portId = createUniqueId();
@@ -115,8 +112,13 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
       ? number
       : null;
   };
-  const configure = (enabled: boolean, value: number) =>
-    act((client) => client.request("lan.configure", { enabled, port: value }));
+  async function configure(enabled: boolean, value: number) {
+    await act((client) =>
+      client.request("lan.configure", { enabled, port: value }),
+    );
+    if (status()?.port === value && Number(draft()?.trim()) === value)
+      setDraft(null);
+  }
 
   return (
     <section class="lan" aria-labelledby={titleId}>
@@ -135,7 +137,8 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
             if (!current) return;
             const enabled = event.currentTarget.checked;
             event.currentTarget.checked = current.enabled;
-            setConfirmation({ enabled, port: current.port });
+            if (enabled) setConfirmation(current.port);
+            else void configure(false, current.port);
           }}
         />
       </label>
@@ -164,7 +167,8 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
               const value = draftPort();
               const current = status();
               if (value === null || !current) return;
-              setConfirmation({ enabled: current.enabled, port: value });
+              if (current.enabled) setConfirmation(value);
+              else void configure(false, value);
             }}
           >
             {text.savePort}
@@ -182,16 +186,14 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
             role="group"
             aria-label={text.confirmChange}
           >
-            <p>{text.confirmEffect(pending().enabled, pending().port)}</p>
+            <p>{text.confirmEffect(pending())}</p>
             <button
               type="button"
               class="primary"
               onClick={() => {
-                const { enabled, port } = pending();
+                const port = pending();
                 setConfirmation(undefined);
-                void configure(enabled, port).then(() => {
-                  if (status()?.port === port) setDraft(null);
-                });
+                void configure(true, port);
               }}
             >
               {text.confirmChange}

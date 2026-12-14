@@ -35,9 +35,9 @@ impl Service {
                 if setting.guard == "ui_confirmation" {
                     return Err(error(
                         ErrorCode::PermissionDenied,
-                        &setting.managed_in.as_ref().map_or_else(
-                            || "Change this setting in Settings and confirm it there".into(),
-                            |place| format!("Confirm this change in {place}"),
+                        &format!(
+                            "Manage this in {}",
+                            setting.managed_in.as_deref().unwrap_or("Settings")
                         ),
                         false,
                         json!({"op": op, "id": id, "reason": "ui_confirmation_required"}),

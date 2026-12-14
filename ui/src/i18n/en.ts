@@ -3053,10 +3053,8 @@ export const en = {
     port: "Port",
     savePort: "Save port",
     confirmChange: "Confirm browser access change",
-    confirmEffect: (enabled: boolean, port: number) =>
-      enabled
-        ? `Allow paired browsers to connect on port ${port}.`
-        : `Save port ${port} and keep browser access off.`,
+    confirmEffect: (port: number) =>
+      `Allow paired browsers to connect on port ${port}.`,
     portHint: "From 1024 to 65535, 8740 by default.",
     off: "Off.",
     open: "Open in a browser:",

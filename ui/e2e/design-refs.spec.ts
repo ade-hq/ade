@@ -166,8 +166,10 @@ for (const width of [390, 1024, 1200, 1440]) {
       await ready(page, `/?section=settings${query}`, (current) =>
         current.locator(target),
       );
-      if (width >= 1024)
+      if (width >= 1200)
         await expect(page.locator(".workspace > .sections")).toBeVisible();
+      if (width === 1024)
+        await expect(page.locator(".workspace > .sections")).toBeHidden();
       await page.evaluate(async () => {
         await document.fonts.ready;
       });
@@ -176,6 +178,14 @@ for (const width of [390, 1024, 1200, 1440]) {
         path: info.outputPath(`ade-208-settings-${name}-${width}.png`),
         animations: "disabled",
       });
+      if (width === 1024) {
+        await page.locator(".topbar-menu").click();
+        await expect(page.locator("dialog.drawer[open]")).toBeVisible();
+        await shot(page, {
+          path: info.outputPath(`ade-208-settings-${name}-1024-drawer.png`),
+          animations: "disabled",
+        });
+      }
     }
   });
 }

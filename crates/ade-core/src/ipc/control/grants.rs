@@ -161,10 +161,11 @@ fn cell(set: Option<ControlSet>, op: &str) -> Option<u8> {
 }
 
 fn scoped_op<'a>(op: &'a str, request: &Request) -> &'a str {
-    if matches!(request, Request::AgentStart(start) if start.args.task.is_some()) {
-        "agent.start with task"
-    } else {
-        op
+    match request {
+        Request::AgentStart(start) if start.args.task.is_some() => "agent.start with task",
+        Request::SettingsSet(set) if set.args.id == "agent_mode" => "project.set_agent_mode",
+        Request::SettingsReset(reset) if reset.args.id == "agent_mode" => "project.set_agent_mode",
+        _ => op,
     }
 }
 
