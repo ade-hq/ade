@@ -89,6 +89,14 @@
   letter-spacing: -0.025em;
 }
 
+/* The projects column is 276 px wide at 1440: the heading keeps its 1.5rem
+   there, so «Новый проект» stays on its row. */
+@media (min-width: 44rem) {
+  :root[data-concept="stage"] .rail-heading h2 {
+    font-size: 1.5rem;
+  }
+}
+
 :root[data-concept="stage"] .project-head-title h2 {
   font-size: 1.75rem;
   font-weight: 800;
@@ -111,7 +119,6 @@
 
 :root[data-concept="stage"] button.primary {
   border-radius: 999px;
-  padding-inline: var(--space-4) 1.125rem;
   box-shadow: 0 6px 18px -8px var(--aura-violet);
 }
 
@@ -145,13 +152,13 @@
 
 :root[data-concept="stage"] .filter-tabs,
 :root[data-concept="stage"] .project-tabs {
-  gap: var(--space-2);
+  gap: 0.375rem;
   border-block-end: 0;
 }
 
 :root[data-concept="stage"] .filter-tabs button,
 :root[data-concept="stage"] .project-tabs > .project-tab {
-  padding-inline: 0.875rem;
+  padding-inline: 0.75rem;
   border: 0;
   border-block: 0.25rem solid transparent;
   border-radius: 999px;
@@ -300,6 +307,14 @@
     0 0 2.25rem 0.25rem var(--aura-violet),
     0 0 3.5rem 1rem var(--aura-faint);
   color: var(--text);
+}
+
+/* A wide window: the pane's edge sits close to the avatar and would cut a
+   wide glow in a straight line, so the glow stays small there. */
+@media (min-width: 44rem) {
+  :root[data-concept="stage"] .project-head .project-icon.large {
+    box-shadow: 0 0 1.25rem var(--aura-violet);
+  }
 }
 
 :root[data-concept="stage"] .ov-pm-avatar {
