@@ -22,7 +22,7 @@ Read on main on 2026-12-12.
 | Worktrees | `worktree.list`, `worktree.create`, `worktree.remove` with base, holder, cleanliness and merge checks. | core-ipc 4.4 |
 | Typing | One writer per generation. The handover types one line and a carriage return under a hold, and takes a `UserPromptSubmit` report as proof (handover 2.5). Everything else goes through `terminal.input`, which needs a `control` attachment and claims the tab's size. | `pty/input.rs`, `pty/handover_note.rs` |
 | End of a turn | Confirmed idle for Claude Code (adapters 6.1). For Codex, an `agent-turn-complete` report after the tab's latest input (accounts 4.4). Nothing for Qwen Code and Antigravity. | `pty/mod.rs` `turn_ended`, `pty/lifecycle/gates.rs` |
-| Text of a tab | The core's emulator holds the screen and up to 1,000 lines of history (core-ipc 5.1). No operation returns it as text. `dialogue.read` returns the conversation of a role tab (adapters 13). | `pty/screen.rs` |
+| Text of a tab | The core's emulator holds the screen and the terminal history of the tab's project, 1,000 lines by default and at most 10,000, because the core keeps every terminal's history in its memory (core-ipc 5.1, 20.1). The owner sets it on the project's «Настройки»; a tab started after the change gets the new value. No operation returns it as text. `dialogue.read` returns the conversation of a role tab (adapters 13). | `pty/screen.rs` |
 | Programs | One binary answers as the core, the hook forwarder, `ade-memory` and `ade-mcp`, chosen by a flag or by the name it was started under; the names are links in `<data>/bin`. No `ade` program exists. | `crates/ade-core/src/main.rs`, `ade_memory::launcher::install_link` |
 
 ## 1. Rules
@@ -292,7 +292,7 @@ The `window_close` operations are owner-only (core-ipc 4.10). The local owner ca
 
 ### 4.4 Owner only
 
-Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.
+Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `project.set_terminal_history`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.
 
 New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`.
 
