@@ -303,7 +303,7 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
           : text.failure.timeout
       : (text.failure.codes[failure.code] ??
         strings.core.errors[failure.code] ??
-        strings.core.unknownError(failure.code));
+        text.failure.unknown(failure.code));
   const lines = [text.result.failed(text.phases[failure.phase], reason)];
   if (handover.running === "none") lines.push(text.result.stoppedNone);
   else if (handover.running === "outgoing")
@@ -317,7 +317,11 @@ export function vendor(client: Common_AccountClient): string {
   return text.vendors[client];
 }
 
-/** The core's refusals of a handover's operations, in the panel's words. */
+/**
+ * The core's refusals of a handover's operations, in the panel's words. A
+ * shared error that names the core, or a code the app does not know, gets the
+ * handover's own line (ADE-191 B1); the other shared errors keep theirs.
+ */
 export const handoverErrorText: ErrorTexts = (code, details) => {
   if (code === "conflict") {
     if (details.state === "handing_over") return text.errors.handingOver;
@@ -326,7 +330,11 @@ export const handoverErrorText: ErrorTexts = (code, details) => {
     if (details.reason === "pack_changed") return text.confirm.rebuilt;
   }
   if (code === "not_idle") return text.result.notIdle;
-  return moveErrorText(code, details);
+  return (
+    moveErrorText(code, details) ??
+    text.errors.shared[code] ??
+    (strings.core.errors[code] ? undefined : text.errors.unknown(code))
+  );
 };
 
 /** Handovers whose result the owner dismissed, kept across reloads. */

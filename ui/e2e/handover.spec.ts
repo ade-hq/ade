@@ -1724,6 +1724,29 @@ for (const width of [390, 1440]) {
   });
 }
 
+// ADE-191 B1: a handover that failed while ADE shut down says so in the
+// handover's words, not with the shared «Ядро останавливается».
+test("a handover failed by an ADE restart names ADE, not the core", async ({
+  page,
+}) => {
+  await start(page, 1440, {
+    terminals: [exited, sandboxTerminal],
+    handovers: {
+      [roleId]: handover("failed", {
+        failure: { code: "shutting_down", phase: "starting" },
+        running: "none",
+        ended_at: later(-5),
+      }),
+    },
+  });
+  const header = await singleAgent(page);
+  const result = header.locator(".handover-result");
+  await expect(result).toContainText(
+    "Передача не удалась на шаге «запуск нового агента»: ADE перезапускался.",
+  );
+  await expect(result).not.toContainText(/ядр/i);
+});
+
 // Review B3: on a phone the pack covers the page, so Tab and Shift+Tab go
 // round inside it and never reach the panel under it.
 test("the estimated pack keeps the keyboard inside it on a phone", async ({

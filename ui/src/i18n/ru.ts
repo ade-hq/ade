@@ -423,6 +423,7 @@ export const ru = {
     menu: "Заменить агента…",
     title: "Заменить агента",
     busy: "Идёт передача агента. Дождитесь её конца или остановите агента.",
+    disconnected: "Нет связи с ADE: дождитесь, пока она вернётся.",
     asking: "Ответьте на вопрос ниже.",
     inputHeld: "Идёт передача: ввод временно закрыт",
     client: "Клиент",
@@ -719,7 +720,17 @@ export const ru = {
         no_account: "у клиента нет аккаунта",
         account_unusable: "аккаунт нельзя использовать",
         spawn_failed: "новый агент не запустился",
+        core_unreachable: "ADE не ответил",
+        connection_closed: "связь с ADE прервалась",
+        not_connected: "не было связи с ADE",
+        unsupported: "эта версия ADE так не умеет",
+        not_ready: "ADE ещё запускался",
+        store_unavailable: "данные ADE были недоступны",
+        shutting_down: "ADE перезапускался",
+        invalid_argument: "ADE не принял данные передачи",
+        unauthenticated: "ADE не узнал это устройство",
       } as Partial<Record<string, string>>,
+      unknown: (code: string) => `ADE ответил ошибкой ${code}`,
     },
     vendors: {
       claude_code: "Anthropic",
@@ -732,6 +743,22 @@ export const ru = {
       notIgnored:
         "Git этого репозитория не игнорирует папку .adehq, и файлы для нового агента могли бы попасть в коммит. Передача не начата.",
       notConfirming: "Передача уже не ждёт проверки.",
+      shared: {
+        core_unreachable: "ADE не отвечает. Повторите через минуту.",
+        connection_closed:
+          "Связь с ADE прервалась. Повторите, когда она вернётся.",
+        not_connected: "Нет связи с ADE. Повторите, когда она вернётся.",
+        unsupported: "Эта версия ADE так не умеет.",
+        not_ready: "ADE ещё запускается. Повторите через минуту.",
+        store_unavailable: "Данные ADE сейчас недоступны. Повторите позже.",
+        shutting_down: "ADE перезапускается. Повторите через минуту.",
+        invalid_argument: "ADE не принял эти данные.",
+        timeout: "ADE не успел ответить. Повторите.",
+        internal: "Внутренняя ошибка ADE.",
+        interrupted: "Перезапуск ADE прервал действие. Повторите.",
+        unauthenticated: "ADE не узнал это устройство.",
+      } as Partial<Record<string, string>>,
+      unknown: (code: string) => `ADE ответил ошибкой ${code}.`,
     },
     size: (bytes: number) =>
       bytes < 1024

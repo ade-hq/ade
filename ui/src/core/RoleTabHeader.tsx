@@ -357,6 +357,11 @@ export function RoleTabHeader(props: {
     if (session.verification === "unverified") return text.unverified;
     return sessionFileReason();
   };
+  // ADE-191 B1: the «Заменить агента» panel names a lost connection in its
+  // own words; the rest of the role tab keeps the shared line.
+  const inPanel =
+    (reason: () => string | undefined) => (): string | undefined =>
+      props.controls.client() ? reason() : strings.handover.disconnected;
   // A stop during a handover ends it, as the core says (handover.md 3.1).
   const stopReason = () =>
     (handingOver() && props.controls.client() && !props.controls.busy()
@@ -878,10 +883,11 @@ export function RoleTabHeader(props: {
           terminal={props.terminal}
           controls={props.controls}
           sandbox={props.sandbox}
-          blocked={() =>
-            busyReason() ?? (pending() ? strings.handover.asking : undefined)
-          }
-          resumeReason={resumeReason}
+          blocked={inPanel(
+            () =>
+              busyReason() ?? (pending() ? strings.handover.asking : undefined),
+          )}
+          resumeReason={inPanel(resumeReason)}
           currentAccount={currentAccount}
           accountFieldId={replaceAccountId}
           onClose={closeOptions}

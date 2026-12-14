@@ -428,6 +428,7 @@ export const en = {
     menu: "Replace agent…",
     title: "Replace agent",
     busy: "A handover is running. Wait for it to end or stop the agent.",
+    disconnected: "No connection to ADE: wait until it is back.",
     asking: "Answer the question below.",
     inputHeld: "Handover in progress: input is closed for now",
     client: "Client",
@@ -730,7 +731,17 @@ export const en = {
         no_account: "the client has no account",
         account_unusable: "the account cannot be used",
         spawn_failed: "the new agent did not start",
+        core_unreachable: "ADE did not answer",
+        connection_closed: "the connection to ADE dropped",
+        not_connected: "there was no connection to ADE",
+        unsupported: "this version of ADE cannot do that",
+        not_ready: "ADE was still starting",
+        store_unavailable: "ADE's data was unavailable",
+        shutting_down: "ADE was restarting",
+        invalid_argument: "ADE did not accept the handover's data",
+        unauthenticated: "ADE did not recognise this device",
       } as Partial<Record<string, string>>,
+      unknown: (code: string) => `ADE answered with error ${code}`,
     },
     vendors: {
       claude_code: "Anthropic",
@@ -743,6 +754,23 @@ export const en = {
       notIgnored:
         "Git in this repository does not ignore the .adehq folder, so the files for the new agent could end up in a commit. The handover did not start.",
       notConfirming: "The handover no longer waits for a check.",
+      shared: {
+        core_unreachable: "ADE is not answering. Try again in a minute.",
+        connection_closed:
+          "The connection to ADE dropped. Try again once it is back.",
+        not_connected: "No connection to ADE. Try again once it is back.",
+        unsupported: "This version of ADE cannot do that.",
+        not_ready: "ADE is still starting. Try again in a minute.",
+        store_unavailable:
+          "ADE's data is unavailable right now. Try again later.",
+        shutting_down: "ADE is restarting. Try again in a minute.",
+        invalid_argument: "ADE did not accept this data.",
+        timeout: "ADE did not answer in time. Try again.",
+        internal: "An internal error of ADE.",
+        interrupted: "An ADE restart interrupted this. Try again.",
+        unauthenticated: "ADE did not recognise this device.",
+      } as Partial<Record<string, string>>,
+      unknown: (code: string) => `ADE answered with error ${code}.`,
     },
     size: (bytes: number) =>
       bytes < 1024
