@@ -355,6 +355,12 @@
   gap: 0.75rem;
 }
 
+/* The CI card keeps its content's height: beside a taller «Лимиты проекта»
+   a collapsed run would otherwise leave a tall empty card (PM, ADE-201). */
+:root[data-concept="stage"] .ov-cell[data-block="ci"] {
+  align-self: start;
+}
+
 :root[data-concept="stage"] .ov-card {
   gap: 0.5rem;
   padding: 0.875rem var(--space-4);
