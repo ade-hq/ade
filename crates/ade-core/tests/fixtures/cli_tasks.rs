@@ -1062,7 +1062,7 @@ setInterval(() => {}, 30_000);
         let (repo, project, account, brief) = prepare(root, &mut owner);
         fs::write(brief, BRIEF).unwrap();
 
-        open_session(root, &mut owner, &project, LEAD);
+        open_session(root, &mut owner, &project, LEAD, "lead");
         let context = read(root, &["context"]);
         assert_eq!(context["project"]["id"], project);
         assert_eq!(context["project"]["key"], "alpha");
@@ -1503,7 +1503,7 @@ setInterval(() => {}, 30_000);
              WHERE terminal_id = ?1 AND n = ?2 AND state = 'ended'",
                 rusqlite::params![
                     first["terminal"]["id"].as_str().unwrap(),
-                    first_generation.as_u64().unwrap(),
+                    first_generation.as_i64().unwrap(),
                     Uuid::now_v7().to_string()
                 ],
             )
