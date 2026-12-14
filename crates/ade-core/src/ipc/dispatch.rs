@@ -146,6 +146,7 @@ impl Call {
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
                 | Request::ProjectSetAgentMode(_)
+                | Request::ProjectSetTerminalHistory(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleKeep(_)
                 | Request::RoleReap(_)
@@ -1370,6 +1371,11 @@ fn dispatch_module(
         ),
         Request::ProjectSetAgentMode(call) => service.with_git_context(store, |context| {
             git_response(crate::projects::set_agent_mode(
+                service, context, principal, &call.args,
+            ))
+        }),
+        Request::ProjectSetTerminalHistory(call) => service.with_git_context(store, |context| {
+            git_response(crate::projects::set_terminal_history(
                 service, context, principal, &call.args,
             ))
         }),

@@ -641,9 +641,18 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = ade_core::store::Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(u64::from(PREVIOUS + 1)));
+    // The clone kind's step, then the terminal history's (core-ipc 20.2).
+    assert_eq!(status.schema_version, Some(u64::from(PREVIOUS + 2)));
+    let previous_backup: String = Connection::open(&database)
+        .unwrap()
+        .query_row(
+            "SELECT path FROM backups WHERE from_version = ?1",
+            [PREVIOUS],
+            |row| row.get(0),
+        )
+        .unwrap();
     let backup = Connection::open_with_flags(
-        status.last_backup.unwrap(),
+        paths.dirs().state.join("backups").join(previous_backup),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();

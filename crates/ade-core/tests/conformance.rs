@@ -391,6 +391,9 @@ fn response(example: &Example) -> Value {
             round_trip::<session::NotificationStatusResponse>(example)
         }
         "projects.schema.json#/$defs/ci_response" => round_trip::<ProjectCiResponse>(example),
+        "projects.schema.json#/$defs/set_terminal_history_response" => {
+            round_trip::<projects::SetTerminalHistoryResponse>(example)
+        }
         "projects.schema.json#/$defs/list_response" => {
             round_trip::<projects::ListResponse>(example)
         }

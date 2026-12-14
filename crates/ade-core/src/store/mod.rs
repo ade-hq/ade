@@ -389,6 +389,8 @@ pub enum Change<'a> {
         project: &'a str,
         mode: crate::wire::agents::AdapterAgentMode,
     },
+    /// A project's terminal history (core-ipc 20.1).
+    SetTerminalHistory { project: &'a str, lines: u32 },
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),
     PutClaudeLaunch(&'a claude::PreparedLaunch),

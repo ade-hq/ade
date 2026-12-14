@@ -304,6 +304,7 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "project.ci",
     "project.register",
     "project.remove",
+    "project.set_terminal_history",
     "worktree.list",
     "worktree.create",
     "worktree.remove",

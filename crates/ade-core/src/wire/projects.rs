@@ -61,6 +61,10 @@ pub struct Project {
     /// Feature `create_project`: the project's creation while it is not done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation: Option<ProjectCreationRef>,
+    /// The terminal history of the project's terminals (core-ipc 5.1, 20.1);
+    /// a core of an older build does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_history_lines: Option<u32>,
     pub summary: ProjectSummary,
     pub added_at: String,
 }
@@ -133,9 +137,23 @@ pub struct SandboxCreateResult {
     pub project: Project,
 }
 
+/// `project.set_terminal_history` (core-ipc 4.3, 20.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetTerminalHistoryArgs {
+    pub project_id: Uuid7,
+    pub lines: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTerminalHistoryResult {
+    pub project: Project,
+}
+
 pub type ListResponse = Success<ListResult>;
 pub type RegisterResponse = Success<RegisterResult>;
 pub type RemoveResponse = Success<RemoveResult>;
+pub type SetTerminalHistoryResponse = Success<SetTerminalHistoryResult>;
 pub type SandboxCreateResponse = Success<SandboxCreateResult>;
 
 pub const CREATE_FEATURE: &str = "create_project";

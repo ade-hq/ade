@@ -486,6 +486,43 @@ pub(crate) fn set_agent_mode(
     Ok(SetAgentModeResult { project })
 }
 
+/// `project.set_terminal_history` (core-ipc 4.3, 20.1): the schema holds the
+/// value to its bound; terminals started after the change take it.
+pub(crate) fn set_terminal_history(
+    service: &crate::supervisor::Service,
+    context: &GitContext<'_>,
+    principal: &crate::wire::common::Principal,
+    args: &crate::wire::projects::SetTerminalHistoryArgs,
+) -> Result<crate::wire::projects::SetTerminalHistoryResult, Error> {
+    let common_dir = {
+        let store = lock(context.store)?;
+        live_project(&store, &args.project_id)?.common_dir
+    };
+    let _turn = context.queue.enter(&common_dir)?;
+    let mut store = lock(context.store)?;
+    let _pass = service
+        .lan
+        .fence
+        .pass(principal)
+        .map_err(|_| error("capability_revoked", "The device was revoked", json!({})))?;
+    let row = live_project(&store, &args.project_id)?;
+    let mut project = crate::supervisor::project_view(service, &store, row).map_err(store_error)?;
+    if project.terminal_history_lines != Some(args.lines) {
+        store
+            .apply(&[Change::SetTerminalHistory {
+                project: &args.project_id,
+                lines: args.lines,
+            }])
+            .map_err(store_error)?;
+        service.pty.set_history(&args.project_id, args.lines);
+        project.terminal_history_lines = Some(args.lines);
+        (context.publish)(SubscriptionData::ProjectUpdated {
+            project: project.clone(),
+        });
+    }
+    Ok(crate::wire::projects::SetTerminalHistoryResult { project })
+}
+
 fn live_project(store: &Store, id: &str) -> Result<ProjectRecord, Error> {
     store
         .project(id)
@@ -637,6 +674,7 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         .filter(|row| row.state == terminals::State::Running)
         .count() as u64;
     let (agent_mode, creation) = mode_and_creation(store, &row.id).map_err(store_error)?;
+    let terminal_history_lines = store.terminal_history(&row.id).map_err(store_error)?;
     let project = Project {
         id: row.id,
         key: row.key,
@@ -648,6 +686,7 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         state: row.state,
         agent_mode,
         creation,
+        terminal_history_lines,
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {

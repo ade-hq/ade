@@ -156,6 +156,7 @@ requests! {
     ProjectList(Call<EmptyArgs>) => "project.list", "projects", "list_request";
     ProjectRegister(IdempotentCall<projects::RegisterArgs>) => "project.register", "projects", "register_request";
     ProjectRemove(IdempotentCall<projects::RemoveArgs>) => "project.remove", "projects", "remove_request";
+    ProjectSetTerminalHistory(Call<projects::SetTerminalHistoryArgs>) => "project.set_terminal_history", "projects", "set_terminal_history_request";
     ProjectPlan(Call<projects::PlanArgs>) => "project.plan", "projects", "plan_request";
     ProjectCreate(IdempotentCall<projects::CreateRequestArgs>) => "project.create", "projects", "create_request";
     ProjectCreateChooseAccount(IdempotentCall<projects::ChooseAccountArgs>) => "project.create_choose_account", "projects", "create_choose_account_request";

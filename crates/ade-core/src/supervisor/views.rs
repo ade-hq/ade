@@ -132,6 +132,7 @@ pub(crate) fn project(
         .filter(|terminal| terminal.state == State::Running)
         .count() as u64;
     let (agent_mode, creation) = crate::projects::mode_and_creation(store, &row.id)?;
+    let terminal_history_lines = store.terminal_history(&row.id)?;
     Ok(Project {
         id: row.id,
         key: row.key,
@@ -143,6 +144,7 @@ pub(crate) fn project(
         state: row.state,
         agent_mode,
         creation,
+        terminal_history_lines,
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {

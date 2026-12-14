@@ -164,9 +164,9 @@ pub(super) struct Streams {
 }
 
 impl Streams {
-    pub fn new(size: Size, generation: u64) -> Self {
+    pub fn new(size: Size, generation: u64, history: usize) -> Self {
         Self {
-            screen: Screen::new(size),
+            screen: Screen::new(size, history),
             size,
             generation,
             marks: VecDeque::new(),
