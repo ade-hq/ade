@@ -548,9 +548,8 @@
 }
 
 .ov-stages {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-1);
+  display: grid;
+  gap: 0.375rem;
   padding: 0.625rem var(--space-2);
   border: 1px solid var(--border);
   border-radius: 0.625rem;
@@ -559,15 +558,12 @@
 
 .ov-stage {
   display: grid;
-  flex: 1 1 0;
-  justify-items: center;
-  gap: 0.125rem;
-  min-inline-size: 0;
-  text-align: center;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(50%);
+  align-items: center;
+  column-gap: var(--space-2);
 }
 
 .ov-stage-name {
-  max-inline-size: 100%;
   overflow: hidden;
   font-size: var(--text-sm);
   font-weight: 600;
@@ -575,40 +571,12 @@
   white-space: nowrap;
 }
 
-.ov-stage-detail {
-  max-inline-size: 100%;
-  overflow: hidden;
+.ov-stage-result {
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ov-stage-arrow {
-  flex: 0 0 auto;
-  align-self: center;
-}
-
-.ov-stage-arrow .icon {
-  inline-size: 1rem;
-  block-size: 1rem;
-}
-
-.ov-stages[data-long] {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.ov-stages[data-long] .ov-stage {
-  grid-template-columns: auto auto minmax(0, 1fr);
-  align-items: center;
-  justify-items: start;
-  column-gap: var(--space-2);
-}
-
-.ov-stages[data-long] .ov-stage-detail {
-  justify-self: end;
+  text-align: end;
+  overflow-wrap: anywhere;
 }
 
 .ov-ci-line {
@@ -748,18 +716,7 @@
   display: contents;
 }
 
-/* On wide panes the stage strip is compact. Each stage can take the width
-   its text needs. */
 @container (min-width: 44rem) {
-  .ov-ci-panel > .ov-stages {
-    padding-block: 0.25rem;
-  }
-
-  .ov-ci-panel .ov-stage {
-    flex: 1 1 auto;
-    gap: 0;
-  }
-
   .ov-ci-panel .ov-stage > .status-glyph {
     inline-size: 1rem;
     block-size: 1rem;
@@ -769,7 +726,7 @@
     line-height: 1.25rem;
   }
 
-  .ov-ci-panel .ov-stage-detail {
+  .ov-ci-panel .ov-stage-result {
     line-height: 1.125rem;
   }
 
@@ -1362,31 +1319,6 @@
     font-size: var(--text-xs);
     text-align: start;
   }
-
-  .ov-stages {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.375rem;
-  }
-
-  .ov-stage {
-    flex: none;
-    grid-template-columns: auto auto minmax(0, 1fr);
-    align-items: center;
-    justify-items: start;
-    column-gap: var(--space-2);
-    text-align: start;
-  }
-
-  .ov-stage-detail {
-    justify-self: end;
-    text-align: end;
-    white-space: normal;
-  }
-
-  .ov-stage-arrow {
-    display: none;
-  }
 }
 
 @container (max-width: 24rem) {
@@ -1555,10 +1487,7 @@
 
 .ci-step {
   display: grid;
-  grid-template-columns: auto minmax(5rem, 10rem) minmax(5rem, 8rem) minmax(
-      0,
-      1fr
-    );
+  grid-template-columns: auto minmax(0, 1fr) minmax(6rem, auto) 6rem;
   align-items: center;
   gap: var(--space-3);
   padding-block: var(--space-2);
@@ -1569,6 +1498,7 @@
 .ci-step-name {
   font-family: var(--font-terminal);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .ci-step-status,

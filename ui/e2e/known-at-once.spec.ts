@@ -388,7 +388,11 @@ function coreBridge(setup: Setup) {
                 reply(frame.id, { terminals: setup.terminals });
                 break;
               case "project.ci":
-                reply(frame.id, { state: "ready", runs: setup.ciRuns ?? [] });
+                if (setup.ciRuns) {
+                  reply(frame.id, { state: "ready", runs: setup.ciRuns });
+                } else {
+                  refuse(frame.id, "unsupported", {});
+                }
                 break;
               case "worktree.list": {
                 state.listAsked++;

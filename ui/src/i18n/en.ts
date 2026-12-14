@@ -2463,8 +2463,8 @@ export const en = {
         unknown: "Unknown",
       } satisfies Record<CiStatus, string>,
       stagesLabel: "Run stages",
-      stage: (name: string, status: string, detail: string) =>
-        `${name}: ${status}, ${detail}`,
+      jobsEmpty: "No jobs reported yet.",
+      jobsUnavailable: "Job details are unavailable.",
       headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "queued",

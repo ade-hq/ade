@@ -36,7 +36,16 @@ function toRun(run: Projects_ci_run): CiRun {
         ? null
         : strings.overview.ci.duration(run.duration_seconds);
     },
-    stages: [],
+    stages:
+      run.jobs?.map((job) => ({
+        name: job.name,
+        status: job.status,
+        get detail() {
+          return job.duration_seconds === null
+            ? null
+            : strings.overview.ci.duration(job.duration_seconds);
+        },
+      })) ?? null,
   };
 }
 

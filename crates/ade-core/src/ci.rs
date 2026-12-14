@@ -568,7 +568,6 @@ fn read_jobs(gh: &Gh<'_>, repository: &str, run_id: u64) -> Option<Vec<CiJob>> {
         pages
             .into_iter()
             .flat_map(|page| page.jobs)
-            .skip(1)
             .map(|job| {
                 let status = ci_status(&job.status, job.conclusion.as_deref());
                 let timestamp = |value: Option<&str>| DateTime::parse_from_rfc3339(value?).ok();

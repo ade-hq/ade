@@ -1,6 +1,5 @@
-// «CI»: one headline, the latest run of the default branch («main #318 · идёт
-// · unit, шаг 2 из 4» or its result), and how many other runs are going now.
-// The block opens in place to that run's stages and the live runs. Each
+// «CI»: the latest run of the default branch and how many other runs are
+// going now. The block opens in place to that run's jobs and the live runs. Each
 // list previews its first five items, and «Все прогоны» opens the «CI» tab.
 import { For, Show, createSignal, createUniqueId } from "solid-js";
 import {
@@ -11,18 +10,11 @@ import {
   StatusGlyph,
 } from "../shell/icons";
 import { strings } from "../strings";
-import type {
-  CheckStatus,
-  CiReadState,
-  CiRun,
-  CiStage,
-  CiStatus,
-} from "./overview-source";
+import type { CiReadState, CiRun, CiStage, CiStatus } from "./overview-source";
 import { ListPreview, NoData, PlaceLink } from "./parts";
 
 const text = strings.overview.ci;
 
-/** Stages the card previews in the strip. */
 const stagesShown = 5;
 
 export function CiBadge(props: { status: CiStatus }) {
@@ -36,21 +28,17 @@ export function CiBadge(props: { status: CiStatus }) {
 
 function Stage(props: { stage: CiStage }) {
   return (
-    <li
-      class="ov-stage"
-      data-status={props.stage.status}
-      aria-label={text.stage(
-        props.stage.name,
-        text.status[props.stage.status],
-        props.stage.detail,
-      )}
-    >
+    <li class="ov-stage" data-status={props.stage.status}>
       <StatusGlyph status={props.stage.status} />
-      <span class="ov-stage-name" translate="no">
+      <span class="ov-stage-name" translate="no" title={props.stage.name}>
         {props.stage.name}
       </span>
-      <span class="ov-stage-detail" title={props.stage.detail}>
-        {props.stage.detail}
+      <span class="ov-stage-result">
+        {text.status[props.stage.status]}
+        <Show when={props.stage.detail}>
+          {" · "}
+          <span class="ov-stage-detail">{props.stage.detail}</span>
+        </Show>
       </span>
     </li>
   );
@@ -60,27 +48,21 @@ function CiStages(props: { stages: readonly CiStage[] }) {
   return (
     <ListPreview count={props.stages.length} initial={stagesShown}>
       {(limit, id) => (
-        <ol
-          id={id}
-          class="ov-stages"
-          data-long={limit() > stagesShown ? "" : undefined}
-          aria-label={text.stagesLabel}
-        >
+        <ul id={id} class="ov-stages" aria-label={text.stagesLabel}>
           <For each={props.stages.slice(0, limit())}>
-            {(stage, index) => (
-              <>
-                <Show when={index() > 0 && limit() <= stagesShown}>
-                  <li class="ov-stage-arrow" aria-hidden="true">
-                    <ArrowRight />
-                  </li>
-                </Show>
-                <Stage stage={stage} />
-              </>
-            )}
+            {(stage) => <Stage stage={stage} />}
           </For>
-        </ol>
+        </ul>
       )}
     </ListPreview>
+  );
+}
+
+export function CiJobsEmpty(props: { available: boolean }) {
+  return (
+    <p class="muted">
+      {props.available ? text.jobsEmpty : text.jobsUnavailable}
+    </p>
   );
 }
 
@@ -104,18 +86,19 @@ export function CiRunLine(props: { run: CiRun }) {
 /** Runs shown in each list before «Показать все». */
 const liveShown = 5;
 
-/** The run's stage now («unit, шаг 2 из 4») or how it ended. */
+/** The demo's scripted progress or the result of a finished run. */
 export function runSummary(run: CiRun): string {
-  const total = run.stages.length;
-  const at = (status: CheckStatus) =>
-    run.stages.findIndex((stage) => stage.status === status);
+  const stages = run.stages ?? [];
+  const at = (status: CiStatus) =>
+    stages.findIndex((stage) => stage.status === status);
   if (run.status === "running" || run.status === "queued") {
-    const index = at("running") >= 0 ? at("running") : at("queued");
-    const stage = run.stages[index];
-    return stage ? text.step(stage.name, index + 1, total) : "";
+    const running = at("running");
+    const index = running >= 0 ? running : at("queued");
+    const stage = stages[index];
+    return stage ? text.step(stage.name, index + 1, stages.length) : "";
   }
   if (run.status === "failed") {
-    const stage = run.stages[at("failed")];
+    const stage = stages[at("failed")];
     return stage ? text.failedAt(stage.name) : "";
   }
   return run.duration ? text.took(run.duration) : "";
@@ -255,8 +238,11 @@ export function CiCard(props: {
             </div>
             <div id={panelId} class="ov-ci-panel" hidden={!open()}>
               <Show when={open()}>
-                <Show when={run.stages.length > 0}>
-                  <CiStages stages={run.stages} />
+                <Show
+                  when={run.stages?.length ? run.stages : null}
+                  fallback={<CiJobsEmpty available={run.stages !== null} />}
+                >
+                  {(stages) => <CiStages stages={stages()} />}
                 </Show>
                 <div class="ov-ci-rest">
                   <RunPreview

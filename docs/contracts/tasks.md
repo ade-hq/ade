@@ -20,7 +20,7 @@ Read on main on 2026-12-12 (section 12).
 | --- | --- | --- |
 | Roles and generations | A role with its key, title, client, model, effort, worktree and bound session; each run of it as a generation with its launch record. Confirmed idle for Claude Code only. | adapters 1, 5, 6; core-ipc 13.4 |
 | Starting and stopping | `agent.start`, `agent.relaunch`, `agent.stop`, `role.remove`, as the owner. | adapters 8 |
-| CI | `project.ci`: the last five workflow runs of the default branch and of the checked-out branch, through `gh`, cached for 60 s. It has no check names, jobs, runners or events, and cannot be asked about a commit. | `crates/ade-core/src/ci.rs` |
+| CI | `project.ci`: recent workflow runs of the default branch and of the checked-out branch, with jobs for the displayed run, through `gh`, cached for 60 s. Commit-specific checks, runner evidence and events use the CI receipt. | `crates/ade-core/src/ci.rs` |
 | Notices | A waiting notice and a limit notice to the owner, after five quiet minutes or a recorded limit. | core-ipc 4.9 |
 | Handover | The pack's `task` and `messages` parts name two sources that do not exist yet: `RoleTask` and `RoleMessages`. | handover 2.1, 6 |
 | Usage | Hourly buckets per generation, session and model, with no task. «Модели» shows no rating, because no outcome is recorded. | usage 4.3 to 4.5 |
@@ -564,7 +564,7 @@ The record `TaskSameMaker` keeps who allowed it, why, the makers on both sides, 
 
 ### 5.3 The CI receipt
 
-`project.ci` stays as it is for the overview. The receipt reader is a second read in the same module, with the same `gh` program, token rule, remote check and spacing between calls (`crates/ade-core/src/ci.rs`), and asks about one exact commit.
+`project.ci` serves the overview. The receipt reader uses the same `gh` program, token rule, remote check and spacing between refreshes (`crates/ade-core/src/ci.rs`), and asks about one exact commit.
 
 What it reads, for a commit `sha` of `owner/repo`:
 

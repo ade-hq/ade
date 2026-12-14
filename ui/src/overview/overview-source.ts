@@ -27,9 +27,9 @@ export interface WaitingItem {
 
 export interface CiStage {
   name: string;
-  status: CheckStatus;
+  status: CiStatus;
   /** Result or duration, as CI reports it. */
-  detail: string;
+  detail: string | null;
 }
 
 export type CiStatus = Projects_ci_run["status"];
@@ -52,7 +52,8 @@ export interface CiRun {
   startedAt: string;
   /** Whole run time, as CI reports it; null while it runs. */
   duration: string | null;
-  stages: readonly CiStage[];
+  /** Null when the job list could not be read. */
+  stages: readonly CiStage[] | null;
 }
 
 /** `worktree.list` status of a ready worktree (core-ipc 4.4.1). */

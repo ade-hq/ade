@@ -5,6 +5,8 @@
      "message": { "t": "req", "id": 10, "op": "project.ci", "args": { "project_id": "01a254bc-f780-7001-8001-5eed00000001" } }},
     {"name": "project.ci runs", "ref": "projects.schema.json#/$defs/ci_response",
      "message": { "t": "res", "id": 10, "ok": true, "ev": 41, "result": { "state": "ready", "runs": [{ "number": 42, "workflow": "ADE gate", "branch": "main", "head_sha": "9a9b4723066d43c690ea876f07f52ab2325f32c0", "status": "running", "started_at": "2026-03-02T11:01:35Z", "duration_seconds": null }] } }},
+    {"name": "project.ci latest run with jobs", "ref": "projects.schema.json#/$defs/ci_response",
+     "message": { "t": "res", "id": 10, "ok": true, "ev": 41, "result": { "state": "ready", "runs": [{ "number": 42, "workflow": "ADE gate", "branch": "main", "head_sha": "9a9b4723066d43c690ea876f07f52ab2325f32c0", "status": "running", "started_at": "2026-03-02T11:01:35Z", "duration_seconds": null, "jobs": [{ "name": "Check", "status": "running", "duration_seconds": 18 }, { "name": "Deploy", "status": "skipped", "duration_seconds": null }] }] } }},
     {"name": "project.ci needs GitHub authentication", "ref": "projects.schema.json#/$defs/ci_response",
      "message": { "t": "res", "id": 10, "ok": true, "ev": 41, "result": { "state": "connect_github" } }},
     {"name": "project.list request", "ref": "projects.schema.json#/$defs/list_request",

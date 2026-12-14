@@ -5,7 +5,14 @@ import { For, Loading, Show, createMemo, useContext } from "solid-js";
 import type { Project } from "../data/projects-source";
 import { StatusGlyph } from "../shell/icons";
 import { strings } from "../strings";
-import { CiBadge, CiEmpty, CiRunLine, LiveRun } from "./CiCard";
+import {
+  CiBadge,
+  CiEmpty,
+  CiJobsEmpty,
+  CiRunLine,
+  headlineRun,
+  LiveRun,
+} from "./CiCard";
 import {
   OverviewSourceContext,
   type CiRun,
@@ -29,21 +36,28 @@ function Latest(props: { run: CiRun }) {
           {props.run.workflow}
         </p>
       </Show>
-      <Show when={props.run.stages.length > 0}>
-        <ol class="ci-steps">
-          <For each={props.run.stages}>
-            {(stage) => (
-              <li class="ci-step" data-status={stage.status}>
-                <StatusGlyph status={stage.status} />
-                <span class="ci-step-name" translate="no">
-                  {stage.name}
-                </span>
-                <span class="ci-step-status">{ci.status[stage.status]}</span>
-                <span class="ci-step-detail">{stage.detail}</span>
-              </li>
-            )}
-          </For>
-        </ol>
+      <Show
+        when={props.run.stages?.length ? props.run.stages : null}
+        fallback={<CiJobsEmpty available={props.run.stages !== null} />}
+      >
+        {(stages) => (
+          <ul class="ci-steps" aria-label={ci.stagesLabel}>
+            <For each={stages()}>
+              {(stage) => (
+                <li class="ci-step" data-status={stage.status}>
+                  <StatusGlyph status={stage.status} />
+                  <span class="ci-step-name" translate="no">
+                    {stage.name}
+                  </span>
+                  <span class="ci-step-status">{ci.status[stage.status]}</span>
+                  <Show when={stage.detail}>
+                    <span class="ci-step-detail">{stage.detail}</span>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        )}
       </Show>
     </section>
   );
@@ -61,9 +75,9 @@ function Going(props: { runs: readonly CiRun[] }) {
   );
 }
 
-function Runs(props: { projectId: string; ci?: ProjectCi }) {
+function Runs(props: { project: Project; ci?: ProjectCi }) {
   const source = useContext(OverviewSourceContext);
-  const overview = createMemo(() => source.getOverview(props.projectId));
+  const overview = createMemo(() => source.getOverview(props.project.id));
   const runs = () => props.ci?.runs ?? overview().runs;
   const going = createMemo(() =>
     [
@@ -74,7 +88,11 @@ function Runs(props: { projectId: string; ci?: ProjectCi }) {
     ].sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
   );
   return (
-    <Show when={runs()[0]} keyed fallback={<CiEmpty state={props.ci?.state} />}>
+    <Show
+      when={headlineRun(runs(), props.project.default_branch)}
+      keyed
+      fallback={<CiEmpty state={props.ci?.state} />}
+    >
       {(latest) => (
         <>
           <Latest run={latest} />
@@ -127,7 +145,7 @@ export function CiTab(props: { project: Project; ci?: ProjectCi }) {
           </p>
         }
       >
-        <Runs projectId={props.project.id} ci={props.ci} />
+        <Runs project={props.project} ci={props.ci} />
       </Loading>
     </TabPanel>
   );

@@ -2456,8 +2456,8 @@ export const ru = {
         unknown: "Неизвестно",
       } satisfies Record<CiStatus, string>,
       stagesLabel: "Этапы прогона",
-      stage: (name: string, status: string, detail: string) =>
-        `${name}: ${status}, ${detail}`,
+      jobsEmpty: "Список проверок пока пуст.",
+      jobsUnavailable: "Сведения о проверках недоступны.",
       headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "в очереди",
