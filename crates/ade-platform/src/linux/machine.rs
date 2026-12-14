@@ -165,7 +165,11 @@ fn sample_processes(
                 // still rejects any process older than the tree's root.
                 if let Some(path) = (source.cgroup_path)(path) {
                     for pid in cgroup::pids(&path, deadline).0 {
-                        if stats.get(&pid).is_some_and(|stat| stat.start >= start) {
+                        if ProcStat::read_at(proc_root, pid).is_ok_and(|member| {
+                            stats.get(&pid).is_some_and(|stat| {
+                                stat.start == member.start && stat.start >= start
+                            })
+                        }) {
                             owners.entry(pid).or_insert(index);
                         }
                     }
