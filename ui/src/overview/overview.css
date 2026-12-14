@@ -572,11 +572,20 @@
 }
 
 .ov-stage-result {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: var(--space-2);
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
   text-align: end;
   overflow-wrap: anywhere;
+}
+
+.ov-stage-detail {
+  flex: none;
+  inline-size: max-content;
 }
 
 .ov-ci-line {

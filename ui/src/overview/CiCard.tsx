@@ -34,9 +34,9 @@ function Stage(props: { stage: CiStage }) {
         {props.stage.name}
       </span>
       <span class="ov-stage-result">
-        {text.status[props.stage.status]}
+        <span>{text.status[props.stage.status]}</span>
         <Show when={props.stage.detail}>
-          {" · "}
+          {" "}
           <span class="ov-stage-detail">{props.stage.detail}</span>
         </Show>
       </span>
