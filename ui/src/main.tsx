@@ -25,6 +25,7 @@ import { desktopCarrier, restartDesktopCore } from "./ipc/carriers";
 import { CoreClient } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
 import { OverviewSourceContext } from "./overview/overview-source";
+import { applyConcept } from "./shell/concept";
 import { applyTheme } from "./shell/themes";
 import { createCoreTeamSource } from "./team/core-team-source";
 import { TeamSourceContext } from "./team/team-source";
@@ -32,6 +33,8 @@ import { UsageSourceContext } from "./usage/usage-source";
 import "./styles.css";
 
 applyTheme();
+// ADE-201: `?concept=stage` swaps the look for the concept; nothing else does.
+applyConcept();
 
 // The desktop window shows the owner's projects from the core. A browser the
 // core's LAN listener served (core-ipc.md 4.7) does the same once it is

@@ -1,9 +1,14 @@
 // The theme registry (ADE-11 base, lead decision 42). Each theme is one CSS
-// block of tokens under `:root[data-theme="<id>"]`; only `dark` exists yet,
-// and it is the default. A theme picker arrives with ADE-11.
+// block of tokens under `:root[data-theme="<id>"]`; `dark` is the default.
+// `stage` is the ADE-201 concept's palette, which only the `?concept=stage`
+// flag applies (concept.ts). A theme picker arrives with ADE-11.
 import "./themes/dark.css";
+import "./themes/stage.css";
 
-export const themes = [{ id: "dark", colorScheme: "dark" }] as const;
+export const themes = [
+  { id: "dark", colorScheme: "dark" },
+  { id: "stage", colorScheme: "dark" },
+] as const;
 
 export type ThemeId = (typeof themes)[number]["id"];
 

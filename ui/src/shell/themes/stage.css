@@ -1,0 +1,69 @@
+/* ADE-201 concept «stage»: the dark theme's tokens re-valued after the late
+   2026 redesign of a large video app's Android client (the report of ADE-201
+   cites it). Only `?concept=stage` puts this block in force (shell/concept.ts);
+   without the flag the product keeps `dark`. Neutral near-black surfaces in
+   place of the navy, ADE's own violet kept as the accent and run into a warm
+   gradient end, translucent glass for the top bar and quiet buttons, and an
+   aura behind avatars. The contrast pairs are checked in `themes.test.ts`. */
+
+:root[data-theme="stage"] {
+  color-scheme: dark;
+
+  /* Surfaces and text: a neutral near-black page, cards a step lighter,
+     borders barely there, as the content cards sit on the page. */
+  --canvas: #0f0f12;
+  --surface: #1b1b20;
+  --surface-raised: #27272d;
+  --border: #2e2e35;
+  --text: #f1f1f3;
+  --text-muted: #b4b4be;
+
+  /* Accent: ADE's violet, its gradient ending warm for the selected chip and
+     the primary button. */
+  --accent: #8f72ff;
+  --accent-primary: #5a4cf0;
+  --accent-gradient-end: #b02f93;
+  --accent-text: #b9a6ff;
+  --accent-text-soft: #e2daff;
+  --on-accent: #ffffff;
+  --accent-primary-hover: #4a3dd1;
+
+  /* States */
+  --ok: #4ad37f;
+  --warn: #f2b84b;
+  --danger: #f47c76;
+  --danger-hover: #f6908b;
+
+  /* ADE's mark */
+  --mark-start: #a48bff;
+  --mark-end: #5850fc;
+
+  /* Terminals */
+  --term-bg: #0a0a0c;
+  --terminal-background: #111114;
+  --terminal-foreground: #f1f1f3;
+  --terminal-cursor: #b9a6ff;
+  --terminal-selection: #3f3667;
+
+  /* QR codes */
+  --qr-dark: #000000;
+  --qr-light: #ffffff;
+
+  /* Overlays and shadows */
+  --overlay: rgb(4 4 6 / 0.6);
+  --overlay-strong: rgb(4 4 6 / 0.74);
+  --shadow-popover: 0 0.5rem 1.5rem rgb(0 0 0 / 0.5);
+  --shadow-menu: 0 12px 28px rgb(0 0 0 / 0.5);
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.55);
+
+  /* The concept's own: glass, the card's tinted foot, the aura. */
+  --glass-bar: rgb(22 22 27 / 0.78);
+  --glass-button: rgb(255 255 255 / 0.08);
+  --glass-button-hover: rgb(255 255 255 / 0.14);
+  --glass-edge: rgb(255 255 255 / 0.09);
+  --card-foot: rgb(255 255 255 / 0.04);
+  --aura-violet: rgb(124 88 247 / 0.42);
+  --aura-warm: rgb(176 47 147 / 0.2);
+  --aura-faint: rgb(90 76 240 / 0.16);
+  --shadow-card: 0 1px 0 rgb(255 255 255 / 0.04) inset;
+}

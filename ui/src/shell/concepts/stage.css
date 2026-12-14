@@ -1,0 +1,429 @@
+/* ADE-201 concept «stage»: the shapes, type and motion of the late 2026
+   redesign of a large video app's Android client, put on ADE's own screens.
+   Every rule sits under `:root[data-concept="stage"]`, which only the
+   `?concept=stage` flag sets (shell/concept.ts), so the product looks the same
+   without it. Colours come from the `stage` theme (themes/stage.css); no
+   marks, icons, fonts or images of that app.
+
+   What is borrowed, by the report's section 1:
+   - content in cards with no outline, a tinted foot strip that carries the
+     card's figures as pills;
+   - a top bar that floats over the page in translucent glass;
+   - pill chips for filters and tabs, the selected one in a gradient;
+   - round avatars with a soft aura behind the one that matters;
+   - glass pill buttons for quiet actions, a gradient pill for the primary;
+   - heavier, tighter titles (the condensed title face itself is not
+     reproduced: it is licensed to its owner only);
+   - short spring-like presses and a rise as cards appear. */
+
+:root[data-concept="stage"] {
+  --radius: 1rem;
+  --radius-card: 1.125rem;
+  --accent-gradient: linear-gradient(
+    100deg,
+    var(--accent-primary) 10%,
+    var(--accent-gradient-end)
+  );
+  --press: 160ms cubic-bezier(0.2, 0.9, 0.3, 1.25);
+  --title-tracking: -0.018em;
+}
+
+/* Top bar: glass over the page, a shade apart from the cards under it. */
+
+:root[data-concept="stage"] .app-header {
+  border-block-end: 1px solid var(--glass-edge);
+  background: var(--glass-bar);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+}
+
+:root[data-concept="stage"] .icon-button {
+  border-radius: 50%;
+}
+
+:root[data-concept="stage"] .topbar-search input {
+  border-color: var(--glass-edge);
+  border-radius: 999px;
+  background: var(--glass-button);
+}
+
+:root[data-concept="stage"] .topbar-kbd {
+  border-color: transparent;
+  border-radius: 999px;
+  background: var(--glass-button);
+}
+
+/* Sections: no rule between the columns, the current one a filled pill. */
+
+:root[data-concept="stage"] .sections,
+:root[data-concept="stage"] .rail {
+  border-inline-end-color: transparent;
+}
+
+:root[data-concept="stage"] .section-link {
+  border-radius: 0.875rem;
+}
+
+:root[data-concept="stage"] .section-link[aria-current="page"] {
+  border-color: transparent;
+  background: var(--surface-raised);
+  font-weight: 650;
+}
+
+:root[data-concept="stage"] .section-link[aria-current="page"] .icon {
+  color: var(--accent-text);
+}
+
+:root[data-concept="stage"] .system-state,
+:root[data-concept="stage"] .user-row {
+  border-color: transparent;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+/* Titles: heavier and tighter, the way the redesign sets its titles. */
+
+:root[data-concept="stage"] .rail-heading h2 {
+  font-size: 1.75rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+:root[data-concept="stage"] .project-head-title h2 {
+  font-size: 1.75rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+:root[data-concept="stage"] .ov-head h3 {
+  font-size: 1.0625rem;
+  font-weight: 750;
+  letter-spacing: var(--title-tracking);
+}
+
+:root[data-concept="stage"] .project-item-name {
+  font-size: 1.0625rem;
+  font-weight: 750;
+  letter-spacing: var(--title-tracking);
+}
+
+/* Buttons: the primary a gradient pill, the quiet ones glass pills. */
+
+:root[data-concept="stage"] button.primary {
+  border-radius: 999px;
+  padding-inline: var(--space-4) 1.125rem;
+  box-shadow: 0 6px 18px -8px var(--aura-violet);
+}
+
+:root[data-concept="stage"] .ov-button,
+:root[data-concept="stage"] .ov-link,
+:root[data-concept="stage"] .back {
+  border-color: transparent;
+  border-radius: 999px;
+}
+
+:root[data-concept="stage"] .ov-button:not(.quiet),
+:root[data-concept="stage"] .project-head-actions .ov-button {
+  background: var(--glass-button);
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+:root[data-concept="stage"] .ov-show-all {
+  background: var(--glass-button);
+}
+
+:root[data-concept="stage"] .back {
+  margin-block: var(--space-1);
+  padding-inline: var(--space-3) var(--space-4);
+  background: var(--glass-button);
+}
+
+/* Chips: the projects' filter and the project's tabs. The tap target stays
+   44 px; the pill is drawn 36 px tall inside it. */
+
+:root[data-concept="stage"] .filter-tabs,
+:root[data-concept="stage"] .project-tabs {
+  gap: var(--space-2);
+  border-block-end: 0;
+}
+
+:root[data-concept="stage"] .filter-tabs button,
+:root[data-concept="stage"] .project-tabs > .project-tab {
+  padding-inline: 0.875rem;
+  border: 0;
+  border-block: 0.25rem solid transparent;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  background-clip: padding-box;
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 550;
+}
+
+:root[data-concept="stage"] .filter-tabs button[aria-pressed="true"],
+:root[data-concept="stage"] .project-tabs > .project-tab[aria-selected="true"] {
+  background: var(--accent-gradient);
+  background-clip: padding-box;
+  box-shadow: none;
+  color: var(--on-accent);
+  font-weight: 650;
+}
+
+:root[data-concept="stage"] .project-tab .icon {
+  color: inherit;
+}
+
+:root[data-concept="stage"] .project-tab[aria-selected="true"] .icon {
+  color: var(--on-accent);
+}
+
+:root[data-concept="stage"] .filter-tabs .count {
+  border: 0;
+  border-radius: 999px;
+  background: var(--glass-button-hover);
+  color: inherit;
+}
+
+/* Project cards: no outline, a round avatar with an aura, and a tinted foot
+   that carries the figures as pills, as the redesign's feed cards carry
+   their actions. */
+
+:root[data-concept="stage"] .project-list {
+  gap: 0.75rem;
+}
+
+:root[data-concept="stage"] .project-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon name dot"
+    "icon line dot"
+    ". extra extra"
+    "foot foot foot";
+  align-items: center;
+  gap: 0.125rem var(--space-3);
+  padding: 0.875rem var(--space-4) 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+:root[data-concept="stage"] .project-item .project-item-text {
+  display: contents;
+}
+
+:root[data-concept="stage"] .project-item > .project-icon {
+  grid-area: icon;
+}
+
+:root[data-concept="stage"] .project-item-name {
+  grid-area: name;
+}
+
+:root[data-concept="stage"] .project-item-line {
+  grid-area: line;
+  font-size: var(--text-sm);
+}
+
+:root[data-concept="stage"] .project-item-creation,
+:root[data-concept="stage"] .project-item-root-label {
+  grid-area: extra;
+}
+
+:root[data-concept="stage"] .project-item > .project-dot {
+  grid-area: dot;
+  align-self: start;
+  margin-block-start: 0.375rem;
+}
+
+:root[data-concept="stage"] .project-item-counts {
+  grid-area: foot;
+  gap: var(--space-2);
+  min-block-size: 2.75rem;
+  margin: 0.75rem calc(-1 * var(--space-4)) 0;
+  padding: 0.375rem var(--space-3);
+  background: var(--card-foot);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+}
+
+:root[data-concept="stage"] .project-item-figures {
+  gap: var(--space-2);
+}
+
+:root[data-concept="stage"] .project-item-sep {
+  display: none;
+}
+
+:root[data-concept="stage"] .project-item-figure {
+  gap: 0.375rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: 999px;
+  background: var(--glass-button);
+  color: var(--text);
+}
+
+:root[data-concept="stage"] .project-item-figure[data-live] {
+  color: var(--ok);
+}
+
+:root[data-concept="stage"] .project-item-problem {
+  padding-inline: var(--space-1);
+}
+
+:root[data-concept="stage"] .project-item[aria-current="page"] {
+  border: 0;
+  background: color-mix(in srgb, var(--accent-primary) 16%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+/* Avatars: round, the project's own with an aura behind it. */
+
+:root[data-concept="stage"] .project-icon {
+  border: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 25%, var(--aura-faint), transparent 70%),
+    var(--surface-raised);
+  font-weight: 800;
+}
+
+:root[data-concept="stage"] .project-head .project-icon.large {
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 25%, var(--aura-violet), transparent 72%),
+    var(--surface-raised);
+  box-shadow:
+    0 0 2.25rem 0.25rem var(--aura-violet),
+    0 0 3.5rem 1rem var(--aura-faint);
+  color: var(--text);
+}
+
+:root[data-concept="stage"] .ov-pm-avatar {
+  border: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 25%, var(--aura-violet), transparent 72%),
+    var(--surface-raised);
+  box-shadow: 0 0 1.75rem var(--aura-violet);
+}
+
+/* The project's header: an aura across it, glass when it sticks on a
+   phone. */
+
+:root[data-concept="stage"] .project-head {
+  border-radius: var(--radius-card);
+  background-image: radial-gradient(
+    60% 140% at 0% 0%,
+    var(--aura-faint),
+    transparent 70%
+  );
+}
+
+@media (max-width: 43.99rem) {
+  :root[data-concept="stage"] .project-head {
+    border-block-end: 1px solid var(--glass-edge);
+    border-radius: 0;
+    background-color: var(--glass-bar);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
+  }
+}
+
+/* The overview's cards: no outline, rounder, a little more room, the PM's
+   card with the aura of its avatar. */
+
+:root[data-concept="stage"] .ov-grid {
+  gap: 0.75rem;
+}
+
+:root[data-concept="stage"] .ov-card {
+  gap: 0.5rem;
+  padding: 0.875rem var(--space-4);
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+:root[data-concept="stage"] .ov-cell[data-block="pm"] .ov-card {
+  background:
+    radial-gradient(90% 120% at 0% 0%, var(--aura-faint), transparent 65%),
+    radial-gradient(50% 80% at 100% 100%, var(--aura-warm), transparent 70%),
+    var(--surface);
+}
+
+:root[data-concept="stage"] .ov-stages {
+  border: 0;
+  border-radius: 0.875rem;
+  background: var(--canvas);
+}
+
+:root[data-concept="stage"] .ov-bar {
+  block-size: 0.4375rem;
+}
+
+/* Motion: a short spring on press, the cards rising into place. */
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-concept="stage"] .filter-tabs button,
+  :root[data-concept="stage"] .project-tabs > .project-tab {
+    transition:
+      background-color 220ms ease,
+      color 220ms ease,
+      transform var(--press);
+  }
+
+  :root[data-concept="stage"] .project-item:active {
+    transform: scale(0.97);
+  }
+
+  :root[data-concept="stage"] .project-list > li,
+  :root[data-concept="stage"] .ov-cell {
+    animation: stage-rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  }
+}
+
+@keyframes stage-rise {
+  from {
+    opacity: 0;
+    transform: translateY(0.375rem);
+  }
+}
+
+/* Hover on a pointer: a lighter step, the selected chip keeps its
+   gradient. */
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-concept="stage"]
+    .filter-tabs
+    button:not([aria-pressed="true"]):hover,
+  :root[data-concept="stage"]
+    .project-tabs
+    > .project-tab:not([aria-selected="true"]):not(:disabled):hover {
+    background: color-mix(in srgb, var(--text) 10%, var(--surface-raised));
+    background-clip: padding-box;
+  }
+
+  :root[data-concept="stage"] .filter-tabs button[aria-pressed="true"]:hover {
+    background: var(--accent-gradient);
+    background-clip: padding-box;
+  }
+
+  :root[data-concept="stage"] .ov-button:not(.quiet):not(:disabled):hover,
+  :root[data-concept="stage"] .ov-show-all:not(:disabled):hover,
+  :root[data-concept="stage"] .back:hover {
+    background: var(--glass-button-hover);
+  }
+
+  :root[data-concept="stage"] .project-item:hover {
+    background: color-mix(in srgb, var(--text) 5%, var(--surface));
+  }
+
+  :root[data-concept="stage"] .project-item[aria-current="page"]:hover {
+    background: color-mix(in srgb, var(--accent-primary) 22%, var(--surface));
+  }
+}
