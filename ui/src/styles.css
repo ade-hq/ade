@@ -1054,17 +1054,17 @@ select {
   }
 }
 
-/* Cards rise a little into place as they appear (ADE-206). */
+/* Cards fade in as they appear (ADE-206). Opacity alone: a moving card
+   would report boxes a fraction of a pixel off while it plays. */
 @media (prefers-reduced-motion: no-preference) {
   .project-list > li {
-    animation: rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+    animation: appear 240ms ease-out backwards;
   }
 }
 
-@keyframes rise {
+@keyframes appear {
   from {
     opacity: 0;
-    transform: translateY(0.375rem);
   }
 }
 

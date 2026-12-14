@@ -545,6 +545,20 @@ button.primary .icon {
   font-weight: 600;
 }
 
+/* The projects column is 17rem until 22vw grows past it (about 1360px):
+   there the three chips take a smaller step to stay on one line. */
+@media (min-width: 44rem) and (max-width: 85rem) {
+  .filter-tabs {
+    gap: 0.25rem;
+  }
+
+  .filter-tabs button {
+    gap: 0.3125rem;
+    padding-inline: 0.625rem;
+    font-size: var(--text-sm);
+  }
+}
+
 .filter-empty {
   display: grid;
   gap: var(--space-1);

@@ -1,7 +1,13 @@
 // The project page's tab bar. The selected tab lives in the address
 // (`&tab=tasks`), so a reload keeps it and a link opens it; changing tabs
 // replaces the history entry, so Back still leaves the project.
-import { For, createMemo, createUniqueId, type Accessor } from "solid-js";
+import {
+  For,
+  createMemo,
+  createUniqueId,
+  onCleanup,
+  type Accessor,
+} from "solid-js";
 import { readRegistry, type Registry } from "../registry";
 import { strings } from "../strings";
 import {
@@ -126,6 +132,22 @@ export function createProjectTabs(
 /** ARIA tabs: arrow keys, Home and End move and select; Tab leaves the bar. */
 export function ProjectTabBar(props: { tabs: ProjectTabs }) {
   const buttons: Partial<Record<ProjectTab, HTMLButtonElement>> = {};
+  let row: HTMLDivElement | undefined;
+
+  // ADE-82: a row that scrolls says so with a fade on each side that has
+  // more tabs. The side is measured, since the page under the row is not one
+  // colour a cover could match (ADE-206's aura).
+  const showMore = () => {
+    if (!row) return;
+    const start = Math.abs(row.scrollLeft);
+    row.toggleAttribute("data-more-start", start > 1);
+    row.toggleAttribute(
+      "data-more-end",
+      row.scrollWidth - row.clientWidth - start > 1,
+    );
+  };
+  const observer = new ResizeObserver(showMore);
+  onCleanup(() => observer.disconnect());
 
   const onKey = (event: KeyboardEvent, from: ProjectTab) => {
     const projectTabs = props.tabs.entries.map((entry) => entry.id);
@@ -148,7 +170,16 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
   };
 
   return (
-    <div class="project-tabs" role="tablist" aria-label={text.label}>
+    <div
+      class="project-tabs"
+      role="tablist"
+      aria-label={text.label}
+      ref={(element) => {
+        row = element;
+        observer.observe(element);
+      }}
+      onScroll={showMore}
+    >
       <For each={props.tabs.entries}>
         {({ id: tab, icon: Icon, titleKey }) => {
           const selected = () => props.tabs.selected() === tab;
@@ -161,7 +192,10 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
               aria-controls={props.tabs.ids(tab).panel}
               aria-selected={selected() ? "true" : "false"}
               tabindex={selected() ? 0 : -1}
-              ref={(element) => (buttons[tab] = element)}
+              ref={(element) => {
+                buttons[tab] = element;
+                observer.observe(element);
+              }}
               onClick={() => props.tabs.select(tab)}
               onKeyDown={(event) => onKey(event, tab)}
             >

@@ -2264,12 +2264,27 @@ textarea.role-input {
   }
 }
 
-.project-tabs {
+/* ProjectTabs.tsx marks the sides that have more tabs. */
+.project-tabs[data-more-start] {
+  background: linear-gradient(
+      to right,
+      color-mix(in srgb, var(--text) 18%, transparent),
+      transparent
+    )
+    left / 1.25rem 100% no-repeat scroll;
+}
+
+.project-tabs[data-more-end] {
+  background: linear-gradient(
+      to left,
+      color-mix(in srgb, var(--text) 18%, transparent),
+      transparent
+    )
+    right / 1.25rem 100% no-repeat scroll;
+}
+
+.project-tabs[data-more-start][data-more-end] {
   background:
-    linear-gradient(to right, var(--canvas) 40%, transparent) left / 2rem 100%
-      no-repeat local,
-    linear-gradient(to left, var(--canvas) 40%, transparent) right / 2rem 100%
-      no-repeat local,
     linear-gradient(
         to right,
         color-mix(in srgb, var(--text) 18%, transparent),

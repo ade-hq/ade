@@ -62,11 +62,11 @@
   gap: 0.5rem;
 }
 
-/* The cards rise a little into place as they appear (ADE-206; the keyframes
-   are in styles.css). */
+/* The cards fade in as they appear (ADE-206; the keyframes are in
+   styles.css). */
 @media (prefers-reduced-motion: no-preference) {
   .ov-cell {
-    animation: rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+    animation: appear 240ms ease-out backwards;
   }
 }
 
@@ -1353,9 +1353,10 @@
   transform: none;
 }
 
-/* The ring sits 2px outside the block's border, on the same curve. */
+/* The ring sits 2px outside the block's edge, on the same curve; the card
+   has no border since ADE-206. */
 .ov-disclosure > .ov-disclosure-hit:focus-visible {
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 
 .ov-disclosure .chevron {
