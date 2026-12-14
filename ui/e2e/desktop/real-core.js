@@ -2137,6 +2137,10 @@
 
   async function wide() {
     await check(
+      "a hidden native WebView still runs asynchronous JavaScript",
+      () => call("e2e_hidden_webview"),
+    );
+    await check(
       "first-run hint lists the scratch repositories beside Add existing",
       async () => {
         const rail = document.getElementById("projects");

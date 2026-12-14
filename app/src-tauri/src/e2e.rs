@@ -99,6 +99,67 @@ pub fn e2e_finish(app: tauri::AppHandle, failures: u32) {
     app.exit(if failures == 0 { 0 } else { 1 });
 }
 
+/// Exercise the same native evaluation and asynchronous polling used by Qwen,
+/// on a local blank page without a vendor account or network requests.
+#[tauri::command]
+pub async fn e2e_hidden_webview(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder, webview::PageLoadEvent};
+    use tokio::{sync::Notify, time};
+
+    let loaded = std::sync::Arc::new(Notify::new());
+    let on_load = loaded.clone();
+    let window = WebviewWindowBuilder::new(
+        &app,
+        "e2e-hidden-webview",
+        WebviewUrl::External("about:blank".parse().expect("blank test URL")),
+    )
+    .focused(false)
+    .on_page_load(move |_, page| {
+        if page.event() == PageLoadEvent::Finished {
+            on_load.notify_one();
+        }
+    })
+    .build()
+    .map_err(|error| error.to_string())?;
+    let result = async {
+        time::timeout(Duration::from_secs(5), loaded.notified())
+            .await
+            .map_err(|_| "blank WebView did not load".to_owned())?;
+        window.hide().map_err(|error| error.to_string())?;
+        let read = async {
+            let started = crate::qwen_console::evaluate::<String>(
+                &window,
+                "(globalThis.adeProbe = 'waiting')".into(),
+            )
+            .await;
+            if started.as_deref() != Some("waiting") {
+                return Err("could not start JavaScript after hiding the native WebView".into());
+            }
+            loop {
+                if crate::qwen_console::evaluate::<String>(&window, "globalThis.adeProbe".into())
+                    .await
+                    .as_deref()
+                    == Some("finished")
+                {
+                    return match window.is_visible() {
+                        Ok(false) => Ok(()),
+                        _ => Err("native WebView was visible when the script finished".into()),
+                    };
+                }
+                time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        time::timeout(Duration::from_secs(5), read)
+            .await
+            .map_err(|_| {
+                "asynchronous JavaScript did not finish in the hidden WebView".to_owned()
+            })?
+    }
+    .await;
+    let closed = window.destroy().map_err(|error| error.to_string());
+    result.and(closed)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaintRegion {

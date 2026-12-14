@@ -79,6 +79,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         window_frame::window_maximized,
         e2e::e2e_log,
         e2e::e2e_finish,
+        e2e::e2e_hidden_webview,
         e2e::e2e_shot,
         e2e::e2e_window_actions,
         e2e::e2e_note,

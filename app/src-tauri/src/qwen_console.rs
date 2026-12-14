@@ -390,7 +390,10 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-async fn evaluate<T: DeserializeOwned>(window: &WebviewWindow, script: String) -> Option<T> {
+pub(crate) async fn evaluate<T: DeserializeOwned>(
+    window: &WebviewWindow,
+    script: String,
+) -> Option<T> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = Mutex::new(Some(tx));
     window
