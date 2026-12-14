@@ -70,7 +70,7 @@
   /* Round 2 of ADE-201: more glass. A soft aura on the page
      gives the glass something to blur; glass cards are a translucent fill
      with a sheen from the top and a hairline edge. */
-  --page-aura-violet: rgb(112 84 240 / 0.32);
+  --page-aura-violet: rgb(112 84 240 / 0.26);
   --page-aura-warm: rgb(176 47 147 / 0.16);
   --page-aura-cool: rgb(70 96 230 / 0.14);
   --glass-card: rgb(30 30 40 / 0.5);
@@ -85,16 +85,4 @@
     inset 0 1px 0 rgb(255 255 255 / 0.1),
     inset 0 0 0 1px rgb(255 255 255 / 0.06), 0 12px 32px -16px rgb(0 0 0 / 0.75);
   --ring-track: rgb(255 255 255 / 0.1);
-
-  /* Frosted glass for the top bar and the chips: a milky fill, a sheen from
-     the top and a brighter edge, so it reads as glass in a still too. */
-  --glass-frost: rgb(46 40 70 / 0.38);
-  --glass-frost-chip: rgb(255 255 255 / 0.12);
-  --glass-sheen-strong: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 0.12),
-    rgb(255 255 255 / 0.03) 60%,
-    rgb(255 255 255 / 0.01)
-  );
-  --glass-edge-strong: rgb(255 255 255 / 0.16);
 }
