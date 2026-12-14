@@ -692,7 +692,7 @@ Step 8. A launch that was admitted may have a worker, whatever came of it, so th
    - `generation_mismatch`: somebody started the role again, and the task is with that generation now.
    - No core answers: the same, once it runs again. If none of this gives the proof, the lead tells the owner, and the task stays pending until it is there.
 
-First-worker checklist:
+**First-worker checklist**
 
 - Use `--json` with `ade context` to capture the lead's set and the worker's generation. Use `ade role show <key> --session <name> --json` to inspect the launch state of a role that is already running.
 - Match the report's project, role and generation to the start before accepting its Ready line. A worker can write Ready before it reaches rest. If it is still finishing its turn, wait for `ade terminal wait <key> --until at_rest --session <name>` before reaping it.
