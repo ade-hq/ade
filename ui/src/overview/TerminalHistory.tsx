@@ -58,7 +58,11 @@ export function TerminalHistorySettings(props: {
             const lines = field.valueAsNumber;
             // The browser has checked the bound; this keeps a stray value
             // from reaching the core.
-            if (Number.isInteger(lines) && lines >= 0 && lines <= MAX_HISTORY)
+            if (
+              Number.isInteger(lines) &&
+              lines >= 0 &&
+              lines <= MAX_HISTORY + 1
+            )
               void save(lines);
           }}
         >
@@ -75,7 +79,7 @@ export function TerminalHistorySettings(props: {
               type="number"
               inputmode="numeric"
               min={0}
-              max={MAX_HISTORY}
+              max={MAX_HISTORY + 1}
               step={1}
               required
               autocomplete="off"

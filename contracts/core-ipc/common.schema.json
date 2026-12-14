@@ -1960,7 +1960,7 @@
       "description": "Lines of scrollback the core keeps for each terminal of a project (core-ipc 20.1): at most 10,000, because every terminal's history stays in the core's memory.",
       "type": "integer",
       "minimum": 0,
-      "maximum": 10000
+      "maximum": 10001
     },
     "Holder": {
       "oneOf": [

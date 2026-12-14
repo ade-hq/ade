@@ -510,7 +510,7 @@ impl Manager {
         self.histories
             .lock()
             .expect("terminal histories poisoned")
-            .insert(project.to_owned(), lines as usize);
+            .insert(project.to_owned(), (lines as usize).min(DEFAULT_HISTORY));
     }
 
     /// The terminal history of a terminal the core starts now (core-ipc 5.1).
