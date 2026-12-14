@@ -57,7 +57,7 @@ node node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle \
 # productName. Override it only when packaging the already-built executable.
 node node_modules/@tauri-apps/cli/tauri.js bundle --ci --bundles rpm \
   --config app/src-tauri/tauri.rpm.conf.json \
-  --config "{\"productName\":\"adehq\",\"bundle\":{\"linux\":{\"rpm\":{\"release\":\"$release\"}}}}"
+  --config "{\"productName\":\"ADE\",\"bundle\":{\"linux\":{\"rpm\":{\"release\":\"$release\"}}}}"
 
 mkdir -p artifacts/desktop
 rpm=$(find "$target/release/bundle/rpm" -maxdepth 1 -name '*.rpm' -newer "$staged/ade-core-$triple" | head -n 1)
