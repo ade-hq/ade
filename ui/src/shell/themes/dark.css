@@ -42,6 +42,10 @@
   --mark-start: #a48bff;
   --mark-end: #5850fc;
 
+  /* A light field for artwork made for a light page (the owner's own client
+     icons) */
+  --plate-light: #f1f1f3;
+
   /* Terminals: the frame around them and xterm's own palette */
   --term-bg: #0a0a0c;
   --terminal-background: #111114;
