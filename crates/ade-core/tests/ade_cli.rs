@@ -229,7 +229,6 @@ fn read_json(output: &[u8]) -> Value {
     serde_json::from_slice(output).unwrap()
 }
 
-#[cfg(target_os = "linux")]
 fn cli_error(output: &Output) -> Value {
     let stderr = String::from_utf8_lossy(&output.stderr);
     serde_json::from_str(stderr.lines().last().unwrap_or_default())

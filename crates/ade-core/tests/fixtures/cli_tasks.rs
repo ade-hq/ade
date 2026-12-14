@@ -938,13 +938,7 @@ fn event_wait_reconnects_across_core_restart_and_returns_the_hand_in() {
     assert_eq!(read_json(&no_core.stderr)["code"], "core_not_running");
 }
 
-#[cfg(target_os = "linux")]
 mod first_worker {
-    use std::{
-        io::{Read, Write},
-        os::unix::net::{UnixListener, UnixStream},
-    };
-
     use super::*;
 
     const LEAD: &str = "rehearsal-lead";
@@ -1205,14 +1199,14 @@ setInterval(() => {}, 30_000);
         stop
     }
 
-    fn frame(stream: &mut UnixStream) -> Vec<u8> {
+    async fn frame(stream: &mut dyn IpcStream) -> Vec<u8> {
         let mut length = [0; 4];
-        stream.read_exact(&mut length).unwrap();
+        stream.read_exact(&mut length).await.unwrap();
         let len = u32::from_be_bytes(length) as usize;
         assert!((1..=1024 * 1024).contains(&len));
         let mut frame = vec![0; len + length.len()];
         frame[..4].copy_from_slice(&length);
-        stream.read_exact(&mut frame[4..]).unwrap();
+        stream.read_exact(&mut frame[4..]).await.unwrap();
         assert_eq!(frame[4], 0);
         frame
     }
@@ -1221,45 +1215,44 @@ setInterval(() => {}, 30_000);
         // Only the outside CLI uses the relay socket. It still uses the original
         // session proof, and the client hooks keep their direct core connection.
         let relay = Root::new();
-        let dirs = relay.platform.paths.dirs();
-        fs::create_dir(&dirs.runtime).unwrap();
-        std::os::unix::fs::symlink(root.platform.paths.dirs().state, dirs.state).unwrap();
-        let endpoint = relay.endpoint();
-        let listener = UnixListener::bind(&endpoint).unwrap();
-        listener.set_nonblocking(true).unwrap();
+        ade_platform::fixture_fs::link_directory(
+            &root.platform.paths.dirs().state,
+            &relay.platform.paths.dirs().state,
+        )
+        .unwrap();
+        let runtime = runtime();
+        let guard = relay.platform.lifetime.acquire_instance().unwrap();
+        let mut listener = {
+            let _enter = runtime.enter();
+            relay.platform.ipc.bind(&guard).unwrap()
+        };
         let child = request
             .env("ADE_TEST_HOOK_ROOT", relay.temp.path())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut client = poll(|| match listener.accept() {
-            Ok((client, _)) => Some(client),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
-            Err(error) => panic!("forwarder accept: {error}"),
+        runtime.block_on(async {
+            timeout(BOUND, async {
+                let mut client = listener.accept().await.unwrap().stream;
+                drop(listener);
+                let mut core = root.platform.ipc.connect(BOUND).await.unwrap().stream;
+                loop {
+                    let request = frame(client.as_mut()).await;
+                    let request_value = read_json(&request[5..]);
+                    core.write_all(&request).await.unwrap();
+                    let reply = frame(core.as_mut()).await;
+                    if request_value["op"] == operation {
+                        assert_eq!(read_json(&reply[5..])["ok"], true, "{operation}");
+                        break;
+                    }
+                    client.write_all(&reply).await.unwrap();
+                }
+            })
+            .await
+            .expect("the relay did not see the operation settle");
         });
-        drop(listener);
-        fs::remove_file(&endpoint).unwrap();
-        let mut core = UnixStream::connect(root.endpoint()).unwrap();
-        for stream in [&client, &core] {
-            stream.set_read_timeout(Some(BOUND)).unwrap();
-            stream.set_write_timeout(Some(BOUND)).unwrap();
-        }
-
-        loop {
-            let request = frame(&mut client);
-            let request_value = read_json(&request[5..]);
-            core.write_all(&request).unwrap();
-            let reply = frame(&mut core);
-            if request_value["op"] == operation {
-                assert_eq!(read_json(&reply[5..])["ok"], true, "{operation}");
-                break;
-            }
-            client.write_all(&reply).unwrap();
-        }
         // Retry connections cannot reach the core until the CLI returns unknown.
-        drop(client);
-        drop(core);
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(5));
         let id = operation_id(&output);
