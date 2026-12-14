@@ -1465,6 +1465,26 @@ for (const viewport of sizes) {
   test.describe(`the requests at ${String(viewport.width)}px`, () => {
     test.use({ viewport });
 
+    test("the Qwen row explains where its signed-in window goes", async ({
+      page,
+    }, info) => {
+      const qwen = limits.accounts.find(({ client }) => client === "qwen_code");
+      if (!qwen) throw new Error("Missing Qwen fixture");
+      await openCore(page, "section=limits", {
+        limits: {
+          ...limits,
+          accounts: [
+            { ...qwen, reading: { state: "none", why: "qwen_console_closed" } },
+          ],
+        },
+      });
+      const row = page.locator(`[data-account="${qwenId}"]`);
+      await expect(row).toContainText("чтобы обновлялись лимиты");
+      await expect(row).toContainText("рабочий стол «ADE Qwen»");
+      await expect(row).toContainText("Оно вернётся, если нужно войти снова.");
+      await capture(page, info, "ade-202-qwen-window");
+    });
+
     test("Qwen's console action and monthly reading", async ({
       page,
     }, info) => {

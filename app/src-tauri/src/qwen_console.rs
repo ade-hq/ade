@@ -1,10 +1,13 @@
 //! The desktop owns each Qwen console and samples it independently of the Limits page.
 
+mod navigation;
+mod placement;
+
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -20,10 +23,12 @@ use tauri::{
 use tokio::{fs, io::AsyncWriteExt, sync::Notify, time};
 use uuid::Uuid;
 
+use self::{
+    navigation::{Page, SignIn, home},
+    placement::{ConsoleWindow, Placement},
+};
 use crate::{Bridge, frames};
 
-const CONSOLE: &str =
-    "https://modelstudio.console.alibabacloud.com/ap-southeast-1/subscription/token-plan/personal";
 const LABEL: &str = "qwen-console-";
 const PAGE_PROBE: &str = include_str!("qwen_console.js");
 const TICK: Duration = Duration::from_secs(20);
@@ -43,6 +48,7 @@ pub struct Consoles {
     opening: tokio::sync::Mutex<()>,
     retry_all: AtomicBool,
     retry_accounts: Mutex<HashSet<Uuid>>,
+    sessions: Mutex<HashMap<Uuid, Arc<Session>>>,
 }
 
 impl Consoles {
@@ -52,6 +58,44 @@ impl Consoles {
             .expect("Qwen retries poisoned")
             .insert(id);
         self.wake.notify_one();
+    }
+
+    fn session(&self, id: Uuid) -> Option<Arc<Session>> {
+        self.sessions
+            .lock()
+            .expect("Qwen sessions poisoned")
+            .get(&id)
+            .cloned()
+    }
+}
+
+#[derive(Default)]
+struct Session {
+    sign_in: Mutex<SignIn>,
+    placement: Mutex<Option<Placement>>,
+}
+
+impl Session {
+    fn page(&self, url: &Url) -> Page {
+        self.sign_in
+            .lock()
+            .expect("Qwen sign-in poisoned")
+            .page(url, Instant::now())
+    }
+
+    fn begin_sign_in(&self) {
+        self.sign_in
+            .lock()
+            .expect("Qwen sign-in poisoned")
+            .begin(Instant::now());
+    }
+
+    fn placement(&self) -> Option<Placement> {
+        *self.placement.lock().expect("Qwen placement poisoned")
+    }
+
+    fn set_placement(&self, value: Option<Placement>) {
+        *self.placement.lock().expect("Qwen placement poisoned") = value;
     }
 }
 
@@ -82,6 +126,7 @@ enum PageResult {
 
 #[derive(Default)]
 struct Slot {
+    session: Weak<Session>,
     last_probe: Option<Instant>,
     last_report: Option<Report>,
     failed_probes: usize,
@@ -123,27 +168,6 @@ fn profile_root(app: &AppHandle) -> Option<PathBuf> {
     Some(app.path().app_local_data_dir().ok()?.join("qwen-console"))
 }
 
-fn home() -> Url {
-    CONSOLE.parse().expect("Qwen console URL")
-}
-
-fn vendor_page(url: &Url) -> bool {
-    url.scheme() == "https"
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url
-            .host_str()
-            .is_some_and(|host| host == "alibabacloud.com" || host.ends_with(".alibabacloud.com"))
-}
-
-fn login_page(url: &Url) -> bool {
-    matches!(
-        url.host_str(),
-        Some("account.alibabacloud.com" | "passport.alibabacloud.com" | "signin.alibabacloud.com")
-    )
-}
-
 fn main_view(view: &Webview) -> Result<(), &'static str> {
     if view.label() == "main" {
         Ok(())
@@ -171,26 +195,31 @@ pub async fn open_qwen_console(
     {
         return Err("invalid_account");
     }
-    let show = |window: &WebviewWindow| {
-        window.show()?;
-        // A compositor may reject activation. The visible window remains available.
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        Ok::<_, tauri::Error>(())
-    };
+    let directory = profile_root(&app)
+        .ok_or("window_unavailable")?
+        .join(id.to_string());
     if let Some(window) = app.get_webview_window(&label) {
-        let home = home();
-        if window.url().is_ok_and(|url| {
-            !login_page(&url)
-                && (url.origin() != home.origin()
-                    || !url
-                        .path()
-                        .starts_with("/ap-southeast-1/subscription/token-plan"))
-        }) {
-            window.navigate(home).map_err(|_| "window_unavailable")?;
+        let session = state.session(id).ok_or("window_unavailable")?;
+        if window
+            .url()
+            .is_ok_and(|url| matches!(session.page(&url), Page::Vendor | Page::Blocked))
+        {
+            window.navigate(home()).map_err(|_| "window_unavailable")?;
+        }
+        let console = ConsoleWindow {
+            window: &window,
+            directory: &directory,
+        };
+        let placement = session.placement();
+        if !console.reveal(placement).await {
+            return Err("window_unavailable");
+        }
+        // An explicit open keeps a signed-in window visible until the next sign-in.
+        if placement.is_some() {
+            session.set_placement(Some(Placement::Foreground));
         }
         state.retry(id);
-        return show(&window).map_err(|_| "window_unavailable");
+        return Ok(());
     }
 
     let mac_profile = match ade_platform::webview_profile() {
@@ -198,22 +227,28 @@ pub async fn open_qwen_console(
         ade_platform::WebviewProfile::Directory => false,
         ade_platform::WebviewProfile::Unsupported => return Err("qwen_requires_macos_14"),
     };
-    let directory = profile_root(&app)
-        .ok_or("window_unavailable")?
-        .join(id.to_string());
     // The directory also identifies ADE's Qwen profiles when WebKit stores the data elsewhere.
     fs::create_dir_all(&directory)
         .await
         .map_err(|_| "window_unavailable")?;
     let current_app = app.clone();
     let current_label = label.clone();
+    let session = Arc::new(Session::default());
+    let navigation_session = session.clone();
+    let popup_session = session.clone();
+    let load_session = session.clone();
     let builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(home()))
         .title(title)
         .inner_size(1060.0, 760.0)
         .skip_taskbar(true)
+        .on_navigation(move |url| match url.host_str() {
+            Some("accounts.google.com") => false,
+            Some("github.com") => navigation_session.page(url) == Page::Github,
+            // WebKit also calls this for frames, including CAPTCHA and sign-in.
+            _ => true,
+        })
         .on_new_window(move |url, _| {
-            // Alibaba's links can ask for a new tab. Keep sign-in in the same profile.
-            if vendor_page(&url) && login_page(&url) {
+            if matches!(popup_session.page(&url), Page::AlibabaLogin | Page::Github) {
                 let app = current_app.clone();
                 let label = current_label.clone();
                 let _ = current_app.run_on_main_thread(move || {
@@ -225,15 +260,19 @@ pub async fn open_qwen_console(
             NewWindowResponse::Deny
         })
         .on_page_load(move |window, event| {
-            // The navigation-policy callback also sees WebKit's iframe requests.
-            // The page-load callback follows the top-level document on all three engines.
-            if !vendor_page(event.url()) {
-                if window.url().is_ok_and(|url| url == *event.url()) {
-                    let _ = window.navigate(home());
-                }
+            if !window.url().is_ok_and(|url| url == *event.url()) {
                 return;
             }
-            if event.event() == PageLoadEvent::Finished {
+            let now = Instant::now();
+            let mut sign_in = load_session.sign_in.lock().expect("Qwen sign-in poisoned");
+            let page = sign_in.page(event.url(), now);
+            let finished = event.event() == PageLoadEvent::Finished;
+            let return_home =
+                page == Page::Blocked || (finished && sign_in.completed_load(&page, now));
+            drop(sign_in);
+            if return_home {
+                let _ = window.navigate(home());
+            } else if finished {
                 window.state::<Consoles>().retry(id);
             }
         });
@@ -247,6 +286,11 @@ pub async fn open_qwen_console(
     };
 
     builder.build().map_err(|_| "window_unavailable")?;
+    state
+        .sessions
+        .lock()
+        .expect("Qwen sessions poisoned")
+        .insert(id, session);
     state.retry(id);
     Ok(())
 }
@@ -260,8 +304,14 @@ pub fn refresh_qwen_consoles(webview: Webview, state: tauri::State<'_, Consoles>
 }
 
 pub fn window_destroyed(window: &Window) {
-    if account(window.label()).is_some() {
-        window.state::<Consoles>().wake.notify_one();
+    if let Some(id) = account(window.label()) {
+        let state = window.state::<Consoles>();
+        state
+            .sessions
+            .lock()
+            .expect("Qwen sessions poisoned")
+            .remove(&id);
+        state.wake.notify_one();
     } else if window.label() == "main" {
         for (label, console) in window.app_handle().webview_windows() {
             if account(&label).is_some() {
@@ -364,9 +414,27 @@ pub fn start(app: &AppHandle) {
             }
             for (&id, slot) in &mut slots {
                 let report = match windows.get(&id) {
-                    Some(window) => {
-                        sample(window, slot, retry_all || retry_accounts.contains(&id)).await
-                    }
+                    Some(window) => match state.session(id) {
+                        Some(session) => {
+                            if slot.session.as_ptr() != Arc::as_ptr(&session) {
+                                *slot = Slot {
+                                    session: Arc::downgrade(&session),
+                                    sent: slot.sent.take(),
+                                    ..Slot::default()
+                                };
+                            }
+                            let report = sample(
+                                window,
+                                &session,
+                                slot,
+                                retry_all || retry_accounts.contains(&id),
+                            )
+                            .await;
+                            update_placement(&app, &state, id, window, &session, &report).await;
+                            report
+                        }
+                        None => Report::Closed,
+                    },
                     None => Report::Closed,
                 };
                 if slot.sent.as_ref().is_some_and(|(sent, at)| {
@@ -388,6 +456,41 @@ pub fn start(app: &AppHandle) {
             });
         }
     });
+}
+
+async fn update_placement(
+    app: &AppHandle,
+    state: &Consoles,
+    id: Uuid,
+    window: &WebviewWindow,
+    session: &Arc<Session>,
+    report: &Report,
+) {
+    if !matches!(report, Report::Month { .. } | Report::SignIn) {
+        return;
+    }
+    let _opening = state.opening.lock().await;
+    if !state
+        .session(id)
+        .is_some_and(|current| Arc::ptr_eq(&current, session))
+    {
+        return;
+    }
+    let Some(root) = profile_root(app) else {
+        return;
+    };
+    let directory = root.join(id.to_string());
+    let console = ConsoleWindow {
+        window,
+        directory: &directory,
+    };
+    let placement = session.placement();
+    match (report, placement) {
+        (Report::Month { .. }, None) => session.set_placement(Some(console.park().await)),
+        (Report::SignIn, Some(Placement::Foreground)) => session.set_placement(None),
+        (Report::SignIn, Some(_)) if console.reveal(placement).await => session.set_placement(None),
+        _ => {}
+    }
 }
 
 pub(crate) async fn evaluate<T: DeserializeOwned>(
@@ -412,11 +515,20 @@ pub(crate) async fn evaluate<T: DeserializeOwned>(
     serde_json::from_str(&result).ok()
 }
 
-async fn sample(window: &WebviewWindow, slot: &mut Slot, retry: bool) -> Report {
-    if window.url().is_ok_and(|url| login_page(&url)) {
-        slot.login_page = true;
-        slot.last_report = None;
-        return Report::SignIn;
+async fn sample(window: &WebviewWindow, session: &Session, slot: &mut Slot, retry: bool) -> Report {
+    match window.url().ok().map(|url| session.page(&url)) {
+        Some(Page::AlibabaLogin | Page::Github) => {
+            slot.login_page = true;
+            slot.last_report = None;
+            return Report::SignIn;
+        }
+        Some(Page::Blocked) => {
+            let _ = window.navigate(home());
+            return Report::Loading;
+        }
+        Some(Page::Vendor) => return Report::Unavailable,
+        Some(Page::Console) => {}
+        None => return Report::Loading,
     }
     let due = slot.due(Instant::now(), retry);
     let inspect = format!("({PAGE_PROBE})(false)");
@@ -438,7 +550,11 @@ async fn sample(window: &WebviewWindow, slot: &mut Slot, retry: bool) -> Report 
                 .ok()
                 .flatten();
             let report = match result {
-                Some(PageResult::SignIn) => Report::SignIn,
+                Some(PageResult::SignIn) => {
+                    session.begin_sign_in();
+                    slot.login_page = true;
+                    Report::SignIn
+                }
                 Some(PageResult::Month {
                     used_percent,
                     resets_at_ms,
@@ -456,6 +572,7 @@ async fn sample(window: &WebviewWindow, slot: &mut Slot, retry: bool) -> Report 
             slot.complete_probe(report)
         }
         Some("sign_in") => {
+            session.begin_sign_in();
             slot.login_page = true;
             slot.last_report = None;
             Report::SignIn

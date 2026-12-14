@@ -126,10 +126,18 @@ pub async fn e2e_hidden_webview(app: tauri::AppHandle) -> Result<(), String> {
             .await
             .map_err(|_| "blank WebView did not load".to_owned())?;
         window.hide().map_err(|error| error.to_string())?;
+        if window.is_visible().map_err(|error| error.to_string())? {
+            return Err("native WebView did not hide".into());
+        }
         let read = async {
             let started = crate::qwen_console::evaluate::<String>(
                 &window,
-                "(globalThis.adeProbe = 'waiting')".into(),
+                concat!(
+                    "(() => { globalThis.adeProbe = 'waiting'; ",
+                    "setTimeout(() => { globalThis.adeProbe = 'finished'; }, 50); ",
+                    "return 'waiting'; })()"
+                )
+                .into(),
             )
             .await;
             if started.as_deref() != Some("waiting") {

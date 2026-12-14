@@ -98,6 +98,7 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
       <Show when={props.hint}>
         <span class="muted">{hint()}</span>
       </Show>
+      <span class="muted">{text.qwenBackground}</span>
       <Show when={desktop}>
         <button
           type="button"

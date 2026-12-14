@@ -49,7 +49,8 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    OWN_WINDOW_FRAME, WebviewProfile, desktop_notification, interface_locale, webview_profile,
+    OWN_WINDOW_FRAME, WebviewProfile, desktop_notification, interface_locale, place_qwen_window,
+    webview_profile,
 };
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use host::{

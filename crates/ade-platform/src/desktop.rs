@@ -1,5 +1,16 @@
 //! What the desktop window takes from the OS (ADE-19, contract section 8).
 
+#[cfg(target_os = "linux")]
+mod kwin;
+
+#[cfg(target_os = "linux")]
+pub use kwin::place_qwen_window;
+
+#[cfg(not(target_os = "linux"))]
+pub async fn place_qwen_window(_directory: &std::path::Path, _title: &str, _park: bool) -> bool {
+    false
+}
+
 /// Whether the desktop window draws its own header instead of the system title bar: on Linux.
 /// Windows (snap layouts) and macOS (traffic lights) keep the system frame until their own work.
 pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");

@@ -2748,10 +2748,13 @@ export const en = {
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",
       qwenTitle: (account: string) => `Qwen: ${account}`,
-      qwenHint: "Sign in in the Qwen window and leave it open.",
+      qwenHint:
+        "Sign in and leave the window open so your limits keep updating.",
       qwenRetry: "Open the Qwen window to try reading again.",
       qwenPhone:
-        "Open the Qwen window in adehq on your computer, sign in, and leave it open.",
+        "Open the Qwen window in adehq on your computer. Sign in and leave it open so your limits keep updating.",
+      qwenBackground:
+        "After you sign in, the window moves to the ADE Qwen desktop or is hidden. It comes back if you need to sign in again.",
       qwenOpenFailed: "Could not open the Qwen window. Try again.",
       qwenMac: "The Qwen window requires macOS 14 or later.",
       /** Beside "Refresh" that can bring nothing. */
