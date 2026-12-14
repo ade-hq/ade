@@ -514,6 +514,7 @@ pub(crate) fn set_terminal_history(
                 lines: args.lines,
             }])
             .map_err(store_error)?;
+        service.pty.set_history(&args.project_id, args.lines / 2);
         project.terminal_history_lines = Some(args.lines);
         (context.publish)(SubscriptionData::ProjectUpdated {
             project: project.clone(),
