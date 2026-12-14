@@ -826,6 +826,61 @@ fn projected_home(machine: &Machine) -> (HomeSpec, Manifest) {
 }
 
 #[test]
+fn drift_check_100_skills_timing() {
+    if std::env::var_os("CI").is_none() {
+        return;
+    }
+    use std::io::Write;
+    use std::time::Instant;
+
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let home = machine.created(Client::ClaudeCode);
+    let mut operations = Vec::new();
+    for index in 0..100 {
+        let path = format!(".claude/skills/skill-{index:03}/SKILL.md");
+        put(
+            &scratch,
+            &path,
+            "---\nname: synthetic\ndescription: synthetic\n---\nFixture skill body\n",
+        );
+        operations
+            .push(json!({"action": "write", "kind": "file", "feature": "skills", "path": path}));
+    }
+    let plan = plan::read_document(
+        &serde_json::to_vec(&json!({
+            "success": true, "data": {"plan": {"version": 4, "operations": operations}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let projection = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+    materialize(&projection);
+    let manifest = Manifest::from_projection(ACCOUNT, 1, "rulesync@46.0.0", &projection);
+    assert_eq!(manifest.entries.len(), 100);
+    let roots = roots_of(&machine, &home);
+    let started = Instant::now();
+    let report = drift::check(&machine.fs, &roots, &manifest);
+    let elapsed = started.elapsed();
+    assert_eq!(report.state, State::Ok);
+    assert!(report.findings.is_empty());
+    writeln!(
+        std::io::stdout(),
+        "ADE-198 drift_check_100_skills_timing: {} microseconds",
+        elapsed.as_micros()
+    )
+    .unwrap();
+}
+
+#[test]
 fn drift_check_agrees_with_the_manifest_and_reports_what_changed() {
     let machine = Machine::new();
     let (home, manifest) = projected_home(&machine);
