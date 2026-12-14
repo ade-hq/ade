@@ -27,7 +27,12 @@ import { CiCard, headlineRun } from "./CiCard";
 import { DeployRow } from "./DeployRow";
 import { blockSpec, gridColumns, type BlockId } from "./blocks";
 import { saveDeployPreference } from "./deploy-preference";
-import { placeBlocks, projectLayout, type PlacedBlock } from "./layout";
+import {
+  besideLimits,
+  placeBlocks,
+  projectLayout,
+  type PlacedBlock,
+} from "./layout";
 import { LimitsCard } from "./LimitsCard";
 import type { OverviewLinks } from "./links";
 import { LoadCard } from "./LoadCard";
@@ -297,7 +302,7 @@ function Blocks(props: {
   });
   const placed = createMemo(() => {
     const blocks = placeBlocks(projectLayout(props.project.id), shown);
-    return asking() ? favourWaiting(blocks) : blocks;
+    return besideLimits(asking() ? favourWaiting(blocks) : blocks);
   });
   const area = (id: BlockId, axis: "column" | "row") => {
     const block = placed().blocks.find((item) => item.id === id);
@@ -308,6 +313,10 @@ function Blocks(props: {
         : [block.row, block.rows];
     return `${String(start + 1)} / span ${String(span)}`;
   };
+  // A block that spans rows runs down to the last of them (overview.css).
+  const tall = (id: BlockId) =>
+    (placed().blocks.find((item) => item.id === id)?.rows ?? 1) > 1;
+
   return (
     <div class="ov-grid" style={{ "--ov-rows": placed().rows.join(" ") }}>
       {/* Keyed by id, so a block keeps its state when the layout moves it. */}
@@ -316,6 +325,7 @@ function Blocks(props: {
           <div
             class="ov-cell"
             data-block={props.teamless && id === "limits" ? "agent-limits" : id}
+            data-tall={tall(id) ? "" : undefined}
             style={{
               "--ov-column": area(id, "column"),
               "--ov-row": area(id, "row"),

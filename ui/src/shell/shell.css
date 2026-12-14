@@ -10,7 +10,7 @@
   min-block-size: var(--touch-target);
   padding: 0;
   border: 0;
-  border-radius: 0.625rem;
+  border-radius: 50%;
   background: transparent;
   color: var(--text-muted);
   text-decoration: none;
@@ -20,12 +20,15 @@
   color: inherit;
 }
 
+/* The primary action: a gradient pill with a little of the aura under it. */
 button.primary {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   border-color: transparent;
+  border-radius: 999px;
   background: var(--accent-gradient);
+  box-shadow: 0 6px 18px -8px var(--aura-violet);
   color: var(--on-accent);
 }
 
@@ -66,9 +69,9 @@ button.primary .icon {
   inline-size: 100%;
   min-block-size: var(--touch-target);
   padding: 0 5.5rem 0 2.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--surface);
+  border: 1px solid var(--glass-edge);
+  border-radius: 999px;
+  background: var(--glass-button);
   color: var(--text);
   font: inherit;
   font-size: 16px;
@@ -87,9 +90,9 @@ button.primary .icon {
   inset-inline-end: 0.5rem;
   translate: 0 -50%;
   padding: 0.125rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: var(--canvas);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--glass-button);
   color: var(--text-muted);
   font: inherit;
   font-size: var(--text-xs);
@@ -224,18 +227,6 @@ button.primary .icon {
   .wordmark {
     flex: 0 0 calc(var(--sections-width) - var(--space-4) - var(--space-3));
   }
-
-  /* As in the references, the mark sits in the rail's column: the rail's
-     edge runs up through the bar, and the bar's lower edge starts there. */
-  .app-header {
-    border-block-end: 0;
-    background:
-      linear-gradient(var(--border), var(--border)) right bottom /
-        calc(100% - var(--sections-width) + 1px) 1px no-repeat,
-      linear-gradient(var(--border), var(--border))
-        calc(var(--sections-width) - 1px) 0 / 1px 100% no-repeat,
-      var(--canvas);
-  }
 }
 
 @media (max-width: 43.99rem) {
@@ -331,7 +322,8 @@ button.primary .icon {
   min-block-size: 0;
   min-inline-size: 0;
   padding: var(--space-4) var(--space-3);
-  border-inline-end: 1px solid var(--border);
+  /* No rule beside the sections: the page's aura runs on under them. */
+  border-inline-end: 1px solid transparent;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -359,7 +351,7 @@ button.primary .icon {
   min-block-size: 2.875rem;
   padding-inline: var(--space-3);
   border: 1px solid transparent;
-  border-radius: 0.625rem;
+  border-radius: 0.875rem;
   color: var(--text-muted);
   font-size: var(--text-nav);
   font-weight: 500;
@@ -384,11 +376,15 @@ button.primary .icon {
   white-space: nowrap;
 }
 
+/* The current section: a filled pill, its icon in the accent. */
 .section-link[aria-current="page"] {
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-  background: color-mix(in srgb, var(--accent-primary) 30%, var(--canvas));
+  background: var(--surface-raised);
   color: var(--text);
-  font-weight: 600;
+  font-weight: 650;
+}
+
+.section-link[aria-current="page"] .icon {
+  color: var(--accent-text);
 }
 
 .sections-footer {
@@ -401,8 +397,8 @@ button.primary .icon {
   align-items: center;
   gap: var(--space-2);
   padding: 0.625rem var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: 0.625rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
   background: var(--surface);
   font-size: var(--text-sm);
 }
@@ -419,7 +415,8 @@ button.primary .icon {
   inline-size: 100%;
   padding: var(--space-1) var(--space-2);
   border-color: transparent;
-  background: transparent;
+  border-radius: var(--radius-card);
+  background: var(--surface);
   font-weight: 400;
   text-align: start;
 }
@@ -502,40 +499,48 @@ button.primary .icon {
 
 /* Projects column: filter and empty states. */
 
+/* Chips (ADE-206): pills in glass, the selected one in the accent's
+   gradient. The tap target stays 44 px; the pill is drawn 36 px tall inside
+   it, between two transparent bands. The project's tabs (team.css) look the
+   same. */
 .filter-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: 0.375rem;
   margin-block-end: var(--space-4);
-  border-block-end: 1px solid var(--border);
 }
 
 .filter-tabs button {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  padding-inline: var(--space-2);
+  padding-inline: 0.75rem;
   border: 0;
-  border-radius: 0.5rem 0.5rem 0 0;
+  border-block: 0.25rem solid transparent;
+  border-radius: 999px;
   font-size: var(--text-md);
-  background: transparent;
-  box-shadow: inset 0 -2px 0 transparent;
-  color: var(--text-muted);
-  font-weight: 500;
+  background: var(--glass-sheen), var(--glass-chip);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+  color: var(--text);
+  font-weight: 550;
 }
 
 .filter-tabs button[aria-pressed="true"] {
-  box-shadow: inset 0 -2px 0 var(--accent);
-  color: var(--text);
-  font-weight: 600;
+  background: var(--accent-gradient);
+  background-clip: padding-box;
+  color: var(--on-accent);
+  font-weight: 650;
 }
 
 .filter-tabs .count {
   min-inline-size: 1.375rem;
   padding-inline: 0.375rem;
-  border-color: transparent;
-  background: var(--surface-raised);
-  color: var(--text);
+  border: 0;
+  border-radius: 999px;
+  background: var(--glass-button-hover);
+  color: inherit;
   font-size: var(--text-xs);
   font-weight: 600;
 }
@@ -599,6 +604,10 @@ article.project-page > .back {
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+
+  .project-head {
+    border-radius: var(--radius-card);
+  }
 }
 
 /* Below 44rem the document scrolls: the bar and the project's header stay at
@@ -625,8 +634,10 @@ article.project-page > .back {
     inset-block-start: var(--app-header-block-size, 3.5rem);
     margin-inline: calc(-1 * clamp(var(--space-4), 1.6vw, var(--space-6)));
     padding: var(--space-2) clamp(var(--space-4), 1.6vw, var(--space-6));
-    border-block-end: 1px solid var(--border);
-    background: var(--canvas);
+    border-block-end: 1px solid var(--glass-edge);
+    background-color: var(--glass-bar);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
   }
 }
 
@@ -640,6 +651,12 @@ article.project-page > .back {
     "icon kind kind";
   align-items: center;
   gap: 0 var(--space-4);
+  /* A faint aura from the avatar's corner. */
+  background-image: radial-gradient(
+    60% 140% at 0% 0%,
+    var(--aura-faint),
+    transparent 70%
+  );
 }
 
 .project-head > .project-icon {
@@ -651,10 +668,22 @@ article.project-page > .back {
 .project-head .project-icon.large {
   inline-size: 3.5rem;
   block-size: 3.5rem;
-  border-radius: 0.875rem;
-  background: color-mix(in srgb, var(--accent-primary) 14%, var(--surface));
-  color: var(--accent-text-soft);
+  background:
+    radial-gradient(circle at 30% 25%, var(--aura-violet), transparent 72%),
+    var(--surface-raised);
+  box-shadow:
+    0 0 2.25rem 0.25rem var(--aura-violet),
+    0 0 3.5rem 1rem var(--aura-faint);
+  color: var(--text);
   font-size: 1.625rem;
+}
+
+/* A wide window: the pane's edge sits close to the avatar and would cut a
+   wide glow in a straight line, so the glow stays small there. */
+@media (min-width: 44rem) {
+  .project-head .project-icon.large {
+    box-shadow: 0 0 1.25rem var(--aura-violet);
+  }
 }
 
 .project-head-text {
@@ -672,9 +701,11 @@ article.project-page > .back {
 .project-head-title h2 {
   min-inline-size: 0;
   overflow: hidden;
-  /* ADE-73: 26px, as v3-single at 1440px. */
-  font-size: 1.625rem;
+  /* ADE-206: 28px, heavier and tighter, on every width. */
+  font-size: 1.75rem;
+  font-weight: 800;
   line-height: 1.2;
+  letter-spacing: -0.025em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -761,19 +792,19 @@ article.project-page > .back {
 }
 
 /* ADE-10c's tab bar (team/ProjectTabs.tsx) in this frame's look: one row
-   that scrolls sideways when the pane is narrow. */
+   of chips that scrolls sideways when the pane is narrow. */
 .project-tabs > .project-tab {
   min-block-size: var(--touch-target);
-  padding-inline: var(--space-4);
+  padding-inline: 0.75rem;
   font-size: var(--text-tab);
-  font-weight: 500;
+  font-weight: 550;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
 
 .project-tabs > .project-tab[aria-selected="true"] {
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .project-tabs > .project-tab .icon {
@@ -822,7 +853,6 @@ article.project-page > .back {
   .project-head .project-icon.large {
     inline-size: 2.5rem;
     block-size: 2.5rem;
-    border-radius: 0.625rem;
     font-size: var(--text-lg);
   }
 
@@ -830,7 +860,6 @@ article.project-page > .back {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
-    font-size: 1.25rem;
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -948,6 +977,27 @@ article.project-page > .back {
     background: var(--accent-gradient);
     filter: brightness(1.1);
   }
+
+  /* A chip that is not selected takes a lighter step; the selected one
+     keeps its gradient. */
+  .filter-tabs button:not([aria-pressed="true"]):hover {
+    background: color-mix(in srgb, var(--text) 10%, var(--surface-raised));
+    background-clip: padding-box;
+  }
+
+  .filter-tabs button[aria-pressed="true"]:hover {
+    background: var(--accent-gradient);
+    background-clip: padding-box;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .filter-tabs button {
+    transition:
+      background-color 220ms ease,
+      color 220ms ease,
+      transform var(--press);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1051,7 +1101,7 @@ article.project-page > .back {
   min-block-size: var(--touch-target);
   padding: var(--space-2) var(--space-3);
   border: 1px solid transparent;
-  border-radius: 0.625rem;
+  border-radius: 0.875rem;
   color: var(--text-muted);
   text-decoration: none;
   transition: background-color var(--press);
@@ -1082,10 +1132,15 @@ article.project-page > .back {
   display: none;
 }
 
+/* The open group: a filled pill with its icon in the accent, as the
+   current section (ADE-206). */
 .settings-link[aria-current="page"] {
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  background: color-mix(in srgb, var(--accent-primary) 26%, var(--surface));
+  background: var(--surface-raised);
   color: var(--text);
+}
+
+.settings-link[aria-current="page"] > .icon:first-child {
+  color: var(--accent-text);
 }
 
 .settings-content {
@@ -1116,9 +1171,10 @@ article.project-page > .back {
   gap: var(--space-3);
   min-inline-size: 0;
   padding: var(--space-4) var(--space-6) var(--space-6);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border: 0;
+  border-radius: var(--radius-card);
   background: var(--surface);
+  box-shadow: var(--shadow-card);
 }
 
 .settings-section h3 {
@@ -1197,12 +1253,12 @@ article.project-page > .back {
 @media (max-width: 43.99rem) {
   .settings-link {
     min-block-size: 3.5rem;
-    border-color: var(--border);
+    border-radius: var(--radius-card);
     background: var(--surface);
+    box-shadow: var(--shadow-card);
   }
 
   .settings-link[aria-current="page"] {
-    border-color: var(--border);
     background: var(--surface);
   }
 

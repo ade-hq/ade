@@ -13,13 +13,17 @@
    stays below the grid. Main's rows shared it (layout.ts) while the cards
    sat at the top of their rows (ADE-147), which left an empty band under
    each full row at 1440. */
+/* ADE-206: the grid is as tall as its rows, not the pane. A row that gives
+   way to a block spanning it and the rows under it (layout.ts, the limits
+   beside CI) is a flexible track, which must not take the pane's spare
+   height as well. */
 .ov-grid {
   display: grid;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   align-items: start;
-  gap: 0.5rem;
+  gap: 0.75rem;
 }
 
 /* From a 44rem pane each block takes the place the layout gives it
@@ -35,8 +39,11 @@
     grid-column: var(--ov-column);
   }
 
+  /* A block that spans rows (the limits beside CI and the rows under it)
+     runs down to the last of them, so both columns end level. */
   .ov-cell[data-block="waiting"],
-  .ov-cell[data-block="ci"] {
+  .ov-cell[data-block="ci"],
+  .ov-cell[data-tall] {
     align-self: stretch;
   }
 }
@@ -55,15 +62,46 @@
   gap: 0.5rem;
 }
 
+/* The cards rise a little into place as they appear (ADE-206; the keyframes
+   are in styles.css). */
+@media (prefers-reduced-motion: no-preference) {
+  .ov-cell {
+    animation: rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  }
+}
+
+/* Cards (ADE-206): no outline, rounder, a little more room. */
 .ov-card {
   display: flex;
   flex-direction: column;
-  gap: 0.375rem;
+  gap: 0.5rem;
   min-inline-size: 0;
-  padding: 0.625rem var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  padding: 0.875rem var(--space-4);
+  border: 0;
+  border-radius: var(--radius-card);
   background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+/* Glass, a little: «Ждёт вас», «Лимиты проекта» and the PM's card, the PM's
+   with the aura of its avatar. The other cards stay solid, so the glass
+   reads as glass. */
+.ov-card.ov-waiting,
+.ov-card.ov-limits {
+  background: var(--glass-sheen), var(--glass-card);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
+}
+
+.ov-card.ov-pm {
+  background:
+    radial-gradient(90% 120% at 0% 0%, var(--aura-faint), transparent 65%),
+    radial-gradient(50% 80% at 100% 100%, var(--aura-warm), transparent 70%),
+    var(--glass-sheen), var(--glass-card);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
 }
 
 .ov-head {
@@ -75,8 +113,9 @@
 }
 
 .ov-head h3 {
-  font-size: var(--text-title);
-  font-weight: 650;
+  font-size: 1.0625rem;
+  font-weight: 750;
+  letter-spacing: var(--title-tracking);
   white-space: nowrap;
 }
 
@@ -108,13 +147,23 @@
   font-size: var(--text-xs);
 }
 
+/* Quiet actions are glass pills. */
 .ov-button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   padding-inline: 0.875rem;
-  border-radius: 0.625rem;
+  border-color: transparent;
+  border-radius: 999px;
   white-space: nowrap;
+}
+
+.ov-button:not(.quiet):not(:disabled):not([aria-disabled="true"]),
+.ov-button.ov-show-all {
+  background: var(--glass-button);
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 .ov-button .icon {
@@ -134,7 +183,7 @@
   gap: 0.375rem;
   min-block-size: var(--touch-target);
   padding-inline: 0.625rem 0.375rem;
-  border-radius: 0.625rem;
+  border-radius: 999px;
   color: var(--text);
   font-size: var(--text-sm);
   font-weight: 600;
@@ -150,7 +199,7 @@
 .ov-bar {
   display: block;
   min-inline-size: 2rem;
-  block-size: 0.375rem;
+  block-size: 0.4375rem;
   overflow: hidden;
   border-radius: 999px;
   background: color-mix(in srgb, var(--text) 10%, transparent);
@@ -255,9 +304,12 @@
   place-items: center;
   inline-size: 3rem;
   block-size: 3rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--accent-primary) 24%, var(--canvas));
+  border: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 25%, var(--aura-violet), transparent 72%),
+    var(--surface-raised);
+  box-shadow: 0 0 1.75rem var(--aura-violet);
 }
 
 .ov-pm-avatar .icon {
@@ -566,8 +618,8 @@
   display: grid;
   gap: 0.375rem;
   padding: 0.625rem var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: 0.625rem;
+  border: 0;
+  border-radius: 0.875rem;
   background: var(--canvas);
 }
 
@@ -858,7 +910,11 @@
   justify-self: start;
 }
 
-/* Лимиты */
+/* Лимиты (ADE-206, the card chosen in ADE-201): one row per account, its
+   name on a line of its own and its windows side by side under it, each a
+   ring coloured by level with the percent inside, the window's name and the
+   time left to its reset beside the ring (LimitRing.tsx). Where two rings
+   do not fit side by side they stack. */
 
 .ov-limits {
   container: ov-limits / inline-size;
@@ -867,66 +923,172 @@
 .ov-limit-list {
   display: grid;
   padding: 0;
-  gap: 0.375rem;
 }
 
 .ov-limit {
   display: grid;
-  grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
-  align-items: start;
-  gap: 0 var(--space-3);
-  min-block-size: 1.5rem;
+  /* The account's name ellipsizes rather than widen the row (ADE-207). */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.375rem;
+  padding-block: 0.625rem;
   font-size: var(--text-sm);
 }
 
+.ov-limit + .ov-limit {
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+}
+
+.ov-limit-who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.ov-limit-who > .client-mark {
+  --client-mark-size: 1.125rem;
+}
+
 .ov-limit-name {
+  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* 9.5rem keeps two windows side by side at 390 and leaves the longest
+   reset, «↻ 23 ч 50 мин», room on its one line beside the ring. */
 .ov-limit-windows {
   display: grid;
-  gap: 0.25rem;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.375rem var(--space-3);
 }
 
 .ov-limit-window {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr);
+  grid-template-areas:
+    "dial name"
+    "dial reset";
   align-items: center;
-  gap: 0 var(--space-2);
+  column-gap: 0.625rem;
+  min-inline-size: 0;
 }
 
-.ov-limit-window .ov-bar {
-  flex: 1 0 2rem;
+.ov-limit-dial {
+  position: relative;
+  grid-area: dial;
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+}
+
+.ov-limit-dial > svg {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+
+.ov-limit-track {
+  fill: none;
+  stroke: var(--ring-track);
+  stroke-width: 4;
+}
+
+.ov-limit-fill {
+  fill: none;
+  stroke: var(--ok);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.ov-limit-window[data-level="warn"] .ov-limit-fill {
+  stroke: var(--warn);
+}
+
+.ov-limit-window[data-level="danger"] .ov-limit-fill {
+  stroke: var(--danger);
 }
 
 .ov-limit-value {
+  position: relative;
+  font-size: 0.6875rem;
+  font-weight: 750;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.ov-limit-detail,
+.ov-limit-window[data-level="warn"] .ov-limit-value {
+  color: var(--warn);
+}
+
+.ov-limit-window[data-level="danger"] .ov-limit-value {
+  color: var(--danger);
+}
+
+.ov-limit-window-name {
+  grid-area: name;
+  align-self: end;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  line-height: 1.25;
+  /* Whole words: a word breaks only when it alone is wider than the line,
+     and it never narrows the column it sits in (ADE-207's rule). */
+  overflow-wrap: break-word;
+}
+
+.ov-limit-reset,
+.ov-limit-note {
+  grid-area: reset;
+  align-self: start;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+
+.ov-limit-note {
+  overflow-wrap: break-word;
+}
+
+/* The time left keeps to one line: «↻ 2 ч 50 мин». */
+.ov-limit-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
+.ov-limit-reset-mark {
+  flex: none;
+  inline-size: 0.75rem;
+  block-size: 0.75rem;
+}
+
 .ov-limit-text {
   font-size: var(--text-xs);
-}
-
-.ov-limit:has(> .ov-limit-text) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-@container ov-limits (max-width: 18rem) {
-  .ov-limit {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ov-limit-detail {
-    flex-basis: 100%;
-  }
+  overflow-wrap: break-word;
 }
 
 .ov-limit-more {
   display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ov-limit-fill {
+    animation: ring-draw 600ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  }
+}
+
+@keyframes ring-draw {
+  from {
+    stroke-dasharray: 0 100;
+  }
 }
 
 .ov-limit-actions {
@@ -1181,7 +1343,7 @@
   min-block-size: 0;
   padding: 0;
   border: 0;
-  border-radius: calc(var(--radius) - 1px);
+  border-radius: var(--radius-card);
   background: transparent;
   cursor: pointer;
 }
@@ -1327,8 +1489,8 @@
   align-content: center;
   min-inline-size: 0;
   padding: 0.25rem 0.625rem;
-  border: 1px solid var(--border);
-  border-radius: 0.625rem;
+  border: 0;
+  border-radius: 0.875rem;
   background: var(--canvas);
   font-size: var(--text-sm);
 }
@@ -1428,9 +1590,10 @@
   align-content: start;
   gap: var(--space-3);
   padding: var(--space-4) clamp(var(--space-4), 2vw, var(--space-6));
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border: 0;
+  border-radius: var(--radius-card);
   background: var(--surface);
+  box-shadow: var(--shadow-card);
 }
 
 .tab-panel h3 {
@@ -1694,6 +1857,11 @@
     background: color-mix(in srgb, var(--text) 7%, transparent);
   }
 
+  .ov-button:not(.quiet):not(:disabled):not([aria-disabled="true"]):hover,
+  .ov-button.ov-show-all:not(:disabled):hover {
+    background: var(--glass-button-hover);
+  }
+
   .ov-picker-button:hover {
     border-color: var(--border);
   }
@@ -1709,6 +1877,7 @@
   padding: 0;
   border: 0;
   background: none;
+  box-shadow: none;
 }
 
 .project-settings > .settings-section {

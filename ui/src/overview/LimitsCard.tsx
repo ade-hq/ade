@@ -1,5 +1,7 @@
 // «Лимиты проекта»: the accounts the project draws on and their limit windows
 // (docs/contracts/usage.md 6.2). The arrow opens «Лимиты» for the project.
+// ADE-206 brings in the card the owner chose in ADE-201: the account nearest
+// a stop first, one row per account, a ring per window (limit-rings.ts).
 import {
   For,
   Show,
@@ -8,70 +10,71 @@ import {
   createUniqueId,
   useContext,
 } from "solid-js";
+import { ClientMark } from "../clients/ClientMark";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
 import {
-  classWindow,
   readingText,
-  rowWindow,
   windowName,
   windowView,
+  type LimitWindow,
 } from "../usage/texts";
 import {
   UsageSourceContext,
   type LimitsAccount,
   type LimitsWatch,
 } from "../usage/usage-source";
-import { Bar, Card, NoData, ShowAll, usageTone } from "./parts";
+import { accountWindows, worstFirst } from "./limit-rings";
+import { LimitRing } from "./LimitRing";
+import { Card, NoData, ShowAll } from "./parts";
 
 const text = strings.overview.limits;
 const usage = strings.usage;
 
-const windows = ["five_hour", "week"] as const;
-type LimitWindow = NonNullable<ReturnType<typeof classWindow>>;
-
 /** Rows the card has room for. */
 const accountsShown = 3;
 
-function WindowRow(props: { window: LimitWindow }) {
+function WindowRing(props: {
+  window: LimitWindow;
+  among: readonly LimitWindow[];
+}) {
   const view = createMemo(() => windowView(props.window));
-  const percent = () => view().percent;
-  const detail = () =>
-    usage.list([view().note, view().end].filter((part) => part !== null));
   return (
-    <div class="ov-limit-window">
-      <span>{windowName(props.window)}</span>
-      <Show when={percent() !== null}>
-        <Bar value={percent() ?? 0} tone={usageTone(percent() ?? 0)} />
-        <span class="ov-limit-value">{strings.percentOf(percent() ?? 0)}</span>
-      </Show>
-      <Show when={detail()}>
-        {(label) => <span class="ov-limit-detail muted">{label()}</span>}
-      </Show>
-    </div>
+    <LimitRing
+      name={windowName(props.window, props.among)}
+      percent={view().percent}
+      reached={props.window.reached}
+      resetsAt={
+        props.window.ends_by === "reset" && props.window.state === "current"
+          ? props.window.ends_at
+          : null
+      }
+      note={view().note}
+      end={view().end}
+    />
   );
 }
 
+/** One account: its name on a line of its own, its windows side by side. */
 function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
-  const readings = createMemo(() => {
-    if (props.watch.reading(props.account.account_id)) return [];
-    const reading = props.account.reading;
-    const main = windows
-      .map((name) => classWindow(reading, name))
-      .filter((window) => window !== null);
-    const headline = rowWindow(reading);
-    return main.length > 0 ? main : headline ? [headline] : [];
-  });
+  const readings = createMemo(() =>
+    props.watch.reading(props.account.account_id)
+      ? []
+      : accountWindows(props.account.reading),
+  );
   const status = () =>
     props.watch.reading(props.account.account_id)
       ? usage.limits.reading
       : (readingText(props.account.reading)?.text ?? usage.limits.noWindow);
   return (
     <li class="ov-limit" data-account={props.account.account_id}>
-      <span class="ov-limit-name" translate="no" title={props.account.label}>
-        {props.account.label}
+      <span class="ov-limit-who">
+        <ClientMark client={props.account.client} />
+        <span class="ov-limit-name" translate="no" title={props.account.label}>
+          {props.account.label}
+        </span>
       </span>
       <Show
         when={readings().length > 0}
@@ -79,7 +82,7 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
       >
         <div class="ov-limit-windows">
           <For each={readings()}>
-            {(window) => <WindowRow window={window} />}
+            {(window) => <WindowRing window={window} among={readings()} />}
           </For>
         </div>
       </Show>
@@ -102,9 +105,12 @@ export function LimitsCard(props: {
   );
   const [all, setAll] = createSignal(false);
   const listId = createUniqueId();
-  const accounts = () =>
-    watch.result()?.accounts.filter((account) => account.place !== "other") ??
-    [];
+  const accounts = createMemo(() =>
+    worstFirst(
+      watch.result()?.accounts.filter((account) => account.place !== "other") ??
+        [],
+    ),
+  );
   const previewSize = () =>
     accounts().length > accountsShown ? accountsShown - 1 : accountsShown;
   const shown = () => (all() ? accounts() : accounts().slice(0, previewSize()));
@@ -160,9 +166,6 @@ export function LimitsCard(props: {
                   expanded={all()}
                   onToggle={() => setAll((value) => !value)}
                 />
-                <Show when={hidden() > 0}>
-                  <span class="muted">{strings.overview.more(hidden())}</span>
-                </Show>
               </div>
             </Show>
           </Show>

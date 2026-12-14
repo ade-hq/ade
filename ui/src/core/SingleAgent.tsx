@@ -27,7 +27,8 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import type { ControlActions } from "../data/projects-source";
-import { Bar, Card, noValue, usageTone } from "../overview/parts";
+import { LimitRing } from "../overview/LimitRing";
+import { Card, noValue } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, PlayIcon } from "../shell/icons";
 import { strings } from "../strings";
@@ -354,27 +355,22 @@ export function AgentLimits(props: { controls: ProjectTerminalActions }) {
                 <For each={current().limits?.windows ?? []}>
                   {(window) => (
                     <li class="ov-agent-window">
-                      <span class="ov-agent-window-head">
-                        <span>{windowName(window)}</span>
-                        <span>
-                          {window.used_percent === null
-                            ? noValue
-                            : strings.overview.percent(window.used_percent)}
-                        </span>
-                      </span>
-                      <Bar
-                        value={window.used_percent ?? 0}
-                        tone={usageTone(window.used_percent ?? 0)}
+                      <LimitRing
+                        name={windowName(window)}
+                        percent={window.used_percent}
+                        reached={window.reached}
+                        resetsAt={window.resets_at}
+                        note={
+                          window.reached ? strings.usage.limits.reached : null
+                        }
+                        end={
+                          window.resets_at
+                            ? strings.overview.limits.reset(
+                                strings.overview.when(window.resets_at),
+                              )
+                            : null
+                        }
                       />
-                      <Show when={window.resets_at}>
-                        {(at) => (
-                          <span class="muted">
-                            {strings.overview.limits.reset(
-                              strings.overview.when(at()),
-                            )}
-                          </span>
-                        )}
-                      </Show>
                     </li>
                   )}
                 </For>

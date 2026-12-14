@@ -405,16 +405,40 @@ test.describe("CI block at 1440x900", () => {
     await expect
       .poll(
         async () => {
-          const [ciBox, limitsBox] = await Promise.all([
-            ci().boundingBox(),
+          // ADE-206: the CI column, CI and the rows moved up under it in its
+          // columns (Worktree, Нагрузка, Деплой), beside the limits.
+          const [columnBottom, limitsBox] = await Promise.all([
+            page.evaluate(() => {
+              const cells = [
+                ...document.querySelectorAll<HTMLElement>(
+                  ".ov-grid > .ov-cell",
+                ),
+              ].map((cell) => ({
+                block: cell.dataset.block,
+                box: cell.getBoundingClientRect(),
+              }));
+              const ciCell = cells.find((cell) => cell.block === "ci")?.box;
+              if (!ciCell) return null;
+              return Math.max(
+                ...cells
+                  .filter(
+                    ({ box }) =>
+                      Math.abs(box.left - ciCell.left) <= 1 &&
+                      Math.abs(box.width - ciCell.width) <= 1 &&
+                      box.top >= ciCell.top,
+                  )
+                  .map(({ box }) => box.bottom),
+              );
+            }),
             limits.boundingBox(),
           ]);
-          if (!ciBox || !limitsBox) return Infinity;
-          return Math.abs(
-            ciBox.y + ciBox.height - limitsBox.y - limitsBox.height,
-          );
+          if (columnBottom === null || !limitsBox) return Infinity;
+          return Math.abs(columnBottom - limitsBox.y - limitsBox.height);
         },
-        { message: "Collapsed CI and project limits end at the same height" },
+        {
+          message:
+            "The collapsed CI column (CI and the rows under it) and project limits end at the same height",
+        },
       )
       .toBeLessThanOrEqual(1);
     await opener(page, "CI").click();

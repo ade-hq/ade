@@ -704,7 +704,9 @@ for (const viewport of sizes) {
       };
       await overview();
       await expect(limits.locator("[data-account]")).toHaveCount(2);
-      await expect(limits).toContainText("ещё 3");
+      await expect(
+        limits.getByRole("button", { name: "Показать все (5)" }),
+      ).toBeVisible();
       await expect(
         limits
           .locator('[data-account="demo-account-codex-1"] .ov-limit-window')
@@ -1406,21 +1408,50 @@ for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
       await expect(waiting).toContainText("Ничего не ждёт");
       await expect(team).toContainText("3 агента");
       if (viewport.width >= 1440) {
-        for (const [left, right, row] of [
-          [team, waiting, "Team and waiting"],
-          [page.locator(".ov-ci"), card, "CI and project limits"],
+        // The left element's lower edge. ADE-206: beside the limits it is
+        // the CI column, CI and the rows moved up under it in its columns.
+        const teamBottom = async () => {
+          const box = await team.boundingBox();
+          return box ? box.y + box.height : null;
+        };
+        const ciColumnBottom = () =>
+          page.evaluate(() => {
+            const cells = [
+              ...document.querySelectorAll<HTMLElement>(".ov-grid > .ov-cell"),
+            ].map((cell) => ({
+              block: cell.dataset.block,
+              box: cell.getBoundingClientRect(),
+            }));
+            const ciCell = cells.find((cell) => cell.block === "ci")?.box;
+            if (!ciCell) return null;
+            return Math.max(
+              ...cells
+                .filter(
+                  ({ box }) =>
+                    Math.abs(box.left - ciCell.left) <= 1 &&
+                    Math.abs(box.width - ciCell.width) <= 1 &&
+                    box.top >= ciCell.top,
+                )
+                .map(({ box }) => box.bottom),
+            );
+          });
+        for (const [leftBottom, right, row] of [
+          [teamBottom, waiting, "Team and waiting"],
+          [
+            ciColumnBottom,
+            card,
+            "The CI column (CI and the rows under it) and project limits",
+          ],
         ] as const) {
           await expect
             .poll(
               async () => {
-                const [leftBox, rightBox] = await Promise.all([
-                  left.boundingBox(),
+                const [bottom, rightBox] = await Promise.all([
+                  leftBottom(),
                   right.boundingBox(),
                 ]);
-                if (!leftBox || !rightBox) return Infinity;
-                return Math.abs(
-                  leftBox.y + leftBox.height - rightBox.y - rightBox.height,
-                );
+                if (bottom === null || !rightBox) return Infinity;
+                return Math.abs(bottom - rightBox.y - rightBox.height);
               },
               { message: `${row} end at the same height` },
             )

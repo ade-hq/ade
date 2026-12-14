@@ -1,27 +1,37 @@
 // WCAG AA contrast for the colour pairs the UI uses, read from each theme's
 // token block: 4.5:1 for text, 3:1 for large text and UI parts (focus ring,
 // state dots). Mixed backgrounds are mixed here the way CSS `color-mix(in
-// srgb, …)` mixes them.
+// srgb, …)` mixes them, and glass (ADE-206) is laid over what shows through
+// it the way the browser lays a translucent fill over its backdrop.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { themes } from "./themes";
 
 type Rgb = readonly [number, number, number];
+/** A colour and its opacity, 0 to 1. */
+type Rgba = readonly [number, number, number, number];
 
 function rgb(hex: string): Rgb {
   const channel = (at: number) => Number.parseInt(hex.slice(at, at + 2), 16);
   return [channel(0), channel(2), channel(4)];
 }
 
-function tokens(theme: string): Map<string, Rgb> {
+function tokens(theme: string): Map<string, Rgba> {
   const css = readFileSync(
     new URL(`./themes/${theme}.css`, import.meta.url),
     "utf8",
   );
-  const found = new Map<string, Rgb>();
+  const found = new Map<string, Rgba>();
   for (const [, name, hex] of css.matchAll(/(--[\w-]+):\s*#([0-9a-f]{6});/gi)) {
     if (!name || !hex) continue;
-    found.set(name, rgb(hex));
+    found.set(name, [...rgb(hex), 1]);
+  }
+  // Translucent tokens, `rgb(r g b / alpha)`: the glass and the auras.
+  for (const [, name, r, g, b, alpha] of css.matchAll(
+    /(--[\w-]+):\s*rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\);/g,
+  )) {
+    if (!name || !r || !g || !b || !alpha) continue;
+    found.set(name, [Number(r), Number(g), Number(b), Number(alpha)]);
   }
   return found;
 }
@@ -49,7 +59,19 @@ function mix(a: Rgb, weight: number, b: Rgb): Rgb {
   return [channel(0), channel(1), channel(2)];
 }
 
-type Colour = string | { mix: [string, number, string] };
+/**
+ * An opaque colour (`mix`), or layers from the bottom up (`over`): an opaque
+ * token first, then each translucent one laid over what is under it.
+ */
+type Colour =
+  | string
+  | { mix: [string, number, string] }
+  | { over: readonly [string, ...string[]] };
+
+/** The page under glass at its brightest: the near-black page and its aura. */
+const page = ["--canvas", "--page-aura-violet"] as const;
+/** A glass card where its sheen is brightest, at the top. */
+const glassCard = [...page, "--glass-card", "--glass-sheen-top"] as const;
 
 const text = 4.5;
 const part = 3;
@@ -110,18 +132,117 @@ const pairs: readonly [Colour, Colour, number, string][] = [
   ["--ok", "--surface", part, "the active project's dot"],
   ["--warn", "--surface", part, "a warning dot"],
   ["--danger", "--surface", part, "a problem dot"],
+  // ADE-206: the look chosen in ADE-201, its glass over the page's aura.
+  [
+    "--text",
+    { mix: ["--accent-primary", 16, "--surface"] },
+    text,
+    "the selected project's card",
+  ],
+  ["--accent-text", "--surface-raised", part, "the current section's icon"],
+  ["--text", { over: [...page, "--glass-bar"] }, text, "the top bar"],
+  [
+    "--text-muted",
+    { over: [...page, "--glass-bar"] },
+    text,
+    "secondary text in the top bar",
+  ],
+  [
+    "--text-muted",
+    { over: [...page, "--glass-bar", "--glass-button"] },
+    text,
+    "the search field's placeholder",
+  ],
+  [
+    "--text",
+    { over: [...page, "--glass-chip", "--glass-sheen-top"] },
+    text,
+    "a chip that is not selected",
+  ],
+  ["--text", { over: glassCard }, text, "text on a glass card"],
+  ["--text-muted", { over: glassCard }, text, "secondary text on glass"],
+  [
+    "--text-muted",
+    {
+      over: [...page, "--page-aura-warm", "--glass-card", "--glass-sheen-top"],
+    },
+    text,
+    "secondary text on glass over two auras",
+  ],
+  ["--accent-text", { over: glassCard }, text, "accent text on glass"],
+  ["--ok", { over: glassCard }, text, "a calm limit's percent"],
+  ["--warn", { over: glassCard }, text, "a limit from 70 %"],
+  ["--danger", { over: glassCard }, text, "a limit from 90 % or spent"],
+  ["--accent", { over: glassCard }, part, "the focus ring on glass"],
+  [
+    "--text",
+    { over: [...glassCard, "--glass-button"] },
+    text,
+    "a glass button on a glass card",
+  ],
+  [
+    "--text",
+    { over: ["--surface", "--glass-button"] },
+    text,
+    "a glass button on a block",
+  ],
+  [
+    "--text",
+    { over: ["--surface", "--card-foot", "--glass-button"] },
+    text,
+    "a project card's figures",
+  ],
+  [
+    "--ok",
+    { over: ["--surface", "--card-foot", "--glass-button"] },
+    text,
+    "a project card's live terminals",
+  ],
+  [
+    "--warn",
+    { over: ["--surface", "--card-foot"] },
+    text,
+    "a project card's folder problem",
+  ],
+  [
+    "--danger",
+    { over: ["--surface", "--card-foot"] },
+    text,
+    "a project card's broken repository",
+  ],
 ];
+
+/** `top` laid over the opaque `under`, as the browser composites it. */
+function over(top: Rgba, under: Rgb): Rgb {
+  const [, , , alpha] = top;
+  const channel = (index: 0 | 1 | 2) =>
+    Math.round(top[index] * alpha + under[index] * (1 - alpha));
+  return [channel(0), channel(1), channel(2)];
+}
 
 describe.each(themes.map((theme) => theme.id))("theme %s", (theme) => {
   const values = tokens(theme);
+  const token = (name: string): Rgba => {
+    const found = values.get(name);
+    if (!found) throw new Error(`${theme}: no token ${name}`);
+    return found;
+  };
+  const opaque = (name: string): Rgb => {
+    const [r, g, b, alpha] = token(name);
+    if (alpha !== 1) throw new Error(`${theme}: ${name} is translucent`);
+    return [r, g, b];
+  };
   const colour = (value: Colour): Rgb => {
-    if (typeof value !== "string") {
+    if (typeof value === "string") return opaque(value);
+    if ("mix" in value) {
       const [a, weight, b] = value.mix;
       return mix(colour(a), weight, colour(b));
     }
-    const found = values.get(value);
-    if (!found) throw new Error(`${theme}: no token ${value}`);
-    return found;
+    const [base, ...layers] = value.over;
+    return layers.reduce(
+      (under, layer) => over(token(layer), under),
+      opaque(base),
+    );
   };
 
   test.each(pairs)(

@@ -5,6 +5,9 @@ import { shot } from "./support/core-build";
 // project's Обзор and Агенты, «Новый проект», Настройки), captured for the
 // side-by-side set, and the frame checked at the widths the owner uses:
 // nothing wider than the window and no text cut off without an ellipsis.
+// ADE-206 adds «Лимиты» and an agent's terminal, and captures every screen
+// at 1024 and 1200 too, the owner's window beside the rail and the projects
+// list.
 
 type Screen = {
   name: string;
@@ -76,6 +79,29 @@ const screens: readonly Screen[] = [
         current.getByRole("combobox", { name: "Язык" }),
       ),
   },
+  {
+    name: "limits",
+    open: (page) =>
+      ready(page, "/?section=limits", (current) =>
+        current.locator("[data-account]"),
+      ),
+  },
+  {
+    name: "terminal",
+    open: async (page) => {
+      await ready(page, "/?project=demo-lotos&tab=agents", (current) =>
+        current.getByRole("tab", { name: "Агенты", selected: true }),
+      );
+      await page
+        .getByRole("list", { name: "Агенты", exact: true })
+        .getByRole("button", { name: "Воркер 1", exact: true })
+        .click();
+      // The replay has played its script and holds still.
+      await expect(
+        page.getByRole("region", { name: "Экран терминала" }),
+      ).toHaveAttribute("data-replay", "done", { timeout: 30_000 });
+    },
+  },
 ];
 
 /** The document, scroll containers and text boxes that do not fit. */
@@ -117,7 +143,8 @@ function problems(page: Page): Promise<string[]> {
 
 const sizes = [
   { width: 390, height: 844, shot: true },
-  { width: 1024, height: 768, shot: false },
+  { width: 1024, height: 768, shot: true },
+  { width: 1200, height: 800, shot: true },
   { width: 1440, height: 960, shot: true },
   { width: 2400, height: 1350, shot: false },
 ] as const;
@@ -137,6 +164,8 @@ for (const size of sizes) {
         browserName,
       }, info) => {
         test.skip(browserName !== "chromium", "one browser draws the set");
+        // The terminal's replay plays about 20 s before it holds still.
+        test.setTimeout(60_000);
         await screen.open(page);
         await page.evaluate(async () => {
           await document.fonts.ready;

@@ -1,0 +1,103 @@
+// One limit window as a ring (ADE-206, the card the owner chose in ADE-201):
+// the window's name, a ring with the percent inside coloured by level, and
+// the time left to the reset after ADE's own reset mark. The exact reset
+// stays in the tooltip and is what a screen reader reads.
+import { Show, createSignal, onCleanup } from "solid-js";
+import { strings } from "../strings";
+import { ringLevel, untilReset } from "./limit-rings";
+import { noValue } from "./parts";
+
+const minute = 60_000;
+
+/** ADE's own reset mark: a circle that turns back on itself. */
+function ResetMark() {
+  return (
+    <svg
+      class="ov-limit-reset-mark"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M13 8a5 5 0 1 1-1.46-3.54" />
+      <path d="M13 2.5v3h-3" />
+    </svg>
+  );
+}
+
+export function LimitRing(props: {
+  name: string;
+  percent: number | null;
+  reached: boolean;
+  /** When the window resets, if it resets at a known time. */
+  resetsAt: string | null;
+  /** The window's state in words: «исчерпан», «окно сброшено в 14:00»… */
+  note: string | null;
+  /** The reset in words: «сброс 14:00», «не позже 14:00». */
+  end: string | null;
+}) {
+  // The time left moves on by the minute while the card is open.
+  const [now, setNow] = createSignal(Date.now());
+  const timer = setInterval(() => setNow(Date.now()), minute);
+  onCleanup(() => clearInterval(timer));
+  const left = () =>
+    props.resetsAt !== null && props.percent !== null
+      ? untilReset(props.resetsAt, now())
+      : null;
+  const value = () =>
+    props.percent === null ? noValue : strings.percentOf(props.percent);
+  const words = (parts: readonly (string | null)[]) =>
+    strings.usage.list(parts.filter((part) => part !== null));
+  const filled = () => Math.max(0, Math.min(100, props.percent ?? 0));
+  return (
+    <div
+      class="ov-limit-window"
+      data-level={ringLevel(props.reached, props.percent)}
+      title={words([
+        props.name,
+        props.percent === null ? null : value(),
+        props.note,
+        props.end,
+      ])}
+    >
+      <span class="ov-limit-window-name">{props.name}</span>
+      <span class="ov-limit-dial">
+        <svg viewBox="0 0 44 44" aria-hidden="true">
+          <circle class="ov-limit-track" cx="22" cy="22" r="18.5" />
+          <Show when={filled() > 0}>
+            <circle
+              class="ov-limit-fill"
+              cx="22"
+              cy="22"
+              r="18.5"
+              pathLength="100"
+              stroke-dasharray={`${String(filled())} 100`}
+            />
+          </Show>
+        </svg>
+        <span class="ov-limit-value">{value()}</span>
+      </span>
+      <Show
+        when={left()}
+        fallback={
+          <Show when={props.note ?? props.end}>
+            {(line) => <span class="ov-limit-note">{line()}</span>}
+          </Show>
+        }
+      >
+        {(time) => (
+          <span class="ov-limit-reset">
+            <ResetMark />
+            <span aria-hidden="true">{time()}</span>
+            <span class="visually-hidden">
+              {words([props.note, props.end])}
+            </span>
+          </span>
+        )}
+      </Show>
+    </div>
+  );
+}

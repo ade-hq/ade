@@ -192,3 +192,68 @@ export function placeBlocks(
   );
   return { blocks, rows };
 }
+
+/** Full-width rows that move up beside «Лимиты проекта». */
+const rowsBesideLimits = 3;
+
+/**
+ * ADE-206, the arrangement chosen in ADE-201 (round 4): «Лимиты проекта» is
+ * taller than CI beside it. When CI starts the row at the left edge, the
+ * limits fill the rest of it, and the next three blocks are one-line rows the
+ * width of the grid (Worktree, Нагрузка, Деплой by default), those rows move
+ * up into CI's columns and the limits run down beside them, so neither column
+ * ends in empty space. CI's row becomes a flexible track: when the limits
+ * need more height than CI and the three rows, only CI's row takes it, and
+ * the rows under it keep their own height. Any other arrangement stays as
+ * placed.
+ */
+export function besideLimits(placed: {
+  blocks: PlacedBlock[];
+  rows: string[];
+}): { blocks: PlacedBlock[]; rows: string[] } {
+  const ci = placed.blocks.find((block) => block.id === "ci");
+  const limits = placed.blocks.find((block) => block.id === "limits");
+  if (
+    !ci ||
+    !limits ||
+    ci.rows !== 1 ||
+    limits.rows !== 1 ||
+    ci.row !== limits.row ||
+    ci.column !== 0 ||
+    limits.column !== ci.columns ||
+    ci.columns + limits.columns !== gridColumns
+  )
+    return placed;
+  const under: PlacedBlock[] = [];
+  for (let step = 1; step <= rowsBesideLimits; step++) {
+    const inRow = placed.blocks.filter(
+      (block) =>
+        block.row <= limits.row + step &&
+        block.row + block.rows > limits.row + step,
+    );
+    const [row] = inRow;
+    if (
+      inRow.length !== 1 ||
+      !row ||
+      row.row !== limits.row + step ||
+      row.rows !== 1 ||
+      row.columns !== gridColumns ||
+      !blockSpec(row.id).compact
+    )
+      return placed;
+    under.push(row);
+  }
+  const moved = new Set(under.map((block) => block.id));
+  return {
+    blocks: placed.blocks.map((block) =>
+      block.id === "limits"
+        ? { ...block, rows: 1 + rowsBesideLimits }
+        : moved.has(block.id)
+          ? { ...block, columns: ci.columns }
+          : block,
+    ),
+    rows: placed.rows.map((track, index) =>
+      index === ci.row ? "minmax(max-content, 1fr)" : track,
+    ),
+  };
+}

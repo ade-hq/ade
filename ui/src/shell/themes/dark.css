@@ -1,29 +1,36 @@
 /* The dark theme: every colour, shadow and overlay the UI uses (ADE-11 base,
    lead decision 42). Components read these tokens only; a raw colour outside
-   this folder fails `scripts/check-policy.mjs`. The contrast pairs are checked
-   in `themes.test.ts`. */
+   this folder fails `scripts/check-policy.mjs`. The contrast pairs, those on
+   the glass included, are checked in `themes.test.ts`.
+
+   ADE-206 brings in the look the owner chose in ADE-201 (round 4): neutral
+   near-black surfaces in place of the navy, ADE's own violet kept as the
+   accent and run into a warm gradient end, a soft aura on the page and a
+   little translucent glass over it (the top bar, the chips that are not
+   selected, three of the overview's cards). */
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces and text, as the v3 references (ADE-73): a deep navy page,
-     blocks a step lighter, borders that only just show. */
-  --canvas: #0d1120;
-  --surface: #161a28;
-  --surface-raised: #1e2334;
-  --border: #262b3d;
-  --text: #f3f4f8;
-  --text-muted: #bfc4d2;
+  /* Surfaces and text: a neutral near-black page, cards a step lighter,
+     borders that only just show. */
+  --canvas: #0f0f12;
+  --surface: #1b1b20;
+  --surface-raised: #27272d;
+  --border: #2e2e35;
+  --text: #f1f1f3;
+  --text-muted: #b4b4be;
 
-  /* Accent */
-  --accent: #8461f8;
-  --accent-primary: #5850fc;
-  --accent-gradient-end: #7c58f7;
-  --accent-text: #b39dfb;
-  --accent-text-soft: #ddd5ff;
+  /* Accent: ADE's violet, its gradient ending warm for the selected chip and
+     the primary button. */
+  --accent: #8f72ff;
+  --accent-primary: #5a4cf0;
+  --accent-gradient-end: #b02f93;
+  --accent-text: #b9a6ff;
+  --accent-text-soft: #e2daff;
   --on-accent: #ffffff;
   /* Darker on hover, so the white text keeps its contrast. */
-  --accent-primary-hover: #4b44d6;
+  --accent-primary-hover: #4a3dd1;
 
   /* States */
   --ok: #4ad37f;
@@ -36,11 +43,11 @@
   --mark-end: #5850fc;
 
   /* Terminals: the frame around them and xterm's own palette */
-  --term-bg: #0a0d18;
-  --terminal-background: #0f1322;
-  --terminal-foreground: #f3f4f8;
-  --terminal-cursor: #b7a4ff;
-  --terminal-selection: #45386d;
+  --term-bg: #0a0a0c;
+  --terminal-background: #111114;
+  --terminal-foreground: #f1f1f3;
+  --terminal-cursor: #b9a6ff;
+  --terminal-selection: #3f3667;
 
   /* QR codes: dark modules on a light field in every theme, the way phone
      cameras read them (the remote pairing panel) */
@@ -48,9 +55,48 @@
   --qr-light: #ffffff;
 
   /* Overlays and shadows */
-  --overlay: rgb(5 7 12 / 0.6);
-  --overlay-strong: rgb(6 8 14 / 0.72);
-  --shadow-popover: 0 0.5rem 1.5rem rgb(0 0 0 / 0.45);
-  --shadow-menu: 0 12px 28px rgb(0 0 0 / 0.45);
-  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.5);
+  --overlay: rgb(4 4 6 / 0.6);
+  --overlay-strong: rgb(4 4 6 / 0.74);
+  --shadow-popover: 0 0.5rem 1.5rem rgb(0 0 0 / 0.5);
+  --shadow-menu: 0 12px 28px rgb(0 0 0 / 0.5);
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.55);
+  /* A card's top edge catches a little light. */
+  --shadow-card: 0 1px 0 rgb(255 255 255 / 0.04) inset;
+
+  /* Glass: the top bar, quiet buttons and the edge between glass and what
+     is under it. */
+  --glass-bar: rgb(22 22 30 / 0.55);
+  --glass-button: rgb(255 255 255 / 0.08);
+  --glass-button-hover: rgb(255 255 255 / 0.14);
+  --glass-edge: rgb(255 255 255 / 0.09);
+
+  /* Glass cards and chips: a translucent fill with a sheen from the top and
+     a hairline edge. */
+  --glass-card: rgb(30 30 40 / 0.5);
+  --glass-chip: rgb(255 255 255 / 0.09);
+  --glass-sheen-top: rgb(255 255 255 / 0.08);
+  --glass-sheen: linear-gradient(
+    180deg,
+    var(--glass-sheen-top),
+    rgb(255 255 255 / 0.015) 45%,
+    rgb(255 255 255 / 0)
+  );
+  --glass-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.1),
+    inset 0 0 0 1px rgb(255 255 255 / 0.06), 0 12px 32px -16px rgb(0 0 0 / 0.75);
+
+  /* A project card's tinted foot, where its figures sit. */
+  --card-foot: rgb(255 255 255 / 0.04);
+
+  /* Auras: behind the avatars that matter, and the page's own, which gives
+     the glass some colour to blur. */
+  --aura-violet: rgb(124 88 247 / 0.42);
+  --aura-warm: rgb(176 47 147 / 0.2);
+  --aura-faint: rgb(90 76 240 / 0.16);
+  --page-aura-violet: rgb(112 84 240 / 0.26);
+  --page-aura-warm: rgb(176 47 147 / 0.16);
+  --page-aura-cool: rgb(70 96 230 / 0.14);
+
+  /* The track of a limit's ring. */
+  --ring-track: rgb(255 255 255 / 0.1);
 }
