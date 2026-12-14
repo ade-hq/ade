@@ -295,6 +295,91 @@ function badgeContrast(page: Page) {
   });
 }
 
+// ADE-206, the PM's read at 1200px, the owner's window width: the projects
+// list beside the overview keeps every branch whole, and CI keeps its own
+// height beside a taller «Лимиты проекта».
+for (const viewport of [
+  { width: 1024, height: 768 },
+  { width: 1200, height: 800 },
+]) {
+  test.describe(`Overview beside the projects list at ${String(viewport.width)}px`, () => {
+    test.use({ viewport });
+
+    test("every project card shows its branch and state whole", async ({
+      page,
+    }) => {
+      await openOverview(page, "demo-lotos");
+      const list = page.getByRole("list", { name: "Список проектов" });
+      await expect(list.locator(".project-item")).toHaveCount(4);
+      const cut = await list.locator(".project-item").evaluateAll((items) =>
+        items.flatMap((item) =>
+          [".project-item-branch", ".project-item-state"].flatMap(
+            (selector) => {
+              const part = item.querySelector(selector);
+              return part && part.scrollWidth > part.clientWidth
+                ? [
+                    `${item.querySelector(".project-item-name")?.textContent ?? ""}: ${part.textContent ?? ""} ${String(part.scrollWidth)} > ${String(part.clientWidth)}`,
+                  ]
+                : [];
+            },
+          ),
+        ),
+      );
+      expect(cut, "branches and states cut in the projects list").toEqual([]);
+    });
+
+    // The PM's read of the limits beside CI is at 1200px.
+    if (viewport.width === 1200)
+      test("CI keeps its own height and an account's windows share a row", async ({
+        page,
+      }) => {
+        await openOverview(page, "demo-lotos");
+        const ci = page.locator('.ov-cell[data-block="ci"] > .ov-card');
+        await expect(ci).toBeVisible();
+        // The space under the card's last child, past its padding and border.
+        const spare = await ci.evaluate((card) => {
+          const style = getComputedStyle(card);
+          const bottoms = [...card.children]
+            .filter((child) => {
+              const own = getComputedStyle(child);
+              return (
+                own.display !== "none" &&
+                own.position !== "absolute" &&
+                own.position !== "fixed"
+              );
+            })
+            .map((child) => child.getBoundingClientRect().bottom);
+          return (
+            card.getBoundingClientRect().bottom -
+            (Math.max(...bottoms) +
+              Number.parseFloat(style.paddingBottom) +
+              Number.parseFloat(style.borderBottomWidth))
+          );
+        });
+        expect(spare, "CI card height past its content").toBeLessThanOrEqual(1);
+
+        const rows = await page
+          .getByRole("region", { name: "Лимиты проекта" })
+          .locator("[data-account]")
+          .evaluateAll((accounts) =>
+            accounts.map((account) => ({
+              account: account.getAttribute("data-account") ?? "",
+              tops: [...account.querySelectorAll(".ov-limit-window")].map(
+                (window) => Math.round(window.getBoundingClientRect().top),
+              ),
+            })),
+          );
+        const pairs = rows.filter((row) => row.tops.length === 2);
+        expect(pairs.length, "accounts with two windows").toBeGreaterThan(0);
+        for (const { account, tops } of pairs)
+          expect(
+            Math.abs((tops[0] ?? 0) - (tops[1] ?? 0)),
+            `${account}: both windows on one row`,
+          ).toBeLessThanOrEqual(1);
+      });
+  });
+}
+
 test.describe("Overview at 1440x900", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 

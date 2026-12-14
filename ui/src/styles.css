@@ -516,6 +516,31 @@ select {
   --client-mark-size: 0.875rem;
 }
 
+/* From 1024px to about 1360px the projects column is 17rem beside the
+   project (ADE-206, the owner's 1200px window): a state that does not fit
+   beside the branch takes a line of its own instead of cutting the branch.
+   The « · » sits in the gap before the state, so where the state starts a
+   line it falls outside the line and is clipped. Narrower windows keep the
+   one line of ADE-73. */
+@media (min-width: 64rem) and (max-width: 85rem) {
+  .project-item-line {
+    flex-wrap: wrap;
+    column-gap: 0.75em;
+  }
+
+  .project-item-agent {
+    position: relative;
+    overflow: visible;
+  }
+
+  .project-item-joint {
+    position: absolute;
+    inset-inline-end: 100%;
+    inline-size: 0.75em;
+    text-align: center;
+  }
+}
+
 /* The foot: one line, centred on the foot's tint (the ::before above), its
    figures a step in from the card's edge. */
 .project-item-counts {

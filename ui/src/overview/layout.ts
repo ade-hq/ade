@@ -202,10 +202,11 @@ const rowsBesideLimits = 3;
  * limits fill the rest of it, and the next three blocks are one-line rows the
  * width of the grid (Worktree, Нагрузка, Деплой by default), those rows move
  * up into CI's columns and the limits run down beside them, so neither column
- * ends in empty space. CI's row becomes a flexible track: when the limits
- * need more height than CI and the three rows, only CI's row takes it, and
- * the rows under it keep their own height. Any other arrangement stays as
- * placed.
+ * ends in empty space. The last of the three rows becomes a flexible track:
+ * when the limits need more height than CI and the three rows, only that row
+ * takes it, below its block, which keeps to its top. CI and the rows keep
+ * their own height, so CI never turns into an empty box (PM read at 1200px).
+ * Any other arrangement stays as placed.
  */
 export function besideLimits(placed: {
   blocks: PlacedBlock[];
@@ -253,7 +254,7 @@ export function besideLimits(placed: {
           : block,
     ),
     rows: placed.rows.map((track, index) =>
-      index === ci.row ? "minmax(max-content, 1fr)" : track,
+      index === ci.row + rowsBesideLimits ? "minmax(max-content, 1fr)" : track,
     ),
   };
 }

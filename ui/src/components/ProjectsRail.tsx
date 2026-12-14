@@ -85,7 +85,7 @@ function ProjectLine(props: { project: Project }) {
         {props.project.default_branch ?? cardText.noBranch}
       </span>
       <span class="project-item-agent">
-        {" · "}
+        <span class="project-item-joint">{" · "}</span>
         <Show
           when={agent()}
           fallback={<span class="project-item-state">{cardText.noAgent}</span>}

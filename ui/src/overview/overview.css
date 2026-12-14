@@ -958,15 +958,23 @@
   white-space: nowrap;
 }
 
-/* 9.5rem keeps two windows side by side at 390 and leaves the longest
-   reset, «↻ 23 ч 50 мин», room on its one line beside the ring. */
+/* The two windows of an account share a row down to 6.5rem each. From
+   9.5rem a window has room for its longest reset, «↻ 23 ч 50 мин», on one
+   line beside the ring, as at 390 and 1440. Narrower, as in the limits card
+   of a 1200px window, the name stays beside the ring and the reset goes
+   under both. */
 .ov-limit-windows {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
   gap: 0.375rem var(--space-3);
 }
 
 .ov-limit-window {
+  container: ov-ring / inline-size;
+  min-inline-size: 0;
+}
+
+.ov-limit-ring {
   display: grid;
   grid-template-columns: 2.75rem minmax(0, 1fr);
   grid-template-areas:
@@ -974,7 +982,19 @@
     "dial reset";
   align-items: center;
   column-gap: 0.625rem;
-  min-inline-size: 0;
+}
+
+@container ov-ring (width < 9.5rem) {
+  .ov-limit-ring {
+    grid-template-areas:
+      "dial name"
+      "reset reset";
+    gap: 0.25rem 0.5rem;
+  }
+
+  .ov-limit-ring > .ov-limit-window-name {
+    align-self: center;
+  }
 }
 
 .ov-limit-dial {

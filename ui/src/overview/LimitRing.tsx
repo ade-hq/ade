@@ -60,46 +60,49 @@ export function LimitRing(props: Ring) {
         props.end,
       ])}
     >
-      <span class="ov-limit-window-name">{props.name}</span>
-      <span class="ov-limit-dial">
-        <svg viewBox="0 0 44 44" aria-hidden="true">
-          <circle class="ov-limit-track" cx="22" cy="22" r="18.5" />
-          <Show when={filled() > 0}>
-            <circle
-              class="ov-limit-fill"
-              cx="22"
-              cy="22"
-              r="18.5"
-              pathLength="100"
-              stroke-dasharray={`${String(filled())} 100`}
-            />
-          </Show>
-        </svg>
-        <span
-          class="ov-limit-value"
-          data-full={(props.percent ?? 0) >= 100 ? "" : undefined}
-        >
-          {value()}
-        </span>
-      </span>
-      <Show
-        when={left()}
-        fallback={
-          <Show when={said()}>
-            {(text) => <span class="ov-limit-note">{text()}</span>}
-          </Show>
-        }
-      >
-        {(time) => (
-          <span class="ov-limit-reset">
-            <ResetMark />
-            <span aria-hidden="true">{time()}</span>
-            <span class="visually-hidden">
-              {words([props.note, props.end])}
-            </span>
+      {/* The window is the box the ring measures itself by (overview.css). */}
+      <div class="ov-limit-ring">
+        <span class="ov-limit-window-name">{props.name}</span>
+        <span class="ov-limit-dial">
+          <svg viewBox="0 0 44 44" aria-hidden="true">
+            <circle class="ov-limit-track" cx="22" cy="22" r="18.5" />
+            <Show when={filled() > 0}>
+              <circle
+                class="ov-limit-fill"
+                cx="22"
+                cy="22"
+                r="18.5"
+                pathLength="100"
+                stroke-dasharray={`${String(filled())} 100`}
+              />
+            </Show>
+          </svg>
+          <span
+            class="ov-limit-value"
+            data-full={(props.percent ?? 0) >= 100 ? "" : undefined}
+          >
+            {value()}
           </span>
-        )}
-      </Show>
+        </span>
+        <Show
+          when={left()}
+          fallback={
+            <Show when={said()}>
+              {(text) => <span class="ov-limit-note">{text()}</span>}
+            </Show>
+          }
+        >
+          {(time) => (
+            <span class="ov-limit-reset">
+              <ResetMark />
+              <span aria-hidden="true">{time()}</span>
+              <span class="visually-hidden">
+                {words([props.note, props.end])}
+              </span>
+            </span>
+          )}
+        </Show>
+      </div>
     </div>
   );
 }
