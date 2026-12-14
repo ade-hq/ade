@@ -113,6 +113,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 | Command | Operations |
 | --- | --- |
 | `ade context` | `control.context` |
+| `ade settings list`, `ade settings explain ID`, `ade settings get ID`, `ade settings set ID VALUE`, `ade settings reset ID` | `settings.list`, `settings.get`, `settings.set`, `settings.reset` (core IPC §20) |
 | `ade project list`, `ade project ci` | `project.list`, `project.ci` |
 | `ade role list`, `ade role show <role>` | `role.list`, for `show` also `terminal.list` |
 | `ade role start <key> [--as <set>] [--title <text>] (--worktree <worktree> \| --main) --client <client> [--account <label\|id>] [--model <m>] [--effort <e>] --brief <file\|->` | `worktree.list`, `usage.limits` (label to id), `agent.start`, then `terminal.wait` for `launch_settled` and `terminal.read` (6.4) |
@@ -267,6 +268,8 @@ A caller never stops, relaunches, removes or reaps itself, or sends to itself: `
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `control.context` | S | S | S | S | S | S | yes |
+| `settings.list`, `settings.get` | all | all | all | all | all | all | all |
+| `settings.set`, `settings.reset` | all | all | all | all | all | all | no |
 | `control.approval.wait`, `operation.get` | own | own | own | own | own | own | own |
 | `project.list` | no | no | no | no | no | no | all |
 | `project.ci`, `role.list`, `terminal.list`, `worktree.list` | P | P | P | P | P | P | all |

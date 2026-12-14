@@ -31,6 +31,26 @@ export type Wire = {
       result: Session_status_result;
       idempotent: false;
     };
+    "settings.list": {
+      args: Session_Empty;
+      result: Session_settings_list_result;
+      idempotent: false;
+    };
+    "settings.get": {
+      args: Session_setting_args;
+      result: Session_setting_result;
+      idempotent: false;
+    };
+    "settings.set": {
+      args: Session_setting_set_args;
+      result: Session_setting_result;
+      idempotent: false;
+    };
+    "settings.reset": {
+      args: Session_setting_args;
+      result: Session_setting_result;
+      idempotent: false;
+    };
     "core.autostart": {
       args: Session_Empty;
       result: Session_autostart_status;
@@ -891,6 +911,27 @@ export type Session_status_result = {
   close_behavior?: Session_CloseBehavior;
   restore_summary?: Session_RestoreEntry[];
   control?: Common_ControlAvailability;
+};
+
+export type Session_settings_list_result = {
+  settings: Session_setting_definition[];
+};
+
+export type Session_setting_args = {
+  id: string;
+  project_id?: Common_Uuid7;
+};
+
+export type Session_setting_result = {
+  setting: Session_setting_definition;
+  value: unknown;
+  configured: boolean;
+};
+
+export type Session_setting_set_args = {
+  id: string;
+  project_id?: Common_Uuid7;
+  value: unknown;
 };
 
 export type Session_autostart_status = {
@@ -2398,6 +2439,22 @@ export type Session_RestoreEntry = {
 export type Common_ControlAvailability = {
   available: boolean;
   cause?: Common_ControlUnavailableCause;
+};
+
+export type Session_setting_definition = {
+  id: string;
+  section: string;
+  scope: "app" | "project";
+  kind: "boolean" | "choice" | "path" | "integer" | "action";
+  default: unknown;
+  allowed: unknown;
+  label: Session_setting_text;
+  description: Session_setting_text;
+  effect: Session_setting_text;
+  restart_required: boolean;
+  guard: "none" | "ui_confirmation";
+  summary?: Session_setting_text;
+  managed_in?: string;
 };
 
 export type Common_Timestamp = string;
@@ -3959,6 +4016,11 @@ export type Common_CoreState = "starting" | "ready" | "degraded" | "stopping";
 
 export type Common_ControlUnavailableCause = "no_containment" | "platform";
 
+export type Session_setting_text = {
+  en: string;
+  ru: string;
+};
+
 export type Events_load_attribution = {
   projects: Events_project_load[];
   unassigned: Events_process_load;
@@ -5372,7 +5434,8 @@ export type Common_ControlPermissionReason =
   | "outside_scope"
   | "self"
   | "owner_only"
-  | "capability_required";
+  | "capability_required"
+  | "ui_confirmation_required";
 
 export type Common_ControlAuthenticationReason =
   | "capability_unknown"

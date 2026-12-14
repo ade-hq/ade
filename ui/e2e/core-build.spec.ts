@@ -68,6 +68,7 @@ function fakeDesktop({
   };
   let root = folders.initial;
   let behavior = "keep";
+  let screenReader: boolean | undefined;
   const closeCalls: string[] = [];
   let requestClose: ((message: unknown) => void) | undefined;
   let closeIndex = 0;
@@ -131,6 +132,11 @@ function fakeDesktop({
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
+  Object.defineProperty(window, "ADE_FAKE_SCREEN_READER", {
+    value: (enabled: boolean) => {
+      screenReader = enabled;
+    },
+  });
   const restarts: string[] = [];
 
   const commands: Record<string, (args: unknown) => unknown> = {
@@ -182,7 +188,7 @@ function fakeDesktop({
         t: string;
         id?: number;
         op?: string;
-        args?: { path?: string; behavior?: string };
+        args?: { path?: string; behavior?: string; id?: string };
       };
       if (frame.t === "hello")
         send({
@@ -195,6 +201,22 @@ function fakeDesktop({
           grants: [{ ops: ["*"], scope: { kind: "all" } }],
         });
       else if (frame.t === "req") {
+        if (
+          frame.op === "settings.get" &&
+          frame.args?.id === "terminal_screen_reader"
+        ) {
+          send({
+            t: "res",
+            id: frame.id,
+            ok: true,
+            ev,
+            result: {
+              configured: screenReader !== undefined,
+              value: screenReader ?? false,
+            },
+          });
+          return null;
+        }
         if (frame.op === "core.set_close_behavior" && frame.args?.behavior) {
           behavior = frame.args.behavior;
           send({ t: "res", id: frame.id, ok: true, ev, result: { behavior } });
@@ -527,4 +549,22 @@ test("desktop close remembers the choice and restores stopped roles when the win
       "prepare",
       "stop",
     ]);
+});
+
+test("Settings reflects the core's screen-reader preference without reloading", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, { own, old: own, running: 0, folders });
+  await page.goto("./?section=settings&settings=general");
+  const mode = page.locator(".terminal-screen-reader input");
+  await expect(mode).not.toBeChecked();
+  await expect(page.locator(".terminal-screen-reader .muted")).not.toBeEmpty();
+  await page.evaluate(() => {
+    (
+      window as unknown as {
+        ADE_FAKE_SCREEN_READER: (enabled: boolean) => void;
+      }
+    ).ADE_FAKE_SCREEN_READER(true);
+  });
+  await expect(mode).toBeChecked();
 });

@@ -1122,3 +1122,71 @@ fn named_reap_keeps_standing_and_running_codex_until_stopped() {
     let reaped = cli_tab(&root, "lead", &["role", "reap", "coder", "--json"], 0);
     assert_eq!(reaped["reaped"][0]["outcome"], "already_exited");
 }
+
+#[test]
+fn role_tab_can_read_and_change_registered_settings() {
+    if !waiting::in_delegated_scope("writes::role_tab_can_read_and_change_registered_settings") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "worker", "worker");
+    let run = |words: &[&str], expected| {
+        let mut args = vec!["settings", "--json"];
+        args.extend_from_slice(words);
+        cli_tab(&root, "worker", &args, expected)
+    };
+    let result = run(&["list"], 0);
+    assert!(
+        result["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|setting| setting["id"] == "terminal_screen_reader")
+    );
+    let explained = run(&["explain", "terminal_screen_reader"], 0);
+    for language in ["ru", "en"] {
+        assert!(
+            !explained["description"][language]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(run(&["get", "terminal_screen_reader"], 0)["value"], false);
+    assert_eq!(
+        run(&["set", "terminal_screen_reader", "true"], 0)["value"],
+        true
+    );
+    assert_eq!(
+        owner.call("settings.get", json!({"id":"terminal_screen_reader"}), None)["value"],
+        true
+    );
+    assert_eq!(run(&["reset", "terminal_screen_reader"], 0)["value"], false);
+    assert_eq!(run(&["set", "show_deploy", "false"], 0)["value"], false);
+    assert_eq!(
+        owner.call(
+            "settings.get",
+            json!({"id":"show_deploy","project_id":project}),
+            None
+        )["value"],
+        false
+    );
+    let invalid = run(&["set", "terminal_screen_reader", "yes"], 1);
+    assert_eq!(invalid["code"], "invalid_argument");
+    assert_eq!(invalid["details"]["expected"], "true or false");
+    for id in ["lan_enabled", "lan_port", "phone_access", "cli_sessions"] {
+        let blocked = run(&["reset", id], 3);
+        assert_eq!(blocked["details"]["reason"], "ui_confirmation_required");
+    }
+    let policy = run(&["set", "task_policy", "true"], 1);
+    assert_eq!(policy["code"], "unsupported");
+    assert!(
+        policy["message"]
+            .as_str()
+            .unwrap()
+            .contains("Project Settings")
+    );
+}

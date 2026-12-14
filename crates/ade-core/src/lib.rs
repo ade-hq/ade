@@ -14,7 +14,6 @@ mod lan;
 pub mod projects;
 pub mod pty;
 mod remote;
-#[cfg(test)]
 mod settings;
 pub mod store;
 pub mod supervisor;

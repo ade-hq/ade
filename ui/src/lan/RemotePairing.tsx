@@ -10,6 +10,7 @@ import { ErrorMessage } from "../core/parts";
 import type { CoreClient } from "../ipc/client";
 import type { Remote_status_result } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { settingText } from "../core/settings-registry";
 import "./remote-pairing.css";
 
 const text = strings.remote;
@@ -99,9 +100,9 @@ export function RemotePairing(props: { client: Accessor<CoreClient> }) {
   return (
     <section class="remote" aria-labelledby={titleId} data-remote>
       <p id={titleId} class="lan-title">
-        {text.title}
+        {settingText("phone_access", "label")}
       </p>
-      <p class="muted">{text.hint}</p>
+      <p class="muted">{settingText("phone_access", "description")}</p>
 
       <Show when={status()}>
         {(current) => (

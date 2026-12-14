@@ -14,6 +14,7 @@ import { ErrorMessage, useCore } from "../core/parts";
 import type { CoreClient } from "../ipc/client";
 import type { Lan_Device, Lan_status_result } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { settingText } from "../core/settings-registry";
 import { RemotePairing } from "./RemotePairing";
 import "./lan.css";
 
@@ -32,8 +33,11 @@ export function LanSettings() {
         <Show
           when={client().welcome.principal.kind === "owner"}
           fallback={
-            <section class="lan" aria-label={text.title}>
-              <p class="lan-title">{text.title}</p>
+            <section
+              class="lan"
+              aria-label={settingText("lan_enabled", "label")}
+            >
+              <p class="lan-title">{settingText("lan_enabled", "label")}</p>
               <p class="muted">{text.elsewhere}</p>
             </section>
           }
@@ -59,6 +63,10 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
   );
   const [busy, setBusy] = createSignal(false);
   const [draft, setDraft] = createSignal<string | null>(null);
+  const [confirmation, setConfirmation] = createSignal<{
+    enabled: boolean;
+    port: number;
+  }>();
   const titleId = createUniqueId();
   const switchId = createUniqueId();
   const portId = createUniqueId();
@@ -114,26 +122,28 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
     <section class="lan" aria-labelledby={titleId}>
       <label class="lan-switch" for={switchId}>
         <span id={titleId} class="lan-title">
-          {text.title}
+          {settingText("lan_enabled", "label")}
         </span>
         <input
           id={switchId}
           type="checkbox"
           role="switch"
           checked={status()?.enabled ?? false}
-          disabled={busy() || status() === null}
+          disabled={busy() || confirmation() !== undefined || status() === null}
           onChange={(event) => {
-            const current = port();
-            if (current !== null)
-              void configure(event.currentTarget.checked, current);
+            const current = status();
+            if (!current) return;
+            const enabled = event.currentTarget.checked;
+            event.currentTarget.checked = current.enabled;
+            setConfirmation({ enabled, port: current.port });
           }}
         />
       </label>
-      <p class="muted">{text.hint}</p>
+      <p class="muted">{settingText("lan_enabled", "description")}</p>
       <p class="lan-warning">{text.plainHttp}</p>
 
       <div class="lan-port core-form">
-        <label for={portId}>{text.port}</label>
+        <label for={portId}>{settingText("lan_port", "label")}</label>
         <div class="lan-port-row">
           <input
             id={portId}
@@ -147,21 +157,55 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
           />
           <button
             type="button"
-            disabled={busy() || draftPort() === null}
+            disabled={
+              busy() || confirmation() !== undefined || draftPort() === null
+            }
             onClick={() => {
               const value = draftPort();
               const current = status();
               if (value === null || !current) return;
-              void configure(current.enabled, value).then(() => setDraft(null));
+              setConfirmation({ enabled: current.enabled, port: value });
             }}
           >
             {text.savePort}
           </button>
         </div>
         <p id={portHintId} class="muted">
-          {text.portHint}
+          {settingText("lan_port", "description")}
         </p>
       </div>
+
+      <Show when={confirmation()}>
+        {(pending) => (
+          <div
+            class="core-confirm"
+            role="group"
+            aria-label={text.confirmChange}
+          >
+            <p>{text.confirmEffect(pending().enabled, pending().port)}</p>
+            <button
+              type="button"
+              class="primary"
+              onClick={() => {
+                const { enabled, port } = pending();
+                setConfirmation(undefined);
+                void configure(enabled, port).then(() => {
+                  if (status()?.port === port) setDraft(null);
+                });
+              }}
+            >
+              {text.confirmChange}
+            </button>
+            <button
+              type="button"
+              class="quiet"
+              onClick={() => setConfirmation(undefined)}
+            >
+              {strings.shell.settings.cancel}
+            </button>
+          </div>
+        )}
+      </Show>
 
       <Show when={status()}>
         {(current) => (

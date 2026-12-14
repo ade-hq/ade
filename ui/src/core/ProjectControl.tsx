@@ -18,6 +18,7 @@ import type {
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { settingText } from "./settings-registry";
 import { ErrorMessage } from "./parts";
 import "./control.css";
 
@@ -53,16 +54,17 @@ export function ProjectMode(props: {
       class="settings-section control-project-mode"
       aria-labelledby={labelId}
     >
-      <h4 id={labelId}>{text.mode.title}</h4>
+      <h4 id={labelId}>{settingText("agent_mode", "label")}</h4>
       <div class="settings-group">
         <div class="settings-row">
           <span class="settings-row-text">
-            <span id={hintId}>
+            <span>{settingText("agent_mode", "description")}</span>
+            <span id={hintId} class="muted">
               {mode() === "team" ? text.mode.teamHint : text.mode.singleHint}
             </span>
           </span>
           <Dropdown
-            label={text.mode.title}
+            label={settingText("agent_mode", "label")}
             labelledBy={labelId}
             describedBy={hintId}
             value={mode()}
@@ -230,7 +232,9 @@ export function ProjectConsents(props: {
       <h4 id={heading} ref={(element) => (title = element)} tabindex="-1">
         {text.consents.title}
       </h4>
-      <p class="muted control-hint">{text.consents.hint}</p>
+      <p class="muted control-hint">
+        {settingText("project_overage", "description")}
+      </p>
       <Show when={failed()}>
         <p class="muted" role="status">
           {text.consents.failed}{" "}

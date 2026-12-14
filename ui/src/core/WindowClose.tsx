@@ -6,6 +6,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import { strings } from "../strings";
+import { settingText } from "./settings-registry";
 
 export const closeBehaviors = ["keep", "stop", "ask"] as const;
 export type CloseBehavior = (typeof closeBehaviors)[number];
@@ -52,7 +53,8 @@ export function WindowCloseSetting(props: {
       role="group"
       aria-labelledby={group}
     >
-      <h4 id={group}>{text.title}</h4>
+      <h4 id={group}>{settingText("close_behavior", "label")}</h4>
+      <p class="muted">{settingText("close_behavior", "description")}</p>
       <div class="settings-group" role="radiogroup" aria-labelledby={group}>
         <For each={closeBehaviors}>
           {(behavior) => {

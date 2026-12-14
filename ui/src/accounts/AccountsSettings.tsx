@@ -24,6 +24,7 @@ import type {
 } from "../ipc/wire.generated";
 import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
 import { strings } from "../strings";
+import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { GeneratorChoices } from "./GeneratorChoices";
@@ -91,7 +92,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   return (
     <section class="accounts" aria-labelledby={heading}>
       <div class="accounts-heading">
-        <h3 id={heading}>{text.title}</h3>
+        <h3 id={heading}>{settingText("accounts", "label")}</h3>
         <InfoTip
           label={text.found.about}
           summary={[

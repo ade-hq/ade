@@ -26,7 +26,7 @@ export interface Action {
   clear(): void;
 }
 
-export function createAction(core: CoreActions): Action {
+export function createAction(core: CoreActions | undefined): Action {
   const [opId, setOpId] = createSignal<string | null>(null);
   const [running, setRunning] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
@@ -35,7 +35,7 @@ export function createAction(core: CoreActions): Action {
     error: () => error()?.cause ?? null,
     phase: () => {
       const id = opId();
-      return id ? core.phase(id) : null;
+      return id ? (core?.phase(id) ?? null) : null;
     },
     async run(work) {
       setRunning(true);

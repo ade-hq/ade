@@ -16,6 +16,7 @@ import {
 import type { Navigation } from "../navigation";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
+import { syncDeployPreference } from "../overview/deploy-preference";
 import { createOverviewLinks } from "../overview/links";
 import { Overview } from "../overview/Overview";
 import { OverviewSourceContext } from "../overview/overview-source";
@@ -50,6 +51,8 @@ export function ProjectPage(props: {
   const projectId = props.project.id;
   // On the real source the Worktree and Settings tabs act through the core.
   const core = useContext(ProjectsSourceContext).core;
+  if (core && !props.project.sandbox)
+    syncDeployPreference(core, () => (props.active ? projectId : null));
   // Single-agent mode shows the one agent and nothing of a team (adapters.md 9).
   const single = () => singleAgentMode(props.project, Boolean(core));
   // The task journal supplies the team's tasks and questions.

@@ -19,6 +19,7 @@ import type {
   Common_AccountSpendCap,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { settingText } from "../core/settings-registry";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
 import "./accounts.css";
@@ -294,6 +295,7 @@ export function ProjectAccounts(props: {
       aria-labelledby={heading}
     >
       <h4 id={heading}>{text.title}</h4>
+      <p class="muted">{settingText("project_accounts", "description")}</p>
       <div class="settings-group">
         <Show when={!draft() && saved()}>
           {(settings) => (

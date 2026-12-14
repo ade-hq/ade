@@ -18,6 +18,12 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { createAction, ErrorMessage, useCore } from "../core/parts";
+import {
+  settingText,
+  settingsRegistry,
+  settingsSummary,
+} from "../core/settings-registry";
+import { savePreference } from "../core/settings-preferences";
 import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
 import { StartAtLoginSettings } from "../core/StartAtLoginSettings";
 import { WindowCloseSetting } from "../core/WindowClose";
@@ -27,9 +33,9 @@ import {
 } from "../data/projects-source";
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
-import { language, languages, setLanguage, strings } from "../strings";
-import { screenReaderMode, setScreenReaderMode } from "../terminal/preferences";
-import { developerMode, setDeveloperMode } from "./developer";
+import { language, strings } from "../strings";
+import { screenReaderMode } from "../terminal/preferences";
+import { developerMode } from "./developer";
 import { Dropdown } from "./Dropdown";
 import {
   ChevronRight,
@@ -46,7 +52,7 @@ import { opensInPlace } from "./Sections";
 
 const text = strings.shell;
 
-const sectionIds = [
+const sectionOrder = [
   "general",
   "accounts",
   "catalogue",
@@ -56,7 +62,10 @@ const sectionIds = [
   "folder",
   "developer",
 ] as const;
-export type SettingsSection = (typeof sectionIds)[number];
+export type SettingsSection = (typeof sectionOrder)[number];
+const sectionIds = sectionOrder.filter((section) =>
+  settingsRegistry.some((setting) => setting.section === section),
+);
 
 const icons: Record<SettingsSection, () => JSX.Element> = {
   general: GearIcon,
@@ -74,14 +83,12 @@ const param = "settings";
 /** A section's name and hint; «Доступ из командной строки» names its own. */
 function sectionTitle(section: SettingsSection): string {
   return section === "cli"
-    ? strings.control.sessions.title
+    ? settingText("cli_sessions", "label")
     : text.settings.sections[section];
 }
 
 function sectionHint(section: SettingsSection): string {
-  return section === "cli"
-    ? strings.control.sessions.sectionText
-    : text.settings.sectionText[section];
+  return settingsSummary(section);
 }
 
 function readPicked(): SettingsSection | null {
@@ -133,8 +140,8 @@ function FolderTrust(props: { core: CoreActions }) {
     <Show when={props.core.skipFolderTrust() !== undefined}>
       <div>
         <SettingsSwitch
-          label={text.settings.skipFolderTrust}
-          hint={text.settings.skipFolderTrustHint}
+          label={settingText("skip_folder_trust", "label")}
+          hint={settingText("skip_folder_trust", "description")}
           checked={props.core.skipFolderTrust() === true}
           disabled={
             action.running() ||
@@ -152,45 +159,94 @@ function FolderTrust(props: { core: CoreActions }) {
   );
 }
 
+function languageOptions() {
+  const allowed = settingsRegistry.find(
+    (setting) => setting.id === "language",
+  )?.allowed;
+  return (Array.isArray(allowed) ? allowed : []).flatMap((code) =>
+    code === "en" || code === "ru"
+      ? [{ value: code, label: text.language.names[code], lang: code }]
+      : [],
+  );
+}
+
 function General(props: { offerDeveloper: boolean }) {
   const core = useCore();
+  const action = createAction(core);
+  onSettled(() => {
+    if (!core) return;
+    const timer = setInterval(() => {
+      if (core.closeBehavior() !== undefined)
+        void core.readCloseStatus().catch(() => undefined);
+    }, 2000);
+    return () => clearInterval(timer);
+  });
+  const rows: Record<string, () => JSX.Element> = {
+    language: () => (
+      <div class="language-setting settings-row">
+        <span class="settings-row-text">
+          <span id="settings-language-label">
+            {settingText("language", "label")}
+          </span>
+          <span class="muted">{settingText("language", "description")}</span>
+        </span>
+        <Dropdown
+          label={settingText("language", "label")}
+          value={language()}
+          disabled={action.running()}
+          options={languageOptions()}
+          onChange={(value) =>
+            void action.run(() => savePreference(core, "language", value))
+          }
+        />
+      </div>
+    ),
+    terminal_screen_reader: () => (
+      <SettingsSwitch
+        class="terminal-screen-reader"
+        label={settingText("terminal_screen_reader", "label")}
+        hint={settingText("terminal_screen_reader", "description")}
+        checked={screenReaderMode()}
+        disabled={action.running()}
+        onChange={(checked) =>
+          void action.run(() =>
+            savePreference(core, "terminal_screen_reader", checked),
+          )
+        }
+      />
+    ),
+    skip_folder_trust: () => core && <FolderTrust core={core} />,
+    start_at_login: () => <StartAtLoginSettings />,
+    developer_mode: () => (
+      <Show when={props.offerDeveloper}>
+        <SettingsSwitch
+          class="developer-mode-setting"
+          label={settingText("developer_mode", "label")}
+          hint={settingText("developer_mode", "description")}
+          checked={developerMode()}
+          disabled={action.running()}
+          onChange={(checked) =>
+            void action.run(() =>
+              savePreference(core, "developer_mode", checked),
+            )
+          }
+        />
+      </Show>
+    ),
+  };
   return (
     <>
       <h3>{text.settings.sections.general}</h3>
       <div class="settings-group">
-        <div class="language-setting settings-row">
-          <span class="settings-row-text">
-            <span id="settings-language-label">{text.language.label}</span>
-            <span class="muted">{text.sectionText.settings}</span>
-          </span>
-          <Dropdown
-            label={text.language.label}
-            value={language()}
-            options={languages.map((code) => ({
-              value: code,
-              label: text.language.names[code],
-              lang: code,
-            }))}
-            onChange={setLanguage}
-          />
-        </div>
-        <SettingsSwitch
-          class="terminal-screen-reader"
-          label={strings.terminal.screenReader}
-          checked={screenReaderMode()}
-          onChange={setScreenReaderMode}
-        />
-        <Show when={core} keyed>
-          {(actions) => <FolderTrust core={actions} />}
-        </Show>
-        <StartAtLoginSettings />
-        <Show when={props.offerDeveloper}>
-          <SettingsSwitch
-            label={text.settings.developerMode}
-            hint={text.settings.developerModeHint}
-            checked={developerMode()}
-            onChange={setDeveloperMode}
-          />
+        <For
+          each={settingsRegistry.filter(
+            (setting) => setting.section === "general",
+          )}
+        >
+          {(setting) => rows[setting.id]?.()}
+        </For>
+        <Show when={action.error()}>
+          {(error) => <ErrorMessage error={error()} plain />}
         </Show>
       </div>
       <Show

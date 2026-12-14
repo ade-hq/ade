@@ -4,12 +4,15 @@ import type { JSX } from "@solidjs/web";
 import { Show, createUniqueId } from "solid-js";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
+import { createAction, ErrorMessage } from "../core/parts";
 import { useControlActions } from "../core/ApprovalRows";
 import { ProjectConsents, ProjectMode } from "../core/ProjectControl";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
-import { projectLayout, resetLayout, setBlockHidden } from "./layout";
+import { settingText } from "../core/settings-registry";
+import { saveDeployPreference } from "./deploy-preference";
+import { projectLayout, resetLayout } from "./layout";
 import { MergePolicySettings } from "./MergePolicy";
 import "./overview.css";
 
@@ -23,6 +26,7 @@ export function SettingsTab(props: {
   remove?: JSX.Element;
 }) {
   const notice = useNotice();
+  const action = createAction(props.core);
   // control.md section 10: on a core that offers role control.
   const control = useControlActions();
   const titleId = createUniqueId();
@@ -67,9 +71,11 @@ export function SettingsTab(props: {
         <div class="settings-group">
           <label class="settings-switch">
             <span class="settings-switch-text">
-              <span id={deployLabelId}>{text.showDeploy}</span>
+              <span id={deployLabelId}>
+                {settingText("show_deploy", "label")}
+              </span>
               <span id={hintId} class="muted">
-                {text.showDeployHint}
+                {settingText("show_deploy", "description")}
               </span>
             </span>
             <input
@@ -80,13 +86,16 @@ export function SettingsTab(props: {
               checked={
                 !projectLayout(props.project.id).hidden.includes("deploy")
               }
-              onChange={(event) =>
-                setBlockHidden(
+              disabled={action.running()}
+              onChange={(event) => {
+                const visible = event.currentTarget.checked;
+                event.currentTarget.checked = !projectLayout(
                   props.project.id,
-                  "deploy",
-                  !event.currentTarget.checked,
-                )
-              }
+                ).hidden.includes("deploy");
+                void action.run(() =>
+                  saveDeployPreference(props.core, props.project.id, visible),
+                );
+              }}
             />
           </label>
           <div class="settings-row">
@@ -100,14 +109,25 @@ export function SettingsTab(props: {
               type="button"
               class="ov-button quiet"
               aria-describedby={resetId}
-              onClick={() => {
-                resetLayout(props.project.id);
-                notice.say(text.layoutReset);
-              }}
+              disabled={action.running()}
+              onClick={() =>
+                void action.run(async () => {
+                  await saveDeployPreference(
+                    props.core,
+                    props.project.id,
+                    true,
+                  );
+                  resetLayout(props.project.id);
+                  notice.say(text.layoutReset);
+                })
+              }
             >
               {text.resetLayout}
             </button>
           </div>
+          <Show when={action.error()}>
+            {(error) => <ErrorMessage error={error()} plain />}
+          </Show>
         </div>
       </section>
       <Show when={!props.project.sandbox && props.core && control()}>

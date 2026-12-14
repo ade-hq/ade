@@ -1304,3 +1304,25 @@ article.project-page > .back {
 .restore-tab-note {
   padding-inline: var(--space-3);
 }
+
+/* Keep the sections rail beside Settings at the smaller desktop width. */
+@media (min-width: 64rem) and (max-width: 74.99rem) {
+  .workspace:has(.section-page[data-section="settings"]) {
+    grid-template-columns: var(--sections-width) minmax(0, 1fr);
+  }
+
+  .workspace:has(.section-page[data-section="settings"]) > .sections {
+    display: flex;
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .workspace:has(.section-page[data-section="settings"]) > .shell {
+    grid-row: 2;
+    grid-column: 2;
+  }
+
+  .workspace:has(.section-page[data-section="settings"]) .topbar-menu {
+    display: none;
+  }
+}

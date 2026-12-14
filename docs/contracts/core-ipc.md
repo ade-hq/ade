@@ -1826,3 +1826,37 @@ With the feature, `agent.start` takes `task` and its result carries `assignment_
 ### 19.3 Store and configuration
 
 One migration step to the next schema version after the newest on `main` when card S3-T1 starts, under the rules of 6.4. It adds two columns to `projects`, the column `roles.seat` unless card CT-1 of control.md has added it, and the tables of tasks.md 6.1. Retention (6.6): tasks, receipts and the journal stay while their project is registered; messages and report texts are deleted 90 days after their task closed (tasks.md 6.3). `config.toml` (6.1) gains `worker_ended_quiet_ms` (300,000) and `mail_lease_ms` (600,000).
+
+## 20. Settings registry (ADE-208)
+
+The core loads the registry from `crates/ade-core/src/settings/registry.json`.
+The web bundle reads the same entries for labels, descriptions and section
+summaries. Each entry carries its scope, value type, allowed values, default,
+effect, restart requirement and guard. Labels, descriptions and effects are
+available in English and Russian.
+
+- `settings.list {}` returns the definitions. `ade settings explain ID`
+  reads one definition, including its management location if one is present.
+- `settings.get {id, project_id?}` returns the definition, current value and
+  whether a separate preference has been saved. Unavailable values can be
+  `null`. The projects-folder default comes from the platform.
+- `settings.set {id, project_id?, value}` and `settings.reset {id, project_id?}`
+  return the same result after applying the change. Invalid values return
+  `invalid_argument` with `details.expected`. Reapply the same desired value
+  after a dropped response. These requests carry no `op_id`.
+- In a role tab or an approved external CLI session, project settings use the
+  authenticated project. An explicitly supplied project must match it. The
+  local owner can supply a project ID. An outside CLI without a session can
+  discover settings and read app preferences.
+- LAN listener changes require confirmation in the desktop Settings UI. Phone
+  pairing and external CLI session approval use their existing flows.
+  `settings.set` and `settings.reset` refuse the guarded entries with
+  `permission_denied` and the reason `ui_confirmation_required`.
+- Task review and CI policy, account records, subscription overage consent and
+  catalogue workflows name their existing screens or commands. Their domain
+  APIs retain their existing authorization and consent checks.
+
+From a role terminal, `ade settings list`, `ade settings explain terminal_screen_reader`,
+`ade settings set terminal_screen_reader true` and
+`ade settings reset terminal_screen_reader` use this contract. Add `--json`
+for structured output. Theme settings added by ADE-204 use the same registry.

@@ -13,6 +13,7 @@ import { ErrorMessage } from "../core/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { settingText } from "../core/settings-registry";
 import {
   TeamSourceContext,
   type Independence,
@@ -108,7 +109,9 @@ export function MergePolicySettings(props: {
         aria-busy={busy() ? "true" : undefined}
       >
         <h4 id={titleId}>{text.title}</h4>
-        <p class="muted settings-intro">{text.intro}</p>
+        <p class="muted settings-intro">
+          {settingText("task_policy", "description")}
+        </p>
         <Show when={policy()}>
           {(current) => (
             <div class="settings-group">

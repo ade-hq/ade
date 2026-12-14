@@ -10,6 +10,7 @@ import {
   type CoreActions,
 } from "../data/projects-source";
 import { strings } from "../strings";
+import { settingText } from "./settings-registry";
 import { RepositoryDiscovery } from "./FirstRun";
 import { ErrorMessage, Progress, createAction, useCore } from "./parts";
 
@@ -124,7 +125,8 @@ export function ProjectsRootSettings() {
     <Show when={core.projectsRoot()}>
       {(root) => (
         <section class="projects-root-settings" aria-labelledby={heading}>
-          <h3 id={heading}>{text.title}</h3>
+          <h3 id={heading}>{settingText("projects_root", "label")}</h3>
+          <p class="muted">{settingText("projects_root", "description")}</p>
           <p class="path" translate="no" data-projects-root="">
             {root()}
           </p>

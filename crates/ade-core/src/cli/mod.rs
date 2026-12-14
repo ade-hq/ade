@@ -9,6 +9,7 @@ mod merge;
 mod output;
 mod reviews;
 mod roles;
+mod settings;
 mod tasks;
 mod terminals;
 mod wire;

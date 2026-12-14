@@ -1,7 +1,9 @@
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import { SettingsSwitch } from "../components/SettingsSwitch";
 import type { CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
+import { settingText } from "./settings-registry";
 import { ErrorMessage, useCore } from "./parts";
 
 const text = strings.notifications;
@@ -54,21 +56,25 @@ function OwnerNotifications(props: { client: CoreClient }) {
   onSettled(() => {
     refresh();
     const timer = setInterval(() => {
-      const state = status()?.pairing.state;
-      if (state === "waiting" || state === "connecting") refresh();
+      if (!busy()) {
+        void props.client.request("notifications.status", {}).then(
+          (next) => {
+            if (!busy()) setStatus(next);
+          },
+          () => undefined,
+        );
+      }
     }, 2000);
     return () => clearInterval(timer);
   });
 
-  function configure(channel: "desktop" | "telegram", input: HTMLInputElement) {
+  function configure(channel: "desktop" | "telegram", enabled: boolean) {
     const current = status();
     if (!current) return;
-    const next = input.checked;
-    input.checked = current.channels[channel];
     void act(() =>
       props.client.request("notifications.configure", {
         ...current.channels,
-        [channel]: next,
+        [channel]: enabled,
       }),
     );
   }
@@ -78,26 +84,20 @@ function OwnerNotifications(props: { client: CoreClient }) {
       <h3 id={heading} class="lan-title">
         {text.title}
       </h3>
-      <label class="lan-switch">
-        <span>{text.desktop}</span>
-        <input
-          type="checkbox"
-          role="switch"
-          checked={status()?.channels.desktop ?? false}
-          disabled={busy() || !status()}
-          onChange={(event) => configure("desktop", event.currentTarget)}
-        />
-      </label>
-      <label class="lan-switch">
-        <span>{text.telegram}</span>
-        <input
-          type="checkbox"
-          role="switch"
-          checked={status()?.channels.telegram ?? false}
-          disabled={busy() || !status()}
-          onChange={(event) => configure("telegram", event.currentTarget)}
-        />
-      </label>
+      <SettingsSwitch
+        label={settingText("desktop_notifications", "label")}
+        hint={settingText("desktop_notifications", "description")}
+        checked={status()?.channels.desktop ?? false}
+        disabled={busy() || !status()}
+        onChange={(enabled) => configure("desktop", enabled)}
+      />
+      <SettingsSwitch
+        label={settingText("telegram_notifications", "label")}
+        hint={settingText("telegram_notifications", "description")}
+        checked={status()?.channels.telegram ?? false}
+        disabled={busy() || !status()}
+        onChange={(enabled) => configure("telegram", enabled)}
+      />
 
       <Show when={status()?.channels.telegram}>
         <div class="lan-state">

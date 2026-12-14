@@ -5,7 +5,7 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, projects, remote, session, tasks, telemetry, terminals, usage, worktrees,
+    lan, projects, remote, session, settings, tasks, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +150,10 @@ requests! {
     CoreDismissRestoreSummary(Call<EmptyArgs>) => "core.dismiss_restore_summary", "session", "dismiss_restore_summary_request";
     CoreSetProjectsRoot(Call<session::SetProjectsRootArgs>) => "core.set_projects_root", "session", "set_projects_root_request";
     CoreSetFolderTrust(Call<session::SetFolderTrustArgs>) => "core.set_folder_trust", "session", "set_folder_trust_request";
+    SettingsList(Call<EmptyArgs>) => "settings.list", "session", "settings_list_request";
+    SettingsGet(Call<settings::SettingArgs>) => "settings.get", "session", "settings_get_request";
+    SettingsSet(Call<settings::SetArgs>) => "settings.set", "session", "settings_set_request";
+    SettingsReset(Call<settings::SettingArgs>) => "settings.reset", "session", "settings_reset_request";
     CoreReloadEnvironment(Call<EmptyArgs>) => "core.reload_environment", "session", "reload_env_request";
     EventsSubscribe(Call<session::SubscribeArgs>) => "events.subscribe", "session", "subscribe_request";
     EventsUnsubscribe(Call<session::UnsubscribeArgs>) => "events.unsubscribe", "session", "unsubscribe_request";

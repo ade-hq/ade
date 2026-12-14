@@ -1,38 +1,8 @@
 //! Settings metadata shared by the core, CLI and Settings screen.
 
-use serde::{Deserialize, Serialize};
+pub(crate) use crate::wire::settings::{Definition, Scope};
 use serde_json::Value;
 use std::sync::LazyLock;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Scope {
-    App,
-    Project,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct Text {
-    pub en: String,
-    pub ru: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct Definition {
-    pub id: String,
-    pub section: String,
-    pub scope: Scope,
-    pub kind: String,
-    pub default: Value,
-    pub allowed: Value,
-    pub label: Text,
-    pub description: Text,
-    pub effect: Text,
-    pub restart_required: bool,
-    pub guard: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<Text>,
-}
 
 pub(crate) static REGISTRY: LazyLock<Vec<Definition>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("settings/registry.json")).expect("valid settings registry")
@@ -58,6 +28,47 @@ mod tests {
                     setting.id
                 );
             }
+        }
+    }
+}
+
+pub(crate) fn definition(id: &str) -> Option<&'static Definition> {
+    REGISTRY.iter().find(|entry| entry.id == id)
+}
+
+impl Definition {
+    pub(crate) fn accepts(&self, value: &Value) -> bool {
+        match self.kind.as_str() {
+            "boolean" | "choice" => self
+                .allowed
+                .as_array()
+                .is_some_and(|choices| choices.contains(value)),
+            "integer" => value.as_i64().is_some_and(|number| {
+                self.allowed["min"].as_i64().unwrap() <= number
+                    && number <= self.allowed["max"].as_i64().unwrap()
+            }),
+            "path" => value.as_str().is_some_and(|path| !path.trim().is_empty()),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn expected(&self) -> String {
+        match self.kind.as_str() {
+            "boolean" => "true or false".into(),
+            "choice" => self
+                .allowed
+                .as_array()
+                .expect("choices in registry")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            "integer" => format!(
+                "an integer from {} to {}",
+                self.allowed["min"], self.allowed["max"]
+            ),
+            "path" => "an existing writable absolute folder or a path starting with ~/".into(),
+            _ => "an action in Settings".into(),
         }
     }
 }

@@ -151,3 +151,31 @@ for (const size of sizes) {
     }
   });
 }
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`ADE-208 demo catalogue and settings index at ${width}px`, async ({
+    page,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "one browser draws the comparison");
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    for (const [name, query, target] of [
+      ["index", "", ".settings-nav"],
+      ["catalogue", "&settings=catalogue", '[data-settings="catalogue"]'],
+    ] as const) {
+      await ready(page, `/?section=settings${query}`, (current) =>
+        current.locator(target),
+      );
+      if (width >= 1024)
+        await expect(page.locator(".workspace > .sections")).toBeVisible();
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      expect(await problems(page)).toEqual([]);
+      await shot(page, {
+        path: info.outputPath(`ade-208-settings-${name}-${width}.png`),
+        animations: "disabled",
+      });
+    }
+  });
+}

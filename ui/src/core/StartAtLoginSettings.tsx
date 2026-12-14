@@ -3,6 +3,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import type { CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
+import { settingText } from "./settings-registry";
 import { useCore } from "./parts";
 
 const text = strings.shell.settings.startAtLogin;
@@ -22,8 +23,11 @@ function StartAtLoginSwitch(props: { client: CoreClient }) {
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal<"read" | "write">();
 
+  let revision = 0;
+
   async function update(enabled?: boolean) {
     if (busy()) return;
+    ++revision;
     setBusy(true);
     setFailure(undefined);
     try {
@@ -42,13 +46,24 @@ function StartAtLoginSwitch(props: { client: CoreClient }) {
 
   onSettled(() => {
     void update();
+    const timer = setInterval(() => {
+      if (busy() || state() === undefined || state() === "unavailable") return;
+      const started = revision;
+      void props.client.request("core.autostart", {}).then(
+        (status) => {
+          if (started === revision) setState(status.state);
+        },
+        () => undefined,
+      );
+    }, 3000);
+    return () => clearInterval(timer);
   });
 
   return (
     <div class="start-at-login-settings">
       <SettingsSwitch
-        label={text.label}
-        hint={text.hint}
+        label={settingText("start_at_login", "label")}
+        hint={settingText("start_at_login", "description")}
         checked={state() === "on" || state() === "needs_user_approval"}
         disabled={busy() || state() === undefined || state() === "unavailable"}
         onChange={(checked) => void update(checked)}

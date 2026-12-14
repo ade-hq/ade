@@ -1,5 +1,6 @@
 //! Request handling after the wire decoder has established the request shape.
 
+mod settings_calls;
 mod task_calls;
 
 use std::{
@@ -131,6 +132,9 @@ impl Call {
                 | Request::CorePrepareWindowClose(_)
                 | Request::CoreCancelWindowClose(_)
                 | Request::CoreSetFolderTrust(_)
+                | Request::SettingsGet(_)
+                | Request::SettingsSet(_)
+                | Request::SettingsReset(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
@@ -720,6 +724,25 @@ impl Service {
             Request::CoreSetFolderTrust(call) => {
                 object(self.set_folder_trust(call.args.skip_folder_trust)?)
             }
+            Request::SettingsList(_) => object(json!({"settings": &*crate::settings::REGISTRY})),
+            Request::SettingsGet(call) => self.setting(
+                principal,
+                &call.args.id,
+                call.args.project_id.as_deref(),
+                None,
+            )?,
+            Request::SettingsSet(call) => self.setting(
+                principal,
+                &call.args.id,
+                call.args.project_id.as_deref(),
+                Some(settings_calls::SettingChange::Set(&call.args.value)),
+            )?,
+            Request::SettingsReset(call) => self.setting(
+                principal,
+                &call.args.id,
+                call.args.project_id.as_deref(),
+                Some(settings_calls::SettingChange::Reset),
+            )?,
             Request::CoreReloadEnvironment(_) => {
                 let environment = self.reload_environment(true).map_err(|cause| match cause {
                     ade_platform::PlatformError::Timeout { after, .. } => error(

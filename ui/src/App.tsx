@@ -14,6 +14,7 @@ import {
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
+import { syncPreferences } from "./core/settings-preferences";
 import { CreateSandbox } from "./core/SettingsPanel";
 import type { TerminalCommands } from "./core/ProjectTerminals";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
@@ -241,6 +242,7 @@ export function App(props: {
     }
   });
   const core = useContext(ProjectsSourceContext).core;
+  syncPreferences(core);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
   const wizardNav =

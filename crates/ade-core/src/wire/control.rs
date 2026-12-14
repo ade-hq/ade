@@ -101,6 +101,7 @@ pub enum ControlPermissionReason {
     OwnRole,
     OwnerOnly,
     CapabilityRequired,
+    UiConfirmationRequired,
 }
 wire_enum!(ControlAuthenticationReason {
     CapabilityUnknown,

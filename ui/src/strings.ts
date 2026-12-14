@@ -35,6 +35,19 @@ const [current, selectLanguage] = createSignal(initialLanguage());
 export const language = current;
 
 export function setLanguage(value: string): void {
+  if (value === "system") {
+    selectLanguage(
+      systemLanguage(
+        desktopWindow()?.locale ?? globalThis.navigator?.language ?? "",
+      ),
+    );
+    try {
+      localStorage.removeItem(languageKey);
+    } catch {
+      // The current window uses the system language.
+    }
+    return;
+  }
   if (!isLanguage(value)) return;
   selectLanguage(value);
   try {

@@ -44,8 +44,8 @@
       "ru": "Экранный диктор в терминале"
     },
     "description": {
-      "en": "",
-      "ru": ""
+      "en": "Expose terminal output to assistive technology so a screen reader can read command results.",
+      "ru": "Передаёт вывод терминала средствам доступности, чтобы экранный диктор мог читать результаты команд."
     },
     "effect": {
       "en": "Updates accessibility mode in open terminals.",
@@ -99,7 +99,7 @@
     ],
     "label": {
       "en": "Start at login",
-      "ru": "Запуск при входе"
+      "ru": "Запускать при входе в систему"
     },
     "description": {
       "en": "The adehq core starts at the next login, even if you stopped it when closing the window.",
@@ -236,8 +236,8 @@
       true
     ],
     "label": {
-      "en": "Browser access on the local network",
-      "ru": "Доступ из браузера в локальной сети"
+      "en": "Browser access on the home network",
+      "ru": "Доступ из браузера в домашней сети"
     },
     "description": {
       "en": "Allow paired browsers to connect to ADE over your local network.",
@@ -261,7 +261,7 @@
     "kind": "integer",
     "default": 8740,
     "allowed": {
-      "min": 1,
+      "min": 1024,
       "max": 65535
     },
     "label": {
@@ -269,8 +269,8 @@
       "ru": "Порт"
     },
     "description": {
-      "en": "TCP port used by the local-network browser listener. Choose a free port from 1 to 65535.",
-      "ru": "TCP-порт доступа из браузера в локальной сети. Выберите свободный порт от 1 до 65535."
+      "en": "TCP port used by the local-network browser listener. Choose a free port from 1024 to 65535.",
+      "ru": "TCP-порт доступа из браузера в локальной сети. Выберите свободный порт от 1024 до 65535."
     },
     "effect": {
       "en": "Changes the address paired browsers use to reach ADE.",
@@ -303,7 +303,8 @@
     "summary": {
       "en": "phone",
       "ru": "телефон"
-    }
+    },
+    "managed_in": "Settings > Access > Phone access over the internet"
   },
   {
     "id": "cli_sessions",
@@ -313,7 +314,7 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Command-line access",
+      "en": "Command line access",
       "ru": "Доступ из командной строки"
     },
     "description": {
@@ -329,7 +330,8 @@
     "summary": {
       "en": "Approved sessions outside role tabs",
       "ru": "Подтверждённые сессии вне вкладок ролей"
-    }
+    },
+    "managed_in": "ade session open, then approve the request in ADE; end sessions in Settings > Command line access"
   },
   {
     "id": "projects_root",
@@ -387,14 +389,14 @@
     "section": "project",
     "scope": "project",
     "kind": "choice",
-    "default": "team",
+    "default": "single",
     "allowed": [
       "team",
-      "solo"
+      "single"
     ],
     "label": {
-      "en": "Agent mode",
-      "ru": "Режим агентов"
+      "en": "Project mode",
+      "ru": "Режим проекта"
     },
     "description": {
       "en": "Choose whether ADE runs a team of roles or a single agent for this project.",
@@ -431,7 +433,8 @@
     "summary": {
       "en": "Agent clients and their accounts",
       "ru": "Клиенты агентов и их аккаунты"
-    }
+    },
+    "managed_in": "Settings > Accounts"
   },
   {
     "id": "catalogue",
@@ -457,7 +460,8 @@
     "summary": {
       "en": "Skills, rules, MCP and memory",
       "ru": "Навыки, правила, MCP и память"
-    }
+    },
+    "managed_in": "Settings > Skills and MCP (demo)"
   },
   {
     "id": "demo_data",
@@ -483,6 +487,99 @@
     "summary": {
       "en": "Demo data, worst case, terminal",
       "ru": "Демоданные, крайний случай, терминал"
-    }
+    },
+    "managed_in": "Settings > Developer"
+  },
+  {
+    "id": "task_policy",
+    "section": "merge_policy",
+    "scope": "project",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Merge",
+      "ru": "Слияние"
+    },
+    "description": {
+      "en": "Set the required reviewer independence, review rounds, CI checks and attribution rules for this project.",
+      "ru": "Задаёт независимость проверяющего, число раундов ревью, обязательные проверки CI и правила указания авторства."
+    },
+    "effect": {
+      "en": "The project uses the saved policy when it checks task hand-ins and merges.",
+      "ru": "Проект использует эти правила при приёмке и слиянии задач."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Project Settings > Merge"
+  },
+  {
+    "id": "project_accounts",
+    "section": "project_accounts",
+    "scope": "project",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Project accounts",
+      "ru": "Аккаунты проекта"
+    },
+    "description": {
+      "en": "Choose the accounts the project can use, their order, and the project's share of subscription limits.",
+      "ru": "Задаёт доступные проекту аккаунты, их порядок и долю лимита подписки для проекта."
+    },
+    "effect": {
+      "en": "Changes the accounts and limits considered when this project's agents run.",
+      "ru": "Меняет выбор аккаунтов и ограничения при работе агентов проекта."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Project Settings > Project accounts"
+  },
+  {
+    "id": "project_overage",
+    "section": "project_overage",
+    "scope": "project",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Spending past the plan",
+      "ru": "Траты сверх плана"
+    },
+    "description": {
+      "en": "Allow or revoke this project's use of a subscription after the included limit is exhausted.",
+      "ru": "Разрешает проекту использовать подписку после исчерпания включённого лимита или отзывает это разрешение."
+    },
+    "effect": {
+      "en": "The owner's consent can allow additional account charges.",
+      "ru": "Согласие владельца может привести к дополнительным расходам по аккаунту."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Project Settings > Spending past the plan"
+  },
+  {
+    "id": "project_catalogue",
+    "section": "project_catalogue",
+    "scope": "project",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Project skills and MCP",
+      "ru": "Навыки и MCP проекта"
+    },
+    "description": {
+      "en": "Choose the project's overrides for catalogue items and memory in the demo.",
+      "ru": "Задаёт для проекта собственные параметры каталога и памяти в деморежиме."
+    },
+    "effect": {
+      "en": "Changes which demo catalogue choices apply in this project.",
+      "ru": "Меняет настройки демокаталога, которые действуют в проекте."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Project Settings > Skills and MCP (demo)"
   }
 ]

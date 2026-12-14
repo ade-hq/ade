@@ -2731,7 +2731,11 @@
         ]) {
           const toggle = await until(label, () =>
             all("label", group() ?? document)
-              .find((entry) => text(entry) === label && shown(entry))
+              .find(
+                (entry) =>
+                  text(entry.querySelector(".settings-switch-text > span")) ===
+                    label && shown(entry),
+              )
               ?.querySelector('input[role="switch"]:not(:disabled)'),
           );
           if (toggle.checked) throw new Error(`${label} should start off`);
@@ -2883,6 +2887,43 @@
       },
     );
     await shot(`settings-start-at-login-${window.innerWidth}`);
+  }
+
+  async function captureSettingsSections() {
+    const width = window.innerWidth;
+    for (const id of [
+      "general",
+      "accounts",
+      "notifications",
+      "access",
+      "cli",
+      "folder",
+      "developer",
+    ]) {
+      if (id === "developer") {
+        await openSettings("general");
+        const toggle = await until("developer setting", () =>
+          document.querySelector(
+            ".developer-mode-setting input:not(:disabled)",
+          ),
+        );
+        if (!toggle.checked) toggle.click();
+      }
+      await openSettings(id);
+      await check("Settings " + id + " fits at " + width + "px", () => {
+        const section = document.querySelector('[data-settings="' + id + '"]');
+        if (!shown(section) || section.scrollWidth > section.clientWidth + 1)
+          throw new Error("the Settings section overflows its column");
+        if (
+          width >= 1024 &&
+          !shown(document.querySelector(".workspace > .sections"))
+        )
+          throw new Error("the left rail is hidden");
+      });
+      document.querySelector(".shell")?.scrollTo(0, 0);
+      window.scrollTo(0, 0);
+      await shot("ade-208-settings-" + id + "-" + width);
+    }
   }
 
   // ADE-114: the wizard's parts, for the runs below.
@@ -3300,6 +3341,7 @@
       const port = section.querySelector(".lan-port input");
       fill(port, lanPort);
       await press("Сохранить порт", section);
+      await press("Подтвердить изменение доступа", section);
       // Saved once the core answered: the switch is enabled again and the
       // field shows the stored port.
       await until(`port ${lanPort} saved`, () =>
@@ -3310,6 +3352,7 @@
           : null,
       );
       section.querySelector('input[role="switch"]').click();
+      await press("Подтвердить изменение доступа", section);
       const listening = new RegExp(`^http://[0-9.]+:${lanPort}/$`);
       url = await until(
         "the listener's addresses",
@@ -3403,9 +3446,10 @@
     ) {
       await enableTerminalScreenReader();
     }
-    if (globalThis.ADE_E2E_AUTOSTART)
+    if (globalThis.ADE_E2E_AUTOSTART) {
       await startAtLogin(globalThis.ADE_E2E_AUTOSTART);
-    else if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
+      await captureSettingsSections();
+    } else if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
       await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);

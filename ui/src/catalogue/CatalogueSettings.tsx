@@ -8,6 +8,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { settingText } from "../core/settings-registry";
 import { demoCatalogue, type CatalogueSource } from "./demo";
 import { FirstRun } from "./FirstRun";
 import { LayerDialog, type OpenLayer } from "./LayerDialog";
@@ -319,7 +320,7 @@ export function CatalogueSettings() {
   const [justDone, setJustDone] = createSignal(false);
   return (
     <>
-      <h3>{text.title}</h3>
+      <h3>{settingText("catalogue", "label")}</h3>
       <p class="muted catalogue-intro">
         {text.intro} {text.demo}
       </p>

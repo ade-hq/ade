@@ -365,6 +365,239 @@
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "#/$defs/status_result" } }
     },
+    "setting_text": {
+      "type": "object",
+      "required": [
+        "en",
+        "ru"
+      ],
+      "properties": {
+        "en": {
+          "type": "string"
+        },
+        "ru": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "setting_definition": {
+      "type": "object",
+      "required": [
+        "id",
+        "section",
+        "scope",
+        "kind",
+        "default",
+        "allowed",
+        "label",
+        "description",
+        "effect",
+        "restart_required",
+        "guard"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "section": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "app",
+            "project"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "boolean",
+            "choice",
+            "path",
+            "integer",
+            "action"
+          ]
+        },
+        "default": true,
+        "allowed": true,
+        "label": {
+          "$ref": "#/$defs/setting_text"
+        },
+        "description": {
+          "$ref": "#/$defs/setting_text"
+        },
+        "effect": {
+          "$ref": "#/$defs/setting_text"
+        },
+        "restart_required": {
+          "type": "boolean"
+        },
+        "guard": {
+          "enum": [
+            "none",
+            "ui_confirmation"
+          ]
+        },
+        "summary": {
+          "$ref": "#/$defs/setting_text"
+        },
+        "managed_in": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "setting_args": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "setting_set_args": {
+      "type": "object",
+      "required": [
+        "id",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "value": true
+      },
+      "additionalProperties": false
+    },
+    "setting_result": {
+      "type": "object",
+      "required": [
+        "setting",
+        "value",
+        "configured"
+      ],
+      "properties": {
+        "setting": {
+          "$ref": "#/$defs/setting_definition"
+        },
+        "value": true,
+        "configured": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "settings_list_result": {
+      "type": "object",
+      "required": [
+        "settings"
+      ],
+      "properties": {
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setting_definition"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "settings_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "settings.list"
+        },
+        "args": {
+          "$ref": "#/$defs/Empty"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "settings_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/settings_list_result"
+        }
+      }
+    },
+    "settings_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "settings.get"
+        },
+        "args": {
+          "$ref": "#/$defs/setting_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "settings_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/setting_result"
+        }
+      }
+    },
+    "settings_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "settings.set"
+        },
+        "args": {
+          "$ref": "#/$defs/setting_set_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "settings_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/setting_result"
+        }
+      }
+    },
+    "settings_reset_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "settings.reset"
+        },
+        "args": {
+          "$ref": "#/$defs/setting_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "settings_reset_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/setting_result"
+        }
+      }
+    },
     "autostart_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": { "op": { "const": "core.autostart" }, "args": { "$ref": "#/$defs/Empty" }, "op_id": false },

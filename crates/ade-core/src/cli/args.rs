@@ -5,7 +5,9 @@ use uuid::{Uuid, Version};
 
 use crate::wire::control::ControlSessionSet;
 
-use super::{Failure, events, mail, merge, reviews, roles, tasks, terminals::Wait, worktrees};
+use super::{
+    Failure, events, mail, merge, reviews, roles, settings, tasks, terminals::Wait, worktrees,
+};
 
 pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
@@ -52,6 +54,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   review allow-same-maker [KEY] --review ID --why WHY
   merge check KEY... | approve KEY... --head COMMIT | record KEY... --commit COMMIT
   Receipt-backed writes take [--op-id OP_ID]. Approval waits take [--timeout SECONDS].
+  settings list | get ID | explain ID | set ID VALUE | reset ID
   limits | spend | models
   operation OP_ID
   session open NAME --project KEY --set pm|lead|duty [--timeout SECONDS]
@@ -89,6 +92,7 @@ pub(super) enum Command {
     Limits,
     Spend,
     Models,
+    Settings(settings::Command),
     Operation(Uuid),
     SessionOpen(String, ControlSessionSet),
 }
@@ -195,6 +199,7 @@ impl Args {
             ["worktree", action @ ("create" | "remove"), rest @ ..] => {
                 Command::WorktreeWrite(worktrees::Write::parse(action, rest)?)
             }
+            ["settings", rest @ ..] => Command::Settings(settings::Command::parse(rest)?),
             ["task", action, rest @ ..] => Command::Tasks(tasks::Command::parse(action, rest)?),
             ["mail", action, rest @ ..] => Command::Mail(mail::Command::parse(action, rest)?),
             ["event", "wait", rest @ ..] => {

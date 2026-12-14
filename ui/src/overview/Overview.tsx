@@ -16,7 +16,8 @@ import { pendingApprovals } from "../core/approvals";
 import { keptConsents, useControlActions } from "../core/ApprovalRows";
 import type { CoreProjectRoster } from "../core/CoreRoster";
 import type { ProjectTerminalActions } from "../core/ProjectTerminals";
-import type { Project } from "../data/projects-source";
+import { ProjectsSourceContext, type Project } from "../data/projects-source";
+import { describeError } from "../core/errors";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import type { ProjectTeam } from "../team/project-team";
@@ -25,12 +26,8 @@ import { TeamRow } from "../team/TeamCards";
 import { CiCard, headlineRun } from "./CiCard";
 import { DeployRow } from "./DeployRow";
 import { blockSpec, gridColumns, type BlockId } from "./blocks";
-import {
-  placeBlocks,
-  projectLayout,
-  setBlockHidden,
-  type PlacedBlock,
-} from "./layout";
+import { saveDeployPreference } from "./deploy-preference";
+import { placeBlocks, projectLayout, type PlacedBlock } from "./layout";
 import { LimitsCard } from "./LimitsCard";
 import type { OverviewLinks } from "./links";
 import { LoadCard } from "./LoadCard";
@@ -113,8 +110,14 @@ function Deploy(props: {
 }) {
   const notice = useNotice();
   const [expanded, setExpanded] = createSignal(false);
-  const hide = () => {
-    setBlockHidden(props.projectId, "deploy", true);
+  const core = useContext(ProjectsSourceContext).core;
+  const hide = async () => {
+    try {
+      await saveDeployPreference(core, props.projectId, false);
+    } catch (error) {
+      notice.say(describeError(error).text);
+      return;
+    }
     setExpanded(false);
     notice.say(text.deploy.hidden);
     // The block and its button go away; focus returns to the «Обзор» tab.
@@ -125,7 +128,7 @@ function Deploy(props: {
       target={props.target}
       expanded={expanded()}
       onToggle={() => setExpanded((open) => !open)}
-      onHide={hide}
+      onHide={() => void hide()}
     />
   );
 }

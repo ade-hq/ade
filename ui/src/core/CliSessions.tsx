@@ -20,6 +20,7 @@ import {
 import type { Common_ControlSession } from "../ipc/wire.generated";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { settingText } from "./settings-registry";
 import { useControl, useControlActions } from "./ApprovalRows";
 import { ErrorMessage } from "./parts";
 import "./control.css";
@@ -125,7 +126,7 @@ export function CliSessions() {
   return (
     <>
       <h3 ref={(element) => (heading = element)} tabindex="-1">
-        {text.title}
+        {settingText("cli_sessions", "label")}
       </h3>
       <Switch
         fallback={
@@ -137,7 +138,9 @@ export function CliSessions() {
         <Match when={actions()}>
           {(offered) => (
             <div class="settings-group control-sessions">
-              <p class="muted control-unavailable">{text.lead}</p>
+              <p class="muted control-unavailable">
+                {settingText("cli_sessions", "description")}
+              </p>
               <Show
                 when={sessions().length > 0}
                 fallback={

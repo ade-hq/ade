@@ -26,6 +26,7 @@ pub mod projects;
 pub mod remote;
 pub mod requests;
 pub mod session;
+pub mod settings;
 pub mod tasks;
 pub mod telemetry;
 pub mod terminals;

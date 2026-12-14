@@ -167,8 +167,17 @@ impl Notifications {
     }
 
     pub(crate) fn configure(&self, service: &Service, channels: Channels) -> Result<Status> {
+        self.update_channels(service, |_| channels)
+    }
+
+    pub(crate) fn update_channels(
+        &self,
+        service: &Service,
+        change: impl FnOnce(Channels) -> Channels,
+    ) -> Result<Status> {
         let mut inner = self.inner.lock().expect("notifications poisoned");
         let mut settings = inner.settings.clone();
+        let channels = change(settings.channels);
         settings.channels = channels;
         self.save(&service.platform, &settings)?;
         inner.settings = settings;

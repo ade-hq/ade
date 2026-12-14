@@ -23,6 +23,14 @@ struct Row {
 
 const TABLE: &[Row] = &[
     Row {
+        ops: &["settings.list", "settings.get"],
+        cells: b"aaaaaaa",
+    },
+    Row {
+        ops: &["settings.set", "settings.reset"],
+        cells: b"aaaaaa-",
+    },
+    Row {
         ops: &["control.context"],
         cells: b"SSSSSSa",
     },

@@ -2252,6 +2252,7 @@ export const en = {
       settings: "Change the language for this device.",
     },
     settings: {
+      cancel: "Cancel",
       navLabel: "Settings sections",
       back: "All settings",
       sections: {
@@ -3051,6 +3052,11 @@ export const en = {
       "The connection is plain HTTP without encryption. Turn it on only on your own home network, not in a café or an office.",
     port: "Port",
     savePort: "Save port",
+    confirmChange: "Confirm browser access change",
+    confirmEffect: (enabled: boolean, port: number) =>
+      enabled
+        ? `Allow paired browsers to connect on port ${port}.`
+        : `Save port ${port} and keep browser access off.`,
     portHint: "From 1024 to 65535, 8740 by default.",
     off: "Off.",
     open: "Open in a browser:",

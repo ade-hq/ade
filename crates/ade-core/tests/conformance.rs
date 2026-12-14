@@ -366,6 +366,14 @@ fn response(example: &Example) -> Value {
         | "session.schema.json#/$defs/dismiss_restore_summary_response" => {
             round_trip::<Success<ade_core::wire::requests::EmptyArgs>>(example)
         }
+        "session.schema.json#/$defs/settings_list_response" => {
+            round_trip::<Success<ade_core::wire::settings::SettingsListResult>>(example)
+        }
+        "session.schema.json#/$defs/settings_get_response"
+        | "session.schema.json#/$defs/settings_set_response"
+        | "session.schema.json#/$defs/settings_reset_response" => {
+            round_trip::<Success<ade_core::wire::settings::SettingResult>>(example)
+        }
         "session.schema.json#/$defs/autostart_response"
         | "session.schema.json#/$defs/set_autostart_response" => {
             round_trip::<Success<session::AutostartStatus>>(example)

@@ -235,3 +235,27 @@ mod tests {
         );
     }
 }
+
+impl Service {
+    pub(crate) fn ui_preference(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        change: Option<serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>, RootError> {
+        let _change = self.settings_change.lock().map_err(|_| internal())?;
+        let paths = self.platform.paths.as_ref();
+        let path = paths.dirs().state.join("ui-settings.json");
+        let mut preferences: serde_json::Map<String, serde_json::Value> =
+            crate::lan::records::read(&path)
+                .map_err(|_| internal())?
+                .unwrap_or_default();
+        let key = project.map_or_else(|| id.to_owned(), |project| format!("{project}/{id}"));
+        if let Some(value) = change {
+            preferences.insert(key.clone(), value);
+            let body = serde_json::to_vec(&preferences).map_err(|_| internal())?;
+            write_private(paths, &path, &body).map_err(|_| internal())?;
+        }
+        Ok(preferences.remove(&key))
+    }
+}
