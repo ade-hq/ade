@@ -584,7 +584,7 @@ for (const viewport of sizes) {
         // Both coverage lines: a client not recorded yet, and one that is.
         const coverage = page.locator(".usage-coverage");
         await expect(coverage).toContainText(
-          /Codex: adehq пока не записывает расход \(\d+ запус/,
+          /Codex: \d+ из \d+ запус\S+ без записанного расхода/,
         );
         await expect(coverage).toContainText(
           /Claude Code: \d+ из \d+ запус\S+ без записанного расхода/,
