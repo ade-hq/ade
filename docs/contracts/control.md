@@ -694,6 +694,7 @@ Step 8. A launch that was admitted may have a worker, whatever came of it, so th
 
 First-worker checklist:
 
+- Use `--json` with `ade context` to capture the lead's set and the worker's generation. Use `ade role show <key> --session <name> --json` to inspect the launch state of a role that is already running.
 - Match the report's project, role and generation to the start before accepting its Ready line. A worker can write Ready before it reaches rest. If it is still finishing its turn, wait for `ade terminal wait <key> --until at_rest --session <name>` before reaping it.
 - For a stop resolved through `ade operation`, check the returned generation and `result.terminal.survivors`. A receipt with state `succeeded` can still report `possible` survivors. Recheck those as in step 8 before changing hands.
 
