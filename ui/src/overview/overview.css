@@ -239,6 +239,10 @@
 
 /* ПМ */
 
+.ov-pm {
+  container: ov-pm / inline-size;
+}
+
 .ov-pm-body {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -264,6 +268,7 @@
 
 .ov-pm-text {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
 }
 
@@ -300,8 +305,10 @@
 
 .ov-picker-value {
   min-inline-size: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
   text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The button's gap already spaces the client's mark. */
@@ -322,12 +329,13 @@
 
 .ov-pm-state {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
   min-inline-size: 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
-  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .ov-pm-state .state-dot {
@@ -353,7 +361,7 @@
 
 /* Agents that hold work up: stopped, stuck, at a limit, without an account. */
 /* Wide, the button keeps the PM row's last column and the flags take a row
-   under it; a phone puts them side by side (rule under 44rem below). */
+   under it. In a narrow card the button and flags share a row. */
 .ov-pm-actions {
   display: contents;
 }
@@ -403,41 +411,34 @@
   overflow: hidden;
   color: var(--text-muted);
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ov-pm-account::before {
   content: "· ";
 }
 
-/* ADE-167: a PM block at its smallest width (four of twelve columns) lays
-   out as on a phone: «Диалог» and the flags take a row under the PM, and the
-   model and the state wrap rather than cut. */
-.ov-cell[data-narrow] .ov-pm-body {
-  grid-template-columns: auto minmax(0, 1fr);
-}
+/* The avatar, «Открыть терминал» and a readable model name need room
+   even when the project pane is wide enough for two cards. */
+@container ov-pm (max-width: 25rem) {
+  .ov-pm-body {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
 
-.ov-cell[data-narrow] .ov-pm-actions {
-  display: flex;
-  grid-column: 1 / -1;
-  align-items: center;
-  gap: var(--space-3);
-}
+  .ov-pm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+  }
 
-.ov-cell[data-narrow] .ov-pm-actions > .ov-flags {
-  flex: 1 1 0;
-  min-inline-size: 0;
-  gap: 0 var(--space-3);
-  font-size: var(--text-xs);
-}
-
-.ov-cell[data-narrow] .ov-pm-state {
-  flex-wrap: wrap;
-  white-space: normal;
-}
-
-.ov-cell[data-narrow] .ov-pm-account {
-  overflow: visible;
-  overflow-wrap: anywhere;
+  .ov-pm-actions > .ov-flags {
+    flex: 1 1 10rem;
+    min-inline-size: 0;
+    gap: 0 var(--space-3);
+    font-size: var(--text-xs);
+  }
 }
 
 .ov-pm-wait :is(.ov-row-main, .ov-row-meta) {
@@ -845,6 +846,10 @@
 
 /* Лимиты */
 
+.ov-limits {
+  container: ov-limits / inline-size;
+}
+
 .ov-limit-list {
   display: grid;
   padding: 0;
@@ -890,12 +895,20 @@
 .ov-limit-detail,
 .ov-limit-text {
   font-size: var(--text-xs);
-  overflow-wrap: anywhere;
 }
 
-.ov-limit:has(> .ov-limit-text),
-.ov-cell[data-narrow] .ov-limit {
+.ov-limit:has(> .ov-limit-text) {
   grid-template-columns: minmax(0, 1fr);
+}
+
+@container ov-limits (max-width: 21rem) {
+  .ov-limit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ov-limit-detail {
+    flex-basis: 100%;
+  }
 }
 
 .ov-limit-more {
@@ -1349,24 +1362,6 @@
   .ov-meters {
     gap: var(--space-3);
   }
-
-  .ov-pm-body {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .ov-pm-actions {
-    display: flex;
-    grid-column: 1 / -1;
-    align-items: center;
-    gap: var(--space-3);
-  }
-
-  .ov-pm-actions > .ov-flags {
-    flex: 1 1 0;
-    min-inline-size: 0;
-    gap: 0 var(--space-3);
-    font-size: var(--text-xs);
-  }
 }
 
 /* A narrow block lists the stages one per line, details in full; each load
@@ -1396,10 +1391,6 @@
 
   .ov-meter-value {
     text-align: end;
-  }
-
-  .ov-limit {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .ov-wt {

@@ -67,7 +67,9 @@ function PmModel(props: { session: TeamSession; agent: Agent }) {
         }}
       >
         <ClientMark client={teamClientIcon[props.agent.client]} />
-        <span class="ov-picker-value">{clientModel(props.agent)}</span>
+        <span class="ov-picker-value" title={clientModel(props.agent)}>
+          {clientModel(props.agent)}
+        </span>
         <ChevronDown />
       </button>
       <Show when={open()}>
@@ -136,7 +138,7 @@ function PmBody(props: {
           </span>
         </p>
       </div>
-      {/* The flags sit beside «Диалог» on a phone, under the PM when wide. */}
+      {/* The flags share the action's row when the card lays out in two columns. */}
       <div class="ov-pm-actions">
         <button
           type="button"
@@ -289,6 +291,7 @@ export function CorePmCard(props: {
                   <span
                     class="ov-picker-value"
                     {...modelIdAttributes((terminal()?.agent ?? role()).model)}
+                    title={rosterModel(terminal()?.agent ?? role())}
                   >
                     {rosterModel(terminal()?.agent ?? role())}
                   </span>

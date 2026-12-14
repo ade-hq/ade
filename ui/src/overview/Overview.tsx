@@ -305,11 +305,6 @@ function Blocks(props: {
         : [block.row, block.rows];
     return `${String(start + 1)} / span ${String(span)}`;
   };
-  // A block at its smallest width lays its content out as on a phone.
-  const narrow = (id: BlockId) =>
-    (placed().blocks.find((item) => item.id === id)?.columns ?? gridColumns) <=
-    narrowColumns;
-
   return (
     <div class="ov-grid" style={{ "--ov-rows": placed().rows.join(" ") }}>
       {/* Keyed by id, so a block keeps its state when the layout moves it. */}
@@ -318,7 +313,6 @@ function Blocks(props: {
           <div
             class="ov-cell"
             data-block={props.teamless && id === "limits" ? "agent-limits" : id}
-            data-narrow={narrow(id) ? "" : undefined}
             style={{
               "--ov-column": area(id, "column"),
               "--ov-row": area(id, "row"),
@@ -331,9 +325,6 @@ function Blocks(props: {
     </div>
   );
 }
-
-/** Columns out of twelve at which a block lays out as on a phone. */
-const narrowColumns = 4;
 
 /**
  * «Ждёт вас» takes the larger part of the row it shares with one block, and

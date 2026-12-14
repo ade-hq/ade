@@ -571,6 +571,7 @@ async function overviewTextFit(page: Page) {
         const rects = [...range.getClientRects()].filter((rect) => rect.width);
         if (!rects.length) continue;
         const style = getComputedStyle(parent);
+        if (style.visibility !== "visible") continue;
         const ellipsized =
           style.textOverflow === "ellipsis" && style.overflowX === "hidden";
         const box = parent.getBoundingClientRect();
@@ -587,11 +588,16 @@ async function overviewTextFit(page: Page) {
           found.push(
             `${cell.getAttribute("data-block")} overflows: ${value.trim()}`,
           );
-        if (rects.length > 1) {
+        if (style.whiteSpace !== "nowrap" && rects.length > 1) {
           for (const word of value.matchAll(/\p{L}+/gu)) {
             range.setStart(node, word.index);
             range.setEnd(node, word.index + word[0].length);
-            if (range.getClientRects().length > 1)
+            const lines = new Set(
+              [...range.getClientRects()]
+                .filter((rect) => rect.width)
+                .map((rect) => rect.top),
+            );
+            if (lines.size > 1)
               found.push(
                 `${cell.getAttribute("data-block")} splits: ${word[0]}`,
               );
@@ -673,11 +679,15 @@ for (const width of [390, 1024, 1200, 1440]) {
           animations: "disabled",
         });
         expect.soft(await overviewTextFit(fixture), model).toEqual([]);
+        await expect.soft(name).toHaveAttribute("title", `Claude · ${model}`);
         const lines = await name.evaluate((element) => {
           const range = document.createRange();
           range.selectNodeContents(element);
-          return new Set([...range.getClientRects()].map((rect) => rect.top))
-            .size;
+          return new Set(
+            [...range.getClientRects()]
+              .filter((rect) => rect.width)
+              .map((rect) => rect.top),
+          ).size;
         });
         expect.soft(lines, `${model}: PM name lines`).toBe(1);
         if (width === 1200) {
