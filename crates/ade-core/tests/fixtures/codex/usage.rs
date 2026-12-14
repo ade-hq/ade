@@ -129,11 +129,12 @@ impl Ledger {
     }
 
     fn boundary(&self, n: i64, path: &Path) -> u64 {
-        self.db.query_row(
+        let boundary: i64 = self.db.query_row(
             "SELECT boundary FROM adapter_cursors WHERE terminal_id='tab' AND generation=?1 AND path=?2",
             params![n, path.to_str().unwrap()],
             |row| row.get(0),
-        ).unwrap()
+        ).unwrap();
+        u64::try_from(boundary).unwrap()
     }
 
     fn buckets(&self) -> Vec<(i64, String, String)> {
@@ -152,11 +153,14 @@ impl Ledger {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(buckets.len() as u64, self.count("usage_buckets"));
+        assert_eq!(
+            i64::try_from(buckets.len()).unwrap(),
+            self.count("usage_buckets")
+        );
         buckets
     }
 
-    fn count(&self, table: &str) -> u64 {
+    fn count(&self, table: &str) -> i64 {
         self.db
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -267,7 +271,7 @@ fn codex_usage_replays_the_interrupted_batch_after_core_restart() {
         assert!(store.sync_claude_usage("tab", &mut state, true).is_err());
         assert_eq!(ledger.count("usage_records"), 0);
         assert_eq!(ledger.count("usage_buckets"), 0);
-        let cursor: u64 = ledger
+        let cursor: i64 = ledger
             .db
             .query_row("SELECT read_bytes FROM adapter_cursors", [], |row| {
                 row.get(0)
