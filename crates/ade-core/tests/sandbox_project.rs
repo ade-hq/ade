@@ -19,8 +19,6 @@ use tokio::{
 use uuid::Uuid;
 
 const BOUND: Duration = Duration::from_secs(15);
-/// A handover stops the replay, builds its pack and starts the next one in one reply.
-const HANDOVER_BOUND: Duration = Duration::from_secs(90);
 const CHECKOUT: &str = "ade-sandbox";
 const SIBLINGS: &str = ".worktrees/ade-sandbox";
 
@@ -112,14 +110,10 @@ impl SandboxCore {
     }
 
     fn exchange(&mut self, frame: Value) -> Value {
-        self.exchange_within(frame, BOUND)
-    }
-
-    fn exchange_within(&mut self, frame: Value, bound: Duration) -> Value {
         let body = serde_json::to_vec(&frame).unwrap();
         let size = u32::try_from(body.len() + 1).unwrap();
         self.runtime.block_on(async {
-            timeout(bound, async {
+            timeout(BOUND, async {
                 let stream = &mut self.stream;
                 stream.write_u32(size).await.unwrap();
                 stream.write_u8(0).await.unwrap();
@@ -470,15 +464,12 @@ fn a_sandbox_handover_starts_its_replacement_without_the_default_account() {
     );
     assert_eq!(preview["ok"], true, "{preview}");
 
-    let reply = core.exchange_within(
+    let reply = core.mutate(
+        "agent.relaunch",
         json!({
-            "t": "req", "id": 1, "op": "agent.relaunch", "op_id": Uuid::now_v7(),
-            "args": {
-                "role_id": role_id, "expect_generation": generation, "session": "new",
-                "wait_ms": 0, "handover": {"note": "skip", "confirm": false}
-            }
+            "role_id": role_id, "expect_generation": generation, "session": "new",
+            "wait_ms": 0, "handover": {"note": "skip", "confirm": false}
         }),
-        HANDOVER_BOUND,
     );
     assert_eq!(reply["ok"], true, "{reply}");
     let result = &reply["result"];

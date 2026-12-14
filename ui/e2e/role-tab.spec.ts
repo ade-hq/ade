@@ -334,6 +334,60 @@ function coreBridge({
                 reply(frame.id, { settings: projectSettings });
                 break;
               }
+              // S3-H5: the core's estimate for «Заменить агента» (handover.md
+              // 4.2). The panel sends nothing without it. The session goes on
+              // in the same client when it is resumable, moving to another
+              // account of that client when one is chosen.
+              case "agent.handover_pack": {
+                const target = (
+                  frame.args as {
+                    target: { client?: string; account_id?: string };
+                  }
+                ).target;
+                const agent = terminal.agent!;
+                const own = terminal.accounts?.find(
+                  (binding) => binding.client === agent.client,
+                )?.account_id;
+                const same = !target.client || target.client === agent.client;
+                const moves = Boolean(
+                  target.account_id && own && target.account_id !== own,
+                );
+                const turn = agent.state === "running";
+                reply(frame.id, {
+                  estimate: true,
+                  resume:
+                    same && agent.session.resumable
+                      ? {
+                          available: true,
+                          via: moves ? "move" : "relaunch",
+                          reasons: [],
+                          checked: [],
+                          deferred: [],
+                        }
+                      : {
+                          available: false,
+                          via: null,
+                          reasons: [same ? "unverified" : "other_client"],
+                          checked: [],
+                          deferred: [],
+                        },
+                  note:
+                    terminal.state === "running"
+                      ? {
+                          possible_after_wait: true,
+                          eligible_now: !turn,
+                          ...(turn ? { reason_now: "not_idle" } : {}),
+                        }
+                      : {
+                          possible_after_wait: false,
+                          eligible_now: false,
+                          reason: "not_running",
+                        },
+                  confirm_default: !same,
+                  parts: [],
+                });
+                break;
+              }
               case "agent.relaunch": {
                 requests.push(frame.args);
                 // ADE-183: a start that a gate holds (accounts.md 4.4).
@@ -1044,34 +1098,35 @@ test.describe("starting a stopped role", () => {
         animations: "disabled",
       });
 
-      // A stopped session cannot move, so the account choice is the
-      // restart's, with its account field focused.
+      // A stopped session cannot move by itself, so the account choice is
+      // «Заменить агента»'s, with its account field focused (S3-H5).
       const change = header.getByRole("button", { name: "Сменить аккаунт" });
       await change.click();
-      const form = header.getByRole("form", { name: "Параметры перезапуска" });
+      const form = header.getByRole("form", { name: "Заменить агента" });
       const account = form.getByRole("combobox", { name: "Аккаунт" });
       await expect(account).toBeFocused();
       await expect(change).toHaveAttribute("aria-expanded", "true");
       await account.click();
-      await header
-        .getByRole("option", { name: "Резервная подписка", exact: true })
-        .click();
-      await expect(account).toHaveText("Резервная подписка");
+      await header.getByRole("option", { name: /^Резервная подписка/ }).click();
+      await expect(account).toContainText("Резервная подписка");
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(`role-tab-limit-account-${width}.png`),
         animations: "disabled",
       });
-      await form
-        .getByRole("button", { name: "Перезапустить", exact: true })
-        .click();
+      // The core's estimate lets the session go on on the other account
+      // (handover.md 1.3, case B), which the panel then sends.
+      await expect(
+        form.getByRole("radio", { name: "Продолжить этот сеанс" }),
+      ).toBeChecked();
+      await form.getByRole("button", { name: "Заменить", exact: true }).click();
       await expect
         .poll(() => roleRequests(page))
         .toEqual([
           expect.objectContaining({
             role_id: roleId,
             expect_generation: 1,
-            session: "new",
+            session: "resume",
             account_id: secondAccountId,
           }),
         ]);

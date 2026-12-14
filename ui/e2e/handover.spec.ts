@@ -328,6 +328,8 @@ function handover(
   };
 }
 
+type Estimates = "answer" | "hold" | "refuse";
+
 type Setup = FixtureBuild & {
   projects: Common_Project[];
   terminals: Common_Terminal[];
@@ -406,12 +408,13 @@ function handoverBridge({
   let waiting:
     | { id: number; roleId: string; refusal?: Record<string, unknown> }
     | undefined;
-  // Estimates the test holds back, answered when it lets them through.
-  let holding = false;
+  // How the core answers estimates: at once, held back until the test lets
+  // them through, or refused.
+  let estimates: Estimates = "answer";
   const held: (() => void)[] = [];
-  const holdEstimates = (on: boolean) => {
-    holding = on;
-    if (!on) for (const answer of held.splice(0)) answer();
+  const setEstimates = (mode: Estimates) => {
+    estimates = mode;
+    if (mode !== "hold") for (const answer of held.splice(0)) answer();
   };
   // The digest the core finds at the next start, after the owner's check.
   let changedTo: string | undefined;
@@ -562,7 +565,7 @@ function handoverBridge({
     ADE_HANDOVER_REQUESTS: () => requests,
     ADE_HANDOVER_PACK_ASKS: () => packAsks,
     ADE_HANDOVER_STEP: step,
-    ADE_HANDOVER_HOLD_ESTIMATES: holdEstimates,
+    ADE_HANDOVER_ESTIMATES: setEstimates,
     ADE_HANDOVER_CHANGE_PACK: (next: string) => {
       changedTo = next;
     },
@@ -734,6 +737,10 @@ function handoverBridge({
                   });
                   break;
                 }
+                if (estimates === "refuse") {
+                  refuse(frame.id, "internal");
+                  break;
+                }
                 const answer = () =>
                   reply(frame.id, {
                     ...preview(
@@ -742,7 +749,7 @@ function handoverBridge({
                     ),
                     ...(frame.args.text ? { files } : {}),
                   });
-                if (holding) held.push(answer);
+                if (estimates === "hold") held.push(answer);
                 else answer();
                 break;
               }
@@ -900,15 +907,15 @@ async function stepTo(page: Page, role: string, change: Step) {
   );
 }
 
-async function holdEstimates(page: Page, on: boolean) {
+async function estimates(page: Page, mode: Estimates) {
   await page.evaluate(
-    (on) =>
+    (mode) =>
       (
-        Reflect.get(window, "ADE_HANDOVER_HOLD_ESTIMATES") as (
-          on: boolean,
+        Reflect.get(window, "ADE_HANDOVER_ESTIMATES") as (
+          mode: Estimates,
         ) => void
-      )(on),
-    on,
+      )(mode),
+    mode,
   );
 }
 
@@ -1024,6 +1031,8 @@ for (const width of [390, 1440]) {
     const receives = form.getByRole("region", {
       name: "Что получит новый агент",
     });
+    // Each shot waits for the core's estimate of its choice.
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
 
     // Case A: the session continues on another model.
     await expect(resume).toBeChecked();
@@ -1035,6 +1044,7 @@ for (const width of [390, 1440]) {
     ).toBeVisible();
     await expect(receives).toContainText("Контекст остаётся в сеансе");
     await fitsWidth(page, width);
+    await expect(submit).toBeEnabled();
     await capture(header, info.outputPath(`handover-case-a-${width}.png`));
 
     // Case B: the session moves to another account of the same client.
@@ -1049,6 +1059,7 @@ for (const width of [390, 1440]) {
         "Аккаунт проверен по сохранённым данным, проверка повторится перед переносом",
       ),
     ).toBeVisible();
+    await expect(submit).toBeEnabled();
     await capture(header, info.outputPath(`handover-case-b-${width}.png`));
 
     // Case C: another client gets the context as a file.
@@ -1068,6 +1079,7 @@ for (const width of [390, 1440]) {
     await expect(receives).toContainText("CLAUDE.local.md");
     await expect(receives).toContainText("почты ролей пока нет");
     await fitsWidth(page, width);
+    await expect(submit).toBeEnabled();
     await capture(header, info.outputPath(`handover-case-c-${width}.png`));
 
     // «Показать»: the estimated pack's text, read-only.
@@ -1099,6 +1111,7 @@ for (const width of [390, 1440]) {
         name: "Попросить агента написать записку перед остановкой",
       }),
     ).toBeChecked();
+    await expect(submit).toBeEnabled();
     await capture(header, info.outputPath(`handover-case-d-${width}.png`));
     expect(await requests(page)).toEqual([]);
   });
@@ -1141,6 +1154,9 @@ for (const width of [390, 1440]) {
     await expect(resume).toHaveAccessibleDescription(
       "Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом.",
     );
+    await expect(
+      form.getByRole("button", { name: "Заменить", exact: true }),
+    ).toBeEnabled();
     await capture(header, info.outputPath(`handover-turn-${width}.png`));
     expect(await requests(page)).toEqual([]);
 
@@ -1169,6 +1185,9 @@ for (const width of [390, 1440]) {
     await sandboxForm
       .getByRole("textbox", { name: "Что передать дополнительно" })
       .fill("Проверь кнопку «Показать» на телефоне.");
+    await expect(
+      sandboxForm.getByRole("button", { name: "Заменить", exact: true }),
+    ).toBeEnabled();
     await capture(stand, info.outputPath(`handover-sandbox-${width}.png`));
     await sandboxForm
       .getByRole("button", { name: "Заменить", exact: true })
@@ -1428,7 +1447,7 @@ for (const width of [390, 1440]) {
 
     // Review B1: while the estimate for the second account is on its way the
     // panel does not know whether the session can move, so it sends nothing.
-    await holdEstimates(page, true);
+    await estimates(page, "hold");
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(submit).toBeDisabled();
     await expect(submit).toHaveAccessibleDescription(
@@ -1436,8 +1455,66 @@ for (const width of [390, 1440]) {
     );
     expect(await requests(page)).toEqual([]);
 
-    await holdEstimates(page, false);
+    await estimates(page, "answer");
     await expect(submit).toBeEnabled();
+    await expect(resume).toBeChecked();
+    await expect(
+      form.getByText("Сеанс переедет на другой аккаунт, как при переносе"),
+    ).toBeVisible();
+    await submit.click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({
+        op: "agent.relaunch",
+        args: {
+          role_id: roleId,
+          expect_generation: 1,
+          session: "resume",
+          account_id: secondAccountId,
+          wait_ms: 600_000,
+        },
+      });
+  });
+
+  test(`«Заменить» stays closed after a refused estimate until one arrives at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, { terminals: [idle, sandboxTerminal] });
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+    const retry = form.getByRole("button", { name: "Повторить запрос" });
+    await expect(resume).toBeChecked();
+    await expect(submit).toBeEnabled();
+    await expect(retry).toHaveCount(0);
+
+    // Review 2 B1: the core refuses the estimate for the second account. With
+    // no answer the panel cannot tell whether the session moves, so it keeps
+    // «Заменить» closed and offers to ask again.
+    await estimates(page, "refuse");
+    await choose(form, "Аккаунт", /^Вторая подписка/);
+    await expect(retry).toBeVisible();
+    await expect(submit).toBeDisabled();
+    await expect(submit).toHaveAccessibleDescription(
+      "Без оценки ядра заменить нельзя: повторите запрос.",
+    );
+    // Without the answer continuing reads as unavailable, so the section
+    // says what is missing.
+    await expect(
+      form.getByText("Ядро не дало оценку пакета для этого выбора."),
+    ).toBeVisible();
+    await fitsWidth(page, width);
+    await capture(
+      header,
+      info.outputPath(`handover-estimate-refused-${width}.png`),
+    );
+    expect(await requests(page)).toEqual([]);
+
+    await estimates(page, "answer");
+    await retry.click();
+    await expect(submit).toBeEnabled();
+    await expect(retry).toHaveCount(0);
     await expect(resume).toBeChecked();
     await expect(
       form.getByText("Сеанс переедет на другой аккаунт, как при переносе"),
@@ -1645,6 +1722,10 @@ test("the estimated pack keeps the keyboard inside it on a phone", async ({
   await start(page, 390, { terminals: [idle, sandboxTerminal] });
   const header = await singleAgent(page);
   const form = await openPanel(header);
+  // The pack is shown for a new session; continuing keeps the context.
+  await form
+    .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+    .check();
   const show = form
     .getByRole("region", { name: "Что получит новый агент" })
     .getByRole("button", { name: "Показать" });

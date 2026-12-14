@@ -460,8 +460,9 @@ export const en = {
     stays: "The context stays in the session",
     loading: "Building…",
     estimating: "Waiting for the core's estimate for this choice.",
-    previewFailed:
-      "The core did not build the pack in advance. The new agent gets what ADE builds after the stop.",
+    previewFailed: "The core gave no estimate of the pack for this choice.",
+    estimateFailed: "Replacing needs the core's estimate: ask again.",
+    retryEstimate: "Ask again",
     show: "Show",
     back: "Back",
     packTitle: "Pack for the new agent",

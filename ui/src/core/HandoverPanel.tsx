@@ -273,9 +273,12 @@ export function HandoverPanel(props: {
   });
   let lastAsked = 0;
   let asked = 0;
+  // «Повторить запрос» after a refused estimate asks again for the same target.
+  const [retries, setRetries] = createSignal(0);
   createEffect(
     () => ({
       target: target(),
+      retry: retries(),
       client: props.controls.client(),
       // The note's chances change with the agent's state (handover.md 2.5).
       state: `${props.terminal.generation}:${props.terminal.state}:${agent().state}:${agent().idle_confirmed_at}`,
@@ -393,12 +396,17 @@ export function HandoverPanel(props: {
     });
   const thin = () => fresh() && packIsThin(preview()?.parts ?? [], noteOn());
 
-  // Review B1: every choice the panel sends (continue or not, the note, the
+  // Reviews B1: every choice the panel sends (continue or not, the note, the
   // check) follows the core's estimate for this target, so «Заменить» waits
-  // for it; a refused estimate counts as an answer.
-  const submitWhy = () =>
-    props.blocked() ??
-    (previewed().state === "loading" ? text.estimating : undefined);
+  // for one that arrived. A refused estimate gives none: the owner asks again.
+  const submitWhy = () => {
+    const blocked = props.blocked();
+    if (blocked) return blocked;
+    const state = previewed().state;
+    if (state === "loading") return text.estimating;
+    if (state === "failed") return text.estimateFailed;
+    return undefined;
+  };
   const send = () => {
     if (submitWhy()) return;
     const wait = running()
@@ -759,6 +767,15 @@ export function HandoverPanel(props: {
         <button type="button" class="quiet" onClick={props.onClose}>
           {strings.terminal.role.cancel}
         </button>
+        <Show when={previewed().state === "failed"}>
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => setRetries((count) => count + 1)}
+          >
+            {text.retryEstimate}
+          </button>
+        </Show>
         <Show when={submitWhy()}>
           {(why) => (
             <small id={ids.submitWhy} class="handover-why">
