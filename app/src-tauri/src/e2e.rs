@@ -111,12 +111,12 @@ pub fn webview_fixture() -> tauri::http::Response<&'static [u8]> {
 /// Exercise the same native evaluation and asynchronous polling used by Qwen,
 /// on a local blank page without a vendor account or network requests.
 #[tauri::command]
-pub async fn e2e_hidden_webview(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn e2e_hidden_webview(main: tauri::WebviewWindow) -> Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     use tokio::time;
 
     let window = WebviewWindowBuilder::new(
-        &app,
+        main.app_handle(),
         "e2e-hidden-webview",
         WebviewUrl::CustomProtocol(
             format!("{WEBVIEW_FIXTURE_SCHEME}://localhost/")
@@ -124,6 +124,10 @@ pub async fn e2e_hidden_webview(app: tauri::AppHandle) -> Result<(), String> {
                 .expect("local WebView fixture URL"),
         ),
     )
+    // Seatless Weston kiosk replaces the displayed surface tree for each new
+    // standalone window. A transient keeps the main window in the active tree.
+    .parent(&main)
+    .map_err(|error| error.to_string())?
     .focused(false)
     .build()
     .map_err(|error| error.to_string())?;
