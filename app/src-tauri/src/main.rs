@@ -91,6 +91,9 @@ fn main() {
     let builder = tauri::Builder::default();
     #[cfg(not(feature = "e2e"))]
     let builder = builder.manage(window_close::CloseRequests::default());
+    #[cfg(feature = "e2e")]
+    let builder = builder
+        .register_uri_scheme_protocol(e2e::WEBVIEW_FIXTURE_SCHEME, |_, _| e2e::webview_fixture());
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

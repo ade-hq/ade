@@ -99,32 +99,49 @@ pub fn e2e_finish(app: tauri::AppHandle, failures: u32) {
     app.exit(if failures == 0 { 0 } else { 1 });
 }
 
+pub const WEBVIEW_FIXTURE_SCHEME: &str = "ade-e2e-webview";
+
+pub fn webview_fixture() -> tauri::http::Response<&'static [u8]> {
+    tauri::http::Response::builder()
+        .header("Content-Type", "text/html; charset=utf-8")
+        .body(b"<!doctype html><title>ADE WebView fixture</title>".as_slice())
+        .expect("build the local WebView test document")
+}
+
 /// Exercise the same native evaluation and asynchronous polling used by Qwen,
 /// on a local blank page without a vendor account or network requests.
 #[tauri::command]
 pub async fn e2e_hidden_webview(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder, webview::PageLoadEvent};
-    use tokio::{sync::Notify, time};
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    use tokio::time;
 
-    let loaded = std::sync::Arc::new(Notify::new());
-    let on_load = loaded.clone();
     let window = WebviewWindowBuilder::new(
         &app,
         "e2e-hidden-webview",
-        WebviewUrl::External("about:blank".parse().expect("blank test URL")),
+        WebviewUrl::CustomProtocol(
+            format!("{WEBVIEW_FIXTURE_SCHEME}://localhost/")
+                .parse()
+                .expect("local WebView fixture URL"),
+        ),
     )
     .focused(false)
-    .on_page_load(move |_, page| {
-        if page.event() == PageLoadEvent::Finished {
-            on_load.notify_one();
-        }
-    })
     .build()
     .map_err(|error| error.to_string())?;
     let result = async {
-        time::timeout(Duration::from_secs(5), loaded.notified())
-            .await
-            .map_err(|_| "blank WebView did not load".to_owned())?;
+        time::timeout(Duration::from_secs(5), async {
+            loop {
+                if crate::qwen_console::evaluate::<String>(&window, "document.title".into())
+                    .await
+                    .as_deref()
+                    == Some("ADE WebView fixture")
+                {
+                    break;
+                }
+                time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| "local WebView fixture did not load".to_owned())?;
         window.hide().map_err(|error| error.to_string())?;
         if window.is_visible().map_err(|error| error.to_string())? {
             return Err("native WebView did not hide".into());
@@ -134,7 +151,6 @@ pub async fn e2e_hidden_webview(app: tauri::AppHandle) -> Result<(), String> {
                 &window,
                 concat!(
                     "(() => { globalThis.adeProbe = 'waiting'; ",
-                    "setTimeout(() => { globalThis.adeProbe = 'finished'; }, 50); ",
                     "return 'waiting'; })()"
                 )
                 .into(),
