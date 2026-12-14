@@ -245,9 +245,18 @@ fn start_at_login_refuses_to_disable_when_it_would_stop_the_core() {
         json!({"enabled": false}),
     );
     assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["platform_code"], "autostart_would_stop_core",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["message"],
+        "Turning off start at login would stop the running adehq core.",
+        "{refused}"
+    );
     assert!(core.client.lifetime.running().unwrap().is_some());
-    assert_eq!(core.stop(&mut *stream)["code"], "shutting_down");
     assert_eq!(core.client.lifetime.autostart().unwrap(), Autostart::On);
+    assert_eq!(core.stop(&mut *stream)["code"], "shutting_down");
 }
 
 #[test]

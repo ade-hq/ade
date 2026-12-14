@@ -2287,6 +2287,8 @@ export const en = {
         unavailable: "Start at login is unavailable on this computer.",
         readError: "Could not check start at login.",
         writeError: "Could not change start at login.",
+        wouldStopCore:
+          "Turning off start at login would stop the running adehq core.",
         retry: "Check again",
       },
       developerModeHint: "Shows demo data and the demo terminal in Settings.",

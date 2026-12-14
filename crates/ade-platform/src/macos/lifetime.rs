@@ -436,9 +436,7 @@ impl CoreLifetime for MacLifetime {
             && let Some(pid) = self.agent.pid(STOP_EXTRA)?
         {
             if if_running == IfCoreRunning::Keep {
-                return Err(conflict(
-                    "unregistering the LaunchAgent would stop the running core",
-                ));
+                return Err(PlatformError::AutostartWouldStopCore);
             }
             let record = self
                 .running()?
