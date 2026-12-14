@@ -996,7 +996,9 @@ export function RoleTabHeader(props: {
         )}
       </Show>
       <Show when={handoverError()}>
-        {(error) => <ErrorMessage error={error()} texts={handoverErrorText} />}
+        {(error) => (
+          <ErrorMessage error={error()} texts={handoverErrorText} lineOnly />
+        )}
       </Show>
       <Show when={pending()}>
         {(action) => (

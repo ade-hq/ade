@@ -59,12 +59,17 @@ export function ErrorMessage(props: {
   error: unknown;
   plain?: boolean;
   texts?: ErrorTexts;
+  /**
+   * The line in the user's words only, without the code and the core's own
+   * message under it (ADE-191: the handover's alerts).
+   */
+  lineOnly?: boolean;
 }) {
   const described = () => describeError(props.error, props.plain, props.texts);
   return (
     <div class="core-error" role="alert">
       <p>{described().text}</p>
-      <Show when={described().detail}>
+      <Show when={!props.lineOnly && described().detail}>
         {(detail) => (
           <p class="core-error-detail" translate="no">
             {detail()}

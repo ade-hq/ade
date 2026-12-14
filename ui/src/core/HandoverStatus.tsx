@@ -367,7 +367,11 @@ export function HandoverStatus(props: {
                   </button>
                   <Show when={error()}>
                     {(cause) => (
-                      <ErrorMessage error={cause()} texts={handoverErrorText} />
+                      <ErrorMessage
+                        error={cause()}
+                        texts={handoverErrorText}
+                        lineOnly
+                      />
                     )}
                   </Show>
                 </>
