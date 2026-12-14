@@ -1017,6 +1017,43 @@ pub(super) mod tests {
 
     use super::*;
 
+    #[test]
+    fn project_mode_setting_is_owner_only() {
+        let seat = ControlSet::Worker;
+        let caller = Caller::Role {
+            role_id: "worker".into(),
+            terminal_id: "terminal".into(),
+            generation: 1,
+            seat,
+        };
+        let principal = Principal {
+            kind: crate::wire::common::PrincipalKind::Role,
+            via: AuthScheme::RoleCapability,
+            set: Some(seat),
+            ..crate::ipc::owner_principal(AuthScheme::Peer)
+        };
+
+        for (op, args) in [
+            (
+                "settings.set",
+                json!({"id": "agent_mode", "value": "single"}),
+            ),
+            ("settings.reset", json!({"id": "agent_mode"})),
+        ] {
+            let request = serde_json::from_value(json!({
+                "t": "req",
+                "id": 1,
+                "op": op,
+                "args": args,
+            }))
+            .unwrap();
+            let error =
+                coarse(&caller, &principal, op, &request, true).expect_err("worker changed mode");
+            assert_eq!(error.code, ErrorCode::PermissionDenied);
+            assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+        }
+    }
+
     pub(in crate::ipc::control) fn contract_rows() -> BTreeMap<String, Vec<u8>> {
         let control = include_str!("../../../../../docs/contracts/control.md");
         let tasks = include_str!("../../../../../docs/contracts/tasks.md");

@@ -238,6 +238,63 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ade_platform::{Autostart, fake};
+    use std::collections::HashMap;
+
+    #[test]
+    fn registry_defaults_match_core_defaults() {
+        use crate::{
+            lan::records::LanFile, settings::REGISTRY, store::Store,
+            wire::session::NotificationChannels,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(fake::FakeConfig::new(root.path())).unwrap();
+        fs::create_dir_all(platform.paths.projects_root_default()).unwrap();
+        let config = Config::read(&platform).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        // Leave agent_mode out of the insert so SQLite supplies the project default.
+        store
+            .connection()
+            .execute(
+                "INSERT INTO projects (id, key, name, path, canonical_path, file_id,
+                  common_dir, common_dir_file_id, default_branch, state, added_at, updated_at)
+                 VALUES ('project', 'project', 'Project', '/project', '/project', 'file',
+                  '/project/.git', 'common', 'main', 'ok', 0, 0)",
+                [],
+            )
+            .unwrap();
+        let lan = LanFile::default();
+        let channels = NotificationChannels::default();
+        let defaults = HashMap::from([
+            // These four preferences had device-local defaults before the shared registry.
+            ("language", json!("system")),
+            ("terminal_screen_reader", json!(false)),
+            ("developer_mode", json!(false)),
+            ("show_deploy", json!(true)),
+            ("skip_folder_trust", json!(config.skip_folder_trust)),
+            (
+                "start_at_login",
+                json!(matches!(
+                    platform.lifetime.autostart().unwrap(),
+                    Autostart::On | Autostart::NeedsUserApproval
+                )),
+            ),
+            ("close_behavior", json!(store.close_behavior().unwrap())),
+            ("desktop_notifications", json!(channels.desktop)),
+            ("telegram_notifications", json!(channels.telegram)),
+            ("lan_enabled", json!(lan.enabled)),
+            ("lan_port", json!(lan.port)),
+            ("agent_mode", json!(store.agent_mode("project").unwrap())),
+        ]);
+        for setting in REGISTRY.iter().filter(|setting| !setting.default.is_null()) {
+            let actual = defaults
+                .get(setting.id.as_str())
+                .unwrap_or_else(|| panic!("{} has no default comparison", setting.id));
+            assert_eq!(&setting.default, actual, "{} default", setting.id);
+        }
+    }
 
     #[test]
     fn projects_root_input_trims_and_expands_home() {

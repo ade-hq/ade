@@ -1189,4 +1189,13 @@ fn role_tab_can_read_and_change_registered_settings() {
             .unwrap()
             .contains("Project Settings")
     );
+    for change in [
+        &["set", "agent_mode", "single"][..],
+        &["reset", "agent_mode"][..],
+    ] {
+        let blocked = run(change, 3);
+        assert_eq!(blocked["code"], "permission_denied");
+        assert_eq!(blocked["details"]["reason"], "owner_only");
+    }
+    assert_eq!(run(&["get", "agent_mode"], 0)["value"], "team");
 }
