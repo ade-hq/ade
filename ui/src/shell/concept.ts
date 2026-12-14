@@ -26,3 +26,12 @@ export function applyConcept(search: string = location.search): void {
   applyTheme(concepts[id]);
   document.documentElement.dataset.concept = id;
 }
+
+/** The concept in force for this page, if any (set once at start). */
+export function activeConcept(): ConceptId | null {
+  const value =
+    typeof document === "undefined"
+      ? null
+      : (document.documentElement.dataset.concept ?? null);
+  return isConcept(value) ? value : null;
+}

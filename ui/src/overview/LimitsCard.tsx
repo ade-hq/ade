@@ -8,6 +8,7 @@ import {
   createUniqueId,
   useContext,
 } from "solid-js";
+import { activeConcept } from "../shell/concept";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
@@ -25,6 +26,7 @@ import {
   type LimitsWatch,
 } from "../usage/usage-source";
 import { Bar, Card, NoData, ShowAll, usageTone } from "./parts";
+import { StageAccountRow, worstFirst } from "./StageLimits";
 
 const text = strings.overview.limits;
 const usage = strings.usage;
@@ -102,9 +104,15 @@ export function LimitsCard(props: {
   );
   const [all, setAll] = createSignal(false);
   const listId = createUniqueId();
-  const accounts = () =>
-    watch.result()?.accounts.filter((account) => account.place !== "other") ??
-    [];
+  // ADE-201: the «stage» concept puts the account nearest a stop first and
+  // draws its own rows; without the flag the card is as it was.
+  const stage = activeConcept() === "stage";
+  const accounts = () => {
+    const list =
+      watch.result()?.accounts.filter((account) => account.place !== "other") ??
+      [];
+    return stage ? worstFirst(list) : list;
+  };
   const previewSize = () =>
     accounts().length > accountsShown ? accountsShown - 1 : accountsShown;
   const shown = () => (all() ? accounts() : accounts().slice(0, previewSize()));
@@ -144,7 +152,13 @@ export function LimitsCard(props: {
           >
             <ul class="ov-limit-list" id={listId}>
               <For each={shown()} keyed={(account) => account.account_id}>
-                {(account) => <AccountRow account={account()} watch={watch} />}
+                {(account) =>
+                  stage ? (
+                    <StageAccountRow account={account()} watch={watch} />
+                  ) : (
+                    <AccountRow account={account()} watch={watch} />
+                  )
+                }
               </For>
               <Show when={!props.showAll && hidden() > 0}>
                 <li class="ov-limit ov-limit-more muted">

@@ -356,7 +356,7 @@
 }
 
 /* The CI card keeps its content's height: beside a taller «Лимиты проекта»
-   a collapsed run would otherwise leave a tall empty card (PM, ADE-201). */
+   a collapsed run would otherwise leave a tall empty card (ADE-201). */
 :root[data-concept="stage"] .ov-cell[data-block="ci"] {
   align-self: start;
 }
@@ -447,4 +447,196 @@
   :root[data-concept="stage"] .project-item[aria-current="page"]:hover {
     background: color-mix(in srgb, var(--accent-primary) 22%, var(--surface));
   }
+}
+
+/* Round 2 of ADE-201: a little more glass, and a new «Лимиты проекта». */
+
+/* The page's aura behind the columns, so glass has colour to blur. */
+:root[data-concept="stage"] .workspace {
+  background:
+    radial-gradient(
+      44rem 30rem at 6% 0%,
+      var(--page-aura-violet),
+      transparent 70%
+    ),
+    radial-gradient(
+      36rem 30rem at 100% 26rem,
+      var(--page-aura-warm),
+      transparent 70%
+    ),
+    radial-gradient(
+      40rem 30rem at 30% 100%,
+      var(--page-aura-cool),
+      transparent 70%
+    );
+}
+
+/* Glass, a little: the chips, the PM card, «Ждёт вас» and the limits. The
+   rest of the cards stay solid, so the glass reads as glass. */
+:root[data-concept="stage"] .filter-tabs button:not([aria-pressed="true"]),
+:root[data-concept="stage"]
+  .project-tabs
+  > .project-tab:not([aria-selected="true"]) {
+  background: var(--glass-sheen), var(--glass-chip);
+  background-clip: padding-box;
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+}
+
+:root[data-concept="stage"] .ov-cell[data-block="waiting"] .ov-card,
+:root[data-concept="stage"] .ov-cell[data-block="limits"] .ov-card {
+  background: var(--glass-sheen), var(--glass-card);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
+}
+
+:root[data-concept="stage"] .ov-cell[data-block="pm"] .ov-card {
+  background:
+    radial-gradient(90% 120% at 0% 0%, var(--aura-faint), transparent 65%),
+    radial-gradient(50% 80% at 100% 100%, var(--aura-warm), transparent 70%),
+    var(--glass-sheen), var(--glass-card);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
+}
+
+/* «Лимиты проекта»: one row per account (StageLimits.tsx), the worst
+   first, a ring per window with the percent inside, its name and the reset
+   as a short relative time under it. */
+:root[data-concept="stage"] .ov-limits .ov-limit-list {
+  gap: 0;
+}
+
+:root[data-concept="stage"] .ov-limit.stage-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding-block: 0.625rem;
+}
+
+:root[data-concept="stage"] .stage-limit + .stage-limit {
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+}
+
+:root[data-concept="stage"] .stage-limit-who {
+  display: inline-flex;
+  flex: 1 1 6rem;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+:root[data-concept="stage"] .stage-limit-who > .client-mark {
+  --client-mark-size: 1.25rem;
+}
+
+:root[data-concept="stage"] .stage-rings {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+:root[data-concept="stage"] .stage-ring {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 0.125rem;
+  inline-size: 5.5rem;
+  text-align: center;
+}
+
+:root[data-concept="stage"] .stage-ring-dial {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 3.25rem;
+  block-size: 3.25rem;
+  margin-block-end: 0.125rem;
+}
+
+:root[data-concept="stage"] .stage-ring-dial > svg {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+
+:root[data-concept="stage"] .stage-ring-track {
+  fill: none;
+  stroke: var(--ring-track);
+  stroke-width: 4;
+}
+
+:root[data-concept="stage"] .stage-ring-fill {
+  fill: none;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+:root[data-concept="stage"] .stage-ring-stop-start {
+  stop-color: var(--accent);
+}
+
+:root[data-concept="stage"] .stage-ring-stop-end {
+  stop-color: var(--accent-gradient-end);
+}
+
+:root[data-concept="stage"] .stage-ring[data-tone="warn"] .stage-ring-fill {
+  stroke: var(--warn);
+}
+
+:root[data-concept="stage"] .stage-ring[data-tone="danger"] .stage-ring-fill {
+  stroke: var(--danger);
+}
+
+:root[data-concept="stage"] .stage-ring-value {
+  position: relative;
+  font-size: var(--text-xs);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:root[data-concept="stage"] .stage-ring-name {
+  font-size: var(--text-xs);
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+:root[data-concept="stage"] .stage-ring-reset {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+/* «Показать все (5)» already says how many; «ещё 3» beside it goes. */
+:root[data-concept="stage"] .ov-limit-actions > .muted {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-concept="stage"] .stage-ring-fill {
+    animation: stage-ring-draw 600ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  }
+}
+
+@keyframes stage-ring-draw {
+  from {
+    stroke-dasharray: 0 100;
+  }
+}
+
+/* The tab row's scroll fades are drawn in the page colour, which the aura
+   no longer is: they would show as dark patches, so the concept drops them
+   (a chip cut at the edge still says the row scrolls). */
+:root[data-concept="stage"] .project-tabs {
+  background: none;
 }

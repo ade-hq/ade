@@ -4,7 +4,8 @@ import { shot } from "./support/core-build";
 // ADE-201: the «stage» concept beside the current look. Each screen is taken
 // twice on the demo data, as it is and with `?concept=stage`, at the phone
 // width and at 1440, in Chromium. The PNGs (current-<screen>-<width>.png and
-// concept-<screen>-<width>.png) go to the run's browser artifact. Only the
+// concept-<screen>-<width>.png, and <variant>-limits-<width>.png for the
+// limits card alone) go to the run's browser artifact. Only the
 // flag may change the look: without it the document carries no concept and
 // the default theme.
 
@@ -82,6 +83,12 @@ for (const size of sizes) {
             animations: "disabled",
             fullPage: phone,
           });
+          // Round 2: the limits card on its own, for the before/after pair.
+          if (screen.name === "overview")
+            await shot(page.getByRole("region", { name: "Лимиты проекта" }), {
+              path: info.outputPath(`${variant.name}-limits-${size.width}.png`),
+              animations: "disabled",
+            });
           const wide = await page.evaluate(
             () => document.documentElement.scrollWidth - window.innerWidth,
           );
