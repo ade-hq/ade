@@ -937,3 +937,630 @@ fn event_wait_reconnects_across_core_restart_and_returns_the_hand_in() {
     );
     assert_eq!(read_json(&no_core.stderr)["code"], "core_not_running");
 }
+
+#[cfg(target_os = "linux")]
+mod first_worker {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::{UnixListener, UnixStream},
+    };
+
+    use super::*;
+
+    const LEAD: &str = "rehearsal-lead";
+    const ROLE: &str = "first-worker";
+    const TASK: &str = "rehearsal";
+    const MODEL: &str = "sonnet";
+    const EFFORT: &str = "high";
+    const BRIEF: &str = "Run ade context and put the answer into the report.\n";
+    const READY: &str = "Ready: first-worker";
+
+    // The client follows the brief through the CLI installed in its tab. It uses the
+    // generated Claude hooks and transcript that the real adapter expects.
+    const CLIENT: &str = r#"
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { dirname, join } from "node:path";
+
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("2.1.341 (Claude Code)");
+  process.exit(0);
+}
+const home = process.env.CLAUDE_CONFIG_DIR;
+if (args[0] === "auth") {
+  console.log(JSON.stringify({ authMethod: "claude.ai", configDirectory: home }));
+  process.exit(0);
+}
+const dir = process.env.ADE_FIRST_WORKER_FIXTURE;
+const option = (flag) => args[args.indexOf(flag) + 1];
+const mode = fs.readFileSync(join(dir, "client-mode"), "utf8");
+if (mode === "exit") {
+  console.log("Fixture exited before the brief");
+  process.exit(17);
+}
+if (mode === "stalled") console.log("Fixture startup stalled");
+if (mode === "trust") console.log("Do you trust the files in this folder?");
+while (mode === "stalled" || (mode === "trust" && !fs.existsSync(join(dir, "trust.accepted")))) {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+const settings = JSON.parse(fs.readFileSync(option("--settings"), "utf8"));
+const sessionId = option("--session-id");
+const transcript = join(home, "projects", "fixture", sessionId + ".jsonl");
+fs.mkdirSync(dirname(transcript), { recursive: true });
+fs.closeSync(fs.openSync(transcript, "a"));
+function hook(event, fields) {
+  const command = settings.hooks[event][0].hooks[0].command;
+  const run = spawnSync(command, {
+    shell: true,
+    input: JSON.stringify({
+      hook_event_name: event,
+      session_id: sessionId,
+      transcript_path: transcript,
+      cwd: process.cwd(),
+      ...fields,
+    }),
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  if (run.status !== 0) throw new Error(event + " hook failed");
+}
+const brief = option("--");
+hook("SessionStart", { source: "startup" });
+hook("UserPromptSubmit", { prompt: brief, permission_mode: "default" });
+const run = spawnSync(process.env.ADE_CLI, ["context", "--json"], {
+  encoding: "utf8",
+  timeout: 5_000,
+});
+if (run.status !== 0) throw new Error("ade context failed: " + run.stderr);
+if (mode === "late-report") {
+  while (!fs.existsSync(join(dir, "report.release"))) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+const context = JSON.parse(run.stdout);
+const report = {
+  context, cwd: process.cwd(), brief, model: option("--model"), effort: option("--effort"),
+};
+const target = join(dir, "worker.report");
+fs.writeFileSync(target + ".tmp", JSON.stringify(report) + "\nReady: first-worker\n");
+fs.renameSync(target + ".tmp", target);
+hook("Stop", { stop_hook_active: false });
+hook("Notification", { notification_type: "idle_prompt" });
+setInterval(() => {}, 30_000);
+"#;
+
+    fn setup<'a>(root: &'a Root, mode: &str, fault: Option<&str>) -> (Core<'a>, PathBuf, Value) {
+        let dir = root.temp.path();
+        fs::write(dir.join("client-mode"), mode).unwrap();
+        let script = dir.join("first-worker.mjs");
+        fs::write(&script, CLIENT).unwrap();
+        let home = dir.join("fixture-home");
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let node = String::from_utf8(result(Command::new("which").arg("node"), 0).stdout).unwrap();
+        ade_platform::fixture_fs::write_script(
+            &bin.join("claude"),
+            &format!("#!/bin/sh\nexec {:?} {:?} \"$@\"\n", node.trim(), script),
+            0o700,
+        )
+        .unwrap();
+        for name in [".bash_profile", ".bashrc", ".profile"] {
+            fs::write(home.join(name), "export PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+        }
+        let mut command = root.core_command(Path::new(CORE));
+        command
+            .env("HOME", home)
+            .env(
+                "PATH",
+                std::env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap(),
+            )
+            .env("ADE_FIRST_WORKER_FIXTURE", dir);
+        if let Some(fault) = fault {
+            command.env("ADE_TEST_CREATE_FAULT", fault);
+        }
+        let core = Core {
+            root,
+            child: command.spawn().unwrap(),
+        };
+        let mut owner = core.owner();
+        let (repo, project, account, brief) = prepare(root, &mut owner);
+        fs::write(brief, BRIEF).unwrap();
+
+        open_session(root, &mut owner, &project, LEAD);
+        let context = read(root, &["context"]);
+        assert_eq!(context["project"]["id"], project);
+        assert_eq!(context["project"]["key"], "alpha");
+        assert_eq!(context["project"]["agent_mode"], "team");
+        assert_eq!(context["principal"]["session"], LEAD);
+        assert_eq!(context["principal"]["set"], "lead");
+        let limits = read(root, &["limits"]);
+        assert!(
+            limits["accounts"].as_array().unwrap().iter().any(|row| {
+                row["label"] == "Fixture"
+                    && row["account_id"] == account
+                    && row["client"] == "claude_code"
+            }),
+            "{limits}"
+        );
+        let created = read(root, &["worktree", "create", TASK, "--base", "main"]);
+        let tree = &created["worktree"];
+        let head = result(
+            Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["rev-parse", "main"]),
+            0,
+        );
+        assert_eq!(created["base_ref"], "main");
+        assert_eq!(
+            tree["base_commit"],
+            String::from_utf8(head.stdout).unwrap().trim()
+        );
+        Uuid::parse_str(tree["id"].as_str().unwrap()).unwrap();
+        let path = PathBuf::from(tree["path"].as_str().unwrap());
+        assert!(path.join(".git").is_file(), "{tree}");
+        (core, path, project)
+    }
+
+    fn command(root: &Root, args: &[&str]) -> Command {
+        let cli = root.platform.paths.dirs().data.join("bin/ade");
+        let mut command = root.cli(&cli, args);
+        command.args(["--session", LEAD, "--json"]);
+        command
+    }
+
+    fn read(root: &Root, args: &[&str]) -> Value {
+        read_json(&result(&mut command(root, args), 0).stdout)
+    }
+
+    fn start(root: &Root, account: &str) -> Command {
+        command(
+            root,
+            &[
+                "role",
+                "start",
+                ROLE,
+                "--worktree",
+                TASK,
+                "--client",
+                "claude_code",
+                "--account",
+                account,
+                "--model",
+                MODEL,
+                "--effort",
+                EFFORT,
+                "--brief",
+                root.temp.path().join("brief.txt").to_str().unwrap(),
+            ],
+        )
+    }
+
+    fn stop(root: &Root, generation: &Value) -> Command {
+        let generation = generation
+            .as_u64()
+            .expect("terminal generation")
+            .to_string();
+        command(root, &["role", "stop", ROLE, "--generation", &generation])
+    }
+
+    fn operation_id(output: &Output) -> String {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let id = stderr
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("op_id: "))
+            .unwrap_or_else(|| panic!("missing first-line operation id: {stderr}"));
+        Uuid::parse_str(id).unwrap();
+        id.to_owned()
+    }
+
+    fn wait_for(root: &Root, condition: &str) -> Value {
+        read(
+            root,
+            &[
+                "terminal",
+                "wait",
+                ROLE,
+                "--until",
+                condition,
+                "--timeout",
+                "10",
+            ],
+        )
+    }
+
+    fn report(root: &Root, path: &Path, project: &Value, launch: &Value) {
+        let body = poll(|| fs::read_to_string(root.temp.path().join("worker.report")).ok());
+        let (context, ready) = body.split_once('\n').unwrap();
+        assert_eq!(ready.trim_end(), READY);
+        let report: Value = serde_json::from_str(context).unwrap();
+        let context = &report["context"];
+        assert_eq!(context["principal"]["kind"], "role");
+        assert_eq!(context["principal"]["set"], "worker");
+        assert_eq!(context["project"]["id"], *project);
+        assert_eq!(context["role"]["key"], ROLE);
+        assert_eq!(context["role"]["id"], launch["role"]["id"]);
+        assert_eq!(
+            context["principal"]["generation"],
+            launch["terminal"]["generation"]
+        );
+        assert_eq!(report["cwd"], path.to_str().unwrap());
+        assert_eq!(report["brief"], BRIEF);
+        assert_eq!(report["model"], MODEL);
+        assert_eq!(report["effort"], EFFORT);
+    }
+
+    fn show(root: &Root) -> Value {
+        read(root, &["role", "show", ROLE])
+    }
+
+    fn stopped(output: &Output, generation: &Value) -> Value {
+        let stop = read_json(&output.stdout);
+        assert_eq!(stop["terminal"]["generation"], *generation);
+        assert_eq!(stop["terminal"]["state"], "exited");
+        assert_eq!(stop["terminal"]["survivors"], "none");
+        stop
+    }
+
+    // Move only this fixture's socket out of its published path. Restoring it
+    // lets the same session query the real core without fabricating a receipt.
+    struct HiddenSocket {
+        endpoint: PathBuf,
+        hidden: PathBuf,
+    }
+
+    impl HiddenSocket {
+        fn new(root: &Root) -> Self {
+            let endpoint = root.endpoint();
+            let hidden = endpoint.with_file_name("held.sock");
+            fs::rename(&endpoint, &hidden).unwrap();
+            Self { endpoint, hidden }
+        }
+    }
+
+    impl Drop for HiddenSocket {
+        fn drop(&mut self) {
+            fs::rename(&self.hidden, &self.endpoint).unwrap();
+        }
+    }
+
+    fn frame(stream: &mut UnixStream) -> Vec<u8> {
+        let mut length = [0; 4];
+        stream.read_exact(&mut length).unwrap();
+        let len = u32::from_be_bytes(length) as usize;
+        assert!((1..=1024 * 1024).contains(&len));
+        let mut frame = vec![0; len + length.len()];
+        frame[..4].copy_from_slice(&length);
+        stream.read_exact(&mut frame[4..]).unwrap();
+        assert_eq!(frame[4], 0);
+        frame
+    }
+
+    fn lose_reply(root: &Root, command: &mut Command, operation: &str) -> String {
+        let socket = HiddenSocket::new(root);
+        let listener = UnixListener::bind(&socket.endpoint).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut client = poll(|| match listener.accept() {
+            Ok((client, _)) => Some(client),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+            Err(error) => panic!("forwarder accept: {error}"),
+        });
+        drop(listener);
+        fs::remove_file(&socket.endpoint).unwrap();
+        let mut core = UnixStream::connect(&socket.hidden).unwrap();
+        for stream in [&client, &core] {
+            stream.set_read_timeout(Some(BOUND)).unwrap();
+            stream.set_write_timeout(Some(BOUND)).unwrap();
+        }
+
+        loop {
+            let request = frame(&mut client);
+            let request_value = read_json(&request[5..]);
+            core.write_all(&request).unwrap();
+            let reply = frame(&mut core);
+            if request_value["op"] == operation {
+                assert_eq!(read_json(&reply[5..])["ok"], true, "{operation}");
+                break;
+            }
+            client.write_all(&reply).unwrap();
+        }
+        // Retry connections cannot reach the core until the CLI returns unknown.
+        drop(client);
+        drop(core);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(5));
+        let id = operation_id(&output);
+        let error = cli_error(&output);
+        assert_eq!(error["outcome"], "unknown");
+        assert_eq!(error["details"]["op_id"], id);
+        assert!(output.stdout.is_empty());
+        id
+    }
+
+    fn check_operation_cannot_answer(root: &Root, id: &str) {
+        let _hidden = HiddenSocket::new(root);
+        let absent = result(&mut command(root, &["operation", id]), 7);
+        assert_eq!(cli_error(&absent)["code"], "core_not_running");
+    }
+
+    #[test]
+    fn first_worker_reports_and_is_reaped() {
+        if !delegated("task_commands::first_worker::first_worker_reports_and_is_reaped") {
+            return;
+        }
+        let root = Root::new();
+        let (_core, path, project) = setup(&root, "ready", None);
+        let output = result(&mut start(&root, "Fixture"), 0);
+        operation_id(&output);
+        let launch = read_json(&output.stdout);
+        assert_eq!(
+            launch["role"]["control"]["launch"]["state"],
+            "brief_running"
+        );
+        assert_eq!(launch["terminal"]["cwd"], path.to_str().unwrap());
+        report(&root, &path, &project, &launch);
+        wait_for(&root, "at_rest");
+        let reap = read(&root, &["role", "reap", ROLE]);
+        assert_eq!(reap["reaped"][0]["role_id"], launch["role"]["id"]);
+        assert_eq!(read(&root, &["role", "list"])["roles"], json!([]));
+        assert!(path.is_dir());
+        read(&root, &["worktree", "remove", TASK]);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn first_worker_unknown_start_resolves_before_waiting() {
+        if !delegated(
+            "task_commands::first_worker::first_worker_unknown_start_resolves_before_waiting",
+        ) {
+            return;
+        }
+        let root = Root::new();
+        let (_core, _, _) = setup(&root, "ready", None);
+        let id = lose_reply(&root, &mut start(&root, "Fixture"), "agent.start");
+        check_operation_cannot_answer(&root, &id);
+        let receipt = read(&root, &["operation", &id]);
+        assert_eq!(receipt["operation"]["state"], "succeeded");
+        let launch = &receipt["operation"]["result"];
+        let settled = wait_for(&root, "launch_settled");
+        assert_eq!(settled["tabs"][0]["terminal_id"], launch["terminal"]["id"]);
+        assert_eq!(
+            settled["tabs"][0]["generation"],
+            launch["terminal"]["generation"]
+        );
+        assert_eq!(settled["tabs"][0]["launch"]["state"], "brief_running");
+        assert_eq!(
+            read(&root, &["role", "list"])["roles"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn first_worker_unverified_trust_can_be_answered() {
+        if !delegated("task_commands::first_worker::first_worker_unverified_trust_can_be_answered")
+        {
+            return;
+        }
+        let root = Root::new();
+        let (_core, path, project) = setup(&root, "trust", None);
+        let launch = read_json(&result(&mut start(&root, "Fixture"), 5).stdout);
+        assert_eq!(launch["outcome"], "unverified");
+        assert_eq!(launch["role"]["control"]["launch"]["reason"], "no_report");
+        let screen = read(&root, &["terminal", "read", ROLE]);
+        assert!(
+            screen["lines"]
+                .to_string()
+                .contains("Do you trust the files"),
+            "{screen}"
+        );
+        assert!(!root.temp.path().join("worker.report").exists());
+
+        // The owner answers the simulated dialog. The CLI only reads and waits.
+        fs::write(root.temp.path().join("trust.accepted"), b"").unwrap();
+        let waiting = wait_for(&root, "brief_running");
+        assert_eq!(
+            waiting["tabs"][0]["generation"],
+            launch["terminal"]["generation"]
+        );
+        assert_eq!(waiting["tabs"][0]["launch"]["state"], "brief_running");
+        report(&root, &path, &project, &launch);
+    }
+
+    #[test]
+    fn first_worker_stalled_or_exited_needs_stop_proof() {
+        if !delegated(
+            "task_commands::first_worker::first_worker_stalled_or_exited_needs_stop_proof",
+        ) {
+            return;
+        }
+        for (mode, exit, state, message) in [
+            ("exit", 1, "exited", "Fixture exited before the brief"),
+            ("stalled", 5, "unverified", "Fixture startup stalled"),
+        ] {
+            let root = Root::new();
+            let (_core, path, _) = setup(&root, mode, None);
+            let output = result(&mut start(&root, "Fixture"), exit);
+            let launch = read_json(&output.stdout);
+            assert_eq!(launch["role"]["control"]["launch"]["state"], state);
+            let screen = read(&root, &["terminal", "read", ROLE]);
+            assert!(screen["lines"].to_string().contains(message), "{screen}");
+            assert!(!root.temp.path().join("worker.report").exists());
+            let generation = &launch["terminal"]["generation"];
+            stopped(&result(&mut stop(&root, generation), 0), generation);
+            assert!(!root.temp.path().join("worker.report").exists());
+            // Stand in for the outside launcher with a command in the same checkout.
+            let fallback = result(Command::new("pwd").current_dir(&path), 0);
+            assert_eq!(
+                String::from_utf8(fallback.stdout).unwrap().trim_end(),
+                path.to_str().unwrap()
+            );
+            read(&root, &["role", "remove", ROLE]);
+            assert_eq!(read(&root, &["role", "list"])["roles"], json!([]));
+        }
+    }
+
+    #[test]
+    fn first_worker_failed_receipt_still_names_a_generation() {
+        if !delegated(
+            "task_commands::first_worker::first_worker_failed_receipt_still_names_a_generation",
+        ) {
+            return;
+        }
+        let root = Root::new();
+        let (_core, _, _) = setup(&root, "ready", Some("spawn=fail"));
+        let failed = result(&mut start(&root, "Fixture"), 1);
+        let id = operation_id(&failed);
+        let error = cli_error(&failed);
+        assert_eq!(error["code"], "spawn_failed");
+        assert_eq!(error["admitted"], true);
+        let receipt = read(&root, &["operation", &id]);
+        assert_eq!(receipt["operation"]["state"], "failed");
+        assert_eq!(receipt["operation"]["error"]["code"], "spawn_failed");
+        let launch = show(&root);
+        let generation = &launch["terminal"]["generation"];
+        assert_eq!(launch["terminal"]["state"], "exited");
+        let proof = stopped(&result(&mut stop(&root, generation), 0), generation);
+        assert_eq!(proof["outcome"], "already_exited");
+    }
+
+    #[test]
+    fn first_worker_refusals_distinguish_running_from_not_admitted() {
+        if !delegated(
+            "task_commands::first_worker::first_worker_refusals_distinguish_running_from_not_admitted",
+        ) {
+            return;
+        }
+        let root = Root::new();
+        let (_core, _, _) = setup(&root, "ready", None);
+        let missing = result(&mut start(&root, "Missing fixture"), 1);
+        let error = cli_error(&missing);
+        assert_eq!(error["code"], "not_found");
+        assert_eq!(error["admitted"], false);
+        assert_eq!(read(&root, &["role", "list"])["roles"], json!([]));
+        assert!(!root.temp.path().join("worker.report").exists());
+
+        let started = read_json(&result(&mut start(&root, "Fixture"), 0).stdout);
+        let running = result(&mut start(&root, "Fixture"), 1);
+        let error = cli_error(&running);
+        assert_eq!(error["code"], "role_running");
+        assert_eq!(error["admitted"], false);
+        let existing = show(&root);
+        assert_eq!(existing["terminal"]["id"], started["terminal"]["id"]);
+        assert_eq!(
+            existing["terminal"]["generation"],
+            started["terminal"]["generation"]
+        );
+        assert_eq!(
+            existing["role"]["control"]["launch"]["state"],
+            "brief_running"
+        );
+    }
+
+    #[test]
+    fn first_worker_unknown_stop_stays_pending_until_receipt_proves_it() {
+        if !delegated(
+            "task_commands::first_worker::first_worker_unknown_stop_stays_pending_until_receipt_proves_it",
+        ) {
+            return;
+        }
+        let root = Root::new();
+        let (_core, path, project) = setup(&root, "late-report", None);
+        let launch = read_json(&result(&mut start(&root, "Fixture"), 0).stdout);
+        let generation = &launch["terminal"]["generation"];
+        assert!(!root.temp.path().join("worker.report").exists());
+
+        // Deliver the report after the initial check, before the stop receipt is read.
+        fs::write(root.temp.path().join("report.release"), b"").unwrap();
+        poll(|| {
+            root.temp
+                .path()
+                .join("worker.report")
+                .is_file()
+                .then_some(())
+        });
+        let stop_id = lose_reply(&root, &mut stop(&root, generation), "agent.stop");
+        check_operation_cannot_answer(&root, &stop_id);
+        let receipt = read(&root, &["operation", &stop_id]);
+        assert_eq!(receipt["operation"]["state"], "succeeded");
+        let proof = &receipt["operation"]["result"];
+        assert_eq!(proof["terminal"]["generation"], *generation);
+        assert_eq!(proof["terminal"]["survivors"], "none");
+        report(&root, &path, &project, &launch);
+        assert_eq!(show(&root)["role"]["id"], launch["role"]["id"]);
+    }
+
+    #[test]
+    fn first_worker_survivors_need_recheck_and_stale_generation_cannot_stop() {
+        if !delegated(
+            "task_commands::first_worker::first_worker_survivors_need_recheck_and_stale_generation_cannot_stop",
+        ) {
+            return;
+        }
+        let root = Root::new();
+        let (_core, path, _) = setup(&root, "ready", None);
+        let first = read_json(&result(&mut start(&root, "Fixture"), 0).stdout);
+        let first_generation = &first["terminal"]["generation"];
+        stopped(
+            &result(&mut stop(&root, first_generation), 0),
+            first_generation,
+        );
+
+        // Model a conservative record from a previous boot. Worktree list can
+        // clear it using the current boot id without leaving a process behind.
+        let db = rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3"))
+            .unwrap();
+        db.busy_timeout(BOUND).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE generations SET survivors = 'possible', tree = NULL, boot = ?3
+             WHERE terminal_id = ?1 AND n = ?2 AND state = 'ended'",
+                rusqlite::params![
+                    first["terminal"]["id"].as_str().unwrap(),
+                    first_generation.as_u64().unwrap(),
+                    Uuid::now_v7().to_string()
+                ],
+            )
+            .unwrap(),
+            1
+        );
+        let uncertain = result(&mut stop(&root, first_generation), 5);
+        assert_eq!(cli_error(&uncertain)["code"], "survivors");
+        assert_eq!(
+            read_json(&uncertain.stdout)["terminal"]["survivors"],
+            "possible"
+        );
+        assert!(path.is_dir());
+        read(&root, &["worktree", "list"]);
+        stopped(
+            &result(&mut stop(&root, first_generation), 0),
+            first_generation,
+        );
+
+        let second = read_json(&result(&mut start(&root, "Fixture"), 0).stdout);
+        let second_generation = &second["terminal"]["generation"];
+        assert_eq!(
+            second_generation.as_u64(),
+            first_generation.as_u64().map(|n| n + 1)
+        );
+        let stale = result(&mut stop(&root, first_generation), 1);
+        assert_eq!(cli_error(&stale)["code"], "generation_mismatch");
+        let current = show(&root);
+        assert_eq!(current["terminal"]["generation"], *second_generation);
+        assert_eq!(current["terminal"]["state"], "running");
+        stopped(
+            &result(&mut stop(&root, second_generation), 0),
+            second_generation,
+        );
+    }
+}

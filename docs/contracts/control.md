@@ -692,6 +692,11 @@ Step 8. A launch that was admitted may have a worker, whatever came of it, so th
    - `generation_mismatch`: somebody started the role again, and the task is with that generation now.
    - No core answers: the same, once it runs again. If none of this gives the proof, the lead tells the owner, and the task stays pending until it is there.
 
+First-worker checklist:
+
+- Match the report's project, role and generation to the start before accepting its Ready line. A worker can write Ready before it reaches rest. If it is still finishing its turn, wait for `ade terminal wait <key> --until at_rest --session <name>` before reaping it.
+- For a stop resolved through `ade operation`, check the returned generation and `result.terminal.survivors`. A receipt with state `succeeded` can still report `possible` survivors. Recheck those as in step 8 before changing hands.
+
 Event: the answer to a start is lost, the lead takes it for a failure and starts the task elsewhere; now two workers have one task, and whichever Ready line comes first ends the wait. A session that runs out in the middle changes nothing: opened again under its name, it is the same requester and still gets the answers to its operations.
 
 A configuration that cannot call ADE. If `ade context` in the worker's tab exits 7 (a sandbox blocks the socket: Codex with its network off, Claude Code with its sandbox on) or 3 (a client setting removed `ADE_CONTROL_FILE` and `ADE_ROLE_ID`, such as Codex's `inherit = "core"`), that configuration is not supported for roles that use `ade`. The worker can still do its task and write its report file, and it says in the report which code it got. The lead finishes it with step 7 or stops it with step 8, and does not count the run as a pass.
