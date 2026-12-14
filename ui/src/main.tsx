@@ -21,6 +21,7 @@ import {
   type Repository,
 } from "./data/projects-source";
 import { readDataChoice } from "./data/source-choice";
+import { desktopWindow } from "./desktop";
 import { desktopCarrier, restartDesktopCore } from "./ipc/carriers";
 import { CoreClient } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
@@ -32,6 +33,12 @@ import { UsageSourceContext } from "./usage/usage-source";
 import "./styles.css";
 
 applyTheme();
+
+// macOS keeps its traffic lights over the window's top start corner (ADE-199):
+// a surface that reaches that corner reads this to start below them.
+if (desktopWindow()?.trafficLights) {
+  document.documentElement.dataset.trafficLights = "";
+}
 
 // The desktop window shows the owner's projects from the core. A browser the
 // core's LAN listener served (core-ipc.md 4.7) does the same once it is
