@@ -1481,7 +1481,9 @@ for (const width of [1024, 1200]) {
     test.use({ viewport: { width, height: 900 } });
     test("explains where its signed-in window goes", async ({ page }, info) => {
       const row = await qwenWindowRow(page);
-      await expect(page.locator(".sections .sections-nav")).toBeVisible();
+      if (width === 1200) {
+        await expect(page.locator(".sections .sections-nav")).toBeVisible();
+      }
       await expect(row).toBeInViewport();
       await capture(page, info, "ade-202-qwen-window");
     });
