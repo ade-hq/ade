@@ -53,7 +53,7 @@ impl Screen {
     pub fn new(size: Size) -> Self {
         let (rows, cols) = dimensions(size);
         Self {
-            parser: vt100::Parser::new_with_callbacks(rows, cols, HISTORY, Callbacks::default()),
+            parser: vt100::Parser::new_with_callbacks(rows, cols, 10_000, Callbacks::default()),
             scan: 0,
             cut: 0,
             boundary: Boundary::Ground,
