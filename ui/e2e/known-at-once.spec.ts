@@ -624,49 +624,61 @@ for (const width of [390, 1440]) {
       await card.evaluate((element) => element.clientWidth + 1),
     );
 
+    const shortRun: Projects_ci_run = {
+      ...run,
+      number: 43,
+      status: "passed",
+      duration_seconds: 460,
+      jobs: [
+        { name: "Build", status: "passed", duration_seconds: 134 },
+        { name: "Test", status: "passed", duration_seconds: 207 },
+        { name: "Package", status: "passed", duration_seconds: 51 },
+        { name: "Deploy", status: "passed", duration_seconds: 68 },
+      ],
+    };
+    await page.evaluate(
+      ({ projectId, shortRun }) => {
+        const bridge = (
+          window as unknown as {
+            ADE_BRIDGE: { emit(name: string, data: object): void };
+          }
+        ).ADE_BRIDGE;
+        bridge.emit("project.ci.updated", {
+          project_id: projectId,
+          ci: { state: "ready", runs: [shortRun] },
+        });
+      },
+      { projectId, shortRun },
+    );
+    await expect(card).toContainText("#43");
+    await expect(preview.locator(".ov-stage-name")).toHaveText([
+      "Build",
+      "Test",
+      "Package",
+      "Deploy",
+    ]);
+    await expect(preview.locator(".ov-stage-detail")).toHaveText([
+      "2 мин 14 с",
+      "3 мин 27 с",
+      "51 с",
+      "1 мин 08 с",
+    ]);
+    const strip = card.locator(".ov-stages-strip");
     if (width === 1440) {
-      const shortRun: Projects_ci_run = {
-        ...run,
-        number: 43,
-        status: "passed",
-        duration_seconds: 460,
-        jobs: [
-          { name: "Build", status: "passed", duration_seconds: 134 },
-          { name: "Test", status: "passed", duration_seconds: 207 },
-          { name: "Package", status: "passed", duration_seconds: 51 },
-          { name: "Deploy", status: "passed", duration_seconds: 68 },
-        ],
-      };
-      await page.evaluate(
-        ({ projectId, shortRun }) => {
-          const bridge = (
-            window as unknown as {
-              ADE_BRIDGE: { emit(name: string, data: object): void };
-            }
-          ).ADE_BRIDGE;
-          bridge.emit("project.ci.updated", {
-            project_id: projectId,
-            ci: { state: "ready", runs: [shortRun] },
-          });
-        },
-        { projectId, shortRun },
-      );
-      await expect(card).toContainText("#43");
-      const strip = card.locator(".ov-stages-strip");
       await expect(strip).toBeVisible();
       await expect(strip.locator(".ov-stage-arrow")).toHaveCount(3);
-      await expect(strip.locator(".ov-stage-detail").first()).toHaveText(
-        "2 мин 14 с",
-      );
-      await card.scrollIntoViewIfNeeded();
-      await shot(page, {
-        path: info.outputPath("ci-card-strip-1440.png"),
-        animations: "disabled",
-      });
+    }
+    await card.scrollIntoViewIfNeeded();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await shot(page, {
+      path: info.outputPath(`ci-card-strip-${width}.png`),
+      animations: "disabled",
+    });
 
+    if (width === 1440) {
       await page.setViewportSize({ width: 320, height: 844 });
       await expect(strip).toBeHidden();
-      await expect(card.locator(".ov-stage")).toHaveCount(4);
+      await expect(preview).toHaveCount(4);
     }
   });
 
