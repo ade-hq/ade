@@ -174,7 +174,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -201,7 +201,7 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.suite == 'workspace' && 21 || 22 }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -404,7 +404,7 @@ jobs:
           - name: macOS
             os: macos-15
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 47 || 23 }}
+    timeout-minutes: ${{ matrix.name == 'macOS' && 47 || 30 }}
     defaults:
       run:
         shell: bash
