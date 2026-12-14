@@ -2851,8 +2851,11 @@
     const loginSwitch = () =>
       row?.querySelector('input[role="switch"]:not(:disabled)');
     const enabling = mode === "enable";
+    const capturing = mode === "capture";
     await check(
-      `Settings ${mode}s start at login at ${window.innerWidth}px`,
+      capturing
+        ? `Settings shows enabled start at login at ${window.innerWidth}px`
+        : `Settings ${mode}s start at login at ${window.innerWidth}px`,
       async () => {
         const input = await until("start at login state from the core", () => {
           const input = loginSwitch();
@@ -2867,6 +2870,7 @@
           throw new Error(
             "the Russian start at login switch must fit in Settings",
           );
+        if (capturing) return;
         input.click();
         await until("updated start at login state", () => {
           const input = loginSwitch();

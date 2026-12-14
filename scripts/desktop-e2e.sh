@@ -1237,8 +1237,8 @@ else
     if ((tasks_failed == 0)); then overview_window; fi
   fi
 fi
-# ADE-205 uses its own runtime-only user unit. The two windows enable and
-# disable once, with a stop and restart between them.
+# ADE-205 uses its own runtime-only user unit. The windows enable once,
+# capture the enabled state at desktop widths, then disable after a restart.
 autostart_systemctl() {
   XDG_RUNTIME_DIR="$user_runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime/bus" \
     systemctl --user --no-ask-password --no-pager "$@"
@@ -1298,6 +1298,8 @@ EOF
     check_autostart disabled active &&
     autostart_window enable 1440 900 &&
     check_autostart enabled-runtime active &&
+    autostart_window capture 1024 768 &&
+    autostart_window capture 1200 800 &&
     # The e2e window omits the native close command. Use the same systemd
     # stop operation as the Linux close path, and wait for it here.
     autostart_systemctl stop "$autostart_unit" &&
