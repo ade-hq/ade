@@ -281,7 +281,10 @@ export function CorePmCard(props: {
         }
       >
         {(role) => (
-          <div class="ov-pm-body">
+          <div
+            class="ov-pm-body"
+            data-terminal={props.sandbox ? "" : undefined}
+          >
             <span class="ov-pm-avatar" aria-hidden="true">
               <SparkIcon />
             </span>

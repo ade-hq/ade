@@ -364,6 +364,10 @@
    under it. In a narrow card the button and flags share a row. */
 .ov-pm-actions {
   display: contents;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
 }
 
 .ov-pm-body .ov-flags {
@@ -418,19 +422,13 @@
   content: "· ";
 }
 
-/* The avatar, «Открыть терминал» and a readable model name need room
-   even when the project pane is wide enough for two cards. */
-@container ov-pm (max-width: 25rem) {
+@container ov-pm (max-width: 21rem) {
   .ov-pm-body {
     grid-template-columns: auto minmax(0, 1fr);
   }
 
   .ov-pm-actions {
     display: flex;
-    flex-wrap: wrap;
-    grid-column: 1 / -1;
-    align-items: center;
-    gap: var(--space-2) var(--space-3);
   }
 
   .ov-pm-actions > .ov-flags {
@@ -438,6 +436,17 @@
     min-inline-size: 0;
     gap: 0 var(--space-3);
     font-size: var(--text-xs);
+  }
+}
+
+/* «Открыть терминал» needs more room next to the name than «Диалог». */
+@container ov-pm (max-width: 25rem) {
+  .ov-pm-body[data-terminal] {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .ov-pm-body[data-terminal] .ov-pm-actions {
+    display: flex;
   }
 }
 
@@ -901,7 +910,7 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-@container ov-limits (max-width: 21rem) {
+@container ov-limits (max-width: 18rem) {
   .ov-limit {
     grid-template-columns: minmax(0, 1fr);
   }
