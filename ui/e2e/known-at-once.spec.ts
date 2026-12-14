@@ -7,6 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
+  Common_AdapterRole,
   Common_Project,
   Common_Terminal,
   Common_Worktree,
@@ -201,6 +202,7 @@ const roles = [
 type Setup = {
   project: Common_Project;
   terminals: Common_Terminal[];
+  pm?: Common_AdapterRole;
   worktrees: Common_Worktree[];
   /** What `worktree.list` answers once its delay is over. */
   listed: Common_Worktree[];
@@ -360,7 +362,11 @@ function coreBridge(setup: Setup) {
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts"],
+                features: [
+                  "agents",
+                  "accounts",
+                  ...(setup.pm ? ["tasks"] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -386,6 +392,16 @@ function coreBridge(setup: Setup) {
                 break;
               case "terminal.list":
                 reply(frame.id, { terminals: setup.terminals });
+                break;
+              case "role.list":
+                if (setup.pm) reply(frame.id, { roles: [setup.pm] });
+                else refuse(frame.id, "unsupported", {});
+                break;
+              case "task.list":
+                reply(frame.id, { tasks: [], next: null });
+                break;
+              case "mail.list":
+                reply(frame.id, { messages: [], next: null });
                 break;
               case "project.ci":
                 if (setup.ciRuns) {
@@ -519,6 +535,163 @@ async function open(
     ...setup,
   });
   await page.goto(url);
+}
+
+/** At 1024px the sections normally use a drawer. Also exercise the
+ * Overview with the desktop rail taking its usual share of that width. */
+async function showOverviewRails(page: Page, width: number) {
+  if (width === 1024) {
+    await page.addStyleTag({
+      content: `
+        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+        .sections { grid-row: 2; grid-column: 1; display: flex; }
+        .shell { grid-row: 2; grid-column: 2; }
+        .topbar-menu { display: none; }
+      `,
+    });
+  }
+  if (width > 390) {
+    await expect(page.locator(".sections")).toBeVisible();
+    await expect(page.locator(".rail .project-list")).toBeVisible();
+  }
+}
+
+async function overviewTextFit(page: Page) {
+  return page.locator(".ov-grid").evaluate((grid) => {
+    const found: string[] = [];
+    for (const cell of grid.querySelectorAll(".ov-cell")) {
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        const value = node.textContent ?? "";
+        if (!parent || !value.trim() || parent.closest(".visually-hidden"))
+          continue;
+        range.selectNodeContents(node);
+        const rects = [...range.getClientRects()].filter((rect) => rect.width);
+        if (!rects.length) continue;
+        const style = getComputedStyle(parent);
+        const ellipsized =
+          style.textOverflow === "ellipsis" && style.overflowX === "hidden";
+        const box = parent.getBoundingClientRect();
+        const bounds = cell.getBoundingClientRect();
+        if (
+          rects.some(
+            (rect) =>
+              (!ellipsized &&
+                (rect.left < box.left - 1 || rect.right > box.right + 1)) ||
+              rect.left < bounds.left - 1 ||
+              (ellipsized ? box.right : rect.right) > bounds.right + 1,
+          )
+        )
+          found.push(
+            `${cell.getAttribute("data-block")} overflows: ${value.trim()}`,
+          );
+        if (rects.length > 1) {
+          for (const word of value.matchAll(/\p{L}+/gu)) {
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            if (range.getClientRects().length > 1)
+              found.push(
+                `${cell.getAttribute("data-block")} splits: ${word[0]}`,
+              );
+          }
+        }
+      }
+    }
+    return found;
+  });
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`Overview cards keep their text readable at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.goto("/?data=demo&project=demo-lotos");
+    await showOverviewRails(page, width);
+    await expect(page.locator(".ov-deploy")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`overview-demo-${width}.png`),
+      fullPage: true,
+      animations: "disabled",
+    });
+    expect.soft(await overviewTextFit(page), "demo card text").toEqual([]);
+
+    const models = ["ade-replay"];
+    if (width === 1200)
+      models.push("VeryLongAgentModelIdentifierWithoutAnySpacesOrSeparators");
+    const fixtureProject = {
+      ...project,
+      name: "Песочница ADE",
+      sandbox: true as const,
+    };
+    const [lead, worker] = roles;
+    if (!lead?.agent || !worker) throw new Error("Missing fixture roles");
+    for (const model of models) {
+      const pm: Common_AdapterRole = {
+        id: leadRole,
+        project_id: projectId,
+        key: "pm",
+        title: "ПМ",
+        client: "claude_code",
+        model,
+        effort: null,
+        worktree_id: null,
+        terminal_id: leadId,
+        session: lead.agent.session,
+        history: [],
+        state: "running",
+        created_at: at,
+        updated_at: at,
+        removed_at: null,
+      };
+      // Each navigation gets its own bridge parameters, including the PM model.
+      const fixture = await page.context().newPage();
+      try {
+        await open(fixture, width, `/?project=${projectId}`, {
+          project: fixtureProject,
+          terminals: [{ ...lead, agent: { ...lead.agent, model } }, worker],
+          pm,
+        });
+        await showOverviewRails(fixture, width);
+        const card = fixture.locator(".ov-pm");
+        const name = card.getByText(`Claude · ${model}`, { exact: true });
+        const terminal = card.getByRole("button", { name: "Открыть терминал" });
+        await expect(name).toBeVisible();
+        await expect(terminal).toBeVisible();
+        await expect(
+          fixture.getByText("Работа команды", { exact: true }),
+        ).toBeVisible();
+        await fixture.evaluate(() => document.fonts.ready);
+        await shot(fixture, {
+          path: info.outputPath(
+            `overview-pm-${width}-${model === "ade-replay" ? "replay" : "long"}.png`,
+          ),
+          fullPage: true,
+          animations: "disabled",
+        });
+        expect.soft(await overviewTextFit(fixture), model).toEqual([]);
+        const lines = await name.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          return new Set([...range.getClientRects()].map((rect) => rect.top))
+            .size;
+        });
+        expect.soft(lines, `${model}: PM name lines`).toBe(1);
+        if (width === 1200) {
+          const nameBox = await name.boundingBox();
+          const buttonBox = await terminal.boundingBox();
+          expect
+            .soft(buttonBox?.y ?? 0, `${model}: terminal below the name`)
+            .toBeGreaterThanOrEqual((nameBox?.y ?? 0) + (nameBox?.height ?? 0));
+        }
+      } finally {
+        await fixture.close();
+      }
+    }
+  });
 }
 
 for (const width of [390, 1440]) {
