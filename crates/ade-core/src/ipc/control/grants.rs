@@ -196,11 +196,19 @@ pub(in crate::ipc) fn coarse(
         Request::SettingsReset(reset) => Some(reset.args.id.as_str()),
         _ => None,
     };
-    if setting_id
+    if let Some(setting) = setting_id
         .and_then(crate::settings::definition)
-        .is_some_and(|setting| setting.guard == "owner_only")
+        .filter(|setting| setting.guard == "owner_only")
     {
-        return Err(denied(caller.seat(), op, "owner_only"));
+        let mut refusal = denied(caller.seat(), op, "owner_only");
+        refusal.details.insert("id".into(), json!(setting.id));
+        refusal.message = if let Some(location) = &setting.managed_in {
+            refusal.details.insert("managed_in".into(), json!(location));
+            format!("Only the owner can change this. Manage it in {location}")
+        } else {
+            "Only the owner can change this.".into()
+        };
+        return Err(refusal);
     }
     match cell(caller.seat(), scoped_op(op, request)) {
         None => Err(denied(caller.seat(), op, "owner_only")),
