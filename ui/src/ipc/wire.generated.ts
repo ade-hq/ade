@@ -31,6 +31,18 @@ export type Wire = {
       result: Session_status_result;
       idempotent: false;
     };
+    "core.autostart": {
+      args: Session_Empty;
+      result: Session_autostart_status;
+      idempotent: false;
+    };
+    "core.set_autostart": {
+      args: {
+        enabled: boolean;
+      };
+      result: Session_autostart_status;
+      idempotent: false;
+    };
     "core.set_projects_root": {
       args: {
         path: Common_PathArg;
@@ -879,6 +891,10 @@ export type Session_status_result = {
   close_behavior?: Session_CloseBehavior;
   restore_summary?: Session_RestoreEntry[];
   control?: Common_ControlAvailability;
+};
+
+export type Session_autostart_status = {
+  state: "on" | "off" | "needs_user_approval" | "unavailable";
 };
 
 export type Common_PathArg = string;

@@ -2278,6 +2278,16 @@ export const en = {
       skipFolderTrust: "Skip folder trust prompts for adehq projects",
       skipFolderTrustHint:
         "Applies when adehq starts agents in projects and worktrees. Clients keep any trust they already saved.",
+      startAtLogin: {
+        label: "Start at login",
+        hint: "The adehq core starts at the next login, even if you stopped it when closing the window.",
+        needsUserApproval:
+          "Allow adehq to start at login in your system settings.",
+        unavailable: "Start at login is unavailable on this computer.",
+        readError: "Could not check start at login.",
+        writeError: "Could not change start at login.",
+        retry: "Check again",
+      },
       developerModeHint: "Shows demo data and the demo terminal in Settings.",
     },
     language: { label: "Language", names: { ru: "Русский", en: "English" } },

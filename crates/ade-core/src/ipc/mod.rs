@@ -297,6 +297,8 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "core.set_close_behavior",
     "core.dismiss_restore_summary",
     "core.status",
+    "core.autostart",
+    "core.set_autostart",
     "events.subscribe",
     "events.unsubscribe",
     "operation.get",

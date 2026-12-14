@@ -142,6 +142,8 @@ requests! {
     UsageSpend(Call<usage::UsageSpendArgs>) => "usage.spend", "usage", "spend_request";
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
+    CoreAutostart(Call<EmptyArgs>) => "core.autostart", "session", "autostart_request";
+    CoreSetAutostart(Call<session::SetAutostartArgs>) => "core.set_autostart", "session", "set_autostart_request";
     CoreSetCloseBehavior(Call<session::SetCloseBehaviorArgs>) => "core.set_close_behavior", "session", "set_close_behavior_request";
     CorePrepareWindowClose(IdempotentCall<EmptyArgs>) => "core.prepare_window_close", "session", "prepare_window_close_request";
     CoreCancelWindowClose(Call<EmptyArgs>) => "core.cancel_window_close", "session", "cancel_window_close_request";

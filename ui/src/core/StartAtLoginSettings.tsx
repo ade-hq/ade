@@ -1,0 +1,80 @@
+import { Show, createSignal, onSettled } from "solid-js";
+import { SettingsSwitch } from "../components/SettingsSwitch";
+import type { CoreClient } from "../ipc/client";
+import type { Result } from "../ipc/wire";
+import { strings } from "../strings";
+import { useCore } from "./parts";
+
+const text = strings.shell.settings.startAtLogin;
+type Status = Result<"core.autostart">;
+
+export function StartAtLoginSettings() {
+  const core = useCore();
+  return (
+    <Show when={core?.terminalClient()} keyed>
+      {(client) => <StartAtLoginSwitch client={client} />}
+    </Show>
+  );
+}
+
+function StartAtLoginSwitch(props: { client: CoreClient }) {
+  const [state, setState] = createSignal<Status["state"]>();
+  const [busy, setBusy] = createSignal(false);
+  const [failure, setFailure] = createSignal<"read" | "write">();
+
+  async function update(enabled?: boolean) {
+    if (busy()) return;
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      const status =
+        enabled === undefined
+          ? await props.client.request("core.autostart", {})
+          : await props.client.request("core.set_autostart", { enabled });
+      setState(status.state);
+    } catch {
+      setState(undefined);
+      setFailure(enabled === undefined ? "read" : "write");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  onSettled(() => {
+    void update();
+  });
+
+  return (
+    <div class="start-at-login-settings">
+      <SettingsSwitch
+        label={text.label}
+        hint={text.hint}
+        checked={state() === "on" || state() === "needs_user_approval"}
+        disabled={busy() || state() === undefined || state() === "unavailable"}
+        onChange={(checked) => void update(checked)}
+      />
+      <Show when={state() === "needs_user_approval"}>
+        <p role="status" class="muted">
+          {text.needsUserApproval}
+        </p>
+      </Show>
+      <Show when={state() === "unavailable"}>
+        <p role="status" class="muted">
+          {text.unavailable}
+        </p>
+      </Show>
+      <Show when={failure()}>
+        {(kind) => (
+          <>
+            <div class="core-error" role="alert">
+              <p>{kind() === "read" ? text.readError : text.writeError}</p>
+            </div>
+            <button type="button" class="quiet" onClick={() => void update()}>
+              {text.retry}
+            </button>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}

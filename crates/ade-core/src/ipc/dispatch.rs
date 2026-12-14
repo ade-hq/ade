@@ -2,6 +2,8 @@
 
 mod task_calls;
 
+use ade_platform::{Autostart, IfCoreRunning, PlatformError};
+
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -33,8 +35,8 @@ use crate::{
         events::CoreData,
         requests::Request,
         session::{
-            OperationGetResult, ReloadEnvironmentResult, StatusResult, SubscribeArgs,
-            SubscriptionSnapshot, UnsubscribeResult,
+            AutostartState, AutostartStatus, OperationGetResult, ReloadEnvironmentResult,
+            StatusResult, SubscribeArgs, SubscriptionSnapshot, UnsubscribeResult,
         },
         terminals::InputResult,
     },
@@ -106,6 +108,8 @@ impl Call {
         matches!(
             self.decoded,
             Ok(Request::CoreReloadEnvironment(_)
+                | Request::CoreAutostart(_)
+                | Request::CoreSetAutostart(_)
                 | Request::AccountDetect(_)
                 | Request::AccountProbeHome(_)
                 | Request::AccountResolve(_)
@@ -685,6 +689,12 @@ impl Service {
                 limits: self.limits.clone(),
                 control: Some(self.control_availability.clone()),
             }),
+            Request::CoreAutostart(_) => autostart_result(self.platform.lifetime.autostart())?,
+            Request::CoreSetAutostart(call) => autostart_result(
+                self.platform
+                    .lifetime
+                    .set_autostart(call.args.enabled, IfCoreRunning::Keep),
+            )?,
             Request::CoreSetCloseBehavior(call) => {
                 self.set_close_behavior(principal, call.args.behavior)?;
                 object(json!({"behavior": call.args.behavior}))
@@ -1458,6 +1468,33 @@ fn dispatch_module(
             .map(object),
         _ => Err(internal()),
     }
+}
+
+fn autostart_result(
+    result: Result<Autostart, PlatformError>,
+) -> Result<JsonObject, Error<ErrorCode>> {
+    let state = match result {
+        Ok(Autostart::On) => AutostartState::On,
+        Ok(Autostart::Off) => AutostartState::Off,
+        Ok(Autostart::NeedsUserApproval) => AutostartState::NeedsUserApproval,
+        Ok(Autostart::Unavailable { .. }) | Err(PlatformError::Unsupported { .. }) => {
+            AutostartState::Unavailable
+        }
+        Err(cause) => {
+            let code = match cause {
+                PlatformError::Conflict { .. } => ErrorCode::Conflict,
+                PlatformError::Timeout { .. } => ErrorCode::Timeout,
+                _ => ErrorCode::Internal,
+            };
+            return Err(error(
+                code,
+                "Could not read or change start at login",
+                code == ErrorCode::Timeout,
+                json!({"platform_code": cause.code()}),
+            ));
+        }
+    };
+    Ok(object(AutostartStatus { state }))
 }
 
 pub(super) fn unsupported(op: &str) -> Error<ErrorCode> {

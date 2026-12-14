@@ -85,6 +85,12 @@ stop_weston() {
 
 cleanup() {
   stop_weston
+  if [[ -n ${autostart_unit_path:-} && -f $autostart_unit_path ]]; then
+    autostart_systemctl disable --runtime "$autostart_unit" 2>/dev/null || true
+    autostart_systemctl stop "$autostart_unit" 2>/dev/null || true
+    rm -f -- "$autostart_unit_path"
+    autostart_systemctl daemon-reload 2>/dev/null || true
+  fi
   if [[ -n $fixture_pid ]]; then
     kill "$fixture_pid" 2>/dev/null || true
     wait "$fixture_pid" 2>/dev/null || true
@@ -1230,5 +1236,76 @@ else
     fi
     if ((tasks_failed == 0)); then overview_window; fi
   fi
+fi
+# ADE-205 uses its own runtime-only user unit. The two windows enable and
+# disable once, with a stop and restart between them.
+autostart_systemctl() {
+  XDG_RUNTIME_DIR="$user_runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime/bus" \
+    systemctl --user --no-ask-password --no-pager "$@"
+}
+
+autostart_window() {
+  local mode=$1 width=$2 height=$3 script="$work/start-at-login.js"
+  local socket="ade-e2e-autostart-$width"
+  {
+    printf 'globalThis.ADE_E2E_AUTOSTART = "%s";\n' "$mode"
+    cat "$ADE_E2E_SCRIPT"
+  } >"$script"
+  local display=(xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24"
+    env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11)
+  if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; then
+    start_weston "$width" "$height" "$socket" || return 1
+    display=(env -u DISPLAY "${russian[@]}" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh"
+      WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland)
+  fi
+  window "$out/start-at-login-$width.log" "${display[@]}" ADE_E2E_SCRIPT="$script" \
+    ADE_E2E_ROOT="$autostart_root" ADE_E2E_INSTANCE="$autostart_instance" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime/bus" "$desktop"
+  stop_weston
+  ((status == 0))
+}
+
+check_autostart() {
+  local expected_enabled=$1 expected_active=$2 enabled active
+  enabled=$(autostart_systemctl is-enabled "$autostart_unit") || true
+  active=$(autostart_systemctl is-active "$autostart_unit") || true
+  printf 'Start at login fixture: %s, %s\n' "$enabled" "$active"
+  [[ $enabled == "$expected_enabled" && $active == "$expected_active" ]]
+}
+
+start_at_login() {
+  autostart_instance="${suffix}login"
+  autostart_root="$work/login"
+  autostart_unit="ade-core-test-$autostart_instance.service"
+  install -d -m 0700 "$autostart_root" "$autostart_root/config" || return 1
+  mkdir -p "$user_runtime/systemd/user" || return 1
+  cp "$root/config/config.toml" "$autostart_root/config/config.toml" || return 1
+  autostart_unit_path="$user_runtime/systemd/user/$autostart_unit"
+  cat >"$autostart_unit_path" <<EOF
+[Service]
+Type=notify
+TimeoutStartSec=30
+TimeoutStopSec=45
+Environment="HOME=$home"
+Environment="XDG_RUNTIME_DIR=$user_runtime"
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=$user_runtime/bus"
+ExecStart="$core" --service --test-loopback "$autostart_root/port.json" --test-origin http://127.0.0.1 --test-root "$autostart_root" --test-instance "$autostart_instance"
+[Install]
+WantedBy=default.target
+EOF
+  autostart_systemctl daemon-reload &&
+    autostart_systemctl start "$autostart_unit" &&
+    check_autostart disabled active &&
+    autostart_window enable 1440 900 &&
+    check_autostart enabled-runtime inactive &&
+    rm -f -- "$autostart_root/port.json" &&
+    autostart_systemctl start "$autostart_unit" &&
+    autostart_window disable 390 844 &&
+    check_autostart disabled active
+}
+
+if ((status == 0)) && ! start_at_login; then
+  echo "FAIL: start at login fixture did not complete" >&2
+  status=1
 fi
 exit "$status"

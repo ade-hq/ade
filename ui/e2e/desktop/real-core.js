@@ -2845,6 +2845,38 @@
     );
   }
 
+  async function startAtLogin(mode) {
+    await openSettings("general");
+    const row = document.querySelector(".start-at-login-settings");
+    const loginSwitch = () =>
+      row?.querySelector('input[role="switch"]:not(:disabled)');
+    const enabling = mode === "enable";
+    await check(
+      `Settings ${mode}s start at login at ${window.innerWidth}px`,
+      async () => {
+        const input = await until("start at login state from the core", () => {
+          const input = loginSwitch();
+          return shown(input) && input.checked === !enabling ? input : null;
+        });
+        const bounds = row.getBoundingClientRect();
+        if (
+          !text(row).includes("Запускать при входе в систему") ||
+          bounds.left < 0 ||
+          bounds.right > window.innerWidth
+        )
+          throw new Error(
+            "the Russian start at login switch must fit in Settings",
+          );
+        input.click();
+        await until("updated start at login state", () => {
+          const input = loginSwitch();
+          return input && input.checked === enabling;
+        });
+      },
+    );
+    await shot(`settings-start-at-login-${window.innerWidth}`);
+  }
+
   // ADE-114: the wizard's parts, for the runs below.
   const wizardBox = () => document.querySelector("section.wizard");
   const wizardField = (label) => {
@@ -3363,7 +3395,16 @@
     ) {
       await enableTerminalScreenReader();
     }
-    if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
+    if (globalThis.ADE_E2E_AUTOSTART) {
+      await startAtLogin(globalThis.ADE_E2E_AUTOSTART);
+      if (globalThis.ADE_E2E_AUTOSTART === "enable" && failures === 0) {
+        // The native close destroys the window. The shell verifies that it
+        // stopped the fixture unit and left its start-at-login link enabled.
+        await log("finished failures=0");
+        await call("window_finish_close", { stopCore: true });
+        return;
+      }
+    } else if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
       await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);

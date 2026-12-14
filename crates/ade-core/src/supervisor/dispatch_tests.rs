@@ -165,6 +165,92 @@ fn reload_and_snapshot_share_the_core_cursor() {
 }
 
 #[test]
+fn start_at_login_reads_and_updates_fake_lifetime() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(scratch.path())).unwrap();
+    platform
+        .lifetime
+        .install(&scratch.path().join("ade-core"))
+        .unwrap();
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut stream = core.connect();
+    core.greet(&mut *stream);
+    let instance = core.wait_initialized(&mut *stream)["result"]["core"]["instance_id"].clone();
+
+    assert_eq!(
+        core.request(&mut *stream, 2, "core.autostart", json!({}))["result"],
+        json!({"state": "off"})
+    );
+    assert_eq!(
+        core.request(
+            &mut *stream,
+            3,
+            "core.set_autostart",
+            json!({"enabled": true})
+        )["result"],
+        json!({"state": "on"})
+    );
+    assert_eq!(
+        core.client.lifetime.autostart().unwrap(),
+        ade_platform::Autostart::On
+    );
+    assert_eq!(
+        core.request(&mut *stream, 4, "core.autostart", json!({}))["result"],
+        json!({"state": "on"})
+    );
+    assert_eq!(
+        core.request(
+            &mut *stream,
+            5,
+            "core.set_autostart",
+            json!({"enabled": false})
+        )["result"],
+        json!({"state": "off"})
+    );
+    assert_eq!(
+        core.client.lifetime.autostart().unwrap(),
+        ade_platform::Autostart::Off
+    );
+    assert_eq!(
+        core.request(&mut *stream, 6, "core.status", json!({}))["result"]["core"]["instance_id"],
+        instance
+    );
+    assert_eq!(core.stop(&mut *stream)["code"], "shutting_down");
+}
+
+#[test]
+fn start_at_login_refuses_to_disable_when_it_would_stop_the_core() {
+    use ade_platform::{Autostart, IfCoreRunning};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(scratch.path())).unwrap();
+    platform
+        .lifetime
+        .install(&scratch.path().join("ade-core"))
+        .unwrap();
+    platform
+        .lifetime
+        .set_autostart(true, IfCoreRunning::Keep)
+        .unwrap();
+    machine.set_faults(|faults| faults.autostart_off_conflicts_while_running = true);
+
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut stream = core.connect();
+    core.greet(&mut *stream);
+    core.wait_initialized(&mut *stream);
+    let refused = core.request(
+        &mut *stream,
+        2,
+        "core.set_autostart",
+        json!({"enabled": false}),
+    );
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert!(core.client.lifetime.running().unwrap().is_some());
+    assert_eq!(core.stop(&mut *stream)["code"], "shutting_down");
+    assert_eq!(core.client.lifetime.autostart().unwrap(), Autostart::On);
+}
+
+#[test]
 fn stop_rejects_new_requests_and_drains_an_active_request() {
     let scratch = tempfile::tempdir().unwrap();
     let (mut platform, machine) = platform(FakeConfig::new(scratch.path())).unwrap();

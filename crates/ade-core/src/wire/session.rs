@@ -15,6 +15,24 @@ wire_enum!(HelloTag { Hello });
 wire_enum!(WelcomeTag { Welcome });
 wire_enum!(ByeTag { Bye });
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SetAutostartArgs {
+    pub enabled: bool,
+}
+
+wire_enum!(AutostartState {
+    On,
+    Off,
+    NeedsUserApproval,
+    Unavailable
+});
+
+#[derive(Serialize, Deserialize)]
+pub struct AutostartStatus {
+    pub state: AutostartState,
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NotificationChannels {

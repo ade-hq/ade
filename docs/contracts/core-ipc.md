@@ -454,6 +454,8 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `core.dismiss_restore_summary` | session | write | none (owner only) | by value | `dismiss_restore_summary_request` / `dismiss_restore_summary_response` |
 | `core.set_projects_root` | session | write | none (owner only) | by value | `set_projects_root_request` / `set_projects_root_response` |
 | `core.set_folder_trust` | session | write | none (owner only) | by value | `set_folder_trust_request` / `set_folder_trust_response` |
+| `core.autostart` | session | read | none (owner and paired devices) | n/a | `autostart_request` / `autostart_response` |
+| `core.set_autostart` | session | write | none (owner and paired devices) | by value | `set_autostart_request` / `set_autostart_response` |
 | `core.reload_environment` | session | control | none | by value | `reload_env_request` / `reload_env_response` |
 | `events.subscribe` | session | read | topics, project | connection | `subscribe_request` / `subscribe_response` |
 | `events.unsubscribe` | session | read | subscription | connection | `unsubscribe_request` / `unsubscribe_response` |
@@ -502,6 +504,8 @@ Each operation below lists its arguments, its result, its errors beyond those an
 ### 4.3 Projects family (`projects.schema.json`)
 
 **`core.set_folder_trust`** takes and returns `{skip_folder_trust}`. It saves the boolean in the core's `config.toml`, defaulting to `true` when the key is absent. A change publishes `core.updated`. Supporting cores include the boolean in `core.status` and the core snapshot. The next ADE role launch reads the saved value (adapters.md 2.2).
+
+**`core.autostart`** takes `{}`. **`core.set_autostart`** takes `{enabled}`. Both return `{state}` with one of `on`, `off`, `needs_user_approval` or `unavailable`. The core reads the preference from the OS service manager. Installation defaults to off. The setter uses `IfCoreRunning::Keep` so disabling start at login keeps the current core running or returns a conflict if the OS cannot do both. Stopping the core when closing the desktop window preserves the preference for the next login.
 
 The projects root is one directory, by default `Paths::projects_root_default()` (`~/project`; `%USERPROFILE%\project` on Windows). The core reads `config.toml` at startup and takes runtime changes through `core.set_projects_root`. Newly registered projects must be Git main worktrees inside the root, at any depth, outside `<root>/.worktrees`. Registered projects elsewhere stay usable and the UI marks them as outside the current projects folder.
 
@@ -1220,6 +1224,7 @@ Names are platform.md's, matching its section 14. This contract calls them and d
 | `native(PlatformConfig)`; `PlatformConfig.root_override`, `instance_suffix`, `trace_sinks`; `Platform.trace` | one platform per core; test isolation; stage trace | 1.7, 2.1, 5.5 |
 | `CoreLifetime::acquire_instance`, `InstanceGuard` (`set_phase`, `record`), `InstanceRecord`, `InstancePhase`, `notify_ready`, `notify_stopping`, `stop_requested` | lock, instance record, service readiness, ordered stop | 1.2, 1.5, 1.7 |
 | `CoreLifetime::start(StartWait)`, `running`, `stop(budget)`, `stop_and_hold(budget)`, `status`; `Started`, `Stopped` | bridge start; offline restore | 1.2, 2.2, 6.5 |
+| `CoreLifetime::autostart`, `set_autostart` | Settings start at login switch | 4.2 |
 | `Paths::rendezvous`; `LocalIpc::address`, `bind`, `connect`; `IpcListener::accept`; `IpcConnection`, `PeerIdentity` | the local endpoint | 1.2, 2.2, 3.1 |
 | `PtySystem::spawn`; `PtyChild { control, input, tree }`; `PtyOutput::bytes`, `settled`, `closed`; `Settled`, `OutputEnd` | terminals, their output and late results | 4.5.3, 4.5.6, 5.1 |
 | `PtyInput::write` | the serialized writer | 4.5.5, 5.4 |
@@ -1233,7 +1238,7 @@ Names are platform.md's, matching its section 14. This contract calls them and d
 | `PlatformError::code()` | error mapping | 2.9 |
 | `Trace::emit`, `Trace::flush`, `TraceMark`, `Stage::Core` | query and reply markers; the last flush of the ordered stop | 1.5, 5.5 |
 
-Not used by the core in S1: `SecretStore`, `Sandbox`, `Paths::case_sensitivity`, `Paths::bundled_exe` (the desktop shell card's), `Shells::available`, `ProcessTree::members` (records, `unit` and `StopReport` carry what 4.5.10 needs). `CoreLifetime::install`, `uninstall`, `autostart` and `set_autostart` belong to the desktop shell card.
+Not used by the core in S1: `SecretStore`, `Sandbox`, `Paths::case_sensitivity`, `Paths::bundled_exe` (the desktop shell card's), `Shells::available`, `ProcessTree::members` (records, `unit` and `StopReport` carry what 4.5.10 needs). The desktop shell owns `CoreLifetime::install` and `uninstall`.
 
 ### 8.2 Assumptions and their status
 

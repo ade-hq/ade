@@ -365,6 +365,39 @@
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "#/$defs/status_result" } }
     },
+    "autostart_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "core.autostart" }, "args": { "$ref": "#/$defs/Empty" }, "op_id": false },
+      "unevaluatedProperties": false
+    },
+    "autostart_status": {
+      "type": "object",
+      "required": ["state"],
+      "properties": { "state": { "enum": ["on", "off", "needs_user_approval", "unavailable"] } },
+      "additionalProperties": false
+    },
+    "autostart_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/autostart_status" } }
+    },
+    "set_autostart_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "core.set_autostart" },
+        "args": {
+          "type": "object",
+          "required": ["enabled"],
+          "properties": { "enabled": { "type": "boolean" } },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "set_autostart_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/autostart_status" } }
+    },
     "set_projects_root_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

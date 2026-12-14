@@ -14,10 +14,12 @@ import type { JSX } from "@solidjs/web";
 import { AccountsSettings } from "../accounts/AccountsSettings";
 import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
+import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { createAction, ErrorMessage, useCore } from "../core/parts";
 import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
+import { StartAtLoginSettings } from "../core/StartAtLoginSettings";
 import { WindowCloseSetting } from "../core/WindowClose";
 import {
   ProjectsSourceContext,
@@ -125,43 +127,12 @@ function NeedsCore(props: { section: SettingsSection }) {
   );
 }
 
-function Switch(props: {
-  label: string;
-  hint?: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  disabled?: boolean;
-  class?: string;
-}) {
-  return (
-    <label class={["settings-switch", props.class]}>
-      <span class="settings-switch-text">
-        <span>{props.label}</span>
-        <Show when={props.hint}>
-          {(hint) => <span class="muted">{hint()}</span>}
-        </Show>
-      </span>
-      <input
-        type="checkbox"
-        role="switch"
-        checked={props.checked}
-        disabled={props.disabled}
-        onChange={(event) => {
-          const next = event.currentTarget.checked;
-          event.currentTarget.checked = props.checked;
-          props.onChange(next);
-        }}
-      />
-    </label>
-  );
-}
-
 function FolderTrust(props: { core: CoreActions }) {
   const action = createAction(props.core);
   return (
     <Show when={props.core.skipFolderTrust() !== undefined}>
       <div>
-        <Switch
+        <SettingsSwitch
           label={text.settings.skipFolderTrust}
           hint={text.settings.skipFolderTrustHint}
           checked={props.core.skipFolderTrust() === true}
@@ -203,7 +174,7 @@ function General(props: { offerDeveloper: boolean }) {
             onChange={setLanguage}
           />
         </div>
-        <Switch
+        <SettingsSwitch
           class="terminal-screen-reader"
           label={strings.terminal.screenReader}
           checked={screenReaderMode()}
@@ -212,8 +183,9 @@ function General(props: { offerDeveloper: boolean }) {
         <Show when={core} keyed>
           {(actions) => <FolderTrust core={actions} />}
         </Show>
+        <StartAtLoginSettings />
         <Show when={props.offerDeveloper}>
-          <Switch
+          <SettingsSwitch
             label={text.settings.developerMode}
             hint={text.settings.developerModeHint}
             checked={developerMode()}
