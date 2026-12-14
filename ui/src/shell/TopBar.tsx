@@ -2,7 +2,8 @@
 // voice input and notifications. On a phone the sections open from the menu
 // button and search from its own button, so one row stays enough. In the
 // desktop window without a system title bar it is the window's header too:
-// its empty space moves the window and the window buttons sit at its right.
+// its empty space moves the window and the window buttons sit at its right,
+// or on macOS the system's traffic lights at its start (ADE-199).
 import {
   Show,
   createEffect,
@@ -50,6 +51,7 @@ export function TopBar(props: {
   const noticesTitle = createUniqueId();
   let notices: HTMLDialogElement | undefined;
   const ownFrame = desktopWindow()?.ownFrame === true;
+  const trafficLights = ownFrame && desktopWindow()?.trafficLights === true;
   const inputId = createUniqueId();
   const scopeId = createUniqueId();
   const [searchOpen, setSearchOpen] = createSignal(false);
@@ -80,7 +82,8 @@ export function TopBar(props: {
     <header
       class="app-header topbar"
       ref={(element) => (header = element)}
-      data-own-frame={ownFrame ? "" : undefined}
+      data-own-frame={ownFrame && !trafficLights ? "" : undefined}
+      data-traffic-lights={trafficLights ? "" : undefined}
       onMouseDown={ownFrame ? pressHeader : undefined}
       onDblClick={ownFrame ? doubleClickHeader : undefined}
     >
@@ -187,7 +190,7 @@ export function TopBar(props: {
           </button>
         </form>
       </dialog>
-      <Show when={ownFrame}>
+      <Show when={ownFrame && !trafficLights}>
         <WindowControls />
       </Show>
     </header>

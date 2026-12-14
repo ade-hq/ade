@@ -149,9 +149,20 @@ button.primary .icon {
   padding-inline-end: var(--window-reserve);
 }
 
+/* The macOS window's header (ADE-199): the system title bar is hidden over
+   the page, and its traffic lights sit at the start of the first row, where
+   the window puts them (crates/ade-platform/src/desktop.rs). The header
+   starts after them and draws no window buttons. */
+.topbar[data-traffic-lights] {
+  /* The lights from the window's edge: a 20 px inset, two 20 px steps and
+     the last 14 px light. */
+  --traffic-lights: 4.625rem;
+  padding-inline-start: calc(var(--traffic-lights) + var(--space-3));
+}
+
 /* The search still takes the row's free space; its smaller basis lets the
    header stay one row down to about the width where today's top bar wraps. */
-.topbar[data-own-frame] .topbar-search {
+.topbar:is([data-own-frame], [data-traffic-lights]) .topbar-search {
   flex-basis: 10rem;
 }
 
@@ -225,6 +236,13 @@ button.primary .icon {
     flex: 0 0 calc(var(--sections-width) - var(--space-4) - var(--space-3));
   }
 
+  /* There too after the traffic lights. */
+  .topbar[data-traffic-lights] .wordmark {
+    flex-basis: calc(
+      var(--sections-width) - var(--traffic-lights) - 2 * var(--space-3)
+    );
+  }
+
   /* As in the references, the mark sits in the rail's column: the rail's
      edge runs up through the bar, and the bar's lower edge starts there. */
   .app-header {
@@ -271,11 +289,12 @@ button.primary .icon {
     margin-inline-end: calc(var(--space-4) - var(--window-reserve));
   }
 
-  /* So that the icons share the first row with the window buttons, as in the
-     top bar under a system title bar, search collapses into the command
-     palette's button: Ctrl+K opens the palette, and its «Поиск проектов»
-     command opens the project search. */
-  .topbar[data-own-frame] .topbar-search-toggle {
+  /* So that the icons share the first row with the window buttons or the
+     traffic lights, as in the top bar under a system title bar, search
+     collapses into the command palette's button: Ctrl+K (Cmd+K on macOS)
+     opens the palette, and its «Поиск проектов» command opens the project
+     search. */
+  .topbar:is([data-own-frame], [data-traffic-lights]) .topbar-search-toggle {
     display: none;
   }
 }
@@ -288,22 +307,22 @@ button.primary .icon {
 
 /* The window's title fits beside the controls without the mark. */
 @media (max-width: 25.5rem) {
-  .topbar[data-own-frame] .wordmark {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark {
     font-size: 1rem;
   }
 
-  .topbar[data-own-frame] .wordmark > .ade-mark {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark > .ade-mark {
     display: none;
   }
 }
 
 /* At the minimum window width, keep the mark and the accessible name. */
 @media (max-width: 23.5rem) {
-  .topbar[data-own-frame] .wordmark > .ade-mark {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark > .ade-mark {
     display: block;
   }
 
-  .topbar[data-own-frame] .wordmark > span {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark > span {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
