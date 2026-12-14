@@ -317,6 +317,84 @@ fn codex_usage_replays_the_interrupted_batch_after_core_restart() {
 }
 
 #[test]
+fn codex_usage_recovers_a_previously_verified_range_after_core_restart() {
+    let ledger = Ledger::new();
+    let file = ledger.file("source", "rollout-id-override");
+    let (first, resumed) = turns();
+    {
+        let (mut store, _guard) = ledger.store();
+        let mut state = ledger.launch(&mut store, 1, "source", None);
+        verify(&mut state, SESSION);
+        fs::write(&file, first).unwrap();
+        ledger.interrupt_batch();
+        assert!(store.sync_claude_usage("tab", &mut state, true).is_err());
+        assert_eq!(ledger.count("usage_records"), 0);
+        let observed_end: i64 = ledger
+            .db
+            .query_row(
+                "SELECT observed.value FROM generations g
+             JOIN json_each(g.launch, '$.adapter.usage_ends') observed ON observed.key = ?1
+             WHERE g.terminal_id = 'tab' AND g.n = 1",
+                [file.to_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            u64::try_from(observed_end).unwrap(),
+            fs::metadata(&file).unwrap().len()
+        );
+
+        // Persist the verification change from an in-CLI /new, which retains the old thread id.
+        ledger
+            .db
+            .execute(
+                "UPDATE generations SET launch = json_set(launch,
+                    '$.adapter.binding.session.verification', 'unverified',
+                    '$.adapter.binding.session.resumable', json('false'))
+                 WHERE terminal_id = 'tab' AND n = 1",
+                [],
+            )
+            .unwrap();
+        ledger.allow_batches();
+        append(&file, resumed);
+    }
+
+    let mut core = Core::start(
+        ledger.machine.another_instance(),
+        ledger.machine.another_instance(),
+    );
+    let mut client = core.connect();
+    core.greet(&mut *client);
+    let status = core.wait_initialized(&mut *client);
+    assert_eq!(status["result"]["core"]["state"], "ready", "{status}");
+    assert_eq!(ledger.count("usage_records"), 1);
+    assert_eq!(ledger.buckets(), [(1, SESSION.into(), "source".into())]);
+    core.stop(&mut *client);
+}
+
+#[test]
+fn codex_usage_waits_for_the_first_rollout() {
+    let ledger = Ledger::new();
+    let file = ledger.file("source", "rollout-id-override");
+    let (mut store, _guard) = ledger.store();
+    let mut state = ledger.launch(&mut store, 1, "source", None);
+    verify(&mut state, SESSION);
+    store.sync_claude_usage("tab", &mut state, false).unwrap();
+    assert!(!state.binding.notes.contains(&AdapterNote::UsageUnreadable));
+    assert_eq!(ledger.count("adapter_cursors"), 0);
+
+    let (first, _) = turns();
+    fs::write(&file, first).unwrap();
+    drain(&mut store, &mut state);
+    assert_eq!(ledger.count("usage_records"), 1);
+    assert!(!state.binding.notes.contains(&AdapterNote::UsageUnreadable));
+
+    fs::remove_file(file).unwrap();
+    store.sync_claude_usage("tab", &mut state, false).unwrap();
+    assert!(state.binding.notes.contains(&AdapterNote::UsageUnreadable));
+}
+
+#[test]
 fn codex_usage_deduplicates_a_carried_response_across_homes() {
     let ledger = Ledger::new();
     let (mut store, _guard) = ledger.store();

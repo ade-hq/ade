@@ -251,7 +251,7 @@ Actual charges come only from a provider read that ADE supports, and there is no
 Coverage says how many launches in the result's scope have recorded usage, per client, and never turns a missing record into zero usage.
 
 - Scope. A launch counts when it is a generation of a role tab (a terminal with a `role_id`), started before `to` and not ended before `from` (`generations.started_at`, `ended_at`). The filter applies as to buckets: `project_id` by the terminal's project, `role_id` by its role, `client` by `launch.client`, and `account_id` by `launch.account_id` (`null`: launches without an account). `model` does not apply. A bucket's model is the response's own and only falls back to the launch's, so the launch cannot say which model it served. With a `model` filter, `model_filter_ignored` is true and the UI says «запуски без учёта модели».
-- `intake` is a property of the client, fixed in the core build: `supported` for `claude_code`, `qwen_code` and `antigravity`, whose adapters record usage (adapters 7), and `not_built` for `codex` until its usage card changes the constant.
+- `intake` is a property of the client, fixed in the core build: `supported` for `claude_code`, `codex`, `qwen_code` and `antigravity`, whose adapters record usage (adapters 7).
 - `launches` counts the launches in scope; `with_usage` counts those with at least one bucket in the period under the filter without `model` (joined on terminal and generation).
 - One entry per client with a launch in scope or a bucket in the result, in the client order of 2.4.
 
@@ -1104,7 +1104,7 @@ Sizes are my estimate of the change, tests included. Every card adds tests, fixt
 | R1 | A maker changes a list price. | Equivalents keep using the entry in force at each bucket's hour; a release adds a new entry with its own `from`. Between the change and the release the view shows the older price with its date. |
 | R2 | A client starts reporting a new model id, such as a dated snapshot. | Its buckets are unpriced until a release adds an entry for that exact id with its own evidence; no prefix entry covers snapshots of one family. The row says «нет цены», never a neighbour's price. |
 | R3 | Prices that depend on request size, cache lifetime or tier. | The bucket does not keep them, so the entry holds the lowest price and the equivalent says «от» (3.4). |
-| R4 | Codex usage is not recorded. | Codex accounts still show their limits and their `bound` and `saved` relations; «Расход» and «Модели» show its launches as `not_built` until the Codex usage card changes `intake`. |
+| R4 | A Codex launch has no recorded usage. | «Расход» and «Модели» show Codex as `supported` and include the launch in the count without recorded usage. A new rollout can be absent until the first turn. A known rollout that becomes unreadable is reported on the role. |
 | R5 | The limit percent and ADE's spend disagree, because the percent includes use outside ADE. | Both views say what they count (6.5); neither is adjusted to the other. |
 | R6 | A phone list grows long with many accounts, rows or models. | The initial state draws five rows per list and folds the rest (6.7); S4-L3's spec taps every fold and counts the entries. |
 | R7 | The adapters' session formats change (adapters R1). | Usage stops being recorded for that client; its launches show as without usage in coverage (3.6), and the role shows `usage_unreadable` (adapters 7 rule 7). |

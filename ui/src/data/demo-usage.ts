@@ -207,10 +207,7 @@ export function createDemoUsageSource(
         if (!items) return [];
         return {
           client,
-          intake:
-            client === "codex"
-              ? ("not_built" as const)
-              : ("supported" as const),
+          intake: "supported" as const,
           launches: items.reduce((sum, item) => sum + item.launches, 0),
           with_usage: items.reduce((sum, item) => sum + item.withUsage, 0),
         };
