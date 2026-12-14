@@ -151,6 +151,7 @@ pub async fn e2e_hidden_webview(app: tauri::AppHandle) -> Result<(), String> {
                 &window,
                 concat!(
                     "(() => { globalThis.adeProbe = 'waiting'; ",
+                    "setTimeout(() => { globalThis.adeProbe = 'finished'; }, 50); ",
                     "return 'waiting'; })()"
                 )
                 .into(),
