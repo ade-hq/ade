@@ -2,13 +2,12 @@
 
 mod task_calls;
 
-use ade_platform::{Autostart, IfCoreRunning, PlatformError};
-
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
 
+use ade_platform::{Autostart, IfCoreRunning, PlatformError};
 use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -690,11 +689,18 @@ impl Service {
                 control: Some(self.control_availability.clone()),
             }),
             Request::CoreAutostart(_) => autostart_result(self.platform.lifetime.autostart())?,
-            Request::CoreSetAutostart(call) => autostart_result(
-                self.platform
-                    .lifetime
-                    .set_autostart(call.args.enabled, IfCoreRunning::Keep),
-            )?,
+            Request::CoreSetAutostart(call) => {
+                let _pass = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                autostart_result(
+                    self.platform
+                        .lifetime
+                        .set_autostart(call.args.enabled, IfCoreRunning::Keep),
+                )?
+            }
             Request::CoreSetCloseBehavior(call) => {
                 self.set_close_behavior(principal, call.args.behavior)?;
                 object(json!({"behavior": call.args.behavior}))
