@@ -186,6 +186,7 @@ jobs:
       - *bun
       - *restore-bun
       - *install
+      - *pull-playwright
       # phone-e2e.sh builds the wasm and the phone site once, then runs the
       # phone e2e through the local relay for both Chromium and WebKit, so one
       # shared job covers both browsers without building twice.
