@@ -652,8 +652,11 @@ for (const width of [390, 1440]) {
     expect
       .soft(Math.abs(load.inset - worktree.inset), "space above the head")
       .toBeLessThanOrEqual(1);
-    // The button keeps its 44 px target above and below its drawn box.
-    await machine.scrollIntoViewIfNeeded();
+    // The button keeps its 44 px target above and below its drawn box. It is
+    // centred first, so the target past its box is on screen to be hit.
+    await machine.evaluate((button) =>
+      button.scrollIntoView({ block: "center" }),
+    );
     const reach = await machine.evaluate((button) => {
       const box = button.getBoundingClientRect();
       const x = box.left + box.width / 2;
