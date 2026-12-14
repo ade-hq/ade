@@ -827,9 +827,6 @@ fn projected_home(machine: &Machine) -> (HomeSpec, Manifest) {
 
 #[test]
 fn drift_check_100_skills_timing() {
-    if std::env::var_os("CI").is_none() {
-        return;
-    }
     use std::io::Write;
     use std::time::Instant;
 
@@ -867,17 +864,19 @@ fn drift_check_100_skills_timing() {
     let manifest = Manifest::from_projection(ACCOUNT, 1, "rulesync@46.0.0", &projection);
     assert_eq!(manifest.entries.len(), 100);
     let roots = roots_of(&machine, &home);
-    let started = Instant::now();
+    let started = std::env::var_os("CI").map(|_| Instant::now());
     let report = drift::check(&machine.fs, &roots, &manifest);
-    let elapsed = started.elapsed();
+    let elapsed = started.map(|started| started.elapsed());
     assert_eq!(report.state, State::Ok);
     assert!(report.findings.is_empty());
-    writeln!(
-        std::io::stdout(),
-        "ADE-198 drift_check_100_skills_timing: {} microseconds",
-        elapsed.as_micros()
-    )
-    .unwrap();
+    if let Some(elapsed) = elapsed {
+        writeln!(
+            std::io::stdout(),
+            "ADE-198 drift_check_100_skills_timing: {} microseconds",
+            elapsed.as_micros()
+        )
+        .unwrap();
+    }
 }
 
 #[test]

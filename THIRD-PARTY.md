@@ -10,7 +10,6 @@ The machine-readable inventory is `third-party/inventory.json`, and the notices 
 
 | Component | Licence | Planned use |
 | --- | --- | --- |
-| Basic Memory | AGPL-3.0 | Separate program, installed on first enablement |
 | Piper | GPL-3.0 | Separate program, downloaded on first voice enablement |
 | sherpa-onnx | Apache-2.0 | Embedded |
 | Supertonic | Its own model licence | Downloaded on first enablement; use limits are shown |
@@ -21,7 +20,7 @@ The machine-readable inventory is `third-party/inventory.json`, and the notices 
 | Component | Licence | Use |
 | --- | --- | --- |
 | SQLite | Public domain | The core's store, built into `ade-core` from the source that `libsqlite3-sys` bundles |
-| serde_yaml_ng 0.10 and unsafe-libyaml 0.2 | MIT or Apache-2.0, and MIT | YAML front matter of source rules and skills, read in `ade-core` |
+| serde_yaml_ng 0.10 and unsafe-libyaml 0.2 | MIT | YAML front matter of source rules and skills, read in `ade-core` |
 | tar 0.4 and filetime 0.2 | MIT or Apache-2.0 | Read the tar archives of the Node release and of the npm packages, in `ade-core` |
 | flate2 1 | MIT or Apache-2.0 | Gunzip for the same archives, with its pure Rust backend |
 

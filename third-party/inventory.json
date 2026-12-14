@@ -194,7 +194,7 @@
       "id": "serde-yaml-ng",
       "name": "serde_yaml_ng",
       "version": "0.10",
-      "licence": "MIT OR Apache-2.0",
+      "licence": "MIT",
       "delivery": "embedded",
       "mention": "serde_yaml_ng 0.10",
       "locks": [
