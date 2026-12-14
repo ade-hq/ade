@@ -1,0 +1,488 @@
+[
+  {
+    "id": "language",
+    "section": "general",
+    "scope": "app",
+    "kind": "choice",
+    "default": "system",
+    "allowed": [
+      "system",
+      "ru",
+      "en"
+    ],
+    "label": {
+      "en": "Language",
+      "ru": "Язык"
+    },
+    "description": {
+      "en": "Choose the language of the ADE interface. System follows the language of each device.",
+      "ru": "Выберите язык интерфейса ADE. Системный язык определяется на каждом устройстве."
+    },
+    "effect": {
+      "en": "Updates menus, buttons and messages immediately.",
+      "ru": "Сразу обновляет меню, кнопки и сообщения."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "Language",
+      "ru": "Язык"
+    }
+  },
+  {
+    "id": "terminal_screen_reader",
+    "section": "general",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Terminal screen reader",
+      "ru": "Экранный диктор в терминале"
+    },
+    "description": {
+      "en": "",
+      "ru": ""
+    },
+    "effect": {
+      "en": "Updates accessibility mode in open terminals.",
+      "ru": "Меняет режим доступности в открытых терминалах."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "screen reader",
+      "ru": "экранный диктор"
+    }
+  },
+  {
+    "id": "skip_folder_trust",
+    "section": "general",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Skip folder trust prompts for adehq projects",
+      "ru": "Пропускать вопрос о доверии к папкам проектов"
+    },
+    "description": {
+      "en": "Applies when adehq starts agents in projects and worktrees. Clients keep any trust they already saved.",
+      "ru": "Действует при запуске агентов из adehq в проектах и worktree. Уже сохранённое доверие остаётся у клиентов."
+    },
+    "effect": {
+      "en": "Changes the trust setup for the next agent launch.",
+      "ru": "Меняет настройку доверия при следующем запуске агента."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "folder trust",
+      "ru": "доверие к папкам"
+    }
+  },
+  {
+    "id": "start_at_login",
+    "section": "general",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Start at login",
+      "ru": "Запуск при входе"
+    },
+    "description": {
+      "en": "The adehq core starts at the next login, even if you stopped it when closing the window.",
+      "ru": "Ядро adehq запустится при следующем входе в систему, даже если вы остановили его при закрытии окна."
+    },
+    "effect": {
+      "en": "Updates the operating system's login registration. The system may ask for approval.",
+      "ru": "Обновляет автозапуск в системе. Система может запросить подтверждение."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "start at login",
+      "ru": "запуск при входе"
+    }
+  },
+  {
+    "id": "developer_mode",
+    "section": "general",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Developer section",
+      "ru": "Раздел для разработчика"
+    },
+    "description": {
+      "en": "Shows demo data and the demo terminal in Settings.",
+      "ru": "Показывает демоданные и демо-терминал в настройках."
+    },
+    "effect": {
+      "en": "Updates the list of Settings sections immediately.",
+      "ru": "Сразу обновляет список разделов настроек."
+    },
+    "restart_required": false,
+    "guard": "none"
+  },
+  {
+    "id": "close_behavior",
+    "section": "general",
+    "scope": "app",
+    "kind": "choice",
+    "default": "keep",
+    "allowed": [
+      "keep",
+      "stop",
+      "ask"
+    ],
+    "label": {
+      "en": "When closing the window",
+      "ru": "При закрытии окна"
+    },
+    "description": {
+      "en": "Choose whether the desktop window keeps the core and agents running, stops them, or asks each time.",
+      "ru": "Выберите, оставить ли ядро и агентов работать, остановить их или спрашивать при каждом закрытии окна."
+    },
+    "effect": {
+      "en": "Applies the next time the desktop window closes.",
+      "ru": "Действует при следующем закрытии окна."
+    },
+    "restart_required": false,
+    "guard": "none"
+  },
+  {
+    "id": "desktop_notifications",
+    "section": "notifications",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Desktop notifications",
+      "ru": "Уведомления на рабочем столе"
+    },
+    "description": {
+      "en": "Show a system notification when an agent needs input or approval, goes quiet, or reaches a limit.",
+      "ru": "Показывает системное уведомление, когда агент ждёт ответа или подтверждения, долго молчит или достигает лимита."
+    },
+    "effect": {
+      "en": "Changes delivery of future desktop notifications.",
+      "ru": "Меняет доставку следующих уведомлений на рабочем столе."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "Desktop",
+      "ru": "Рабочий стол"
+    }
+  },
+  {
+    "id": "telegram_notifications",
+    "section": "notifications",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Telegram notifications",
+      "ru": "Уведомления в Telegram"
+    },
+    "description": {
+      "en": "Send agent notifications to your linked Telegram chat. Connect the chat from Settings first.",
+      "ru": "Отправляет уведомления агентов в привязанный чат Telegram. Подключите чат в настройках."
+    },
+    "effect": {
+      "en": "Changes delivery of future Telegram notifications.",
+      "ru": "Меняет доставку следующих уведомлений в Telegram."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "Telegram",
+      "ru": "Telegram"
+    }
+  },
+  {
+    "id": "lan_enabled",
+    "section": "access",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Browser access on the local network",
+      "ru": "Доступ из браузера в локальной сети"
+    },
+    "description": {
+      "en": "Allow paired browsers to connect to ADE over your local network.",
+      "ru": "Разрешает привязанным браузерам подключаться к ADE по локальной сети."
+    },
+    "effect": {
+      "en": "Starts or stops the local-network listener.",
+      "ru": "Запускает или останавливает приём подключений по локальной сети."
+    },
+    "restart_required": false,
+    "guard": "ui_confirmation",
+    "summary": {
+      "en": "Local browser",
+      "ru": "Браузер в локальной сети"
+    }
+  },
+  {
+    "id": "lan_port",
+    "section": "access",
+    "scope": "app",
+    "kind": "integer",
+    "default": 8740,
+    "allowed": {
+      "min": 1,
+      "max": 65535
+    },
+    "label": {
+      "en": "Port",
+      "ru": "Порт"
+    },
+    "description": {
+      "en": "TCP port used by the local-network browser listener. Choose a free port from 1 to 65535.",
+      "ru": "TCP-порт доступа из браузера в локальной сети. Выберите свободный порт от 1 до 65535."
+    },
+    "effect": {
+      "en": "Changes the address paired browsers use to reach ADE.",
+      "ru": "Меняет адрес, по которому привязанные браузеры подключаются к ADE."
+    },
+    "restart_required": false,
+    "guard": "ui_confirmation"
+  },
+  {
+    "id": "phone_access",
+    "section": "access",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Phone access over the internet",
+      "ru": "Доступ с телефона через интернет"
+    },
+    "description": {
+      "en": "Pair a phone in Settings to reach this computer through the relay. Paired phones can be removed from the device list.",
+      "ru": "Привяжите телефон в настройках для доступа к компьютеру через ретранслятор. Привязку можно удалить из списка устройств."
+    },
+    "effect": {
+      "en": "Pairing grants that phone remote access to this computer.",
+      "ru": "Привязка разрешает этому телефону удалённый доступ к компьютеру."
+    },
+    "restart_required": false,
+    "guard": "ui_confirmation",
+    "summary": {
+      "en": "phone",
+      "ru": "телефон"
+    }
+  },
+  {
+    "id": "cli_sessions",
+    "section": "cli",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Command-line access",
+      "ru": "Доступ из командной строки"
+    },
+    "description": {
+      "en": "Approve a separate CLI session to use ade outside role tabs. A session is limited to one project, role set and expiry.",
+      "ru": "Подтвердите отдельную сессию, чтобы пользоваться ade вне вкладок ролей. У сессии есть проект, набор прав и срок действия."
+    },
+    "effect": {
+      "en": "An approval grants the requested CLI session. Ending it revokes access.",
+      "ru": "Подтверждение выдаёт доступ для сессии CLI. Завершение сессии отзывает доступ."
+    },
+    "restart_required": false,
+    "guard": "ui_confirmation",
+    "summary": {
+      "en": "Approved sessions outside role tabs",
+      "ru": "Подтверждённые сессии вне вкладок ролей"
+    }
+  },
+  {
+    "id": "projects_root",
+    "section": "folder",
+    "scope": "app",
+    "kind": "path",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Projects folder",
+      "ru": "Папка проектов"
+    },
+    "description": {
+      "en": "Choose an existing writable folder where ADE discovers projects and puts new projects and worktrees.",
+      "ru": "Выберите существующую папку с правом записи, где ADE ищет проекты и создаёт новые проекты и worktree."
+    },
+    "effect": {
+      "en": "Changes future discovery and creation. Existing projects stay in place.",
+      "ru": "Меняет место поиска и создания проектов. Существующие проекты остаются на месте."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "Where projects and their worktrees live",
+      "ru": "Где лежат проекты и их worktree"
+    }
+  },
+  {
+    "id": "show_deploy",
+    "section": "overview",
+    "scope": "project",
+    "kind": "boolean",
+    "default": true,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Show Deploy on the overview",
+      "ru": "Показывать деплой на обзоре"
+    },
+    "description": {
+      "en": "Show the Deploy card on this project's overview.",
+      "ru": "Показывает карточку деплоя на обзоре этого проекта."
+    },
+    "effect": {
+      "en": "Updates the overview layout for this project.",
+      "ru": "Меняет раскладку обзора этого проекта."
+    },
+    "restart_required": false,
+    "guard": "none"
+  },
+  {
+    "id": "agent_mode",
+    "section": "project",
+    "scope": "project",
+    "kind": "choice",
+    "default": "team",
+    "allowed": [
+      "team",
+      "solo"
+    ],
+    "label": {
+      "en": "Agent mode",
+      "ru": "Режим агентов"
+    },
+    "description": {
+      "en": "Choose whether ADE runs a team of roles or a single agent for this project.",
+      "ru": "Выберите, работает ли над проектом команда ролей или один агент."
+    },
+    "effect": {
+      "en": "Changes how ADE presents and launches roles for this project.",
+      "ru": "Меняет отображение и запуск ролей проекта."
+    },
+    "restart_required": false,
+    "guard": "none"
+  },
+  {
+    "id": "accounts",
+    "section": "accounts",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Accounts",
+      "ru": "Аккаунты"
+    },
+    "description": {
+      "en": "Manage the agent clients and accounts this installation can launch. A sign-in is completed in the client.",
+      "ru": "Управляйте клиентами и аккаунтами агентов, которых может запускать ADE. Вход выполняется в самом клиенте."
+    },
+    "effect": {
+      "en": "Changes which accounts are available for agent launches.",
+      "ru": "Меняет набор аккаунтов, доступных для запуска агентов."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "Agent clients and their accounts",
+      "ru": "Клиенты агентов и их аккаунты"
+    }
+  },
+  {
+    "id": "catalogue",
+    "section": "catalogue",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Skills and MCP",
+      "ru": "Навыки и MCP"
+    },
+    "description": {
+      "en": "Choose which skills, rules, MCP servers and memory tools are available in the catalogue preview.",
+      "ru": "Выберите навыки, правила, MCP-серверы и инструменты памяти в предпросмотре каталога."
+    },
+    "effect": {
+      "en": "Updates the demo catalogue choices.",
+      "ru": "Меняет выбранные параметры демокаталога."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "Skills, rules, MCP and memory",
+      "ru": "Навыки, правила, MCP и память"
+    }
+  },
+  {
+    "id": "demo_data",
+    "section": "developer",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Demo data",
+      "ru": "Демоданные"
+    },
+    "description": {
+      "en": "Open sample projects and terminals to see how ADE behaves with different datasets.",
+      "ru": "Откройте примеры проектов и терминалов, чтобы увидеть ADE с разными наборами данных."
+    },
+    "effect": {
+      "en": "Changes the data shown in the demo window.",
+      "ru": "Меняет данные в демонстрационном окне."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "Demo data, worst case, terminal",
+      "ru": "Демоданные, крайний случай, терминал"
+    }
+  }
+]
