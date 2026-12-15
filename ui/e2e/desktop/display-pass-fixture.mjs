@@ -216,6 +216,7 @@ await until(
 const team = Object.fromEntries(
   (await roles()).map((entry) => [entry.key, entry]),
 );
+console.log("Five sandbox replay roles are running");
 const tree = (await owner("worktree.list", { project_id })).worktrees.find(
   (entry) => entry.id === team["worker-1"].worktree_id,
 );
@@ -437,6 +438,7 @@ if (
 await run("lead", "merge", "approve", key, "--head", head);
 git(project.path, "merge", "-q", "--ff-only", head);
 await run("lead", "merge", "record", key, "--commit", head);
+console.log("Sandbox task passed handoff, review, both gate results and merge");
 
 const longTitle =
   "МеждународнаяПроверкаОбновленияСчётчика CounterResetRegressionAcrossEverySupportedKeyboardLayout";
@@ -495,7 +497,7 @@ const companion = {
   },
   agent_mode: "team",
   roles: Array.from({ length: 16 }, (_, index) => ({
-    key: `check-${index + 1}`,
+    key: index === 15 ? "pm" : `check-${index + 1}`,
     title: `AccessibilityRegressionVerificationRole ${index + 1}`,
     client: "claude_code",
     model: "claude-opus-4-8",
@@ -533,7 +535,11 @@ await save(join(companion.code.path, ".git", "display-pass-replay.json"), {
     ...waiting("output", "Keyboard verification ready."),
   ],
 });
-const { plan_hash } = await owner("project.plan", { args: companion });
+const { plan_hash, plan } = await owner("project.plan", { args: companion });
+if (plan.problems.length)
+  throw new Error(
+    `The keyboard project plan was refused: ${plan.problems.map(({ pointer, code }) => `${pointer ?? "plan"} ${code}`).join(", ")}`,
+  );
 const companionResult = await owner("project.create", {
   args: companion,
   plan_hash,
@@ -630,6 +636,7 @@ await until(
   },
   50_000,
 );
+console.log("The companion replay role resumed on the reserve account");
 const remainingLimit = await owner("agent.start", {
   project_id: companionResult.project.id,
   role: { key: "check-2", title: companion.roles[1].title },
