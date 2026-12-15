@@ -1,7 +1,9 @@
 import { CoreError } from "../ipc/client";
 import type {
   Common_TaskBoardAssignee,
+  Common_TaskBoardPatch,
   Common_TaskBoardStatus,
+  Common_task_update_args,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { TeamSession } from "./session";
@@ -10,6 +12,66 @@ import { isClosed, type Task } from "./team-source";
 export const columns = ["backlog", "todo", "in_progress", "done"] as const;
 export type BoardStatus = Common_TaskBoardStatus;
 export type Assignee = Common_TaskBoardAssignee;
+
+interface BoardDraft {
+  title: string;
+  body: string;
+  parent: string;
+  status: BoardStatus;
+  labels: string;
+  assignees: Assignee[];
+  pullRequest: string;
+}
+
+export function boardDraft(task?: Task): BoardDraft {
+  return {
+    title: task?.title ?? "",
+    body: task?.request?.body ?? "",
+    parent: task?.parentId ?? "",
+    status: task ? boardStatus(task) : "backlog",
+    labels: task?.board?.labels.join("\n") ?? "",
+    assignees:
+      task?.board?.assignees.map((assignee) => ({ ...assignee })) ?? [],
+    pullRequest: task?.board?.pull_request_url ?? "",
+  };
+}
+
+export function boardLabels(input: string): string[] {
+  return [
+    ...new Set(
+      input
+        .split(/\r?\n/u)
+        .map((label) => label.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+export function boardEditPatch(
+  before: BoardDraft,
+  after: BoardDraft,
+): Omit<Common_task_update_args, "task_id"> {
+  const board: Common_TaskBoardPatch = {};
+  const statusChanged = after.status !== before.status;
+  if (statusChanged) board.status = after.status;
+  if (JSON.stringify(after.assignees) !== JSON.stringify(before.assignees))
+    board.assignees = after.assignees;
+  const labels = boardLabels(after.labels);
+  if (labels.join("\n") !== boardLabels(before.labels).join("\n"))
+    board.labels = labels;
+  const link = after.pullRequest.trim();
+  if (link !== before.pullRequest.trim()) board.pull_request_url = link || null;
+  const title = after.title.trim();
+  return {
+    ...(statusChanged ? { board_before_id: null } : {}),
+    ...(Object.keys(board).length ? { board } : {}),
+    ...(title !== before.title.trim() ? { title } : {}),
+    ...(after.body !== before.body ? { body: after.body } : {}),
+    ...(after.parent !== before.parent
+      ? { parent_id: after.parent || null }
+      : {}),
+  };
+}
 
 export function boardStatus(task: Task): BoardStatus {
   if (task.board) return task.board.status;

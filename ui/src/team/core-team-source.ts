@@ -525,13 +525,22 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       if (summary.project_id !== feed.projectId) return;
       feed.summaries.set(summary.id, event.ev);
       changed(feed, summary.id);
+      const previousAssignment = feed.byId.get(summary.id)?.holder
+        ?.assignment_id;
+      const assignment = summary.holder?.assignment_id;
       remember(feed, summary);
-      // A journal row after the stop means the holder went on (tasks.md 2.4).
       const journal = event.data.event;
-      if (journal?.kind === "worker_ended")
+      // The marker belongs to the current assignment and its generation.
+      const currentAssignment =
+        assignment !== undefined && assignment === journal?.data.assignment_id;
+      if (journal?.kind === "worker_ended" && currentAssignment)
         feed.ended.set(summary.id, strings.team.at(journal.at));
-      else if (journal) feed.ended.set(summary.id, null);
-      else if (feed.ended.get(summary.id))
+      else if (
+        previousAssignment !== assignment ||
+        (journal?.kind === "session_changed" && currentAssignment)
+      ) {
+        feed.ended.set(summary.id, null);
+      } else if (!journal && feed.ended.get(summary.id))
         // The core clears the stop without a journal row when the holder
         // goes on (tasks.md 2.4): a change of status alone reads it again.
         void readMarker(client, feed, summary.id).catch(() => undefined);

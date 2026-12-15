@@ -6,6 +6,7 @@ import { CoreHarness, type Request } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
 import type {
   Common_AdapterRole,
+  Common_TaskBoard,
   Common_TaskDetail,
   Common_TaskEvent,
   Common_TaskMail,
@@ -425,6 +426,77 @@ describe("the core-backed team source", () => {
     await tick();
     expect(last(changes, "ALPHA-1")?.holderEnded).toBeNull();
   });
+
+  test("board activity preserves a stopped worker until its execution resumes", async () => {
+    const core = new FakeCore();
+    const assignmentId = "assignment-t1";
+    const initialBoard: Common_TaskBoard = {
+      status: "in_progress",
+      position: 0,
+      assignees: [],
+      labels: [],
+      sprint_id: null,
+      archived_at: null,
+    };
+    const task = summary("t1", "ALPHA-1", {
+      step: "worker",
+      holder: {
+        holder: { kind: "role", role_id: "w1" },
+        assignment_id: assignmentId,
+        purpose: "work",
+      },
+      board: initialBoard,
+    });
+    core.tasks = [task];
+    core.details.set(task.id, work(task, null));
+    const { changes } = await follow(core);
+    const holderEnded = () => last(changes, task.key)?.holderEnded;
+    let n = 0;
+    const publish = (
+      row: Common_TaskSummary,
+      kind: Common_TaskEvent["kind"],
+      data: Common_TaskEvent["data"],
+    ) => {
+      core.updated(row, {
+        n: ++n,
+        task_id: row.id,
+        project_id: row.project_id,
+        kind,
+        by: { kind: "core" },
+        at,
+        data,
+      });
+      return tick();
+    };
+
+    await publish(task, "worker_ended", { assignment_id: assignmentId });
+    const stoppedAt = holderEnded();
+    expect(stoppedAt).toBeTruthy();
+
+    await publish(task, "updated", { comment: "Still waiting" });
+    expect(holderEnded()).toBe(stoppedAt);
+
+    const board: Common_TaskBoard = { ...initialBoard, status: "todo" };
+    const moved = { ...task, board };
+    await publish(moved, "updated", { board, fields: ["board.status"] });
+    expect(holderEnded()).toBe(stoppedAt);
+
+    const archived = { ...board, archived_at: at };
+    const archivedTask = { ...moved, board: archived };
+    await publish(archivedTask, "updated", {
+      board: archived,
+      fields: ["board.archived_at"],
+    });
+    expect(holderEnded()).toBe(stoppedAt);
+
+    await publish(archivedTask, "session_changed", { assignment_id: "other" });
+    expect(holderEnded()).toBe(stoppedAt);
+    await publish(archivedTask, "session_changed", {
+      assignment_id: assignmentId,
+    });
+    expect(holderEnded()).toBeNull();
+  });
+
   test("mail during a reconnect's reads never keeps the older holder (B1, round 2)", async () => {
     const first = new FakeCore();
     first.tasks = [summary("t1", "ALPHA-1")];
