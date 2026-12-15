@@ -112,16 +112,18 @@ impl Service {
             snapshot.read_resume(self, &store)?;
             snapshot
         };
-        let note = self
-            .pty
-            .handover_note_preview(snapshot.terminal.as_ref(), snapshot.generation.as_ref());
         let confirm_default = self
             .handover_confirm_default
             .confirm(snapshot.from.client, snapshot.to.client);
         let mut result = HandoverPreviewResult {
             estimate: true,
             resume: snapshot.resume.clone(),
-            note,
+            note: NotePreview {
+                possible_after_wait: false,
+                eligible_now: false,
+                reason: Some(NoteReason::NoNoteTransport),
+                reason_now: Some(NoteReason::NoNoteTransport),
+            },
             confirm_default,
             parts: Vec::new(),
             files: None,
@@ -559,47 +561,5 @@ fn target(
             .or_else(|| same.then(|| role.effort.clone()).flatten()),
         account_id,
         session_id: None,
-    }
-}
-
-pub(crate) fn note_preview(
-    generation: Option<&Generation>,
-    running: bool,
-    last_write: Option<i64>,
-    unsettled: bool,
-) -> NotePreview {
-    let reason = if !running {
-        Some(NoteReason::NotRunning)
-    } else if generation.is_none_or(|generation| {
-        generation.binding.session.verification != AdapterVerification::Verified
-    }) {
-        Some(NoteReason::Unverified)
-    } else if generation
-        .is_some_and(|generation| generation.binding.client != AccountClient::ClaudeCode)
-    {
-        Some(NoteReason::ClientCannotConfirmIdle)
-    } else {
-        None
-    };
-    let reason_now = generation
-        .filter(|_| reason.is_none())
-        .and_then(|generation| {
-            if !generation.confirmed_idle(last_write) || unsettled {
-                Some(NoteReason::NotIdle)
-            } else if last_write.is_some_and(|write| {
-                generation
-                    .last_prompt_submit
-                    .is_none_or(|submitted| write > submitted)
-            }) {
-                Some(NoteReason::DraftPossible)
-            } else {
-                None
-            }
-        });
-    NotePreview {
-        possible_after_wait: reason.is_none(),
-        eligible_now: reason.is_none() && reason_now.is_none(),
-        reason,
-        reason_now,
     }
 }

@@ -296,10 +296,7 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                     },
                 ),
             };
-            let check_colleague = matches!(
-                (expected, op),
-                (b'S', "dialogue.read") | (b'L', "terminal.send")
-            );
+            let check_colleague = (expected, op) == (b'S', "dialogue.read");
             for (target, inside) in [(&own, true), (&other, false)]
                 .into_iter()
                 .chain(check_colleague.then_some((&own, false)))
@@ -310,6 +307,18 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                 let args = message["args"].as_object().unwrap();
                 let result = grants::coarse(&caller, &principal, op, &request, true)
                     .and_then(|()| grants::scope(&store, &caller, &principal, op, &request, args));
+                if op == "terminal.send" {
+                    assert_eq!(result.unwrap_err().code, ErrorCode::Unsupported);
+                    for principal in [&owner, &phone] {
+                        assert_eq!(
+                            grants::coarse(&Caller::Owner, principal, op, &request, true)
+                                .unwrap_err()
+                                .code,
+                            ErrorCode::Unsupported
+                        );
+                    }
+                    continue;
+                }
                 let code = match expected {
                     b'-' => Some(ErrorCode::PermissionDenied),
                     b'?' => match op {
@@ -322,7 +331,6 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                         | "worktree.create"
                         | "worktree.remove"
                         | "control.session.open" => None,
-                        "terminal.send" => Some(ErrorCode::Unsupported),
                         _ => panic!("Missing approval admission contract for {op}"),
                     },
                     b'a' | b'R' => None, // Receipt ownership is checked before target scope.

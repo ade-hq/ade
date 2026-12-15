@@ -534,7 +534,7 @@ fn reach_says_which_way_in_is_open() {
         };
         assert_eq!(reach(json!({"kind":"owner"})), "owner");
         assert_eq!(reach(json!({"kind":"role","role_id":idle})), "stopped");
-        assert_eq!(reach(to(&claude)), "nudge");
+        assert_eq!(reach(to(&claude)), "on_read");
         assert_eq!(reach(to(&codex)), "on_read");
         assert_eq!(reach(to(&external)), "on_read");
         inbox(&core, &codex).iter().for_each(|message| {
@@ -547,9 +547,17 @@ fn reach_says_which_way_in_is_open() {
             .unwrap();
         });
         let (wait, connection) = begin(&core, &codex, json!([{"kind":"mail"}]), 60_000).unwrap();
-        assert_eq!(reach(to(&codex)), "waiting");
-        let (result, _) = wait.finish(connection).await.unwrap();
+        let message = send(&core, &pm, &project, to(&codex), "Through the wait").unwrap();
+        assert_eq!(message["delivery"]["reach"], "waiting");
+        let (result, delivery) = wait.finish(connection).await.unwrap();
         assert_eq!(result.state, EventWaitResultState::Met);
+        let id = message["id"].as_str().unwrap();
+        assert_eq!(result.messages[0].id, id);
+        delivery.unwrap().after_write(&core.service)();
+        assert_delivery(&core, id, "delivered", 1);
+        call(&core, &codex, "mail.ack", json!({"message_ids":[id]})).unwrap();
+        assert_delivery(&core, id, "acked", 1);
+        assert!(inbox(&core, &codex).is_empty());
     });
 }
 

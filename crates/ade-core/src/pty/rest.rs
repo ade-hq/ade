@@ -1,4 +1,4 @@
-//! The current writer and adapter evidence required by idle-gated input.
+//! The writer and adapter evidence for a role's rest state.
 
 use crate::{
     claude::Generation,
@@ -8,8 +8,7 @@ use crate::{
 use super::Manager;
 
 pub(crate) enum Rest<'a> {
-    /// `last_write` is the tab's last input as judged here: whoever types
-    /// does so only while it is still that.
+    /// `last_write` is the tab's last input when rest was checked.
     Ready {
         at: &'a str,
         last_write: Option<i64>,
@@ -21,8 +20,7 @@ pub(crate) enum Rest<'a> {
 }
 
 impl Manager {
-    /// Inspect under the caller's store lock. A caller that queues input must
-    /// check for intervening input under the writer lock before enqueueing.
+    /// Inspect under the caller's store lock.
     pub(crate) fn role_rest<'a>(&self, id: &str, adapter: &'a Generation) -> Rest<'a> {
         if adapter.binding.client != AccountClient::ClaudeCode {
             return Rest::NoSource;
@@ -118,57 +116,45 @@ mod tests {
         (writer, tab)
     }
 
-    /// `type_if_unchanged` as `type_line` calls it, with the stamp the rest
-    /// check judged.
-    fn nudge(writer: &Writer, judged: Option<i64>) -> bool {
-        writer.type_if_unchanged(
-            judged,
-            b"line".to_vec(),
-            Duration::from_millis(100),
-            b"\r".to_vec(),
-        )
-    }
-
     #[test]
-    fn nothing_is_typed_into_a_tab_a_handover_holds() {
+    fn a_handover_hold_refuses_terminal_input() {
         let (writer, tab) = writer();
+        let pending = writer.reserve_input(1).unwrap();
         writer.hold_for_handover();
         assert!(!writer.resting_since(None));
-        assert!(!nudge(&writer, None));
+        assert!(writer.reserve_input(1).is_err());
+        assert!(pending.submit(b"x".to_vec()).is_err());
         tab.holds(b"");
+        let reply = b"\x1b[1;1R";
+        assert!(writer.priority(reply.to_vec()).is_ok());
+        tab.holds(reply);
+        writer.release_handover_hold();
+        assert!(writer.resting_since(None));
+        let _ = writer.reserve_input(1).unwrap().submit(b"x".to_vec());
+        tab.holds(b"\x1b[1;1Rx");
+        writer.stop();
     }
 
     #[test]
-    fn nothing_is_typed_while_input_is_pending() {
+    fn a_pending_reservation_keeps_the_writer_from_rest() {
         let (writer, tab) = writer();
         let pending = writer.reserve_input(1).unwrap();
         assert!(!writer.resting_since(None));
-        assert!(!nudge(&writer, None));
         tab.holds(b"");
         drop(pending);
-        assert!(nudge(&writer, None));
-        tab.holds(b"line\r");
+        assert!(writer.resting_since(None));
+        writer.stop();
     }
 
     #[test]
-    fn input_between_the_rest_check_and_the_line_leaves_the_draft_alone() {
+    fn input_invalidates_the_previous_rest_check() {
         let (writer, tab) = writer();
         let judged = writer.last_write();
         let _ = writer.reserve_input(1).unwrap().submit(b"x".to_vec());
         tab.holds(b"x");
-        assert!(!nudge(&writer, judged));
-        // The draft stays a draft: no line and no Enter.
-        tab.holds(b"x");
-        assert!(nudge(&writer, writer.last_write()));
-        tab.holds(b"xline\r");
-    }
-
-    #[test]
-    fn input_during_the_line_waits_behind_its_return() {
-        let (writer, tab) = writer();
-        assert!(nudge(&writer, None));
-        let _ = writer.reserve_input(1).unwrap().submit(b"y".to_vec());
-        tab.holds(b"line\ry");
+        assert!(!writer.resting_since(judged));
+        assert!(writer.resting_since(writer.last_write()));
+        writer.stop();
     }
 
     #[test]

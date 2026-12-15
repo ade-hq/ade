@@ -573,6 +573,7 @@ wire_enum!(AdapterHandoverNoteState {
 });
 wire_enum!(AdapterHandoverNoteReason {
     NotRequested,
+    NoNoteTransport,
     NotRunning,
     Unverified,
     ClientCannotConfirmIdle,

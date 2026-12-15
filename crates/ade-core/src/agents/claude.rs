@@ -212,10 +212,6 @@ impl Generation {
         self.prompt_passed
     }
 
-    pub(crate) fn reports_enabled(&self) -> bool {
-        self.reports_enabled
-    }
-
     /// When the agent last began or ended a turn.
     pub(crate) fn last_turn(&self) -> Option<i64> {
         self.last_prompt_submit.max(self.last_stop)

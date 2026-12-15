@@ -50,7 +50,6 @@ pub(super) struct Reservation<'a> {
     writer: &'a Writer,
     len: usize,
     spent: bool,
-    handover: bool,
 }
 
 impl Reservation<'_> {
@@ -64,14 +63,13 @@ impl Reservation<'_> {
                 queue.bytes -= self.len;
                 return Err(error);
             }
-            if queue.handover_hold && !self.handover {
+            if queue.handover_hold {
                 queue.bytes -= self.len;
                 return Err(handover_conflict());
             }
             queue.input.push_back(Item {
                 data,
                 response: Some(response),
-                then: None,
             });
         }
         self.writer.ready.notify_one();
@@ -90,9 +88,6 @@ impl Drop for Reservation<'_> {
 struct Item {
     data: Vec<u8>,
     response: Option<oneshot::Sender<Result>>,
-    /// Written after a pause, as part of the same item, so no other input
-    /// comes between the two.
-    then: Option<(Duration, Vec<u8>)>,
 }
 
 impl Writer {
@@ -118,16 +113,8 @@ impl Writer {
     /// Reserves queue capacity for `len` bytes of input. The bytes are queued with
     /// `Reservation::submit`; a reservation dropped instead gives the capacity back.
     pub fn reserve_input(&self, len: usize) -> std::result::Result<Reservation<'_>, Failure> {
-        self.reserve_item(len, false)
-    }
-
-    fn reserve_item(
-        &self,
-        len: usize,
-        handover: bool,
-    ) -> std::result::Result<Reservation<'_>, Failure> {
         let mut queue = self.state.lock().expect("PTY input poisoned");
-        if queue.handover_hold && !handover {
+        if queue.handover_hold {
             return Err(handover_conflict());
         }
         self.reserve(&mut queue, len)?;
@@ -135,12 +122,7 @@ impl Writer {
             writer: self,
             len,
             spent: false,
-            handover,
         })
-    }
-
-    pub fn handover_input(&self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
-        self.reserve_item(data.len(), true)?.submit(data)
     }
 
     pub fn handover_held(&self) -> bool {
@@ -169,37 +151,6 @@ impl Writer {
             && self.last_write() == last_write
     }
 
-    /// Queue `data`, a pause and `tail` as one item, only if the writer still
-    /// rests since `last_write`: nothing queued, reserved, unsettled or held.
-    /// Input that arrives afterwards waits behind the item.
-    pub fn type_if_unchanged(
-        &self,
-        last_write: Option<i64>,
-        data: Vec<u8>,
-        pause: Duration,
-        tail: Vec<u8>,
-    ) -> bool {
-        let mut queue = self.state.lock().expect("PTY input poisoned");
-        let len = data.len() + tail.len();
-        if queue.handover_hold
-            || queue.unsettled
-            || queue.bytes != 0
-            || self.last_write() != last_write
-            || self.reserve(&mut queue, len).is_err()
-        {
-            return false;
-        }
-        // Nobody waits for the write itself: the prompt report is the proof.
-        let (response, _) = oneshot::channel();
-        queue.input.push_back(Item {
-            data,
-            response: Some(response),
-            then: Some((pause, tail)),
-        });
-        self.ready.notify_one();
-        true
-    }
-
     pub fn hold_for_handover(&self) {
         self.state.lock().expect("PTY input poisoned").handover_hold = true;
     }
@@ -222,7 +173,6 @@ impl Writer {
         queue.priority.push_back(Item {
             data,
             response: None,
-            then: None,
         });
         self.ready.notify_one();
         Ok(())
@@ -276,7 +226,7 @@ impl Writer {
         }
         let mut removed = 0;
         for item in queue.input.drain(..) {
-            removed += item.data.len() + item.then.as_ref().map_or(0, |(_, tail)| tail.len());
+            removed += item.data.len();
             if let Some(response) = item.response {
                 let _ = response.send(Err(cause.clone()));
             }
@@ -307,15 +257,7 @@ impl Writer {
                 let Some(item) = item else { return };
                 item
             };
-            let mut len = item.data.len();
-            let mut result = write(input, &item.data, &self.last_write);
-            if let Some((pause, tail)) = &item.then {
-                len += tail.len();
-                if result.is_ok() {
-                    std::thread::sleep(*pause);
-                    result = write(input, tail, &self.last_write);
-                }
-            }
+            let result = write(input, &item.data, &self.last_write);
             if let Err(cause) = &result {
                 if cause.details.contains_key("unsettled") {
                     self.finish(
@@ -331,7 +273,7 @@ impl Writer {
                     self.stop();
                 }
             }
-            self.release(len);
+            self.release(item.data.len());
             if let Some(response) = item.response {
                 let _ = response.send(result);
             } else if result.is_ok() {

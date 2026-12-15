@@ -26,7 +26,6 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "role.keep",
     "role.reap",
     "terminal.read",
-    "terminal.send",
     "terminal.wait",
 ];
 

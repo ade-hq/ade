@@ -15,13 +15,12 @@ use crate::{
 };
 
 use super::{roles::*, *};
-use crate::pty::{handover_note::NoteTurn, input::handover_conflict};
+use crate::pty::input::handover_conflict;
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
 const OWNER_NOTE: &str = "owner_note.md";
 const INTERRUPTED_TURN: &str = "interrupted-turn";
-type NoteOutcome = std::result::Result<String, Reason>;
 
 pub(super) struct SpawnCommit {
     pub row: HandoverRecord,
@@ -405,8 +404,7 @@ impl Manager {
         };
         crate::projects::create::fault::point("handover_waiting_idle");
         let result = (|| {
-            flow.wait_idle(wait)?;
-            flow.request_note()?;
+            flow.begin_stop(wait)?;
             flow.stop(args.grace_ms)?;
             flow.enter_build()?;
             flow.build(false, false)
@@ -574,36 +572,54 @@ impl Flow<'_> {
         Err(cause)
     }
 
-    fn wait_idle(&self, wait: Duration) -> Result<()> {
+    fn begin_stop(&mut self, wait: Duration) -> Result<()> {
         let deadline = Instant::now() + wait;
         loop {
             self.service.pty.check_stopping()?;
             {
+                let _order = self.operations.lock().expect("role operations poisoned");
                 let _fence = self
                     .session
                     .lifecycle
                     .lock()
                     .expect("PTY lifecycle poisoned");
-                let db = self.store.lock().expect("store poisoned");
-                active(&db, &self.row)?;
-                let Some(process) = self
+                let mut db = self.store.lock().expect("store poisoned");
+                self.row = active(&db, &self.row)?;
+                let process = self
                     .session
                     .running()
-                    .filter(|process| process.generation == self.row.from_generation)
-                else {
-                    return Ok(());
+                    .filter(|process| process.generation == self.row.from_generation);
+                let held = match process.as_ref() {
+                    Some(process) if wait.is_zero() => {
+                        process.writer.hold_for_handover();
+                        true
+                    }
+                    Some(process) => db
+                        .claude_generation(&self.row.terminal_id, self.row.from_generation)
+                        .map_err(store_failure)?
+                        .is_some_and(|adapter| {
+                            matches!(
+                                self.service.pty.role_rest(&self.session.id, &adapter),
+                                crate::pty::rest::Rest::Ready { last_write, .. }
+                                    if process.writer.check_handover_idle(last_write, true)
+                            )
+                        }),
+                    None => true,
                 };
-                if wait.is_zero() {
-                    return Ok(());
-                }
-                let last_write = process.writer.last_write();
-                if db
-                    .claude_generation(&self.row.terminal_id, self.row.from_generation)
-                    .map_err(store_failure)?
-                    .is_some_and(|adapter| adapter.confirmed_idle(last_write))
-                    && process.writer.check_handover_idle(last_write, false)
-                {
-                    return Ok(());
+                if held {
+                    let reason = match self.row.request.note {
+                        AdapterHandoverNoteMode::Request => Reason::NoNoteTransport,
+                        AdapterHandoverNoteMode::Skip => Reason::NotRequested,
+                    };
+                    self.row.note = note(NoteState::Skipped, Some(reason), None);
+                    phase(&mut self.row, Phase::Stopping, None);
+                    let result = self.update(&mut db);
+                    if result.is_err()
+                        && let Some(process) = process
+                    {
+                        process.writer.release_handover_hold();
+                    }
+                    return result;
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -619,249 +635,7 @@ impl Flow<'_> {
         }
     }
 
-    fn request_note(&mut self) -> Result<()> {
-        let timeout = Duration::from_millis(self.row.request.note_timeout_ms.into());
-        let (process, reason) = {
-            let _order = self.operations.lock().expect("role operations poisoned");
-            let _fence = self
-                .session
-                .lifecycle
-                .lock()
-                .expect("PTY lifecycle poisoned");
-            let mut db = self.store.lock().expect("store poisoned");
-            active(&db, &self.row)?;
-            let process = self
-                .session
-                .running()
-                .filter(|process| process.generation == self.row.from_generation);
-            let adapter = db
-                .claude_generation(&self.row.terminal_id, self.row.from_generation)
-                .map_err(store_failure)?;
-            let last_write = process
-                .as_ref()
-                .and_then(|process| process.writer.last_write());
-            let preview =
-                handover::note_preview(adapter.as_ref(), process.is_some(), last_write, false);
-            let mut reason = if self.row.request.note == AdapterHandoverNoteMode::Skip {
-                Some(Reason::NotRequested)
-            } else {
-                preview.reason.or(preview.reason_now)
-            };
-            if reason.is_none()
-                && let Some(process) = &process
-                && let Some(session) = adapter.and_then(|adapter| adapter.binding.session.id)
-            {
-                if process.writer.check_handover_idle(last_write, true) {
-                    *process
-                        .handover_note
-                        .lock()
-                        .expect("handover note poisoned") =
-                        Some(NoteTurn::new(session, &self.row.id));
-                } else {
-                    reason = Some(if process.writer.last_write() != last_write {
-                        Reason::DraftPossible
-                    } else {
-                        Reason::NotIdle
-                    });
-                }
-            }
-            if let Some(reason) = reason {
-                self.row.note = note(NoteState::Skipped, Some(reason), None);
-            }
-            phase(
-                &mut self.row,
-                Phase::RequestingNote,
-                reason.is_none().then_some(timeout),
-            );
-            self.update(&mut db)?;
-            (process, reason)
-        };
-        if reason.is_some() {
-            return Ok(());
-        }
-        let process = process.ok_or_else(internal)?;
-        crate::projects::create::fault::point("handover_requesting_note");
-        let text = self.note_turn(&process, timeout);
-        let _order = self.operations.lock().expect("role operations poisoned");
-        let _fence = self
-            .session
-            .lifecycle
-            .lock()
-            .expect("PTY lifecycle poisoned");
-        let mut db = self.store.lock().expect("store poisoned");
-        active(&db, &self.row)?;
-        let mut turn = process
-            .handover_note
-            .lock()
-            .expect("handover note poisoned");
-        turn.take();
-        self.row.note = match text {
-            Ok(text)
-                if self
-                    .session
-                    .running()
-                    .is_some_and(|running| running.generation == process.generation) =>
-            {
-                let filtered = handover::filter(&text);
-                let (text, _) = handover::cut_bytes(&filtered, filtered.len() as u64, NOTE_LIMIT);
-                let terminal = terminal(&db, &self.row.terminal_id)?;
-                let note_path = generation_directory(self.service, &terminal).join(GENERATION_NOTE);
-                if write_private(self.service, &note_path, text.as_bytes()).is_ok() {
-                    note(NoteState::Received, None, Some(text.len() as u64))
-                } else {
-                    note(NoteState::Failed, Some(Reason::NotKept), None)
-                }
-            }
-            Ok(_) => note(NoteState::Failed, Some(Reason::Exited), None),
-            Err(reason) => note(NoteState::Failed, Some(reason), None),
-        };
-        // A process exit between recording the note and the stop captures it
-        // on the same path as a requested stop.
-        phase(&mut self.row, Phase::Stopping, None);
-        process.writer.hold_for_handover();
-        self.update(&mut db)
-    }
-
-    fn note_turn(
-        &self,
-        process: &Running,
-        timeout: Duration,
-    ) -> std::result::Result<String, Reason> {
-        let deadline = Instant::now() + timeout;
-        let to = &self.row.request.to;
-        let client = serde_json::to_value(to.client).expect("client serializes");
-        let model = handover::filter(to.model.as_deref().unwrap_or("default"))
-            .replace(char::is_control, " ");
-        let (model, _) = handover::cut_bytes(&model, model.len() as u64, 256);
-        let request = format!(
-            "[adehq handover {}] adehq will now stop this session and hand the role to another agent ({}, {}). Do not run tools or edit files. Reply with a handover note in Markdown for that agent, under 3,000 words. Begin your reply with the line [adehq note {}], then these sections: Goal; Done; Current state of the work and the worktree; Next steps; Decisions and open questions for the owner; Pitfalls and dead ends; Key files and commands. Reply with the note only.",
-            self.row.id,
-            client.as_str().expect("client is a string"),
-            model.replace('\n', " "),
-            self.row.id
-        );
-        self.type_note_input(process, request.into_bytes(), deadline)?;
-        let carriage = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < carriage {
-            if let Some(outcome) = self.note_status(process, true)?.1 {
-                return outcome;
-            }
-            std::thread::sleep(
-                MONITOR_INTERVAL.min(carriage.saturating_duration_since(Instant::now())),
-            );
-        }
-        self.type_note_input(process, vec![b'\r'], deadline)?;
-        let submit = Instant::now() + self.service.note_submit;
-        loop {
-            let (submitted, outcome) = self.note_status(process, true)?;
-            if let Some(outcome) = outcome {
-                return outcome;
-            }
-            let now = Instant::now();
-            if !submitted && now >= submit {
-                return Err(Reason::NotSubmitted);
-            }
-            if now >= deadline {
-                return Err(Reason::Timeout);
-            }
-            let remaining = if submitted {
-                deadline
-            } else {
-                deadline.min(submit)
-            };
-            std::thread::sleep(MONITOR_INTERVAL.min(remaining.saturating_duration_since(now)));
-        }
-    }
-
-    fn type_note_input(
-        &self,
-        process: &Running,
-        bytes: Vec<u8>,
-        deadline: Instant,
-    ) -> std::result::Result<(), Reason> {
-        let mut completion = {
-            let _fence = self
-                .session
-                .lifecycle
-                .lock()
-                .expect("PTY lifecycle poisoned");
-            if let Some(Err(reason)) = self.note_status(process, false)?.1 {
-                return Err(reason);
-            }
-            process
-                .writer
-                .handover_input(bytes)
-                .map_err(|_| Reason::NotSubmitted)?
-        };
-        loop {
-            match completion.try_recv() {
-                Ok(Ok(_)) => return Ok(()),
-                Ok(Err(_)) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    if let Some(Err(reason)) = self.note_status(process, false)?.1 {
-                        return Err(reason);
-                    }
-                    return Err(Reason::NotSubmitted);
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-            }
-            if let Some(Err(reason)) = self.note_status(process, false)?.1 {
-                return Err(reason);
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(Reason::Timeout);
-            }
-            std::thread::sleep(MONITOR_INTERVAL.min(remaining));
-        }
-    }
-
-    fn note_status(
-        &self,
-        process: &Running,
-        take_success: bool,
-    ) -> std::result::Result<(bool, Option<NoteOutcome>), Reason> {
-        let db = self.store.lock().expect("store poisoned");
-        if self.service.pty.check_stopping().is_err()
-            || active(&db, &self.row).is_err()
-            || process.tree.try_wait().is_ok_and(|status| status.is_some())
-            || !self
-                .session
-                .running()
-                .is_some_and(|running| running.generation == process.generation)
-        {
-            return Err(Reason::Exited);
-        }
-        let mut turn = process
-            .handover_note
-            .lock()
-            .expect("handover note poisoned");
-        let turn = turn.as_mut().ok_or(Reason::Exited)?;
-        let outcome = if take_success || matches!(turn.outcome, Some(Err(_))) {
-            turn.outcome.take()
-        } else {
-            None
-        };
-        Ok((turn.submitted, outcome))
-    }
-
     fn stop(&mut self, grace_ms: Option<u32>) -> Result<()> {
-        {
-            let _order = self.operations.lock().expect("role operations poisoned");
-            let _fence = self
-                .session
-                .lifecycle
-                .lock()
-                .expect("PTY lifecycle poisoned");
-            let mut db = self.store.lock().expect("store poisoned");
-            self.row = active(&db, &self.row)?;
-            if self.row.phase != Phase::Stopping {
-                if let Some(process) = self.session.running() {
-                    process.writer.hold_for_handover();
-                }
-                phase(&mut self.row, Phase::Stopping, None);
-                self.update(&mut db)?;
-            }
-        }
         crate::projects::create::fault::point("handover_stopping");
         // The project is free during the PTY close. A concurrent explicit
         // stop holds the project lock and runs after this tab's close.
