@@ -52,7 +52,7 @@ export function MeetingsPanel(props: {
     demo?.transcript ?? null,
   );
   const [failure, setFailure] = createSignal<unknown>();
-  const [creating, setCreating] = createSignal(false);
+  const [importForm, setImportForm] = createSignal<{ previous?: Meeting }>();
   const [busy, setBusy] = createSignal(false);
   const [confirm, setConfirm] = createSignal<Target>();
   const titleId = createUniqueId();
@@ -85,13 +85,13 @@ export function MeetingsPanel(props: {
     }
   }
 
-  function select(id: string) {
+  function select(id: string | null) {
     setConfirm(undefined);
     setSelected(id);
     setTranscript(null);
     if (demo) {
       if (demo.transcript.meeting.id === id) setTranscript(demo.transcript);
-    } else void loadTranscript(id);
+    } else if (id) void loadTranscript(id);
   }
 
   async function refresh() {
@@ -139,7 +139,24 @@ export function MeetingsPanel(props: {
   async function manage(target: Target | "cancel") {
     const id = selected();
     const client = props.client;
-    if (!id || !client || busy()) return;
+    if (!id || busy()) return;
+    if (!client) {
+      const data = catalogue();
+      if (!data || target === "cancel") return;
+      const meetings =
+        target === "meeting"
+          ? data.meetings.filter((item) => item.id !== id)
+          : data.meetings.map((item) => {
+              if (item.id !== id) return item;
+              return target === "audio"
+                ? { ...item, audio_present: false, keep_audio: false }
+                : { ...item, transcript_present: false, segment_count: 0 };
+            });
+      setCatalogue({ ...data, meetings });
+      setConfirm(undefined);
+      if (target === "meeting") select(meetings[0]?.id ?? null);
+      return;
+    }
     setBusy(true);
     setFailure(undefined);
     try {
@@ -155,6 +172,19 @@ export function MeetingsPanel(props: {
     }
   }
 
+  function ImportButton() {
+    return (
+      <button
+        type="button"
+        class="ov-button primary"
+        disabled={!catalogue()?.supported}
+        onClick={() => setImportForm({})}
+      >
+        {text.import}
+      </button>
+    );
+  }
+
   return (
     <section class="meetings" aria-labelledby={titleId}>
       <header class="meetings-header">
@@ -164,15 +194,7 @@ export function MeetingsPanel(props: {
             <p class="muted">{text.demo}</p>
           </Show>
         </div>
-        <Show when={props.client && catalogue()?.supported}>
-          <button
-            type="button"
-            class="ov-button primary"
-            onClick={() => setCreating(true)}
-          >
-            {text.import}
-          </button>
-        </Show>
+        <ImportButton />
       </header>
 
       <Show when={failure()}>
@@ -200,7 +222,12 @@ export function MeetingsPanel(props: {
             </Show>
             <Show
               when={data().meetings.length > 0}
-              fallback={<p class="meetings-empty">{text.empty}</p>}
+              fallback={
+                <div class="meetings-empty">
+                  <p>{text.empty}</p>
+                  <ImportButton />
+                </div>
+              }
             >
               <div class="meetings-body">
                 <ul class="meetings-list" aria-label={text.recordings}>
@@ -216,7 +243,9 @@ export function MeetingsPanel(props: {
                         >
                           <strong>{item().title}</strong>
                           <span class="muted">
-                            <time datetime={item().date}>{item().date}</time>
+                            <time datetime={item().date}>
+                              {text.at(item().date)}
+                            </time>
                             <span
                               class="meetings-status"
                               data-status={item().status}
@@ -236,7 +265,9 @@ export function MeetingsPanel(props: {
                       <header>
                         <h4>{item().title}</h4>
                         <p class="meeting-meta muted">
-                          <time datetime={item().date}>{item().date}</time>
+                          <time datetime={item().date}>
+                            {text.at(item().date)}
+                          </time>
                           <span>
                             {item().source === "mixed"
                               ? text.mixed
@@ -259,10 +290,95 @@ export function MeetingsPanel(props: {
                         </Show>
                       </Show>
 
-                      <Show when={item().failure}>
-                        {(reason) => (
-                          <p role="status">{text.failure[reason()]}</p>
-                        )}
+                      <Show when={item().status === "failed"}>
+                        <p class="meeting-failure" role="status">
+                          {text.failure[item().failure ?? "engine"]}
+                        </p>
+                      </Show>
+
+                      <Show when={!current(item())}>
+                        <div class="meeting-actions">
+                          <Show
+                            when={
+                              item().status === "ready" && !item().audio_present
+                            }
+                          >
+                            <p class="muted">{text.noAudio}</p>
+                          </Show>
+                          <Show
+                            when={confirm()}
+                            fallback={
+                              <div>
+                                <Show when={item().status === "failed"}>
+                                  <button
+                                    type="button"
+                                    class="ov-button primary"
+                                    disabled={busy() || !data().supported}
+                                    onClick={() =>
+                                      setImportForm({ previous: item() })
+                                    }
+                                  >
+                                    {text.retry}
+                                  </button>
+                                </Show>
+                                <Show when={item().audio_present}>
+                                  <button
+                                    type="button"
+                                    class="ov-button quiet"
+                                    disabled={busy()}
+                                    onClick={() => setConfirm("audio")}
+                                  >
+                                    {text.remove.audio}
+                                  </button>
+                                </Show>
+                                <Show when={item().transcript_present}>
+                                  <button
+                                    type="button"
+                                    class="ov-button quiet"
+                                    disabled={busy()}
+                                    onClick={() => setConfirm("transcript")}
+                                  >
+                                    {text.remove.transcript}
+                                  </button>
+                                </Show>
+                                <button
+                                  type="button"
+                                  class="ov-button quiet"
+                                  disabled={busy()}
+                                  onClick={() => setConfirm("meeting")}
+                                >
+                                  {text.remove.meeting}
+                                </button>
+                              </div>
+                            }
+                          >
+                            {(target) => (
+                              <div
+                                class="core-confirm"
+                                role="group"
+                                aria-label={text.remove[target()]}
+                              >
+                                <p>{text.confirmRemove[target()]}</p>
+                                <button
+                                  type="button"
+                                  class="danger"
+                                  disabled={busy()}
+                                  onClick={() => void manage(target())}
+                                >
+                                  {text.remove[target()]}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="quiet"
+                                  disabled={busy()}
+                                  onClick={() => setConfirm(undefined)}
+                                >
+                                  {text.cancel}
+                                </button>
+                              </div>
+                            )}
+                          </Show>
+                        </div>
                       </Show>
 
                       <Show when={item().status === "ready"}>
@@ -319,88 +435,21 @@ export function MeetingsPanel(props: {
                           </Show>
                         </Show>
                       </Show>
-
-                      <Show when={props.client && !current(item())}>
-                        <footer class="meeting-actions">
-                          <p class="muted">
-                            {item().audio_present
-                              ? text.keptAudio
-                              : text.noAudio}
-                          </p>
-                          <Show
-                            when={confirm()}
-                            fallback={
-                              <div>
-                                <Show when={item().audio_present}>
-                                  <button
-                                    type="button"
-                                    class="ov-button quiet"
-                                    onClick={() => setConfirm("audio")}
-                                  >
-                                    {text.remove.audio}
-                                  </button>
-                                </Show>
-                                <Show when={item().transcript_present}>
-                                  <button
-                                    type="button"
-                                    class="ov-button quiet"
-                                    onClick={() => setConfirm("transcript")}
-                                  >
-                                    {text.remove.transcript}
-                                  </button>
-                                </Show>
-                                <button
-                                  type="button"
-                                  class="ov-button quiet"
-                                  onClick={() => setConfirm("meeting")}
-                                >
-                                  {text.remove.meeting}
-                                </button>
-                              </div>
-                            }
-                          >
-                            {(target) => (
-                              <div
-                                class="core-confirm"
-                                role="group"
-                                aria-label={text.remove[target()]}
-                              >
-                                <p>{text.confirmRemove[target()]}</p>
-                                <button
-                                  type="button"
-                                  class="danger"
-                                  disabled={busy()}
-                                  onClick={() => void manage(target())}
-                                >
-                                  {text.remove[target()]}
-                                </button>
-                                <button
-                                  type="button"
-                                  class="quiet"
-                                  disabled={busy()}
-                                  onClick={() => setConfirm(undefined)}
-                                >
-                                  {text.cancel}
-                                </button>
-                              </div>
-                            )}
-                          </Show>
-                        </footer>
-                      </Show>
                     </article>
                   )}
                 </Show>
               </div>
             </Show>
-            <Show when={creating() && props.client}>
-              {(client) => (
+            <Show when={importForm()}>
+              {(form) => (
                 <MeetingImport
-                  client={client()}
+                  client={props.client}
                   projectId={props.projectId}
                   catalogue={data()}
-                  onClose={() => setCreating(false)}
+                  previous={form().previous}
+                  onClose={() => setImportForm(undefined)}
                   onCreated={(id) => {
-                    setCreating(false);
+                    setImportForm(undefined);
                     select(id);
                     void refresh();
                   }}

@@ -470,10 +470,14 @@ fn validate_import(import: &Import, roster: &[Speaker]) -> Result<Vec<Option<Spe
     if title.is_empty() || title.chars().count() > 120 || title.chars().any(char::is_control) {
         return Err(Refusal::Invalid("title"));
     }
-    if import.date.len() != 10
-        || !chrono::NaiveDate::parse_from_str(&import.date, "%Y-%m-%d")
-            .is_ok_and(|date| date.format("%Y-%m-%d").to_string() == import.date)
-    {
+    let valid_date = match import.date.len() {
+        10 => chrono::NaiveDate::parse_from_str(&import.date, "%Y-%m-%d")
+            .is_ok_and(|date| date.format("%Y-%m-%d").to_string() == import.date),
+        16 => chrono::NaiveDateTime::parse_from_str(&import.date, "%Y-%m-%dT%H:%M")
+            .is_ok_and(|date| date.format("%Y-%m-%dT%H:%M").to_string() == import.date),
+        _ => false,
+    };
+    if !valid_date {
         return Err(Refusal::Invalid("date"));
     }
     if !import.consent {

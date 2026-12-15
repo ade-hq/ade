@@ -17,6 +17,26 @@ for (const width of [390, 1024, 1200, 1440]) {
     const panel = page.getByRole("tabpanel", { name: "Встречи", exact: true });
     const transcript = panel.getByRole("article");
     await expect(
+      panel.getByRole("button", { name: "Импортировать запись", exact: true }),
+    ).toBeEnabled();
+    await expect(
+      transcript.getByText("14 дек., 10:00", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      transcript.getByText("2 участника, у каждого своя запись", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      transcript.getByRole("button", { name: "Удалить запись", exact: true }),
+    ).toBeVisible();
+    await expect(
+      transcript.getByRole("button", {
+        name: "Удалить расшифровку",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
       transcript.getByRole("heading", { name: "Расшифровка" }),
     ).toBeVisible();
     await expect(
@@ -29,6 +49,15 @@ for (const width of [390, 1024, 1200, 1440]) {
     ).toBeLessThanOrEqual(
       await panel.evaluate((element) => element.clientWidth),
     );
+    if (width >= 1200) {
+      const list = await panel
+        .getByRole("list", { name: "Записи встреч" })
+        .boundingBox();
+      const detail = await transcript.boundingBox();
+      if (!list || !detail) throw new Error("Meeting list or detail is absent");
+      expect(list.x + list.width).toBeLessThanOrEqual(detail.x);
+      expect(list.y).toBe(detail.y);
+    }
     await shot(page, {
       path: info.outputPath(`meetings-${width}.png`),
       animations: "disabled",
@@ -36,5 +65,47 @@ for (const width of [390, 1024, 1200, 1440]) {
 
     await panel.getByRole("button", { name: /Планирование недели/ }).click();
     await expect(transcript.getByText(/поддерживаемый файл WAV/)).toBeVisible();
+    const retry = transcript.getByRole("button", {
+      name: "Повторить",
+      exact: true,
+    });
+    const remove = transcript.getByRole("button", {
+      name: "Удалить встречу",
+      exact: true,
+    });
+    await expect(retry).toBeEnabled();
+    await expect(remove).toBeEnabled();
+    await shot(page, {
+      path: info.outputPath(`meetings-failed-${width}.png`),
+      animations: "disabled",
+    });
+
+    await retry.click();
+    const dialog = page.getByRole("dialog", { name: "Импортировать запись" });
+    await expect(
+      dialog.getByRole("textbox", { name: "Название встречи" }),
+    ).toHaveValue("Планирование недели");
+    await dialog.getByRole("button", { name: "Отмена", exact: true }).click();
+
+    for (const title of ["Планирование недели", "Готовность к выпуску"]) {
+      await expect(
+        transcript.getByRole("heading", { name: title, exact: true }),
+      ).toBeVisible();
+      await remove.click();
+      await transcript
+        .getByRole("group", { name: "Удалить встречу", exact: true })
+        .getByRole("button", { name: "Удалить встречу", exact: true })
+        .click();
+    }
+    await expect(
+      panel.getByText("Записей пока нет.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Импортировать запись", exact: true }),
+    ).toHaveCount(2);
+    await shot(page, {
+      path: info.outputPath(`meetings-empty-${width}.png`),
+      animations: "disabled",
+    });
   });
 }

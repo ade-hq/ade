@@ -10,6 +10,8 @@
     {"name":"Cancel an active meeting import","ref":"meetings.schema.json#/$defs/cancel_request","message":{"t":"req","id":504,"op":"meeting.cancel","args":{"project_id":"01a254bc-f780-7006-8006-5eed00000006","meeting_id":"01a254bc-f780-7007-8007-5eed00000007"}}},
     {"name":"Cancellation acknowledged","ref":"meetings.schema.json#/$defs/cancel_response","message":{"t":"res","id":504,"ok":true,"ev":40,"result":{}}},
     {"name":"Remove the audio from a meeting","ref":"meetings.schema.json#/$defs/delete_request","message":{"t":"req","id":505,"op":"meeting.delete","args":{"project_id":"01a254bc-f780-7006-8006-5eed00000006","meeting_id":"01a254bc-f780-7007-8007-5eed00000007","target":"audio"}}},
-    {"name":"Audio removal acknowledged","ref":"meetings.schema.json#/$defs/delete_response","message":{"t":"res","id":505,"ok":true,"ev":40,"result":{}}}
+    {"name":"Audio removal acknowledged","ref":"meetings.schema.json#/$defs/delete_response","message":{"t":"res","id":505,"ok":true,"ev":40,"result":{}}},
+    {"name":"Import with a local meeting time","ref":"meetings.schema.json#/$defs/import_request","message":{"t":"req","id":502,"op":"meeting.import","args":{"project_id":"01a254bc-f780-7006-8006-5eed00000006","meeting_id":"01a254bc-f780-7007-8007-5eed00000007","title":"Release check-in","date":"2026-12-14T10:00","consent":true,"keep_audio":false,"tracks":[{"path":"/recordings/daily.wav","member_id":"01a254bc-f780-7008-8008-5eed00000008"}]}}},
+    {"name":"Imported meeting preserves the local meeting time","ref":"meetings.schema.json#/$defs/import_response","message":{"t":"res","id":502,"ok":true,"ev":40,"result":{"meeting":{"id":"01a254bc-f780-7007-8007-5eed00000007","title":"Release check-in","date":"2026-12-14T10:00","source":"participant_tracks","track_count":1,"status":"importing","keep_audio":false,"audio_present":false,"transcript_present":false,"segment_count":0,"failure":null}}}}
   ]
 }

@@ -78,6 +78,7 @@ const {
   moneyShort,
   portion,
   calendarDay,
+  calendarMinute,
   isToday,
   clock,
   moment,
@@ -1168,13 +1169,20 @@ export const en = {
     loading: "Loading meetings…",
     empty: "No recordings imported yet.",
     retry: "Retry",
+    retryFiles: "Select the recording files again.",
+    desktopImport: "Open the ADE desktop app to import recordings.",
     name: "Meeting title",
     date: "Meeting date",
+    time: "Meeting time",
+    at: calendarMinute,
     source: "Recording layout",
     mixed: "Mixed recording",
     mixedSpeaker: "Mixed track",
     participants: "One track per participant",
-    tracks: (count: number) => `Participant tracks (${count})`,
+    tracks: (count: number) =>
+      count === 1
+        ? "1 participant with a separate recording"
+        : `${count} participants, each with a separate recording`,
     choose: "Choose WAV files",
     member: "Roster member",
     selectMember: "Select a member",
@@ -1196,7 +1204,6 @@ export const en = {
     more: "More transcript",
     noSpeech: "No speech detected.",
     noAudio: "No audio copy in ADE.",
-    keptAudio: "Audio copy kept on this computer.",
     deletedTranscript: "Transcript deleted.",
     updateCore: "Update the desktop core to use meeting imports.",
     requestFailed: "Could not complete the meeting request.",
@@ -1210,10 +1217,8 @@ export const en = {
       invalid_audio:
         "This recording could not be opened as a supported WAV file.",
       storage: "ADE could not save or remove its meeting files.",
-      download:
-        "Could not download or verify the local transcription files. You can import again.",
-      engine:
-        "Local transcription failed. Check the recording and import it again.",
+      download: "Could not download or verify the local transcription files.",
+      engine: "Local transcription failed while processing the recording.",
       timeout: "Transcription reached the 45-minute limit.",
       cancelled: "Import cancelled. ADE removed its audio copy.",
       interrupted:

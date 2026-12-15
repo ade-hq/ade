@@ -2,33 +2,42 @@ import { invoke } from "@tauri-apps/api/core";
 import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import { newOpId, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
+import type { Meetings_meeting as Meeting } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import { meetingError } from "./errors";
 
 const text = strings.meetings;
 type Track = Args<"meeting.import">["tracks"][number];
 
-function today() {
+function localMinute() {
   const date = new Date();
   return new Date(date.valueOf() - date.getTimezoneOffset() * 60_000)
     .toISOString()
-    .slice(0, 10);
+    .slice(0, 16);
 }
 
 export function MeetingImport(props: {
-  client: CoreClient;
+  client?: CoreClient;
   projectId: string;
   catalogue: Result<"meeting.list">;
+  previous?: Meeting;
   onClose(): void;
   onCreated(id: string): void;
   onOpened(): void;
 }) {
-  const [title, setTitle] = createSignal("");
-  const [date, setDate] = createSignal(today());
+  const previous = props.previous;
+  const [initialDate, initialTime = ""] = (
+    previous?.date ?? localMinute()
+  ).split("T");
+  const [title, setTitle] = createSignal(previous?.title ?? "");
+  const [date, setDate] = createSignal(initialDate ?? "");
+  const [time, setTime] = createSignal(initialTime);
   const [tracks, setTracks] = createSignal<Track[]>([]);
-  const [participant, setParticipant] = createSignal(false);
+  const [participant, setParticipant] = createSignal(
+    previous?.source === "participant_tracks",
+  );
   const [consent, setConsent] = createSignal(false);
-  const [keepAudio, setKeepAudio] = createSignal(false);
+  const [keepAudio, setKeepAudio] = createSignal(previous?.keep_audio ?? false);
   const [busy, setBusy] = createSignal(false);
   const [choosing, setChoosing] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
@@ -44,12 +53,14 @@ export function MeetingImport(props: {
   const eligible = () => {
     const selection = tracks();
     if (
+      !props.client ||
       busy() ||
       choosing() ||
       props.catalogue.importing ||
       !consent() ||
       !title().trim() ||
-      !date()
+      !date() ||
+      !time()
     )
       return false;
     if (!participant()) return selection.length === 1;
@@ -97,15 +108,16 @@ export function MeetingImport(props: {
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!eligible()) return;
+    const client = props.client;
+    if (!client || !eligible()) return;
     setBusy(true);
     setError(undefined);
     try {
-      const { meeting } = await props.client.request("meeting.import", {
+      const { meeting } = await client.request("meeting.import", {
         project_id: props.projectId,
         meeting_id: meetingId,
         title: title().trim(),
-        date: date(),
+        date: `${date()}T${time()}`,
         consent: consent(),
         keep_audio: keepAudio(),
         tracks: tracks(),
@@ -130,6 +142,9 @@ export function MeetingImport(props: {
     >
       <form onSubmit={(event) => void submit(event)}>
         <h3 id={id}>{text.import}</h3>
+        <Show when={previous}>
+          <p class="muted">{text.retryFiles}</p>
+        </Show>
         <div class="meeting-import-fields">
           <label>
             {text.name}
@@ -138,6 +153,15 @@ export function MeetingImport(props: {
               maxlength={120}
               value={title()}
               onInput={(event) => setTitle(event.currentTarget.value)}
+            />
+          </label>
+          <label>
+            {text.time}
+            <input
+              required
+              type="time"
+              value={time()}
+              onInput={(event) => setTime(event.currentTarget.value)}
             />
           </label>
           <label>
@@ -169,11 +193,14 @@ export function MeetingImport(props: {
         <button
           type="button"
           class="ov-button quiet"
-          disabled={busy() || choosing()}
+          disabled={!props.client || busy() || choosing()}
           onClick={() => void choose()}
         >
           {text.choose}
         </button>
+        <Show when={!props.client}>
+          <p class="muted">{text.desktopImport}</p>
+        </Show>
         <Show when={tracks().length}>
           <ul class="meeting-selected-tracks">
             <For each={tracks()} keyed={(track) => track.path}>

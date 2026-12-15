@@ -81,13 +81,25 @@ export function createFormatters(locale: string, justNow: string) {
     hourCycle: "h23",
   });
 
-  const dayClock = new Intl.DateTimeFormat(locale, {
+  const dayClockOptions: Intl.DateTimeFormatOptions = {
     day: "numeric",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
+  };
+  const dayClock = new Intl.DateTimeFormat(locale, dayClockOptions);
+  const calendarClock = new Intl.DateTimeFormat(locale, {
+    ...dayClockOptions,
+    timeZone: "UTC",
   });
+
+  /** A recorded calendar minute, or the calendar day when no time was saved. */
+  function calendarMinute(value: string): string {
+    return value.length === 10
+      ? calendarDay(value)
+      : calendarClock.format(new Date(`${value}Z`));
+  }
 
   function isToday(iso: string, now: Date = new Date()): boolean {
     return daysBefore(new Date(iso), now) === 0;
@@ -148,6 +160,7 @@ export function createFormatters(locale: string, justNow: string) {
     moneyShort,
     portion,
     calendarDay,
+    calendarMinute,
     clock,
     isToday,
     moment,

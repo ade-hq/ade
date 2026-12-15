@@ -80,6 +80,7 @@ const {
   moneyShort,
   portion,
   calendarDay,
+  calendarMinute,
   isToday,
   pluralRules,
   clock,
@@ -1151,13 +1152,26 @@ export const ru: typeof en = {
     loading: "Загружаем встречи…",
     empty: "Записей пока нет.",
     retry: "Повторить",
+    retryFiles: "Выберите файлы записи заново.",
+    desktopImport: "Для импорта записей откройте ADE на компьютере.",
     name: "Название встречи",
     date: "Дата встречи",
+    time: "Время встречи",
+    at: calendarMinute,
     source: "Как записан звук",
     mixed: "Общая запись",
     mixedSpeaker: "Общая дорожка",
     participants: "Отдельная дорожка каждого участника",
-    tracks: (count: number) => `Дорожки участников (${count})`,
+    tracks: (count: number) => {
+      if (count === 1) return "1 участник со своей записью";
+      const participants = counted(count, {
+        one: "участник",
+        few: "участника",
+        many: "участников",
+        other: "участника",
+      });
+      return `${participants}, у каждого своя запись`;
+    },
     choose: "Выбрать файлы WAV",
     member: "Участник команды",
     selectMember: "Выберите участника",
@@ -1179,7 +1193,6 @@ export const ru: typeof en = {
     more: "Показать ещё",
     noSpeech: "Речь не распознана.",
     noAudio: "В ADE нет копии записи.",
-    keptAudio: "Копия записи хранится на этом компьютере.",
     deletedTranscript: "Расшифровка удалена.",
     updateCore: "Обновите ядро ADE, чтобы импортировать записи.",
     requestFailed: "Не удалось выполнить действие со встречей.",
@@ -1192,10 +1205,8 @@ export const ru: typeof en = {
     failure: {
       invalid_audio: "Не удалось открыть запись как поддерживаемый файл WAV.",
       storage: "Не удалось сохранить или удалить файлы встречи.",
-      download:
-        "Не удалось скачать или проверить файлы для расшифровки. Попробуйте импортировать запись снова.",
-      engine:
-        "Не удалось расшифровать запись. Проверьте файл и импортируйте его снова.",
+      download: "Не удалось скачать или проверить файлы для расшифровки.",
+      engine: "Не удалось расшифровать запись.",
       timeout: "Расшифровка превысила лимит в 45 минут.",
       cancelled: "Импорт отменён. ADE удалила свою копию записи.",
       interrupted:
