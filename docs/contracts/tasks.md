@@ -154,7 +154,7 @@ When a role is removed (`role.remove`, `project.remove`), its open assignments e
 
 ### 2.3 What the agent is told
 
-A role started with `task` gets this first prompt, in one piece, with the values filled in. Lines in `[ ]` appear only when they apply; for a report-only task the fifth to eighth lines become one, without a commit:
+Every role's first prompt includes the mail wait instruction below, including standing roles, workers and reviewers started without `task`. A role started with `task` gets the full prompt in one piece, with the values filled in. Lines in `[ ]` appear only when they apply. A report-only task uses return instructions without a commit.
 
 ```text
 You are <role title> in project <project name>. Your task is <KEY>: <title>.
@@ -167,6 +167,7 @@ Work in this folder. When you are done, commit.
 Then run: ade task return <KEY> --ready --head <commit> --summary "<what changed>" --report <file>
 If you cannot go on, run: ade task return <KEY> --blocked --summary "<what you need decided>"
 Your messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>
+When you end a turn, including after you return a task or submit a review, keep ade event wait open for mail. If the wait expires and you have no new work, run it again.
 [<the prompt given with the start, such as a handoff brief>]
 ```
 
@@ -180,7 +181,7 @@ Submit the verdict: ade review submit <KEY> --head <head> --findings <file> --re
                                                 | the same with --of-report <report id> in place of --head
 ```
 
-For a role that already runs, the notice of `task.dispatch` carries the same lines as mail. The command names are those of 9.1.
+For a role that already runs, the notice of `task.dispatch` carries the same instructions by mail, including on a later attempt. The instructions for returning work, reporting a block or submitting a verdict repeat the mail wait instruction. The command names are those of 9.1.
 
 ### 2.4 "The worker ended"
 
@@ -379,15 +380,23 @@ The core stores mail before signaling the recipient. `delivery.reach` reports ho
 | --- | --- |
 | `waiting` | A recipient has an open `event.wait` that takes this mail. The wait gets the message. |
 | `nudge` | The live generation has a qualified wake transport (adapters 6.6). It can receive a request to check its mailbox. |
-| `on_read` | The recipient can get the message on its next authorized inbox read or wait. |
+| `on_read` | The mail stays queued for the recipient's next authorized inbox read or wait. The owner sees an unread mark on the role's tab and in Agents. |
 | `stopped` | The role has no live generation or the session ended. The message waits for the next recipient. |
 | `owner` | The window and phone show the owner's mail. |
 
 A notice carries a mailbox reference or unread count. The reader uses `ade mail inbox` and `ade mail ack` or an ADE MCP tool with the same caller and scope. A turn-bound hook can expose a mailbox instruction as context or a client notice at its own callback. A hook that only runs at a turn boundary offers `on_read`. Never type a notice, payload or pointer into a PTY (control 7.2).
 
+Until a qualified wake is available, every role keeps `ade event wait` open for mail when it ends a turn, including after a worker returns a task or a reviewer submits a verdict (2.3, 4.2). Use the role-wide wait so it can take a dispatch for another attempt or task. A live role idle without a wait keeps its mail `queued` with `reach: on_read`. The owner can see the unread mark without consuming the role's mail. No caller may relaunch, refocus or start a synthetic prompt to deliver it.
+
+Event: a lead dispatches review fixes to a worker that already returned its task. With no open wait or unread mark, the worker stays idle and the owner cannot see why the fixes have stalled.
+
+Event: relaunching an idle tab to deliver mail can destroy the owner's unfinished draft.
+
 The persisted message id, stable role and project scope govern delivery. A wake attempt belongs to the verified live generation. One notice may cover the queued messages. Coalesce attempts within the existing one-minute cooldown and stop when a qualified path disappears, a wait takes the mail or the recipient changes generation. A vendor receipt can settle the notice attempt. Only the completed authorized inbox or wait response advances mail to `delivered`; the recipient's ack or reply advances it to `acked`. A send to the transport, a prompt hook report or a turn completion is insufficient for either state. The delivery lease of 3.2 starts on delivery.
 
-Keep the existing nullable `nudge` field for wire and store compatibility. A new wake uses `pending` while it awaits evidence, `confirmed` only on a qualified positive receipt for the notice, `unconfirmed` for an unknown or interrupted attempt, and `no_source` when the transport offers no receipt. An owner seeing an unsupported, disconnected or disabled adapter sees mail as queued until a read. No restart, refocus or synthetic prompt follows an unavailable wake.
+Event: a Qwen notice reported as `delivered` by the vendor can later expire before the agent reads the ADE mailbox.
+
+Keep the existing nullable `nudge` field for wire and store compatibility. A new wake uses `pending` while it awaits evidence, `confirmed` only on a qualified positive receipt for the notice, `unconfirmed` for an unknown or interrupted attempt, and `no_source` when the transport offers no receipt. With an unsupported, disconnected or disabled adapter, mail stays queued until the recipient reads it or a wait takes it.
 
 ### 3.4 Operations
 
@@ -444,7 +453,7 @@ The word lists live in one file with the tests of this table, so a false refusal
 | `ci` | the required checks of that commit are final: all accepted, or one failed (5.3). `checks` chooses between those of the merge (default) and of the hand-in. | `passed` or `failed`, and the deciding receipts |
 | `delivered` | the message is `delivered`, `acked` or `failed` | the message |
 
-`mail` is the wait of a lead. Every hand-in, verdict, withdrawal, worker that stopped, final check result and close of a task it dispatched or holds sends it exactly one notice, unless it caused the event itself (3.1), whichever of its tasks it is about and however many attempts they have had. Unread means not delivered to it yet. So:
+`mail` is the role-wide wait. Every hand-in, verdict, withdrawal, worker that stopped, final check result and close of a task a lead dispatched or holds sends it exactly one notice, unless it caused the event itself (3.1), whichever of its tasks it is about and however many attempts they have had. A worker's wait can take a dispatch after it returned its previous assignment. Unread means the mailbox has yet to deliver the message. The same wait rules apply to every role:
 
 - One wait covers all tasks, also those dispatched while it is open.
 - A wait armed before the next fix is dispatched does not answer with the last one, whose notice was delivered. It answers with the next return. Event: the lead arms its wait, then sends the fix back, and gets last round's verdict as the answer.
@@ -1502,7 +1511,7 @@ After S3-T8 the rehearsal of the cutover plan (its card C2) can run: F2, F3, F7,
 | # | Risk | What happens and what ADE does |
 | --- | --- | --- |
 | R1 | An agent forgets `ade task return`. | `worker_ended` reaches the dispatcher after five minutes (2.4). The first prompt and the notice name the command. |
-| R2 | An agent on a client that never shows rest does not read its mail. | The sender sees `queued` with `on_read`, not a false "sent". Standing roles on such a client keep a wait open (3.3). |
+| R2 | A role without a qualified wake ends a turn with no mail wait open. | Every role keeps `ade event wait` open between turns, including after a worker returns or a reviewer submits a verdict. Without a wait, mail stays `queued` with `reach: on_read` and the owner sees an unread mark on the tab and in Agents. Delivery never relaunches the role (3.3). |
 | R3 | A wake starts a turn and costs tokens. | One coalesced notice for queued mail, at most once a minute. Turn-bound hints and explicit inbox reads remain available. |
 | R4 | The future-time rule refuses a sentence that is true. | The agent gets the time and the reason and rewords it; the lists are data with a test per word. A refusal costs one call. |
 | R5 | GitHub changes a field of its answers or limits the requests. | The receipt reads `unavailable` and nothing merges by mistake. A merge needs a reading that just succeeded (5.3). `scripts/merge-guard.mjs` stays in the repository until S3-T9's comparison has passed. |
