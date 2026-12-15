@@ -1199,3 +1199,40 @@ fn a_project_filter_gives_the_same_rows_as_the_global_read_narrowed_by_hand() {
     assert_eq!(one.rows.len(), 1);
     assert!(matches!(&one.rows[0].key, UsageSpendKey::Role { id, .. } if id == "r3"));
 }
+
+#[test]
+fn project_account_matrix_keeps_unknown_accounts_and_period_totals() {
+    let request = serde_json::to_value(args(UsageDimension::Project, UsagePeriod::Day)).unwrap();
+    let mut matrix_request = request.clone();
+    matrix_request["matrix"] = serde_json::json!(true);
+    let result = run(
+        &base(),
+        &empty_table(),
+        &serde_json::from_value(matrix_request).expect("matrix request"),
+    );
+    let result = serde_json::to_value(result).unwrap();
+    let matrix = &result["matrix"];
+    let columns = matrix["columns"].as_array().expect("account columns");
+    assert_eq!(columns.len(), 3);
+    assert_eq!(
+        columns
+            .iter()
+            .map(|column| column["counted_tokens"].as_u64().unwrap())
+            .sum::<u64>(),
+        result["total"]["counted_tokens"].as_u64().unwrap()
+    );
+    let unknown = columns
+        .iter()
+        .position(|column| column["key"]["kind"] == "no_account")
+        .unwrap();
+    assert_eq!(columns[unknown]["counted_tokens"], 75);
+    let rows = matrix["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["cells"].as_array().unwrap().len(), 2);
+    let cell = rows[1]["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["column"] == unknown)
+        .unwrap();
+    assert_eq!(cell["counted_tokens"], 75);
+}

@@ -1120,3 +1120,38 @@ fn qwen_console_forecasts_its_month_without_setting_cli_limits() {
         );
     });
 }
+
+#[test]
+fn forecasts_and_sampling_follow_moving_resets_on_an_unused_window() {
+    let observed = |minutes, shift| {
+        reading(
+            LimitSource::ClaudeStatusline,
+            AS_OF - minutes * MINUTE,
+            LimitVerdict::Room,
+            vec![window(
+                "five_hour",
+                Some(0.0),
+                Some(AS_OF + HOUR + shift * MINUTE),
+            )],
+        )
+    };
+    let first = observed(40, 0);
+    let second = observed(39, 1);
+    let third = observed(20, 2);
+    let current = observed(0, 3);
+    let mut history = Vec::new();
+    forecast::sample(&mut history, None, &first);
+    forecast::sample(&mut history, Some(&first), &second);
+    assert_eq!(
+        history.len(),
+        1,
+        "moving an idle reset must not force a sample"
+    );
+    forecast::sample(&mut history, Some(&second), &third);
+    let result = forecast::project(&history, &current, &current.windows[0], AS_OF);
+    assert_eq!(
+        result.verdict,
+        crate::wire::usage::UsageForecastVerdict::LastsUntilReset
+    );
+    assert_eq!(result.boundary, None);
+}

@@ -1166,3 +1166,50 @@ All on main as of 2026-12-12. No maker's page was read for this contract: its ve
 - UI: `ui/src/shell/section-list.ts`, `SectionPage.tsx`, `ui/src/overview/LimitsCard.tsx`, `SpendCard.tsx`, `ModelsCard.tsx`, `overview-source.ts`, `team-view.ts`, `ui/src/core/SingleAgent.tsx`, `ui/src/i18n/ru.ts` (the overview and shell strings), `ui/src/ipc/generate-wire.mjs`.
 - `docs/product.md`: "The project", "The rail", and item 8 of the full list.
 - The build plan (task ADE-1b): "Limits, spend and model data" with its S4 view and client tables, and the S4 row of "Stages and gates"; the plan for ADE's own model pick, which orders these views first.
+
+## 10. Project by account and recorded budgets (ADE-212)
+
+In Spend, the global Projects breakdown can switch to a matrix for the same
+period and filters. The matrix shows counted tokens and the API list-price
+equivalent. Projects have subtotals, accounts have column totals, and the
+period total includes every matching bucket. An unknown account gets its own
+column. A missing cell means no matching recorded bucket. Unpriced or partially
+priced cells keep the rules of 3.4. The matrix can sort projects by name, total
+or an account column, and group columns by client or put API accounts first.
+Historic account labels and removed markers follow 3.2.
+
+On a project breakdown, `usage.spend` accepts optional `matrix: true`. The
+result adds `matrix` with `columns` (account key, account kind when known, and
+totals), and `rows` keyed to the project and remainder rows in `rows`. Each
+matrix row has only its recorded cells, addressed by zero-based column index.
+Totals and cells carry `counted_tokens` and `equivalent` from the same ledger
+read. Each amount is rounded from its own aggregate. An omitted request flag
+keeps the existing response. Non-project breakdowns omit the matrix.
+
+Spend also offers a Task kind view. S3 task usage counts tokens over an
+assignment, generation and model. It retains neither a bucket hour nor the
+per-response time with those totals. Model outcomes can sample tasks by
+closure date, but that cannot place their spend in the selected time period.
+The Spend view shows that period attribution is unavailable until ADE stores
+that evidence. It does not use role names as task kinds or report zero.
+
+Limits names the saved subscription ceiling and project shares through 2.5.
+For metered accounts the detail shows that provider balance and billing cycle
+are unavailable. No supported balance or cycle source exists (3.5). A quota
+reset is not evidence of a billing cycle. Each related project can carry
+`spend_cap`, the exact saved account/project cap from accounts 3.4. The detail
+shows the amount, currency and rolling period and explains that ADE does not
+enforce it. No saved cap is shown as such. There is no separate global
+cash-budget setting, and ADE does not sum project caps into an account cap.
+`usage.limits` exposes `metered` using the determination in accounts 1.4.
+
+Two successive zero-use, unreached observations with explicit moving resets
+do not break an otherwise continuous history (2.3.1). A reset that goes
+missing, a passed reset after use, and changes on either side of the idle
+sequence still follow the normal boundary rules.
+
+Calendar month boundaries are UTC even when displayed observations use local
+time. The picker refreshes at the UTC month boundary and keeps the selected
+month. Launch rows have 90-day retention, so the missing-launch count can
+understate gaps for a calendar period that starts before that horizon. Spend
+marks that coverage as incomplete even when no missing launches are counted.
