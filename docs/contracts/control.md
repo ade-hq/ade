@@ -292,7 +292,6 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `terminal.send` | P | P | P | L | L | no | ask |
 | `agent.start` * | P | T | no | no | no | no | ask |
 | `agent.relaunch` * | P | T | P | no | no | no | ask |
-| `role.set_sandbox` | P | T | no | no | no | no | no |
 | `agent.stop`, `role.remove` | P | T | no | no | no | no | ask |
 | `role.keep`, `role.reap` | P | T | P | no | no | no | ask |
 | `worktree.create` | P | P | no | no | no | no | ask |
@@ -313,7 +312,9 @@ Everything not in 4.3 stays with the owner's window and phone, among it: `projec
 
 New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`.
 
-A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains the eight operations above plus `role.keep`, `role.reap`, `role.set_sandbox`, `terminal.read`, `terminal.send` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
+A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains the eight operations above plus `role.keep`, `role.reap`, `terminal.read`, `terminal.send` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
+
+The ADE-228 implementation adds `role.set_sandbox` to the operation matrix and the paired phone grants when it wires up the setter. Its matrix grants are P for `pm` and T for `lead`, restricted to workers and reviewers under 4.1. Duty, workers, reviewers, agents and outside callers without a session have no grant for the setter. The window and paired phone act under the owner's authority.
 
 ## 5. Approvals
 
