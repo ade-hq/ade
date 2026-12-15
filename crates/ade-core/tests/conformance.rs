@@ -883,6 +883,7 @@ fn core_ipc_conformance() {
                 ) || (event
                     && (name.starts_with("account_")
                         || name.starts_with("role_")
+                        || name.starts_with("sprint_")
                         || name.starts_with("control_")))
                 {
                     assert!(

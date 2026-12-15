@@ -17,7 +17,7 @@ import type {
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { boardError, boardStatus } from "./board";
+import { boardError } from "./board";
 import { Badge } from "./parts";
 import {
   calendarDate,
@@ -337,7 +337,6 @@ function SprintTaskRows(props: {
 export function SprintCompletion(props: {
   sprint: Common_Sprint;
   sprints: ProjectSprints;
-  tasks: readonly Task[];
   writable: boolean;
   opener?: HTMLButtonElement;
   onCancel: () => void;
@@ -364,15 +363,6 @@ export function SprintCompletion(props: {
     Boolean(preview()) &&
     (retrying() || (props.sprint.state === "active" && eligible())) &&
     !busy();
-  const staying = createMemo(() =>
-    props.tasks
-      .filter((task) => boardStatus(task) === "done" || task.board?.archived_at)
-      .map((task) => ({
-        key: task.id,
-        title: task.title,
-        label: task.board?.archived_at ? board.archived : board.columns.done,
-      })),
-  );
   let request = 0;
   let disposed = false;
   onCleanup(() => {
@@ -404,7 +394,10 @@ export function SprintCompletion(props: {
         props.sprint.id,
         target || null,
       );
-      if (turn === request && !disposed) setPreview(next);
+      if (turn === request && !disposed) {
+        if (Array.isArray(next.staying)) setPreview(next);
+        else setReadFailed(true);
+      }
     } catch (error) {
       if (turn !== request || disposed) return;
       setReadFailed(true);
@@ -419,6 +412,13 @@ export function SprintCompletion(props: {
     () => props.writable,
     (ready) => {
       if (ready && !preview() && !busy()) void load(destination());
+    },
+  );
+  createEffect(
+    () => props.sprint.state,
+    (state) => {
+      if (state === "completed" && !busy() && !retrying())
+        void props.onAlreadyCompleted(props.sprint.id);
     },
   );
 
@@ -520,8 +520,16 @@ export function SprintCompletion(props: {
               <SprintTaskRows tasks={current().tasks} />
             </Show>
             <p class="muted">{text.staying}</p>
-            <Show when={staying().length}>
-              <SprintTaskRows tasks={staying()} />
+            <Show when={current().staying.length}>
+              <SprintTaskRows
+                tasks={current().staying.map((task) => ({
+                  ...task,
+                  label:
+                    task.reason === "archived"
+                      ? board.archived
+                      : board.columns.done,
+                }))}
+              />
             </Show>
           </div>
         )}

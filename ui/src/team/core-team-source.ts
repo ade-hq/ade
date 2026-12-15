@@ -559,6 +559,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         void readNames(client, feed).then((names) =>
           emit(feed, { kind: "names", ...names }),
         );
+    } else if (
+      event.name === "sprint.changed" ||
+      event.name === "sprint.membership_changed"
+    ) {
+      if (event.data.project_id === feed.projectId)
+        emit(feed, { kind: "sprintsChanged" });
     } else if (event.name === "mail.updated") {
       const mail = event.data.message;
       if (mail.project_id !== feed.projectId) return;

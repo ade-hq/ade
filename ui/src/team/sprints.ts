@@ -4,6 +4,8 @@ import type {
   Common_Sprint,
   Common_SprintOutcome,
   Common_SprintOutcomeTask,
+  Common_SprintStayingTask,
+  Common_SprintTask,
   Common_SprintTaskOutcome,
   Common_sprint_preview_result,
 } from "../ipc/wire.generated";
@@ -17,6 +19,7 @@ export function createSprints(actions: SprintActions) {
   const [items, setItems] = createSignal<Common_Sprint[]>([]);
   const [available, setAvailable] = createSignal(false);
   const [loadFailed, setLoadFailed] = createSignal(false);
+  const [changes, setChanges] = createSignal(0);
   let revision = 0;
 
   const refresh = async () => {
@@ -60,7 +63,17 @@ export function createSprints(actions: SprintActions) {
     ]);
     void refresh();
   };
-  return { actions, available, list, assignable, loadFailed, refresh, record };
+  return {
+    actions,
+    available,
+    list,
+    assignable,
+    loadFailed,
+    refresh,
+    record,
+    changes,
+    invalidate: () => setChanges((count) => count + 1),
+  };
 }
 
 export type ProjectSprints = ReturnType<typeof createSprints>;
@@ -137,6 +150,24 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isSprintTask(value: unknown): value is Common_SprintTask {
+  return (
+    isObject(value) &&
+    typeof value.task_id === "string" &&
+    typeof value.key === "string" &&
+    typeof value.title === "string" &&
+    columns.some((column) => column === value.status)
+  );
+}
+
+function isStayingTask(value: unknown): value is Common_SprintStayingTask {
+  return (
+    isObject(value) &&
+    (value.reason === "done" || value.reason === "archived") &&
+    isSprintTask(value)
+  );
+}
+
 export function changedPreview(
   error: unknown,
   previous: Common_sprint_preview_result,
@@ -150,20 +181,16 @@ export function changedPreview(
     preview.destination_id === previous.destination_id &&
     typeof preview.preview_token === "string" &&
     Array.isArray(preview.tasks) &&
-    preview.tasks.every(
-      (task: unknown) =>
-        isObject(task) &&
-        typeof task.task_id === "string" &&
-        typeof task.key === "string" &&
-        typeof task.title === "string" &&
-        columns.some((column) => column === task.status),
-    )
+    preview.tasks.every(isSprintTask) &&
+    Array.isArray(preview.staying) &&
+    preview.staying.every(isStayingTask)
   ) {
     return {
       sprint_id: previous.sprint_id,
       destination_id: previous.destination_id,
       preview_token: preview.preview_token,
       tasks: preview.tasks,
+      staying: preview.staying,
     };
   }
 }

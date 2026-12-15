@@ -6,6 +6,7 @@ import {
   createUniqueId,
   onCleanup,
   onSettled,
+  untrack,
 } from "solid-js";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
@@ -278,16 +279,16 @@ function TaskCard(props: {
               </button>
             </Show>
             <Show when={props.canAssign}>
-              <For each={targets()}>
+              <For each={targets()} keyed={(sprint) => sprint.id}>
                 {(sprint) => (
                   <button
                     class="sprint-menu-item"
                     type="button"
-                    title={sprintText.addNamed(sprint.name)}
+                    title={sprintText.addNamed(sprint().name)}
                     disabled={props.busy || assigning()}
-                    onClick={() => void assign(sprint.id)}
+                    onClick={() => void assign(sprint().id)}
                   >
-                    {sprintText.addNamed(sprint.name)}
+                    {sprintText.addNamed(sprint().name)}
                   </button>
                 )}
               </For>
@@ -962,7 +963,6 @@ export function TaskBoard(props: {
                   <SprintCompletion
                     sprint={sprint()}
                     sprints={model()}
-                    tasks={inScope()}
                     writable={sprintWritable()}
                     opener={sprintOpener}
                     onCancel={closeMode}
@@ -1133,7 +1133,7 @@ export function TaskBoard(props: {
                   <div class="board-groups">
                     <For each={groups()} keyed={([key]) => key}>
                       {(entry) => {
-                        const [key] = entry();
+                        const [key] = untrack(entry);
                         const taskCards = cards(() => entry()[1].tasks, key);
                         return (
                           <section class="board-column">

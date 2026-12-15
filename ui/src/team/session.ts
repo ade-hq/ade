@@ -143,11 +143,13 @@ export function createTeamSession(
     removed: [],
     rosterNotice: "",
   });
+  const sprints = link?.sprints && createSprints(link.sprints);
   // The core's changes, for as long as the session lives.
   if (link) {
-    const stop = link.watch((change) =>
-      setTeam((draft) => apply(draft, change)),
-    );
+    const stop = link.watch((change) => {
+      if (change.kind === "sprintsChanged") sprints?.invalidate();
+      else setTeam((draft) => apply(draft, change));
+    });
     onCleanup(stop);
   }
   const [notices, setNotices] = createStore<Record<string, string>>({});
@@ -305,7 +307,7 @@ export function createTeamSession(
   return {
     team,
     board: link?.board,
-    sprints: link?.sprints && createSprints(link.sprints),
+    sprints,
     seen: new Map(),
     agent: findAny,
     task: (id) => (id ? team.tasks.find((task) => task.id === id) : undefined),
@@ -797,7 +799,10 @@ function rowFields(task: Task): Partial<Task> {
 }
 
 /** A change from the core, applied to the team in the store. */
-function apply(draft: SessionState, change: TeamChange) {
+function apply(
+  draft: SessionState,
+  change: Exclude<TeamChange, { kind: "sprintsChanged" }>,
+) {
   switch (change.kind) {
     case "task": {
       const index = draft.tasks.findIndex((task) => task.id === change.task.id);

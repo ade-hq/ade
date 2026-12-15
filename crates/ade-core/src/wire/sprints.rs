@@ -16,8 +16,10 @@ wire_enum!(SprintAction {
     Created,
     Updated,
     Started,
-    Completed
+    Completed,
+    Removed
 });
+wire_enum!(SprintStayReason { Done, Archived });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SprintDetails {
@@ -44,6 +46,13 @@ pub struct SprintTask {
     pub key: String,
     pub title: String,
     pub status: TaskBoardStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SprintStayingTask {
+    #[serde(flatten)]
+    pub task: SprintTask,
+    pub reason: SprintStayReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +91,7 @@ pub struct SprintPreview {
     pub sprint_id: Uuid7,
     pub destination_id: Option<Uuid7>,
     pub tasks: Vec<SprintTask>,
+    pub staying: Vec<SprintStayingTask>,
     pub preview_token: String,
 }
 

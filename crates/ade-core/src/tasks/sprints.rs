@@ -8,12 +8,13 @@ use super::{TaskFault, board, conflict, invalid, missing, record};
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        Millis, Store,
+        Change, Millis, Store,
         tasks::{TaskJournalEntry, TaskRecord},
     },
-    supervisor::timestamp,
+    supervisor::{Service, timestamp},
     wire::{
         common::ErrorCode,
+        events::SubscriptionData,
         sprints::*,
         tasks::{TaskBoardStatus, TaskEventData, TaskRef},
     },
@@ -165,12 +166,21 @@ pub(crate) fn rollover(
         .sprint_scope(&args.project_id, &sprint.id)
         .map_err(|_| internal())?;
     let mut tasks = Vec::new();
+    let mut staying = Vec::new();
     let outcomes = scope
         .into_iter()
         .map(|member| {
             let outcome = if member.task.status == TaskBoardStatus::Done {
+                staying.push(SprintStayingTask {
+                    task: member.task.clone(),
+                    reason: SprintStayReason::Done,
+                });
                 SprintTaskOutcome::Done
             } else if member.archived {
+                staying.push(SprintStayingTask {
+                    task: member.task.clone(),
+                    reason: SprintStayReason::Archived,
+                });
                 SprintTaskOutcome::Archived
             } else {
                 tasks.push(member.task.clone());
@@ -193,6 +203,7 @@ pub(crate) fn rollover(
             sprint_id: sprint.id.clone(),
             destination_id: args.destination_id.clone(),
             tasks,
+            staying,
             preview_token: token,
         },
         sprint,
@@ -263,4 +274,47 @@ pub(crate) fn event(
         at: timestamp(at),
         details: sprint.details.clone(),
     })
+}
+
+/// A task-board write affects one project's sprint membership, even when
+/// completion updates many task records in the same transaction.
+pub(crate) fn publish_changes(service: &Service, changes: &[Change<'_>]) {
+    let mut membership_project = None;
+    for change in changes {
+        match change {
+            Change::PutSprint(sprint, event) => service.hub.publish(
+                SubscriptionData::SprintChanged {
+                    project_id: sprint.project_id.clone(),
+                    sprint_id: sprint.id.clone(),
+                    action: event.action,
+                },
+                None,
+            ),
+            Change::InsertTask(task, ..)
+                if task
+                    .summary
+                    .board
+                    .as_ref()
+                    .is_some_and(|board| board.sprint_id.is_some()) =>
+            {
+                membership_project = Some(&task.summary.project_id);
+            }
+            Change::UpdateTask(task, entry)
+                if entry.data.fields.as_ref().is_some_and(|fields| {
+                    fields.iter().any(|field| field == "board.sprint_id")
+                }) =>
+            {
+                membership_project = Some(&task.summary.project_id);
+            }
+            _ => {}
+        }
+    }
+    if let Some(project_id) = membership_project {
+        service.hub.publish(
+            SubscriptionData::SprintMembershipChanged {
+                project_id: project_id.clone(),
+            },
+            None,
+        );
+    }
 }

@@ -10,6 +10,7 @@ use super::{
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
     projects::{Project, ProjectCreation},
+    sprints::SprintAction,
     tasks::{TaskMailUpdatedData, TaskUpdatedData},
     telemetry::{MachineLoad, ProjectCi},
     terminals::Terminal,
@@ -124,6 +125,14 @@ pub enum SubscriptionData {
     ControlSessionUpdated(super::control::SessionUpdated),
     #[serde(rename = "task.updated")]
     TaskUpdated(Box<TaskUpdatedData>),
+    #[serde(rename = "sprint.changed")]
+    SprintChanged {
+        project_id: Uuid7,
+        sprint_id: Uuid7,
+        action: SprintAction,
+    },
+    #[serde(rename = "sprint.membership_changed")]
+    SprintMembershipChanged { project_id: Uuid7 },
     #[serde(rename = "mail.updated")]
     MailUpdated(Box<TaskMailUpdatedData>),
 }

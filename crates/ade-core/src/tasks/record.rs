@@ -303,6 +303,9 @@ pub(crate) fn update(
             } else if current.position != updated.position {
                 fields.push("board.position".into());
             }
+            if current.sprint_id != updated.sprint_id {
+                fields.push("board.sprint_id".into());
+            }
             board_change = Some(updated.clone());
             replace(current, updated, "board", &mut fields);
         }

@@ -556,6 +556,7 @@ impl Service {
             return Ok(replayed);
         }
         tasks::publish(self, store, since);
+        tasks::sprints::publish_changes(self, changes);
         crate::projects::create::publish_operation(self, store, op_id);
         Ok(response)
     }

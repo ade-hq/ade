@@ -578,6 +578,7 @@ export interface Team {
 /** A change the core reports for a team on screen. */
 export type TeamChange =
   | { kind: "task"; task: Task }
+  | { kind: "sprintsChanged" }
   | { kind: "questions"; questions: OwnerQuestion[] }
   | {
       kind: "names";

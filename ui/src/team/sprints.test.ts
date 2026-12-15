@@ -13,6 +13,7 @@ const submitted: Common_sprint_preview_result = {
   tasks: [
     { task_id: "task", key: "APP-1", title: "Follow up", status: "todo" },
   ],
+  staying: [],
 };
 const refusal = (preview: unknown) =>
   new CoreError({
@@ -51,7 +52,12 @@ describe("sprint views", () => {
     });
   });
   it("takes the core’s replacement list and token for a second confirmation", () => {
-    const updated = { ...submitted, preview_token: "updated", tasks: [] };
+    const updated = {
+      ...submitted,
+      preview_token: "updated",
+      tasks: [],
+      staying: [{ ...submitted.tasks[0]!, reason: "archived" as const }],
+    };
     expect(changedPreview(refusal(updated), submitted)).toEqual(updated);
     expect(
       changedPreview(
@@ -62,6 +68,15 @@ describe("sprint views", () => {
     expect(
       changedPreview(
         refusal({ ...updated, tasks: [{ key: "APP-1" }] }),
+        submitted,
+      ),
+    ).toBeUndefined();
+    expect(
+      changedPreview(
+        refusal({
+          ...updated,
+          staying: [{ ...updated.staying[0], reason: "moved" }],
+        }),
         submitted,
       ),
     ).toBeUndefined();

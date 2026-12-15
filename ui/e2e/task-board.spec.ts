@@ -143,6 +143,7 @@ type Setup = FixtureBuild & {
   tasks: Common_TaskDetail[];
   events: Common_TaskEvent[];
   sprints?: Common_Sprint[];
+  outsideTaskFeed?: string;
   archiveOnComplete?: string;
   refuseSprintCreate?: boolean;
   holdCompletion?: boolean;
@@ -151,6 +152,7 @@ type Setup = FixtureBuild & {
 
 type BoardFixture = {
   updateTaskTitle: (key: string, title: string) => void;
+  renameSprintFromCli: (id: string, name: string) => void;
   completeElsewhere: (id: string) => void;
   releaseCompletion: () => void;
   completionRequests: string[];
@@ -268,15 +270,25 @@ function boardBridge(setup: Setup) {
     status: task.board?.status ?? "backlog",
   });
   const previewOf = (sprint: Common_Sprint, destination_id: string | null) => {
-    const tasks = sprintRows(sprint)
+    const rows = sprintRows(sprint);
+    const tasks = rows
       .filter(
         (task) => task.board?.status !== "done" && !task.board?.archived_at,
       )
       .map(sprintTask);
+    const staying = rows
+      .filter(
+        (task) => task.board?.status === "done" || task.board?.archived_at,
+      )
+      .map((task) => ({
+        ...sprintTask(task),
+        reason: task.board?.status === "done" ? "done" : "archived",
+      }));
     return {
       sprint_id: sprint.id,
       destination_id,
       tasks,
+      staying,
       preview_token: JSON.stringify([
         sprint.id,
         destination_id,
@@ -320,6 +332,24 @@ function boardBridge(setup: Setup) {
       if (!task) throw new Error(`Unknown fixture task ${key}`);
       task.title = title;
       change(task, "updated", { fields: ["title"] });
+    },
+    renameSprintFromCli(id, name) {
+      const sprint = setup.sprints?.find((row) => row.id === id);
+      if (!sprint) throw new Error(`Unknown fixture sprint ${id}`);
+      sprint.name = name;
+      const sub = subscriptions.get(sprint.project_id);
+      if (!sub) throw new Error("The sprint board has no task subscription");
+      send({
+        t: "evt",
+        sub,
+        ev: ++ev,
+        name: "sprint.changed",
+        data: {
+          project_id: sprint.project_id,
+          sprint_id: id,
+          action: "updated",
+        },
+      });
     },
     completeElsewhere(id) {
       const sprint = setup.sprints?.find((row) => row.id === id);
@@ -389,7 +419,9 @@ function boardBridge(setup: Setup) {
       case "task.list":
         return reply(id, {
           tasks: setup.tasks.filter(
-            (task) => task.project_id === args.project_id,
+            (task) =>
+              task.project_id === args.project_id &&
+              task.key !== setup.outsideTaskFeed,
           ),
           next: null,
         });
@@ -645,6 +677,7 @@ async function open(
   sprintSetup?: Pick<
     Setup,
     | "sprints"
+    | "outsideTaskFeed"
     | "archiveOnComplete"
     | "refuseSprintCreate"
     | "holdCompletion"
@@ -1128,6 +1161,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         const { sprints, cards } = sprintFixtures(copy);
         await open(page, singleProject, locale, cards, {
           sprints,
+          outsideTaskFeed: "PAY-76",
           archiveOnComplete: "PAY-75",
         });
         await expect(
@@ -1404,6 +1438,19 @@ test("keeps the People card menu and focus on its copy after a feed update", asy
     name: `В спринт «${copy.planned}»`,
   });
   await expect(option).toBeVisible();
+  await option.focus();
+  const renamed = `${copy.planned} 2`;
+  await page.evaluate(
+    ({ id, name }) =>
+      (
+        window as unknown as { boardFixture: BoardFixture }
+      ).boardFixture.renameSprintFromCli(id, name),
+    { id: sprints[0]!.id, name: renamed },
+  );
+  const renamedOption = card.getByRole("button", {
+    name: `В спринт «${renamed}»`,
+  });
+  await expect(renamedOption).toBeFocused();
 
   await page.evaluate(() =>
     (
@@ -1414,13 +1461,14 @@ test("keeps the People card menu and focus on its copy after a feed update", asy
     card.getByRole("button", { name: "PAY-1 Updated by the task feed" }),
   ).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await option.click();
+  await expect(renamedOption).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(toggle).toBeFocused();
   await toggle.click();
   await expect(
     card.getByRole("button", { name: "Убрать из спринта" }),
   ).toBeVisible();
-  await expect(option).toHaveCount(0);
+  await expect(renamedOption).toHaveCount(0);
 });
 
 const boardFixture = (page: Page) =>

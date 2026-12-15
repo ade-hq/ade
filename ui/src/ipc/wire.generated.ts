@@ -2231,6 +2231,7 @@ export type Common_sprint_preview_result = {
   sprint_id: Common_Uuid7;
   destination_id: Common_Uuid7 | null;
   tasks: Common_SprintTask[];
+  staying: Common_SprintStayingTask[];
   preview_token: string;
 };
 
@@ -2664,6 +2665,8 @@ export type Events_subscription_event =
   | Events_control_session_updated
   | Events_usage_changed
   | Events_task_updated
+  | Events_sprint_changed
+  | Events_sprint_membership_changed
   | Events_mail_updated
   | Events_account_added
   | Events_account_updated
@@ -3904,7 +3907,7 @@ export type Common_Sprint = {
 };
 
 export type Common_SprintEvent = {
-  action: "created" | "updated" | "started" | "completed";
+  action: Common_SprintAction;
   by: Common_TaskActor;
   at: Common_Timestamp;
   details: Common_SprintDetails;
@@ -3917,6 +3920,14 @@ export type Common_SprintTask = {
   key: Common_TaskKey;
   title: string;
   status: Common_TaskBoardStatus;
+};
+
+export type Common_SprintStayingTask = {
+  task_id: Common_Uuid7;
+  key: Common_TaskKey;
+  title: string;
+  status: Common_TaskBoardStatus;
+  reason: "done" | "archived";
 };
 
 export type Common_TaskText = string;
@@ -4401,6 +4412,22 @@ export type Events_usage_changed = Envelope_sub_event_base & {
 export type Events_task_updated = Envelope_sub_event_base & {
   name?: "task.updated";
   data?: Common_task_updated_data;
+};
+
+export type Events_sprint_changed = Envelope_sub_event_base & {
+  name?: "sprint.changed";
+  data?: {
+    project_id: Common_Uuid7;
+    sprint_id: Common_Uuid7;
+    action: Common_SprintAction;
+  };
+};
+
+export type Events_sprint_membership_changed = Envelope_sub_event_base & {
+  name?: "sprint.membership_changed";
+  data?: {
+    project_id: Common_Uuid7;
+  };
 };
 
 export type Events_mail_updated = Envelope_sub_event_base & {
@@ -5298,6 +5325,9 @@ export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;
   tasks: Common_SprintOutcomeTask[];
 };
+
+export type Common_SprintAction =
+  "created" | "updated" | "started" | "completed" | "removed";
 
 export type Common_SprintDetails = {
   name: string;

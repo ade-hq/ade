@@ -471,6 +471,9 @@ impl Hub {
             ControlSessionUpdated(data) => (Topic::Control, Some(data.session.project_id.clone())),
             UsageChanged(data) => (Topic::Usage, Some(data.project_id.clone())),
             TaskUpdated(data) => (Topic::Tasks, Some(data.task.project_id.clone())),
+            SprintChanged { project_id, .. } | SprintMembershipChanged { project_id } => {
+                (Topic::Tasks, Some(project_id.clone()))
+            }
             MailUpdated(data) => (Topic::Tasks, Some(data.message.project_id.clone())),
             AccountAdded { .. }
             | AccountUpdated { .. }

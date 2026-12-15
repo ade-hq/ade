@@ -176,16 +176,20 @@ function TabArea(props: {
   const [limits, setLimits] = createSignal<BoardLimits>({});
   const [sprintId, setSprintId] = createSignal("");
   const sprints = props.session.sprints;
+  const watchSprints = () =>
+    props.tab === "tasks" && props.open && props.session.team.ready;
   createEffect(
-    () => props.tab === "tasks" && props.open && props.session.team.ready,
-    (open) => {
-      if (!open || !sprints) return;
-      const refresh = () => void sprints.refresh();
-      refresh();
-      window.addEventListener("focus", refresh);
-      return () => window.removeEventListener("focus", refresh);
+    () => (watchSprints() ? sprints?.changes() : undefined),
+    (changes) => {
+      if (changes !== undefined) void sprints?.refresh();
     },
   );
+  createEffect(watchSprints, (open) => {
+    if (!open || !sprints) return;
+    const refresh = () => void sprints.refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  });
   const taskId = createMemo(() => {
     const current = view();
     return current.kind === "task" ? current.id : null;
