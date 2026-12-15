@@ -31,7 +31,6 @@ pub(crate) fn snapshot(
         terminals: None,
         operations: None,
         accounts: None,
-        account_move_blocked: None,
     };
     let Some(store) = store else {
         return Ok(result);
@@ -282,6 +281,7 @@ pub(crate) fn terminal(
         .unwrap_or_else(|| format!("{} {}", basename(&row.shell.program), basename(&row.cwd)));
     Ok(Terminal {
         accounts: None,
+        account_move_blocked: None,
         restore_limit: None,
         output_epoch: current.map_or_else(
             || row.id.clone(),
