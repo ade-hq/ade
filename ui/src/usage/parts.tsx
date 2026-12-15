@@ -64,11 +64,14 @@ export function Choice<T extends string>(props: {
   let row: HTMLDivElement | undefined;
   if (props.scroll) {
     onSettled(() => {
-      if (row && row.scrollWidth > row.clientWidth) {
-        row
-          .querySelector('[aria-pressed="true"]')
-          ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }
+      if (!row || row.scrollWidth <= row.clientWidth) return;
+      const selected = row.querySelector('[aria-pressed="true"]');
+      if (!selected) return;
+      const item = selected.getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      row.scrollLeft +=
+        Math.min(0, item.left - bounds.left) +
+        Math.max(0, item.right - bounds.right);
     });
   }
   return (

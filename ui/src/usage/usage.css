@@ -116,6 +116,10 @@
     justify-self: stretch;
   }
 
+  .usage-controls {
+    contain: inline-size;
+  }
+
   .segmented.usage-resource-choice {
     flex-wrap: nowrap;
     overflow-x: auto;
