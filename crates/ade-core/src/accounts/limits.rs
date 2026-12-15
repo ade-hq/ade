@@ -114,17 +114,14 @@ impl Service {
             let mut store = handle.lock().expect("store poisoned");
             let mut row = get(&store, id)?;
             let at = now();
-            let source = match row.account.client {
-                AccountClient::Codex => LimitSource::CodexAppServer,
-                AccountClient::ClaudeCode => {
-                    if store.has_live_claude_account(id).map_err(store_error)? {
-                        return Ok(self.limit_result(id, row.account.limits, at));
-                    }
-                    LimitSource::ClaudeUsageCommand
-                }
-                AccountClient::Antigravity => LimitSource::AgyUsage,
-                _ => return Ok(self.limit_result(id, row.account.limits, at)),
+            let Some(source) = row.account.client.definition().capabilities.limit_probe else {
+                return Ok(self.limit_result(id, row.account.limits, at));
             };
+            if source == LimitSource::ClaudeUsageCommand
+                && store.has_live_claude_account(id).map_err(store_error)?
+            {
+                return Ok(self.limit_result(id, row.account.limits, at));
+            }
             let failure_age = match source {
                 LimitSource::ClaudeUsageCommand => row.limit_failure.map(|(_, checked)| checked),
                 // A failed agy read stores only the sign-in attempt's time.

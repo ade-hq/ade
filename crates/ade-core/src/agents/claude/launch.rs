@@ -58,12 +58,7 @@ impl LaunchAccount {
         env: &Environment,
         gated: bool,
     ) -> Result<Self, Error<ErrorCode>> {
-        let executable = match args.client {
-            AccountClient::ClaudeCode => "claude",
-            AccountClient::Codex => "codex",
-            AccountClient::QwenCode => "qwen",
-            AccountClient::Antigravity => "agy",
-        };
+        let client = args.client.definition();
         let resolution = service
             .resolve_account_gated(args, gated)
             .map_err(|failure| {
@@ -86,14 +81,12 @@ impl LaunchAccount {
         let platform = &service.platform;
         let program = platform
             .shells
-            .resolve_program(OsStr::new(executable), env)
+            .resolve_program(OsStr::new(client.executable), env)
             .map_err(|_| client_not_installed(args.client))?;
-        let client_version = matches!(
-            args.client,
-            AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
-        )
-        .then(|| detect_version(platform, &program, cwd, env))
-        .flatten();
+        let client_version = client
+            .launch_version_probe
+            .then(|| detect_version(platform, &program, cwd, env))
+            .flatten();
         Ok(Self {
             account_id: resolution.binding.account_id,
             resolved_by: resolution.binding.resolved_by,
@@ -350,6 +343,7 @@ impl LaunchPlan {
         let names: Vec<_> = env.names().map(|name| name.to_string_lossy()).collect();
         let mut recorded = json!({
             "client": AccountClient::ClaudeCode, "program": account.program, "args": recorded_args,
+            "adapter_version": AccountClient::ClaudeCode.definition().adapter.version(),
             "env_names": names, "model": model, "effort": effort, "session_mode": mode, "session_id": id,
         });
         if scenario.is_some() {

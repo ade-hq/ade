@@ -11,7 +11,7 @@ use ade_platform::Environment;
 use super::Home;
 use crate::{
     homes::{
-        Client, Owner, StdFs,
+        Owner, StdFs,
         detect::{self, DetectInput, Detection, SourceHint},
         rows::{HomeClass, HomeSpec},
     },
@@ -19,18 +19,9 @@ use crate::{
     wire::accounts::{AccountClient, AccountGenerator, GeneratorName, HomeLocation, HomeOrigin},
 };
 
-pub(super) fn client(client: AccountClient) -> Client {
-    match client {
-        AccountClient::ClaudeCode => Client::ClaudeCode,
-        AccountClient::Codex => Client::Codex,
-        AccountClient::QwenCode => Client::QwenCode,
-        AccountClient::Antigravity => Client::Antigravity,
-    }
-}
-
 pub(super) fn spec(client_kind: AccountClient, home: &Home, user_home: &Path) -> HomeSpec {
     HomeSpec {
-        client: client(client_kind),
+        client: client_kind,
         class: if home.location == HomeLocation::ClientDefault {
             HomeClass::AdoptedPlain
         } else {
@@ -45,7 +36,7 @@ pub(super) fn specs(accounts: &[AccountRecord], user_home: &Path) -> Vec<HomeSpe
     accounts
         .iter()
         .map(|row| HomeSpec {
-            client: client(row.account.client),
+            client: row.account.client,
             class: if row.account.home.origin == HomeOrigin::Created {
                 HomeClass::Created
             } else if row.account.home.location == HomeLocation::ClientDefault {

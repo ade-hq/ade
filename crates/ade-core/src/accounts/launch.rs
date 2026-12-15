@@ -56,7 +56,7 @@ pub(crate) fn plain_home(account: &Account) -> bool {
 }
 
 pub(crate) fn is_account_variable(name: &str) -> bool {
-    detection::CLIENTS
+    AccountClient::ALL
         .into_iter()
         .filter_map(AccountClient::home_variable)
         .chain(CLAUDE_OVERRIDES.iter().copied())
@@ -132,7 +132,7 @@ impl Service {
             }
             return Ok(bindings);
         }
-        for client in detection::CLIENTS {
+        for client in AccountClient::ALL {
             if bindings.iter().any(|binding| binding.client == client)
                 || !live.iter().any(|row| row.account.client == client)
             {

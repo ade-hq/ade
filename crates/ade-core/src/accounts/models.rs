@@ -101,14 +101,7 @@ impl Service {
                 efforts,
             })
             .collect();
-        let efforts = match args.client {
-            AccountClient::ClaudeCode => {
-                &["low", "medium", "high", "xhigh", "max", "ultracode"][..]
-            }
-            AccountClient::Codex => &["low", "medium", "high", "xhigh", "max", "ultra"],
-            AccountClient::QwenCode => &["low", "medium", "high", "xhigh", "max"],
-            AccountClient::Antigravity => &["none", "low", "medium", "high", "xhigh", "max"],
-        };
+        let efforts = args.client.definition().capabilities.effort_options;
         Ok(ModelOptionsResult {
             default_model,
             models,

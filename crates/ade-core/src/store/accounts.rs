@@ -450,6 +450,15 @@ pub(super) fn set_terminal_accounts(
 }
 
 fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
+    let client: AccountClient = from_text(row, "client")?;
+    if client
+        .stored_definition(row.get("adapter_version")?)
+        .is_none()
+    {
+        return Err(StoreError::InvalidData(
+            "unsupported account adapter version",
+        ));
+    }
     let canonical: CanonicalPath = from_text(row, "home_canonical")?;
     let created_at = row.get("created_at")?;
     let updated_at = row.get("updated_at")?;
@@ -461,7 +470,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
     Ok(AccountRecord {
         account: Account {
             id: row.get("id")?,
-            client: from_text(row, "client")?,
+            client,
             label: row.get("label")?,
             kind: from_text(row, "kind")?,
             limit_ceiling_percent: row.get("limit_ceiling_percent")?,
@@ -500,8 +509,8 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
         "INSERT INTO accounts
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
-          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(id) DO UPDATE SET
           label = excluded.label, kind = excluded.kind, overage = excluded.overage,
           limit_ceiling_percent = excluded.limit_ceiling_percent,
@@ -516,7 +525,7 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
             row.file_id.as_str(), enum_text(account.home.location)?, enum_text(account.home.origin)?,
             account.is_default, enum_text(account.projection)?, row.sole_writer_confirmed_at,
             to_json(&account.sign_in)?, row.created_at, row.updated_at, row.removed_at,
-            account.limit_ceiling_percent,
+            account.limit_ceiling_percent, account.client.definition().adapter.version(),
         ],
     )?;
     Ok(())

@@ -163,6 +163,7 @@ pub(crate) fn launch(
         .collect();
     let recorded = json!({
         "client": AccountClient::Codex, "program": spec.program, "args": recorded_args,
+        "adapter_version": AccountClient::Codex.definition().adapter.version(),
         "env_names": env_names, "model": request.model, "effort": request.effort,
         "session_mode": mode, "account_id": request.account.account_id,
         "resolved_by": request.account.resolved_by,

@@ -39,54 +39,8 @@ pub mod source;
 
 use std::fmt;
 
+pub use crate::wire::agents::AccountClient as Client;
 pub use fs::{Access, HomeFs, RecordingFs, StdFs};
-
-/// The four clients of section 2.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Client {
-    ClaudeCode,
-    Codex,
-    QwenCode,
-    Antigravity,
-}
-
-impl Client {
-    pub const ALL: [Client; 4] = [
-        Client::ClaudeCode,
-        Client::Codex,
-        Client::QwenCode,
-        Client::Antigravity,
-    ];
-
-    /// The target name Rulesync v46.0.0 knows the client by.
-    pub fn rulesync_target(self) -> &'static str {
-        match self {
-            Client::ClaudeCode => "claudecode",
-            Client::Codex => "codexcli",
-            Client::QwenCode => "qwencode",
-            Client::Antigravity => "antigravity-cli",
-        }
-    }
-
-    pub fn slug(self) -> &'static str {
-        match self {
-            Client::ClaudeCode => "claude_code",
-            Client::Codex => "codex",
-            Client::QwenCode => "qwen_code",
-            Client::Antigravity => "antigravity",
-        }
-    }
-
-    /// The home folder of the plain home, below the OS user's home.
-    pub fn plain_home(self) -> &'static str {
-        match self {
-            Client::ClaudeCode => ".claude",
-            Client::Codex => ".codex",
-            Client::QwenCode => ".qwen",
-            Client::Antigravity => ".gemini/antigravity-cli",
-        }
-    }
-}
 
 /// The four features S11 projects (section 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

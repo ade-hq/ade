@@ -705,7 +705,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(version, 14);
-    assert_eq!(store.status().unwrap().schema_version, Some(14));
+    assert_eq!(store.status().unwrap().schema_version, Some(15));
 
     // What v7 wrote is still there.
     assert_eq!(

@@ -1552,17 +1552,9 @@ fn resume_home(
     owner_home: &Path,
     account_home: Option<&Path>,
 ) -> PathBuf {
-    match client {
-        AccountClient::QwenCode => {
-            crate::agents::qwen::runtime_dir(env, cwd, owner_home, account_home)
-        }
-        AccountClient::Antigravity => crate::agents::antigravity::agy_home(owner_home),
-        // As the launch sets `CODEX_HOME`: the account's home, else Codex's default.
-        AccountClient::Codex => {
-            account_home.map_or_else(|| owner_home.join(".codex"), Path::to_path_buf)
-        }
-        _ => account_home.map_or_else(|| owner_home.join(".claude"), Path::to_path_buf),
-    }
+    client
+        .definition()
+        .resume_home(env, cwd, owner_home, account_home)
 }
 
 pub(super) fn plan_role(
@@ -1573,14 +1565,8 @@ pub(super) fn plan_role(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
 ) -> Result<RoleLaunch> {
-    if !matches!(
-        role.client,
-        AccountClient::ClaudeCode
-            | AccountClient::Codex
-            | AccountClient::QwenCode
-            | AccountClient::Antigravity
-    ) || (project.origin == ProjectOrigin::Sandbox && role.client != AccountClient::ClaudeCode)
-    {
+    let client = role.client.definition();
+    if project.origin == ProjectOrigin::Sandbox && !client.capabilities.sandbox_replay {
         return Err(error(
             ErrorCode::Unsupported,
             "This agent adapter is not implemented",
@@ -1664,16 +1650,7 @@ pub(super) fn plan_role(
     };
     let mut plan = match &scenario {
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
-        None if role.client == AccountClient::Codex => {
-            crate::agents::codex::launch(request, env, row.updated_at)
-        }
-        None if role.client == AccountClient::QwenCode => {
-            crate::agents::qwen::launch(request, env, row.updated_at)
-        }
-        None if role.client == AccountClient::Antigravity => {
-            crate::agents::antigravity::launch(request, env, row.updated_at)
-        }
-        None => LaunchPlan::build(request, env, row.updated_at),
+        None => client.adapter.launch(request, env, row.updated_at),
     }
     .map_err(|cause| match cause.kind() {
         std::io::ErrorKind::Unsupported => not_resumable("unverified"),

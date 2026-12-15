@@ -113,12 +113,10 @@ wire_enum!(StopOutcome {
 
 impl AdapterReportSource {
     pub(crate) fn client(self) -> AccountClient {
-        match self {
-            Self::ClaudeHook | Self::ClaudeStatusline => AccountClient::ClaudeCode,
-            Self::CodexNotify | Self::CodexHook => AccountClient::Codex,
-            Self::QwenHook => AccountClient::QwenCode,
-            Self::AntigravityHook => AccountClient::Antigravity,
-        }
+        AccountClient::ALL
+            .into_iter()
+            .find(|client| client.definition().report_sources.contains(&self))
+            .expect("every report source belongs to a registered client")
     }
 }
 

@@ -196,6 +196,7 @@ pub(crate) fn launch(
     let names: Vec<_> = env.names().map(|name| name.to_string_lossy()).collect();
     let mut recorded = json!({
         "client": AccountClient::QwenCode, "program": account.program, "args": recorded_args,
+        "adapter_version": AccountClient::QwenCode.definition().adapter.version(),
         "env_names": names, "model": model, "effort": effort, "session_mode": mode,
         "session_id": id, "account_id": account.account_id, "resolved_by": account.resolved_by,
     });

@@ -11,7 +11,7 @@ use ade_platform::{Environment, FileId};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Home, Result, detection, generator, get, invalid, store_error};
+use super::{Home, Result, generator, get, invalid, store_error};
 use crate::{
     homes::{
         Feature, HomeFs, ProjectionError, Roots, StdFs,
@@ -170,7 +170,7 @@ impl Service {
             let dir = fs
                 .canonicalize(Path::new(source))
                 .map_err(|_| invalid("/args/source", "rulesync_source_not_found"))?;
-            let default_homes = detection::CLIENTS.into_iter().flat_map(|client| {
+            let default_homes = AccountClient::ALL.into_iter().flat_map(|client| {
                 let override_home = client
                     .home_variable()
                     .and_then(|name| env.as_ref()?.get(OsStr::new(name)))

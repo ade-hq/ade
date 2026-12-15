@@ -1095,7 +1095,7 @@ mod tests {
             InstallPlatform::Macos,
             InstallPlatform::Windows,
         ] {
-            for client in detection::CLIENTS {
+            for client in AccountClient::ALL {
                 let plan = plan(client, os, "/bin/bash", None);
                 assert!(plan.script_url.starts_with("https://"), "{client:?}");
                 assert!(plan.command.contains("<script>"));
@@ -1297,7 +1297,7 @@ mod tests {
         );
         assert_eq!(others(AccountClient::QwenCode, "/bin/bash"), ["github.com"]);
         // Every host a recipe allows is named by the plan: the source host or another host.
-        for client in detection::CLIENTS {
+        for client in AccountClient::ALL {
             for os in [InstallPlatform::Linux, InstallPlatform::Windows] {
                 let plan = plan(client, os, "/bin/bash", None);
                 for host in recipe(client, os).hosts {

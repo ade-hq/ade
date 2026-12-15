@@ -42,6 +42,10 @@ Every vendor fact carries its source in brackets, by the short names of section 
 
 Each agent CLI has one adapter in the core. The adapter turns a launch request into a command line, environment and files, names the sources it reads, and turns what those sources report into observations. It never spawns, writes to a terminal or touches the store itself; the core does that through the paths core-ipc already defines.
 
+The [core client registry](../../crates/ade-core/src/clients.rs) associates each `AccountClient` with its family, adapter revision, executable detection, home layout, report sources, capabilities, and a required English and Russian description. A family may have several client IDs when its CLI lines need distinct accounts or sessions. The adapter revision identifies ADE's integration for that client ID. The vendor executable's version remains a separate detection result and can control vendor-specific behavior within the adapter.
+
+Store schema 15 pairs `accounts.client` with `accounts.adapter_version` and records the same pair in agent generation `launch` JSON. The migration assigns revision 1 to schema-14 clients under the backup and transaction rules in core-ipc.md §6.4. It preserves the existing client IDs, account bindings and session data. Shell generations retain their original launch data. The IPC contract keeps its existing client IDs and field set.
+
 ```rust
 /// One per agent CLI. Pure: no I/O except reading the files `sources` names
 /// and the settings files 4.1 lists. It never reads the account store.

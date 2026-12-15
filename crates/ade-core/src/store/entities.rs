@@ -105,11 +105,21 @@ impl Store {
         #[derive(serde::Deserialize)]
         struct LaunchClient {
             client: crate::wire::agents::AccountClient,
+            adapter_version: i64,
         }
         launch
             .map(|launch| {
                 launch
-                    .map(|json| Ok(serde_json::from_str::<LaunchClient>(&json)?.client))
+                    .map(|json| {
+                        let launch: LaunchClient = serde_json::from_str(&json)?;
+                        launch
+                            .client
+                            .stored_definition(launch.adapter_version)
+                            .map(|definition| definition.id)
+                            .ok_or(StoreError::InvalidData(
+                                "unsupported generation adapter version",
+                            ))
+                    })
                     .transpose()
             })
             .transpose()

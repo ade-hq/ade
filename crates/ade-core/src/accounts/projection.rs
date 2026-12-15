@@ -14,7 +14,7 @@ use serde_json::json;
 use super::{Result, Service, get, needs_confirm};
 use crate::{
     homes::{
-        Client, ProjectionError, StdFs,
+        ProjectionError, StdFs,
         activate::NoSeam,
         catalogue::SourceCatalogue,
         codex_hooks,
@@ -97,19 +97,10 @@ impl Projections {
     }
 }
 
-fn client(client: AccountClient) -> Client {
-    match client {
-        AccountClient::ClaudeCode => Client::ClaudeCode,
-        AccountClient::Codex => Client::Codex,
-        AccountClient::QwenCode => Client::QwenCode,
-        AccountClient::Antigravity => Client::Antigravity,
-    }
-}
-
 fn account_home(account: &Account, canonical: &std::path::Path) -> AccountHome {
     AccountHome {
         account_id: account.id.clone(),
-        client: client(account.client),
+        client: account.client,
         home: canonical.to_path_buf(),
         created: account.home.origin == HomeOrigin::Created,
     }
