@@ -258,6 +258,10 @@ export type RestartState =
  */
 export interface CoreActions {
   connection(): CoreConnection;
+  localModels(): Promise<Result<"local_models.get">>;
+  localModelsAction(
+    args: Args<"local_models.action">,
+  ): Promise<Result<"local_models.action">>;
   /** The core's state from its subscription, null before the first snapshot. */
   coreState(): CoreState | null;
   retry(): void;

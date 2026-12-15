@@ -173,6 +173,7 @@ impl Call {
                 | Request::TerminalCreate(_)
                 | Request::TerminalRespawn(_)
                 | Request::NotificationsConfigure(_)
+                | Request::LocalModelsAction(_)
                 | Request::NotificationsDisconnectTelegram(_)
                 | Request::TerminalClose(_))
         )
@@ -986,6 +987,12 @@ impl Service {
             Request::UsageLimits(call) => object(self.usage_limits(&call.args)?),
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
             Request::UsageModels(call) => self.usage_models(&call.args, tasks)?,
+            Request::LocalModelsGet(_) => object(self.local_models.view()),
+            Request::LocalModelsAction(call) => object(self.local_models.action(
+                &tokio::runtime::Handle::current(),
+                &self.platform.machine_load,
+                &call.args,
+            )?),
             Request::TerminalList(request) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let mut list = self.pty.list(self, &store, &request.args)?;

@@ -1,0 +1,35 @@
+[
+  {
+    "tag": "smollm2:135m",
+    "publisher": "Hugging Face",
+    "licence": "Apache-2.0",
+    "source": "https://ollama.com/library/smollm2:135m",
+    "download_bytes": 270898672,
+    "context_tokens": 8192,
+    "tools_declared": false,
+    "tools_verified": false,
+    "manifest_digest": "9077fe9d2ae1a4a41a868836b56b8163731a8fe16621397028c2c76f838c6907"
+  },
+  {
+    "tag": "qwen2.5:0.5b",
+    "publisher": "Alibaba Cloud",
+    "licence": "Apache-2.0",
+    "source": "https://ollama.com/library/qwen2.5:0.5b",
+    "download_bytes": 397821319,
+    "context_tokens": 32768,
+    "tools_declared": true,
+    "tools_verified": false,
+    "manifest_digest": "a8b0c51577010a279d933d14c2a8ab4b268079d44c5c8830c0a93900f1827c67"
+  },
+  {
+    "tag": "qwen3:0.6b",
+    "publisher": "Alibaba Cloud",
+    "licence": "Apache-2.0",
+    "source": "https://ollama.com/library/qwen3:0.6b",
+    "download_bytes": 522653767,
+    "context_tokens": 40960,
+    "tools_declared": true,
+    "tools_verified": false,
+    "manifest_digest": "7df6b6e09427a769808717c0a93cadc4ae99ed4eb8bf5ca557c90846becea435"
+  }
+]

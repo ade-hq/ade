@@ -542,6 +542,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       ? store.roles().filter((role) => role.project_id === projectId)
       : null;
   const core: CoreActions = {
+    localModels: () => live().request("local_models.get", {}),
+    localModelsAction: (args) => live().request("local_models.action", args),
     liveRoles,
     connection,
     coreState: () => store.core()?.core.state ?? null,

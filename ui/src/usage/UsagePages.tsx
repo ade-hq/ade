@@ -8,6 +8,7 @@ import {
 import { noValue } from "../overview/parts";
 import { createUsagePlace } from "./address";
 import { LimitsView } from "./LimitsView";
+import { LocalModelsPage } from "./LocalModelsPage";
 import { ResourcesView } from "./ResourcesView";
 
 export function UsagePage(props: {
@@ -34,13 +35,20 @@ export function UsagePage(props: {
     <Show
       when={props.section === "limits"}
       fallback={
-        <ResourcesView
-          title={props.title}
-          place={place()}
-          scopeName={name()}
-          single={single()}
-          onChange={change}
-        />
+        <Show
+          when={place().part === "local-models"}
+          fallback={
+            <ResourcesView
+              title={props.title}
+              place={place()}
+              scopeName={name()}
+              single={single()}
+              onChange={change}
+            />
+          }
+        >
+          <LocalModelsPage title={props.title} onChange={change} />
+        </Show>
       }
     >
       <LimitsView title={props.title} place={place()} scopeName={name()} />

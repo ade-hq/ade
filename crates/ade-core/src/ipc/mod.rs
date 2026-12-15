@@ -302,6 +302,8 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "events.subscribe",
     "events.unsubscribe",
     "operation.get",
+    "local_models.get",
+    "local_models.action",
     "project.list",
     "project.ci",
     "project.register",

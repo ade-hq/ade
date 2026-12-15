@@ -650,6 +650,16 @@ export type Wire = {
       result: Common_usage_models_result;
       idempotent: false;
     };
+    "local_models.get": {
+      args: Local_models_empty;
+      result: Local_models_view;
+      idempotent: false;
+    };
+    "local_models.action": {
+      args: Local_models_action;
+      result: Local_models_view;
+      idempotent: false;
+    };
     "control.context": {
       args: Common_control_context_args;
       result: Common_control_context_result;
@@ -1797,6 +1807,53 @@ export type Common_usage_models_result = {
   outcomes: Common_UsageOutcomes;
   rates: Common_UsageRate[];
 };
+
+export type Local_models_empty = Record<string, never>;
+
+export type Local_models_view = {
+  runtime: "ollama";
+  state:
+    | "unsupported"
+    | "unchecked"
+    | "unavailable"
+    | "available"
+    | "connected"
+    | "error";
+  version: string | null;
+  models: Local_models_installed_model[];
+  catalogue: Local_models_catalogue_model[];
+  job: Local_models_job | null;
+  problem: Local_models_problem | null;
+};
+
+export type Local_models_action =
+  | {
+      action: "refresh";
+    }
+  | {
+      action: "connect";
+    }
+  | {
+      action: "disconnect";
+    }
+  | {
+      action: "pull";
+      tag: string;
+      model_store?: string;
+    }
+  | {
+      action: "try";
+      tag: string;
+      prompt: string;
+    }
+  | {
+      action: "delete";
+      tag: string;
+    }
+  | {
+      action: "cancel";
+      job_id: Common_Uuid7;
+    };
 
 export type Common_control_context_args = Record<string, never>;
 
@@ -3313,6 +3370,69 @@ export type Common_UsageOutcomes =
       reason: "no_task_journal";
     }
   | Common_UsageOutcomesAvailable;
+
+export type Local_models_installed_model = {
+  tag: string;
+  digest: string;
+  bytes: number;
+};
+
+export type Local_models_catalogue_model = {
+  tag: string;
+  publisher: string;
+  licence: string;
+  source: string;
+  download_bytes: number;
+  context_tokens: number;
+  tools_declared: boolean;
+  tools_verified: boolean;
+  manifest_digest: string;
+};
+
+export type Local_models_job = {
+  id: Common_Uuid7;
+  kind: "pull" | "try" | "delete";
+  state: "running" | "cancelling" | "cancelled" | "failed" | "succeeded";
+  tag: string;
+  completed_bytes: number;
+  total_bytes: number;
+  reply: string;
+  problem: Local_models_problem | null;
+};
+
+export type Local_models_problem =
+  | {
+      code: "runtime";
+    }
+  | {
+      code: "deadline";
+    }
+  | {
+      code: "invalid_response";
+    }
+  | {
+      code: "store_unknown";
+    }
+  | {
+      code: "model_missing";
+    }
+  | {
+      code: "already_installed";
+    }
+  | {
+      code: "cloud_model";
+    }
+  | {
+      code: "catalogue_changed";
+    }
+  | {
+      code: "reply_limit";
+    }
+  | {
+      code: "disk_shortage";
+      required: number;
+      available: number;
+    };
 
 export type Common_Principal = {
   set?: Common_ControlSet;

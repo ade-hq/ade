@@ -1,0 +1,396 @@
+//! Core registry of external local model runtimes. ADE opens no listener and owns no daemon.
+
+mod ollama;
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, LazyLock, Mutex},
+};
+
+use ade_platform::{HostOs, MachineLoadSource, host_os};
+use serde_json::json;
+use tokio::{runtime::Handle, sync::oneshot};
+use uuid::Uuid;
+
+use crate::{
+    ipc,
+    wire::{
+        common::{Error, ErrorCode},
+        local_models::{
+            Action, CatalogueModel, InstalledModel, Job, JobKind, JobState, Problem, RuntimeState,
+            View,
+        },
+    },
+};
+use ollama::{Fault, Ollama};
+
+const ENDPOINT: &str = "http://127.0.0.1:11434";
+const DISK_RESERVE: u64 = 128 * 1024 * 1024;
+const MAX_REPLY_BYTES: usize = 64 * 1024;
+
+static CATALOGUE: LazyLock<Vec<CatalogueModel>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("catalogue.json")).expect("bundled Ollama catalogue")
+});
+
+pub(crate) struct Registry {
+    ollama: Ollama,
+    state: Arc<Mutex<State>>,
+    commands: Mutex<()>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            ollama: Ollama::new(ENDPOINT.into()),
+            state: Arc::new(Mutex::new(State {
+                runtime: if host_os() == HostOs::Linux {
+                    RuntimeState::Unchecked
+                } else {
+                    RuntimeState::Unsupported
+                },
+                version: None,
+                models: Vec::new(),
+                job: None,
+                cancel: None,
+                problem: None,
+            })),
+            commands: Mutex::new(()),
+        }
+    }
+}
+
+struct State {
+    runtime: RuntimeState,
+    version: Option<String>,
+    models: Vec<InstalledModel>,
+    job: Option<Job>,
+    cancel: Option<oneshot::Sender<()>>,
+    problem: Option<Problem>,
+}
+
+impl State {
+    fn running(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| matches!(job.state, JobState::Running | JobState::Cancelling))
+    }
+
+    fn detected(&mut self, probe: Result<(String, Vec<InstalledModel>), Fault>, attach: bool) {
+        self.problem = None;
+        match probe {
+            Ok((version, models)) => {
+                self.runtime = if attach || self.runtime == RuntimeState::Connected {
+                    RuntimeState::Connected
+                } else {
+                    RuntimeState::Available
+                };
+                self.version = Some(version);
+                self.models = if self.runtime == RuntimeState::Connected {
+                    models
+                } else {
+                    Vec::new()
+                };
+            }
+            Err(fault) => {
+                self.runtime = if fault == Fault::Unavailable {
+                    RuntimeState::Unavailable
+                } else {
+                    self.problem = Some(problem(fault));
+                    RuntimeState::Error
+                };
+                self.version = None;
+                self.models.clear();
+            }
+        }
+    }
+}
+
+impl Registry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("local models state")
+    }
+
+    pub(crate) fn view(&self) -> View {
+        let state = self.lock();
+        View {
+            runtime: "ollama",
+            state: state.runtime,
+            version: state.version.clone(),
+            models: state.models.clone(),
+            catalogue: &CATALOGUE,
+            job: state.job.clone(),
+            problem: state.problem,
+        }
+    }
+
+    pub(crate) fn action(
+        &self,
+        runtime: &Handle,
+        disk: &Arc<dyn MachineLoadSource>,
+        action: &Action,
+    ) -> Result<View, Error<ErrorCode>> {
+        let _command = self.commands.try_lock().map_err(|_| busy())?;
+        if self.lock().runtime == RuntimeState::Unsupported {
+            return Ok(self.view());
+        }
+        match action {
+            Action::Cancel { job_id } => {
+                let mut state = self.lock();
+                if state.job.as_ref().is_some_and(|job| job.id == *job_id)
+                    && let Some(cancel) = state.cancel.take()
+                    && cancel.send(()).is_ok()
+                {
+                    state.job.as_mut().expect("matching job").state = JobState::Cancelling;
+                }
+            }
+            Action::Refresh if self.lock().running() => {}
+            _ if self.lock().running() => return Err(busy()),
+            Action::Refresh | Action::Connect => {
+                let probe = runtime.block_on(self.ollama.probe());
+                self.lock().detected(probe, *action == Action::Connect);
+            }
+            Action::Disconnect => {
+                let mut state = self.lock();
+                if state.runtime == RuntimeState::Connected {
+                    state.runtime = RuntimeState::Available;
+                }
+                state.models.clear();
+                state.job = None;
+            }
+            action => {
+                if self.lock().runtime != RuntimeState::Connected {
+                    return Err(ipc::error(
+                        ErrorCode::Conflict,
+                        "Connect Ollama first",
+                        false,
+                        json!({}),
+                    ));
+                }
+                let work = Work::from_action(action)?;
+                self.start(runtime, disk.clone(), work);
+            }
+        }
+        Ok(self.view())
+    }
+
+    fn start(&self, runtime: &Handle, disk: Arc<dyn MachineLoadSource>, work: Work) {
+        let id = Uuid::now_v7().to_string();
+        let (send, receive) = oneshot::channel();
+        {
+            let mut state = self.lock();
+            state.cancel = (work.kind != JobKind::Delete).then_some(send);
+            state.job = Some(Job {
+                id,
+                kind: work.kind,
+                state: JobState::Running,
+                tag: work.tag.clone(),
+                completed_bytes: 0,
+                total_bytes: work.catalogue.map_or(0, |model| model.download_bytes),
+                reply: String::new(),
+                problem: None,
+            });
+        }
+        let state = self.state.clone();
+        let ollama = self.ollama.clone();
+        runtime.spawn(async move {
+            let result = tokio::select! {
+                biased;
+                Ok(()) = receive => None,
+                result = work.execute(&ollama, disk, &state) => Some(result),
+            };
+            state.lock().expect("local models state").cancel.take();
+            let probe = ollama.probe().await;
+            let mut state = state.lock().expect("local models state");
+            let result = result.map(|outcome| {
+                outcome?;
+                let (_, models) = probe.as_ref().map_err(|_| Problem::Runtime)?;
+                work.confirm(models)
+            });
+            state.detected(probe, false);
+            let job = state.job.as_mut().expect("running local models job");
+            (job.state, job.problem) = match result {
+                None => (JobState::Cancelled, None),
+                Some(Ok(())) => (JobState::Succeeded, None),
+                Some(Err(problem)) => (JobState::Failed, Some(problem)),
+            };
+        });
+    }
+}
+
+struct Work {
+    kind: JobKind,
+    tag: String,
+    catalogue: Option<&'static CatalogueModel>,
+    model_store: Option<PathBuf>,
+    prompt: String,
+}
+
+impl Work {
+    fn from_action(action: &Action) -> Result<Self, Error<ErrorCode>> {
+        let (kind, tag, model_store, prompt) = match action {
+            Action::Pull { tag, model_store } => (JobKind::Pull, tag, model_store.as_deref(), ""),
+            Action::Try { tag, prompt } => (JobKind::Try, tag, None, prompt.as_str()),
+            Action::Delete { tag } => (JobKind::Delete, tag, None, ""),
+            _ => unreachable!("only model actions start jobs"),
+        };
+        let catalogue = CATALOGUE.iter().find(|model| model.tag == *tag);
+        if kind == JobKind::Pull && catalogue.is_none() {
+            return Err(invalid(
+                "Choose a model from the Ollama catalogue",
+                "/args/tag",
+            ));
+        }
+        if kind == JobKind::Try && (prompt.trim().is_empty() || prompt.len() > 16 * 1024) {
+            return Err(invalid("Enter a prompt up to 16 KiB", "/args/prompt"));
+        }
+        let model_store = model_store.map(PathBuf::from);
+        if model_store.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(invalid(
+                "Enter the absolute Ollama model folder",
+                "/args/model_store",
+            ));
+        }
+        Ok(Self {
+            kind,
+            tag: tag.clone(),
+            catalogue,
+            model_store,
+            prompt: prompt.into(),
+        })
+    }
+
+    async fn execute(
+        &self,
+        ollama: &Ollama,
+        disk: Arc<dyn MachineLoadSource>,
+        state: &Mutex<State>,
+    ) -> Result<(), Problem> {
+        let models = ollama.tags().await.map_err(problem)?;
+        let installed = models.iter().any(|model| model.tag == self.tag);
+        match self.kind {
+            JobKind::Pull if installed => Err(Problem::AlreadyInstalled),
+            JobKind::Pull => {
+                let bytes = self.catalogue.expect("catalogue pull").download_bytes;
+                let available = self.disk_available(ollama, &models, disk).await?;
+                ollama
+                    .pull(
+                        &self.tag,
+                        bytes + DISK_RESERVE,
+                        available,
+                        |completed, total| {
+                            let mut state = state.lock().expect("local models state");
+                            let job = state.job.as_mut().expect("pull job");
+                            job.completed_bytes = completed;
+                            job.total_bytes = total.max(bytes);
+                        },
+                    )
+                    .await
+                    .map_err(problem)
+            }
+            _ if !installed => Err(Problem::ModelMissing),
+            JobKind::Delete => ollama.delete(&self.tag).await.map_err(problem),
+            JobKind::Try => ollama
+                .generate(&self.tag, &self.prompt, |delta| {
+                    let mut state = state.lock().expect("local models state");
+                    let job = state.job.as_mut().expect("try job");
+                    if job.reply.len() + delta.len() > MAX_REPLY_BYTES {
+                        return Err(Fault::ReplyLimit);
+                    }
+                    job.reply.push_str(delta);
+                    Ok(())
+                })
+                .await
+                .map_err(problem),
+        }
+    }
+
+    async fn disk_available(
+        &self,
+        ollama: &Ollama,
+        models: &[InstalledModel],
+        disk: Arc<dyn MachineLoadSource>,
+    ) -> Result<u64, Problem> {
+        // A local model's Modelfile names the daemon's actual weight blob, including custom mounts.
+        let weight = match models.first() {
+            Some(model) => ollama
+                .show(&model.tag)
+                .await
+                .ok()
+                .and_then(|info| info.weight_path()),
+            None => None,
+        };
+        // The tags API for an empty external service has no model directory. The owner supplies
+        // the daemon's host path in this case. Never assume that it shares ADE's HOME or filesystem.
+        let store = self.model_store.clone();
+        tokio::task::spawn_blocking(move || {
+            let reading = weight
+                .as_deref()
+                .and_then(|path| disk.read(path).ok())
+                .or_else(|| {
+                    let store = store.filter(|path| path.is_dir())?;
+                    let blobs = store.join("blobs");
+                    let path = if blobs.is_dir() { &blobs } else { &store };
+                    disk.read(path).ok()
+                });
+            reading.map(|reading| reading.disk_available_bytes)
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or(Problem::StoreUnknown)
+    }
+
+    fn confirm(&self, models: &[InstalledModel]) -> Result<(), Problem> {
+        let installed = models.iter().find(|model| model.tag == self.tag);
+        match self.kind {
+            JobKind::Pull => {
+                let model = installed.ok_or(Problem::Runtime)?;
+                let digest = model
+                    .digest
+                    .strip_prefix("sha256:")
+                    .unwrap_or(&model.digest);
+                if digest != self.catalogue.expect("catalogue pull").manifest_digest {
+                    return Err(Problem::CatalogueChanged);
+                }
+            }
+            JobKind::Delete if installed.is_some() => return Err(Problem::Runtime),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn problem(fault: Fault) -> Problem {
+    match fault {
+        Fault::Runtime | Fault::Unavailable => Problem::Runtime,
+        Fault::Deadline => Problem::Deadline,
+        Fault::InvalidResponse => Problem::InvalidResponse,
+        Fault::CloudModel => Problem::CloudModel,
+        Fault::ReplyLimit => Problem::ReplyLimit,
+        Fault::DiskShortage {
+            required,
+            available,
+        } => Problem::DiskShortage {
+            required,
+            available,
+        },
+    }
+}
+
+fn busy() -> Error<ErrorCode> {
+    ipc::error(
+        ErrorCode::Conflict,
+        "A local model operation is in progress",
+        true,
+        json!({}),
+    )
+}
+
+fn invalid(message: &str, pointer: &str) -> Error<ErrorCode> {
+    ipc::error(
+        ErrorCode::InvalidArgument,
+        message,
+        false,
+        json!({"pointer":pointer}),
+    )
+}

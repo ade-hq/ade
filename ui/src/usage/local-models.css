@@ -1,0 +1,110 @@
+.local-models {
+  max-inline-size: 64rem;
+}
+
+.local-models .card {
+  min-inline-size: 0;
+  padding: var(--space-3) clamp(var(--space-3), 2vw, var(--space-5));
+}
+
+.local-models-line,
+.local-models-actions,
+.local-models-metadata {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-inline-size: 0;
+}
+
+.local-models-line {
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.local-models-name {
+  flex: 1 1 15rem;
+  min-inline-size: 0;
+}
+
+.local-models-name code,
+.local-models-prompt label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-models [data-connected] {
+  color: var(--ok);
+}
+
+.local-models-list ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.local-models-list li {
+  min-inline-size: 0;
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--border);
+}
+
+.local-models-store,
+.local-models-prompt,
+.local-models-confirm {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.local-models-prompt,
+.local-models-confirm {
+  padding-block-start: var(--space-2);
+}
+
+.local-models-store input,
+.local-models-prompt textarea {
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font: inherit;
+}
+
+.local-models-prompt textarea {
+  resize: vertical;
+}
+
+.local-models-prompt button {
+  justify-self: start;
+}
+
+.local-models-job progress {
+  inline-size: 100%;
+  accent-color: var(--accent-primary);
+}
+
+.local-models-job[data-job="failed"] {
+  border-inline-start: 3px solid var(--danger);
+}
+
+.local-models-reply {
+  max-block-size: 24rem;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-2);
+  background: var(--canvas);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 43.99rem) {
+  .local-models-name {
+    flex-basis: 100%;
+  }
+}

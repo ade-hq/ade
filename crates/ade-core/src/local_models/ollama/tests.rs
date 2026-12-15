@@ -50,12 +50,19 @@ async fn fake(exchanges: Vec<Exchange>) -> (Ollama, JoinHandle<()>) {
                     content_length = value.trim().parse().unwrap();
                 }
             }
-            if exchange.request.starts_with("POST /api/pull") {
+            if content_length != 0 {
                 let mut body = vec![0; content_length];
                 socket.read_exact(&mut body).await.unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(body["model"], TAG);
-                assert_eq!(body["stream"], true);
+                if exchange.request.contains("/api/pull")
+                    || exchange.request.contains("/api/generate")
+                {
+                    assert_eq!(body["stream"], true);
+                }
+                if exchange.request.contains("/api/generate") {
+                    assert_eq!(body["prompt"], "Say good morning");
+                }
             }
             let length = exchange.body.len() + usize::from(exchange.hold_open) * 1000;
             let head = format!(
@@ -91,7 +98,10 @@ async fn probe_reads_version_and_installed_models() {
     .await;
     let (version, tags) = ollama.probe().await.expect("the loopback API is ready");
     assert_eq!(version, "0.18.0");
-    assert_eq!(tags, [TAG]);
+    assert_eq!(
+        tags.iter().map(|tag| tag.tag.as_str()).collect::<Vec<_>>(),
+        [TAG]
+    );
     server.await.unwrap();
 }
 
@@ -170,5 +180,63 @@ async fn cancelling_pull_drops_the_stream() {
         .expect("progress before cancellation");
     pull.abort();
     assert!(pull.await.unwrap_err().is_cancelled());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn pull_with_progress_and_no_terminal_success_fails() {
+    let (ollama, server) = fake(vec![reply(
+        "POST /api/pull HTTP/1.1",
+        "{\"status\":\"verifying sha256 digest\"}\n",
+    )])
+    .await;
+    assert_eq!(
+        ollama.pull(TAG, 10, 20, |_, _| {}).await,
+        Err(Fault::InvalidResponse)
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn try_reads_one_local_reply_and_delete_uses_the_runtime() {
+    let (ollama, server) = fake(vec![
+        reply(
+            "POST /api/show HTTP/1.1",
+            r##"{"modelfile":"# A generated model\nFROM /srv/ollama/blobs/sha256-123\n"}"##,
+        ),
+        reply(
+            "POST /api/generate HTTP/1.1",
+            concat!(
+                "{\"response\":\"Good\",\"done\":false}\n",
+                "{\"response\":\" morning\",\"done\":true}\n",
+            ),
+        ),
+        reply("DELETE /api/delete HTTP/1.1", ""),
+    ])
+    .await;
+    let mut reply = String::new();
+    ollama
+        .generate(TAG, "Say good morning", |delta| {
+            reply.push_str(delta);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply, "Good morning");
+    assert_eq!(ollama.delete(TAG).await, Ok(()));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn try_does_not_send_a_prompt_to_a_remote_model() {
+    let (ollama, server) = fake(vec![reply(
+        "POST /api/show HTTP/1.1",
+        r#"{"modelfile":"FROM vendor:model-cloud","remote_host":"https://ollama.com","remote_model":"vendor:model"}"#,
+    )])
+    .await;
+    assert_eq!(
+        ollama.generate(TAG, "local only", |_| Ok(())).await,
+        Err(Fault::CloudModel)
+    );
     server.await.unwrap();
 }
