@@ -650,6 +650,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn migrates_v14_client_accounts_and_generation_launches() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let directory = &paths.dirs().state;
+        paths.ensure_private_dir(directory).unwrap();
+        let db = directory.join(DATABASE);
+        paths.create_private_file(&db).unwrap();
+        let clients = ["claude_code", "codex", "qwen_code", "antigravity"];
+        let legacy_launch = |client: &str| {
+            serde_json::json!({
+                "client": client,
+                "account_id": client,
+                "session_id": "saved-session",
+                "adapter": {"home": "/fixture/home"},
+            })
+        };
+        {
+            let connection = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+            connection
+                .pragma_update(None, "application_id", APPLICATION_ID)
+                .unwrap();
+            connection.execute_batch(SCHEMA_V1).unwrap();
+            for install in [
+                install_v2,
+                install_v3,
+                install_v4,
+                install_v5,
+                install_v6,
+                install_v7,
+                install_v8,
+                install_v9,
+                install_v10,
+                install_v11,
+                install_v12,
+                install_v13,
+                install_v14,
+            ] {
+                install(&connection).unwrap();
+            }
+            connection.pragma_update(None, "user_version", 14).unwrap();
+            connection.execute_batch(
+                "INSERT INTO terminals (id, cwd, cwd_canonical, shell_program, shell_args, env_names,
+                    cols, rows, state, generation, position, created_at, updated_at)
+                 VALUES ('t', '/', '/', 'sh', '[]', '[]', 80, 24, 'exited', 5, 0, 0, 0);
+                 INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                    core_instance, started_at, ended_at, end_reason)
+                 VALUES ('t', 5, 'ended', 'boot', 'session', '/', 'core', 0, 1, 'exited');",
+            ).unwrap();
+            for (n, client) in (1..).zip(clients) {
+                connection.execute(
+                    "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical,
+                        home_file_id, home_location, home_origin, projection, sign_in, created_at, updated_at)
+                     VALUES (?1, ?1, ?1, 'subscription', '/fixture/home', '/fixture/home', '1:1',
+                        'client_default', 'adopted', 'none', '{}', 0, 0)",
+                    [client],
+                ).unwrap();
+                connection.execute(
+                    "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                        core_instance, started_at, ended_at, end_reason, launch)
+                     VALUES ('t', ?1, 'ended', 'boot', 'session', '/', 'core', 0, 1, 'exited', ?2)",
+                    params![n, legacy_launch(client).to_string()],
+                ).unwrap();
+            }
+        }
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        let connection = &store.connection;
+        for (n, client) in (1..).zip(clients) {
+            let version: i64 = connection
+                .query_row(
+                    "SELECT adapter_version FROM accounts WHERE client = ?1",
+                    [client],
+                    |row| row.get(0),
+                )
+                .expect("v14 account must acquire its adapter version");
+            assert_eq!(version, 1);
+            let launch: String = connection
+                .query_row(
+                    "SELECT launch FROM generations WHERE terminal_id = 't' AND n = ?1",
+                    [n],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut expected = legacy_launch(client);
+            expected["adapter_version"] = serde_json::json!(1);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&launch).unwrap(),
+                expected
+            );
+        }
+        let shell: Option<String> = connection
+            .query_row(
+                "SELECT launch FROM generations WHERE terminal_id = 't' AND n = 5",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shell, None);
+        assert_eq!(store.status().unwrap().schema_version, Some(15));
+    }
+
+    #[test]
     fn opens_store_through_a_linked_ancestor() {
         if !matches!(host_os(), HostOs::Linux | HostOs::Macos) {
             return;
