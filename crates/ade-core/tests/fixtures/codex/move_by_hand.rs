@@ -353,6 +353,37 @@ fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 
 #[test]
 #[cfg(feature = "test-loopback")]
+fn a_verified_codex_limit_prompt_moves_automatically() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.write_hook_approval(None);
+    ok(setup.fixture.write(
+        "account.project.set",
+        json!({
+            "project_id":setup.fixture.project,"auto_move":true,
+            "allowed":[{"account_id":setup.target["id"]}],
+        }),
+    ));
+    setup.at_limit();
+    let id = poll("automatic Codex move", || {
+        setup
+            .fixture
+            .db()
+            .query_row(
+                "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .map(Value::from)
+    });
+    let moved = setup.settled(&json!({"move_id":id}));
+    assert_eq!(moved["to_account_id"], setup.target["id"]);
+    assert_eq!(moved["evidence"]["signal"], "codex_usage_limit_exceeded");
+    assert_eq!(moved["outcome"], "moved");
+}
+
+#[test]
+#[cfg(feature = "test-loopback")]
 fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     let mut setup = MoveFixture::new(100, false, false);
     setup.at_limit();

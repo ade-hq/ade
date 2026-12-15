@@ -2812,20 +2812,18 @@ fn project_settings_refuse_wrong_clients() {
 }
 
 #[test]
-fn project_settings_refuse_automatic_moves_before_accounting() {
+fn project_settings_persist_automatic_moves_without_a_spend_cap() {
     let mut fx = Fixture::new();
     let (project, _) = project_and_role(&fx.db());
+    let settings = json!({"project_id":project,"auto_move":true,"allowed":[]});
     assert_eq!(
-        refusal(
-            fx.read(
-                "account.project.set",
-                json!({
-                    "project_id":project,"auto_move":true,"allowed":[],
-                })
-            ),
-            "invalid_argument"
-        ),
-        json!({"pointer":"/args/auto_move","reason":"auto_move_unavailable"}),
+        ok(fx.read("account.project.set", settings.clone()))["settings"],
+        settings
+    );
+    fx.restart();
+    assert_eq!(
+        ok(fx.read("account.project.get", json!({"project_id":project})))["settings"],
+        settings,
     );
 }
 
