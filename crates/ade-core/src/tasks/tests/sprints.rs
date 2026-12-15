@@ -290,6 +290,105 @@ fn sprint_rollover_leaves_a_working_team_task_and_its_assignments_intact() {
 }
 
 #[test]
+fn sprint_completion_keeps_a_card_closed_by_task_execution() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let worker = running_role(&db, &project, "builder", "worker");
+        let worker = super::super::caller_holder(&worker).unwrap();
+        let sprint = planned(&mut owner, &project).await;
+        result(
+            &write(
+                &mut owner,
+                "sprint.start",
+                json!({"project_id":project,"sprint_id":sprint}),
+            )
+            .await,
+        );
+        let created = write(
+            &mut owner,
+            "task.create",
+            json!({
+                "project_id":project,"title":"Ship the draft","kind":"routine",
+                "board":{"sprint_id":sprint,"status":"todo"}
+            }),
+        )
+        .await;
+        let id = &result(&created)["task"]["id"];
+        let dispatched = write(
+            &mut owner,
+            "task.dispatch",
+            json!({"task_id":id,"to":worker,"purpose":"work"}),
+        )
+        .await;
+        assert_eq!(
+            result(&dispatched)["task"]["board"]["status"],
+            "in_progress"
+        );
+        let preview_args = json!({"project_id":project,"sprint_id":sprint,"destination_id":null});
+        let preview = owner
+            .request("sprint.preview", preview_args.clone(), None)
+            .await;
+        let preview = result(&preview);
+        assert_eq!(preview["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(&preview["tasks"][0]["task_id"], id);
+        assert_eq!(preview["tasks"][0]["status"], "in_progress");
+
+        let close = json!({"task_id":id,"outcome":"abandoned","withdraw":true});
+        let closed = write(&mut owner, "task.close", close.clone()).await;
+        assert_eq!(result(&closed)["task"]["board"]["status"], "done");
+        let done_preview = owner
+            .request("sprint.preview", preview_args.clone(), None)
+            .await;
+        assert_eq!(result(&done_preview)["tasks"], json!([]));
+
+        let reopened = write(
+            &mut owner,
+            "task.reopen",
+            json!({"task_id":id,"why":"More work on the draft"}),
+        )
+        .await;
+        assert_eq!(result(&reopened)["task"]["board"]["status"], "in_progress");
+        let reopened_preview = owner
+            .request("sprint.preview", preview_args.clone(), None)
+            .await;
+        assert_eq!(result(&reopened_preview), preview);
+        let closed = write(&mut owner, "task.close", close).await;
+        let closed = &result(&closed)["task"];
+        assert_eq!(closed["state"], "closed");
+        assert_eq!(closed["board"]["status"], "done");
+        assert_eq!(closed["board"]["sprint_id"], sprint);
+
+        let mut complete = preview_args;
+        complete["preview_token"] = preview["preview_token"].clone();
+        let stale = write(&mut owner, "sprint.complete", complete.clone()).await;
+        rejected(&stale, "conflict", "reason", "sprint_preview_changed");
+        let refreshed = &stale["error"]["details"]["preview"];
+        assert_eq!(refreshed, result(&done_preview));
+        complete["preview_token"] = refreshed["preview_token"].clone();
+        let completed = write(&mut owner, "sprint.complete", complete).await;
+        let completed = &result(&completed)["sprint"];
+        assert_eq!(completed["state"], "completed");
+        let outcome = &completed["outcome"]["tasks"];
+        assert_eq!(
+            outcome,
+            &json!([{
+                "task_id":id,"key":closed["key"],"title":"Ship the draft","status":"done",
+                "outcome":{"kind":"done"}
+            }])
+        );
+        let after = owner
+            .request("task.get", json!({"task":{"task_id":id}}), None)
+            .await;
+        assert_eq!(result(&after)["task"]["board"], closed["board"]);
+        assert_eq!(result(&after)["task"]["state"], "closed");
+    });
+}
+
+#[test]
 fn concurrent_sprint_starts_admit_one_sprint_per_project() {
     run(async {
         let core = Core::start();
