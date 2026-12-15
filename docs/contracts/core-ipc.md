@@ -1756,7 +1756,7 @@ The feature name is `control` (2.7). A core enables it only on a connection that
 | `role.reap` | control | write | project | by value | control.md 8 |
 | `project.set_agent_mode` | control | write | project | by value | control.md 6.2 |
 | `terminal.read` | control | read | terminal | none needed | control.md 6.2 |
-| `terminal.send` | control | input | terminal (role tab) | `op_id` | control.md 7.2 |
+| `terminal.send` | control | reserved, unsupported | terminal (role tab) | legacy wire shape | control.md 7.2 |
 | `terminal.wait` | control | read | terminals | none needed | control.md 7.3 |
 
 With the feature, `agent.start` takes `control` and `AdapterRole` carries it (control.md 4.1).
@@ -1773,7 +1773,7 @@ With the feature, `agent.start` takes `control` and `AdapterRole` carries it (co
 - 3.2, filtering: roles and the CLI cannot subscribe in this version, so only responses and `bye` reach them.
 - 4.4.5: for a role or a CLI session, the agreement to `ignored_digest` and `confirm_external` is the owner's approval of that request (control.md 5.1). The window's confirmation stays.
 - 4.3: `project.set_agent_mode` changes `Project.agent_mode` after registration and publishes `project.updated`.
-- 4.5.5: `terminal.send` types into a role tab without an attachment, so it claims no size. Its line, pause and carriage return are one item of the writer's queue (5.4), and other input waits behind it.
+- 4.5.5: The terminal writer carries owner input and emulator protocol replies. Application mail and handover requests use control.md 7.2.
 - 7.1: the topic `control` joins the table, for the owner and paired devices only, with `control.approval.updated` and `control.session.updated`. It has no snapshot.
 - 13.5: `<state>/agents/<terminal id>/<generation>/` is created for every client's role tab and holds `control`; `<state>/cli/` holds the proofs of CLI sessions.
 
