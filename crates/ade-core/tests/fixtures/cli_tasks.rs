@@ -71,6 +71,235 @@ fn open_session(root: &Root, owner: &mut Owner, project: &Value, name: &str, set
 }
 
 #[test]
+fn solo_sprints_complete_and_replay_through_the_cli_without_a_remote() {
+    if !delegated(
+        "task_commands::solo_sprints_complete_and_replay_through_the_cli_without_a_remote",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (repo, project_id) = project(&root, &mut owner, "alpha");
+    assert!(
+        result(Command::new("git").current_dir(repo).arg("remote"), 0)
+            .stdout
+            .is_empty()
+    );
+    owner.call(
+        "project.set_agent_mode",
+        json!({"project_id":project_id,"mode":"single"}),
+        None,
+    );
+    open_session(&root, &mut owner, &project_id, "sprint-lead", "lead");
+    let run = |args: &[&str]| {
+        read_json(&result(session(&root, "sprint-lead", args).arg("--json"), 0).stdout)
+    };
+    let fault = |args: &[&str]| {
+        cli_error(&result(
+            session(&root, "sprint-lead", args).arg("--json"),
+            1,
+        ))
+    };
+    let create_sprint = |name| {
+        run(&[
+            "sprint",
+            "create",
+            "--name",
+            name,
+            "--start",
+            "2026-12-15",
+            "--end",
+            "2026-12-22",
+            "--goal",
+            "Ship the draft",
+        ])
+    };
+    let source = create_sprint("December");
+    let source_id = source["sprint"]["id"].as_str().unwrap();
+    let next = create_sprint("January");
+    let next_id = next["sprint"]["id"].as_str().unwrap();
+    let edited = run(&[
+        "sprint",
+        "update",
+        next_id,
+        "--name",
+        "Next sprint",
+        "--end",
+        "2027-01-05",
+        "--clear-goal",
+    ]);
+    assert_eq!(edited["sprint"]["name"], "Next sprint");
+    assert_eq!(edited["sprint"]["end_date"], "2027-01-05");
+    assert_eq!(edited["sprint"]["goal"], "");
+    let first_page = run(&["sprint", "list", "--limit", "1"]);
+    let cursor = first_page["next_before"].as_str().unwrap();
+    assert_eq!(first_page["sprints"][0]["id"], cursor);
+    let second_page = run(&["sprint", "list", "--before", cursor]);
+    assert_ne!(second_page["sprints"][0]["id"], cursor);
+    assert!(second_page["next_before"].is_null());
+
+    assert_eq!(
+        run(&["sprint", "start", source_id])["sprint"]["state"],
+        "active"
+    );
+    assert_eq!(
+        fault(&["sprint", "start", next_id])["details"]["reason"],
+        "sprint_already_active"
+    );
+
+    let create_task = |title, status| {
+        run(&[
+            "task",
+            "create",
+            "--kind",
+            "routine",
+            "--title",
+            title,
+            "--board-status",
+            status,
+            "--sprint",
+            source_id,
+        ])
+    };
+    let unfinished = create_task("Publish the draft", "in_progress");
+    let done = create_task("Write the draft", "done");
+    let done_id = &done["task"]["id"];
+    let key = unfinished["task"]["key"].as_str().unwrap();
+    let initial = run(&["sprint", "preview", source_id, "--to", next_id]);
+    assert_eq!(initial["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(initial["tasks"][0]["task_id"], unfinished["task"]["id"]);
+
+    let extra = create_task("Check the links", "todo");
+    let extra_key = extra["task"]["key"].as_str().unwrap();
+    run(&["task", "archive", extra_key]);
+    let old_token = initial["preview_token"].as_str().unwrap();
+    let refusal = fault(&[
+        "sprint",
+        "complete",
+        source_id,
+        "--to",
+        next_id,
+        "--preview",
+        old_token,
+    ]);
+    assert_eq!(refusal["code"], "conflict");
+    assert_eq!(refusal["details"]["reason"], "sprint_preview_changed");
+    assert_eq!(refusal["admitted"], false);
+    let refreshed = &refusal["details"]["preview"];
+    assert_eq!(
+        refreshed,
+        &run(&["sprint", "preview", source_id, "--to", next_id])
+    );
+    assert_eq!(refreshed["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        run(&["task", "list", "--sprint", source_id])["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        run(&["task", "list", "--sprint", next_id])["tasks"],
+        json!([])
+    );
+    assert_eq!(
+        run(&["sprint", "show", source_id])["sprint"]["state"],
+        "active"
+    );
+
+    let op_id = Uuid::now_v7().to_string();
+    let token = refreshed["preview_token"].as_str().unwrap();
+    let complete = [
+        "sprint",
+        "complete",
+        source_id,
+        "--to",
+        next_id,
+        "--preview",
+        token,
+        "--op-id",
+        &op_id,
+    ];
+    let receipt = run(&complete);
+    assert_eq!(receipt["sprint"]["state"], "completed");
+    let outcome = &receipt["sprint"]["outcome"];
+    assert_eq!(outcome["destination_id"], next_id);
+    assert_eq!(outcome["tasks"].as_array().unwrap().len(), 3);
+    assert!(
+        outcome["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["task_id"] == *done_id && task["status"] == "done")
+    );
+    assert_eq!(
+        run(&["task", "list", "--sprint", source_id])["tasks"][0]["id"],
+        *done_id
+    );
+    let rolled = run(&["task", "show", key]);
+    assert_eq!(rolled["task"]["state"], "open");
+    assert!(rolled["task"]["holder"].is_null());
+    assert_eq!(rolled["task"]["board"]["status"], "in_progress");
+    assert_eq!(rolled["task"]["board"]["sprint_id"], next_id);
+    assert_eq!(rolled["task"]["assignments"], json!([]));
+    let archived = run(&["task", "show", extra_key]);
+    assert!(archived["task"]["board"]["archived_at"].is_string());
+    assert_eq!(archived["task"]["board"]["sprint_id"], next_id);
+    let journal = run(&["task", "events", key]);
+    assert_eq!(
+        journal["events"][0]["data"]["fields"],
+        json!(["board.sprint_id"])
+    );
+    assert_eq!(
+        journal["events"][0]["by"],
+        json!({"kind":"cli","session":"sprint-lead"})
+    );
+    assert_eq!(journal["events"][0]["data"]["board"]["sprint_id"], next_id);
+    assert_eq!(run(&complete), receipt);
+    assert_eq!(run(&["task", "events", key]), journal);
+
+    run(&[
+        "task",
+        "update",
+        key,
+        "--title",
+        "Publish the revision",
+        "--board-status",
+        "done",
+    ]);
+    assert_eq!(
+        run(&["sprint", "start", next_id])["sprint"]["state"],
+        "active"
+    );
+    let preview = run(&["sprint", "preview", next_id, "--to", "backlog"]);
+    assert_eq!(preview["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["tasks"][0]["task_id"], extra["task"]["id"]);
+    run(&[
+        "sprint",
+        "complete",
+        next_id,
+        "--to",
+        "backlog",
+        "--preview",
+        preview["preview_token"].as_str().unwrap(),
+    ]);
+    assert!(run(&["task", "show", extra_key])["task"]["board"]["sprint_id"].is_null());
+    let saved = run(&["sprint", "show", source_id]);
+    assert_eq!(&saved["sprint"]["outcome"], outcome);
+    assert_eq!(
+        saved["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["action"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["created", "started", "completed"]
+    );
+    assert_eq!(run(&complete), receipt);
+}
+
+#[test]
 fn solo_board_commands_use_the_project_journal_without_a_remote() {
     if !delegated("task_commands::solo_board_commands_use_the_project_journal_without_a_remote") {
         return;
@@ -132,7 +361,20 @@ fn solo_board_commands_use_the_project_journal_without_a_remote() {
     let error = fault(&["task", "update", key, "--parent", key]);
     assert_eq!(error["code"], "invalid_argument");
     assert_eq!(error["details"]["pointer"], "/args/parent_id");
-    let sprint = Uuid::now_v7().to_string();
+    let planned = read_json(
+        &run(&[
+            "sprint",
+            "create",
+            "--name",
+            "Writing",
+            "--start",
+            "2026-12-15",
+            "--end",
+            "2026-12-22",
+        ])
+        .stdout,
+    );
+    let sprint = planned["sprint"]["id"].as_str().unwrap();
     let edited = read_json(
         &run(&[
             "task",
@@ -147,7 +389,7 @@ fn solo_board_commands_use_the_project_journal_without_a_remote() {
             "--labels",
             r#"["writing"]"#,
             "--sprint",
-            &sprint,
+            sprint,
         ])
         .stdout,
     );
@@ -181,7 +423,7 @@ fn solo_board_commands_use_the_project_journal_without_a_remote() {
             "--assignee",
             &person,
             "--sprint",
-            &sprint,
+            sprint,
             "--active",
         ])
         .stdout,

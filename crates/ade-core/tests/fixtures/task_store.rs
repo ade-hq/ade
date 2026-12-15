@@ -17,6 +17,7 @@ pub fn legacy_schema(connection: &Connection, version: usize) {
         include_str!("../../src/store/schema-v13.sql"),
         include_str!("../../src/store/schema-v14.sql"),
         include_str!("../../src/store/schema-v15.sql"),
+        include_str!("../../src/store/schema-v16.sql"),
     ];
     for schema in &schemas[..version] {
         connection.execute_batch(schema).unwrap();

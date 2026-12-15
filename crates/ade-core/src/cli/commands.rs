@@ -33,6 +33,11 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
                 .execute(client, project.as_deref().expect("task project"), &args)
                 .await;
         }
+        Command::Sprints(ref command) => {
+            return command
+                .execute(client, project.as_deref().expect("sprint project"), &args)
+                .await;
+        }
         Command::Mail(ref command) => {
             return command
                 .execute(client, project.as_deref().expect("mail project"), &args)
@@ -167,6 +172,7 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         | Command::RoleWrite(_)
         | Command::WorktreeWrite(_)
         | Command::Tasks(_)
+        | Command::Sprints(_)
         | Command::Mail(_)
         | Command::Events(_)
         | Command::Reviews(_)

@@ -780,6 +780,41 @@ export type Wire = {
       result: Common_task_result;
       idempotent: true;
     };
+    "sprint.list": {
+      args: Common_sprint_list_args;
+      result: Common_sprint_list_result;
+      idempotent: false;
+    };
+    "sprint.get": {
+      args: Common_sprint_id_args;
+      result: Common_sprint_get_result;
+      idempotent: false;
+    };
+    "sprint.create": {
+      args: Common_sprint_create_args;
+      result: Common_sprint_result;
+      idempotent: true;
+    };
+    "sprint.update": {
+      args: Common_sprint_update_args;
+      result: Common_sprint_result;
+      idempotent: true;
+    };
+    "sprint.start": {
+      args: Common_sprint_id_args;
+      result: Common_sprint_result;
+      idempotent: true;
+    };
+    "sprint.preview": {
+      args: Common_sprint_preview_args;
+      result: Common_sprint_preview_result;
+      idempotent: false;
+    };
+    "sprint.complete": {
+      args: Common_sprint_complete_args;
+      result: Common_sprint_result;
+      idempotent: true;
+    };
     "task.dispatch": {
       args: Common_task_dispatch_args;
       result: Common_task_result;
@@ -2140,6 +2175,70 @@ export type Common_task_comment_args = {
 
 export type Common_task_archive_args = {
   task_id: Common_Uuid7;
+};
+
+export type Common_sprint_list_args = {
+  project_id: Common_Uuid7;
+  before?: Common_Uuid7;
+  limit?: number;
+};
+
+export type Common_sprint_list_result = {
+  sprints: Common_Sprint[];
+  next_before: Common_Uuid7 | null;
+};
+
+export type Common_sprint_id_args = {
+  project_id: Common_Uuid7;
+  sprint_id: Common_Uuid7;
+};
+
+export type Common_sprint_get_result = {
+  sprint: Common_Sprint;
+  events: Common_SprintEvent[];
+};
+
+export type Common_sprint_create_args = {
+  project_id: Common_Uuid7;
+  name: string;
+  start_date: Common_SprintDate;
+  end_date: Common_SprintDate;
+  goal: string;
+};
+
+export type Common_sprint_result = {
+  sprint: Common_Sprint;
+};
+
+export type Common_sprint_update_args = {
+  project_id: Common_Uuid7;
+  sprint_id: Common_Uuid7;
+  patch: {
+    name?: string;
+    start_date?: Common_SprintDate;
+    end_date?: Common_SprintDate;
+    goal?: string;
+  };
+};
+
+export type Common_sprint_preview_args = {
+  project_id: Common_Uuid7;
+  sprint_id: Common_Uuid7;
+  destination_id: Common_Uuid7 | null;
+};
+
+export type Common_sprint_preview_result = {
+  sprint_id: Common_Uuid7;
+  destination_id: Common_Uuid7 | null;
+  tasks: Common_SprintTask[];
+  preview_token: string;
+};
+
+export type Common_sprint_complete_args = {
+  project_id: Common_Uuid7;
+  sprint_id: Common_Uuid7;
+  destination_id: Common_Uuid7 | null;
+  preview_token: string;
 };
 
 export type Common_task_dispatch_args = {
@@ -3793,6 +3892,33 @@ export type Common_TaskWords = {
 
 export type Common_TaskCommentBody = string;
 
+export type Common_Sprint = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  state: "planned" | "active" | "completed";
+  name: string;
+  start_date: Common_SprintDate;
+  end_date: Common_SprintDate;
+  goal: string;
+  outcome?: Common_SprintOutcome;
+};
+
+export type Common_SprintEvent = {
+  action: "created" | "updated" | "started" | "completed";
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+  details: Common_SprintDetails;
+};
+
+export type Common_SprintDate = string;
+
+export type Common_SprintTask = {
+  task_id: Common_Uuid7;
+  key: Common_TaskKey;
+  title: string;
+  status: Common_TaskBoardStatus;
+};
+
 export type Common_TaskText = string;
 
 export type Common_TaskContinues = {
@@ -4978,6 +5104,7 @@ export type Common_TaskBoard = {
   assignees: Common_TaskBoardAssignee[];
   labels: Common_TaskBoardLabel[];
   sprint_id: Common_Uuid7 | null;
+  legacy_sprint_id?: Common_Uuid7;
   archived_at: Common_Timestamp | null;
   pull_request_url?: Common_TaskPullRequestUrl;
 };
@@ -5166,6 +5293,18 @@ export type Common_TaskClose = {
 };
 
 export type Common_TaskPullRequestUrl = string;
+
+export type Common_SprintOutcome = {
+  destination_id: Common_Uuid7 | null;
+  tasks: Common_SprintTask[];
+};
+
+export type Common_SprintDetails = {
+  name: string;
+  start_date: Common_SprintDate;
+  end_date: Common_SprintDate;
+  goal: string;
+};
 
 export type Common_TaskPrefix = string;
 

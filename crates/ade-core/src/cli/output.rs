@@ -102,6 +102,7 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
         | Command::RoleWrite(_)
         | Command::WorktreeWrite(_)
         | Command::Tasks(_)
+        | Command::Sprints(_)
         | Command::Mail(_)
         | Command::Events(_)
         | Command::Reviews(_)

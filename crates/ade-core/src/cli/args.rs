@@ -6,7 +6,8 @@ use uuid::{Uuid, Version};
 use crate::wire::control::ControlSessionSet;
 
 use super::{
-    Failure, events, mail, merge, reviews, roles, settings, tasks, terminals::Wait, worktrees,
+    Failure, events, mail, merge, reviews, roles, settings, sprints, tasks, terminals::Wait,
+    worktrees,
 };
 
 pub(super) const HELP: &str = "\
@@ -38,6 +39,12 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   task comment KEY --body FILE | archive KEY
     Board fields for create/update: [--board-status STATUS] [--position N]
       [--assignees LIST|none] [--labels JSON_ARRAY] [--sprint UUID|none]
+  sprint list [--before UUID] [--limit N] | show UUID
+  sprint create --name NAME --start YYYY-MM-DD --end YYYY-MM-DD [--goal TEXT]
+  sprint update UUID [--name NAME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--goal TEXT|--clear-goal]
+  sprint start UUID
+  sprint preview UUID --to UUID|backlog
+  sprint complete UUID --to UUID|backlog --preview TOKEN
   task dispatch [KEY] --to ROLE|session:NAME --for lead|work|review [--note TEXT]
     [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY]
   task return [KEY] --ready|--blocked|--declined --summary TEXT [--head COMMIT] [--report FILE]
@@ -90,6 +97,7 @@ pub(super) enum Command {
     WorktreeList,
     WorktreeWrite(worktrees::Write),
     Tasks(tasks::Command),
+    Sprints(sprints::Command),
     Mail(mail::Command),
     Events(events::Wait),
     Reviews(reviews::Command),
@@ -118,6 +126,7 @@ impl Command {
                 | Self::WorktreeWrite(_)
                 | Self::SessionOpen(..)
                 | Self::Tasks(_)
+                | Self::Sprints(_)
                 | Self::Mail(_)
                 | Self::Events(_)
                 | Self::Reviews(_)
@@ -173,7 +182,7 @@ impl Args {
 
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let command = match words.as_slice() {
-            [] | ["--help" | "-h"] => Command::Help,
+            [] | ["--help" | "-h"] | ["sprint", "--help" | "-h"] => Command::Help,
             ["--version"] => Command::Version,
             ["context"] => Command::Context,
             ["project", "list"] => Command::ProjectList,
@@ -206,6 +215,15 @@ impl Args {
             }
             ["settings", rest @ ..] => Command::Settings(settings::Command::parse(rest)?),
             ["task", action, rest @ ..] => Command::Tasks(tasks::Command::parse(action, rest)?),
+            ["sprint", action, rest @ ..] => Command::Sprints(sprints::Command::parse(
+                action,
+                rest,
+                if *action == "list" {
+                    count(limit.take(), "--limit", 100)?
+                } else {
+                    None
+                },
+            )?),
             ["mail", action, rest @ ..] => Command::Mail(mail::Command::parse(action, rest)?),
             ["event", "wait", rest @ ..] => {
                 Command::Events(events::Wait::parse(rest, timeout.take())?)
@@ -242,7 +260,7 @@ impl Args {
         };
         if lines.is_some() || limit.is_some() {
             return Err(Failure::usage(
-                "--lines is for terminal read and --limit is for dialogue",
+                "--lines is for terminal read. --limit is for dialogue or sprint list.",
             ));
         }
         if until.is_some() || after.is_some() || set.is_some() {
@@ -253,6 +271,7 @@ impl Args {
         if op_id.is_some()
             && !match &command {
                 Command::Tasks(command) => command.receipt(),
+                Command::Sprints(command) => command.receipt(),
                 Command::Mail(command) => command.receipt(),
                 Command::Reviews(command) => command.receipt(),
                 Command::Merge(command) => command.receipt(),

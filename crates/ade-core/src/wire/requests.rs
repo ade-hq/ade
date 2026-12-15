@@ -5,8 +5,8 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, local_models, meetings, projects, remote, session, settings, tasks, telemetry, terminals,
-    usage, worktrees,
+    lan, local_models, meetings, projects, remote, session, settings, sprints, tasks, telemetry,
+    terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +127,13 @@ requests! {
     TaskUpdate(IdempotentCall<tasks::TaskUpdateArgs>) => "task.update", "tasks", "task_update_request";
     TaskComment(IdempotentCall<tasks::TaskCommentArgs>) => "task.comment", "tasks", "task_comment_request";
     TaskArchive(IdempotentCall<tasks::TaskArchiveArgs>) => "task.archive", "tasks", "task_archive_request";
+    SprintList(Call<sprints::SprintListArgs>) => "sprint.list", "tasks", "sprint_list_request";
+    SprintGet(Call<sprints::SprintIdArgs>) => "sprint.get", "tasks", "sprint_get_request";
+    SprintCreate(IdempotentCall<sprints::SprintCreateArgs>) => "sprint.create", "tasks", "sprint_create_request";
+    SprintUpdate(IdempotentCall<sprints::SprintUpdateArgs>) => "sprint.update", "tasks", "sprint_update_request";
+    SprintStart(IdempotentCall<sprints::SprintIdArgs>) => "sprint.start", "tasks", "sprint_start_request";
+    SprintPreview(Call<sprints::SprintPreviewArgs>) => "sprint.preview", "tasks", "sprint_preview_request";
+    SprintComplete(IdempotentCall<sprints::SprintCompleteArgs>) => "sprint.complete", "tasks", "sprint_complete_request";
     TaskDispatch(IdempotentCall<tasks::TaskDispatchArgs>) => "task.dispatch", "tasks", "task_dispatch_request";
     TaskReturn(IdempotentCall<tasks::TaskReturnArgs>) => "task.return", "tasks", "task_return_request";
     TaskRecall(IdempotentCall<tasks::TaskRecallArgs>) => "task.recall", "tasks", "task_recall_request";

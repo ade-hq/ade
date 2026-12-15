@@ -64,7 +64,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(16));
+    assert_eq!(status.schema_version, Some(17));
     let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
     let after = Connection::open(&database).unwrap();
     for (table, query, expected) in records {
@@ -99,6 +99,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(13), Value::Integer(14)],
             vec![Value::Integer(14), Value::Integer(15)],
             vec![Value::Integer(15), Value::Integer(16)],
+            vec![Value::Integer(16), Value::Integer(17)],
         ]
     );
 }
@@ -139,27 +140,38 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(16));
-    let backup_path = status.last_backup.unwrap();
+    assert_eq!(status.schema_version, Some(17));
+    let current = Connection::open(db).unwrap();
+    let backup_name: String = current
+        .query_row(
+            "SELECT path FROM backups WHERE from_version = 15",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let backup_path = paths.dirs().state.join("backups").join(&backup_name);
+    let latest = status.last_backup.unwrap();
     let backup =
         Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
-    let current = Connection::open(db).unwrap();
-    let backup_name = Path::new(&backup_path)
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap();
+    let latest_name = Path::new(&latest).file_name().unwrap().to_str().unwrap();
     assert_eq!(
         rows(
             &current,
-            "SELECT path, from_version, to_version FROM backups"
+            "SELECT path, from_version, to_version FROM backups ORDER BY from_version"
         ),
-        vec![vec![
-            Value::Text(backup_name.into()),
-            Value::Integer(15),
-            Value::Integer(16)
-        ]]
+        vec![
+            vec![
+                Value::Text(backup_name),
+                Value::Integer(15),
+                Value::Integer(16)
+            ],
+            vec![
+                Value::Text(latest_name.into()),
+                Value::Integer(16),
+                Value::Integer(17)
+            ],
+        ]
     );
     assert_eq!(
         rows(&backup, "PRAGMA user_version"),
@@ -353,7 +365,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(16));
+    assert_eq!(status.schema_version, Some(17));
     let after = Connection::open(database).unwrap();
     let v11_backup: String = after
         .query_row(
@@ -366,7 +378,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     for (table, query, expected) in snapshots {
         assert_eq!(rows(&backup, &query), expected, "{table} in the v11 backup");
         if table != "backups" {
-            assert_eq!(rows(&after, &query), expected, "{table} after v16");
+            assert_eq!(rows(&after, &query), expected, "{table} after v17");
         }
     }
     assert_eq!(
@@ -380,6 +392,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
             vec![Value::Integer(13), Value::Integer(14)],
             vec![Value::Integer(14), Value::Integer(15)],
             vec![Value::Integer(15), Value::Integer(16)],
+            vec![Value::Integer(16), Value::Integer(17)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

@@ -23,6 +23,7 @@ mod handovers;
 mod moves;
 mod operations;
 mod restoration;
+mod sprints;
 pub mod tasks;
 mod usage;
 pub(crate) mod window_close;
@@ -398,6 +399,10 @@ pub enum Change<'a> {
     PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
     InsertTask(&'a tasks::TaskRecord, u64, &'a tasks::TaskJournalEntry),
     UpdateTask(&'a tasks::TaskRecord, &'a tasks::TaskJournalEntry),
+    PutSprint(
+        &'a crate::wire::sprints::Sprint,
+        &'a crate::wire::sprints::SprintEvent,
+    ),
     MutateTask(&'a tasks::TaskRecord, &'a tasks::TaskMutation),
     PutTaskMerge(&'a crate::wire::tasks::TaskMergeReceipt, Millis),
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
