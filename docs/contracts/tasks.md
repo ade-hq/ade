@@ -130,7 +130,7 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 | `agent.start` with `task` | as `task.dispatch` | those of `task.dispatch` and of `agent.start` | The same for a role that does not run yet, written in the admission transaction that creates the role. The first prompt is the text of 2.3, followed by the request's `prompt` when there is one. `work` for a task that has a worktree starts in that worktree (`conflict`, `details.reason: "other_worktree"`). The approvals of control 5 apply as to any start: while one is pending nothing is assigned, and the checks run again at admission. A spawn that fails ends the assignment with `start_failed`, and the caller holds the task again. |
 | `task.return` | the holder | `not_holder`; for `ready` see below | Ends the caller's assignment with `returned` and the result, stores the report, sets `head`, and puts a notice in the dispatcher's mailbox. |
 | `review.submit` | the holder of a `review` assignment | 5.2 | A reviewer's return: the receipt, and the assignment ends with `reviewed`. |
-| `task.recall` | the dispatcher of the assignment, any holder above it in the chain, the owner | the assignment is open | Ends it and every assignment under it with `withdrawn`, and tells those roles and whoever dispatched them by a notice (3.1). It stops no agent: that is `ade role stop`. |
+| `task.recall` | the dispatcher, any holder above it in the chain, the owner | the assignment is open or the named dispatch is queued (7.6) | For an assignment, ends it and every assignment under it with `withdrawn`, and notifies those roles and their dispatchers (3.1). For a queued dispatch, settles it as `withdrawn` and records the result for its original dispatcher (7.4). The operation stops no agent. |
 | `task.reassign` | the holder named in `from`, the PM, the owner | the receiver is live and its set fits the purpose | Gives open `plan` and `lead` assignments, and the unread mail of `from`, to another role or session. The assignments keep their id, and nothing under them changes. Event: the lead itself moves into ADE, and six tasks are in progress under its session. |
 | `task.close`, `task.reopen` | 2.6 | 2.6 | 2.6 |
 
@@ -150,19 +150,21 @@ The hand-in checks are a project's quick ones. They say nothing about the merge,
 
 The core reads Git by core-ipc 4.4.3 and runs nothing from the worktree.
 
-**Finish a generation after a return or verdict.** For a non-standing worker or reviewer (control 8), an accepted `task.return` of `work` or `review.submit` of `review` records the result and a pending lifecycle stop for that generation. The command gets its answer before the stop. The core retries at every turn-end report and each confirmed-idle event. Codex, Qwen Code and Antigravity CLI have no confirmed rest under control 7.1 and use their turn-end reports for these retries. Use end evidence from the current verified generation for the return turn or a later turn. Under the lifecycle lock, recheck the current generation and the writer before closing through the process lifecycle of `agent.stop` (adapters 8), which sends no keystrokes. A newer active turn, pending dialog or owner input since the last turn end leaves the stop pending. A confirmed-idle report by itself leaves that input protected. If there is no end evidence, the stop stays pending until another report or the owner's decision. The accepted return or verdict stands throughout.
+**Finish a generation after a return or verdict.** For a non-standing worker or reviewer (control 8), an accepted `task.return` of `work` or `review.submit` of `review` records the result and a pending lifecycle stop for that generation. Record the owner-input position at acceptance and return the command result before stopping. The core retries at each verified turn-end report and confirmed-idle event. Under the lifecycle lock, check the generation and the writer before running the process lifecycle of `agent.stop` (adapters 8). A newer active turn, pending dialog or unsettled write keeps the stop pending.
 
-The tab shows the pending stop and **Stop now** to the owner. If a draft may be lost, the action says so before the owner confirms the stop. The lead may request the same generation's stop with `ade role stop <role> --generation <n>`, which calls `agent.stop` under the existing grant (control 4.3). This starts a lifecycle stop when the writer check allows it. If owner input may be a draft, the request leaves the stop pending and reports it as pending. In the absence of a known turn end, any owner input in the generation may be a draft. The owner can submit the draft and let the next turn settle, or confirm **Stop now**. After the stop the finished worker's or reviewer's tab shows `exited`. The role, binding, dialogue and worktree stay, and another prompt in that tab requires a resume.
+Any owner input after acceptance keeps the stop pending until the core can show that all such input was processed by turns that ended, with no owner input after the last of those turns. This also protects any earlier owner input still outstanding at acceptance. On Codex, Qwen Code and Antigravity CLI use adapter evidence tied to the turn that processed the input. The preceding turn's end cannot settle a draft or a prompt queued behind it. On Claude Code require confirmed idle after the turn that processed the input, with the same writer recheck. If the adapter cannot establish that all owner input has settled, keep the process running. The owner's explicit **Stop now** confirmation can end it immediately. The stop uses lifecycle controls, without sending keystrokes.
 
-Event: the owner types just as the worker returns its report. The stop would discard an unfinished draft unless the owner gets to finish it or explicitly stop the tab.
+Event: the owner submits a question while the worker finishes its report. Codex queues that question for the next turn. Stopping on the report turn's completion would discard the queued question.
 
-**Dispatch to a returned worker or reviewer.** A later dispatch to that role records a queued assignment on the task if the stop is still pending or the previous generation's survivors are unresolved. This includes attempt 2 with review fixes and round 2 to the same reviewer. The queued entry reserves the next assignment against competing dispatches. The dispatcher remains the holder, and the lead sees the queued assignment and its current blocking reason (`author_running` while the old generation may still be running). Repeating the same request by `op_id` returns its recorded status. As soon as the end with no survivors is recorded and the session lease is free, the core advances the original dispatch to resume admission. For a role whose generation already ended on this return path, the same checks can run at dispatch. A stopped role outside this path still needs an explicit start or takeover under 2.7.
+The tab shows the pending stop and **Stop now** to the owner and explains that stopping now can discard a draft or a queued prompt. The lead may request a stop with `ade role stop <role> --generation <n>` under the existing `agent.stop` grant (control 4.3). Apply the same generation, input and writer checks. While the stop is deferred, `adapter_stop_result.outcome` is `pending` and the command exits 5 (control 2.6). After the stop the finished worker's or reviewer's tab shows `exited`. The role, binding, dialogue and worktree stay, and another prompt in that tab requires a resume.
 
-Event: a lead dispatches fixes while the previous generation is still finishing. A second process could edit the same worktree, and asking the lead to retry could leave the fix undispatched.
+**Dispatch to a returned worker or reviewer.** When a return stop, unresolved survivors or owner approval blocks a later dispatch to that role, persist a queue record in `task_dispatch_queue` (6.1). This includes attempt 2 with fixes and round 2 to the same reviewer. The queue holds the original dispatcher, target, attempt and request. The dispatcher remains the holder, and the ordinary holder and `role_busy` checks continue to use active assignments. `task.dispatch` returns `queued_dispatch` with `reason: "author_running"` or `"approval_pending"` and leaves `assignment_id` absent (7.6). A valid replacement dispatch for the same task settles the previous queued request as `superseded` in the same transaction that accepts the replacement. A stopped role outside the return path still needs an explicit start or takeover under 2.7.
 
-Apply the standard authorization, account, worktree, binding and owner approval checks for a resume (control 5). While approval is pending, the dispatch stays queued and nothing is assigned or started, as with `agent.start` with `task`. Recheck the approval terms at admission. When all checks pass, admit the assignment and its generation once using the original dispatch receipt. Use `session: "resume"` (the `--resume` path) with the assignment instructions and findings in a brief through the vendor launch interface (2.3, control 6.4 and 7.2). A denied approval, withdrawn dispatch or refused launch starts nothing and leaves the dispatcher as holder. A failed spawn uses `start_failed`. An unconfirmed brief remains inspectable on that generation as in control 6.4.
+Event: the lead revises a fix brief while a prior dispatch waits for approval. Only the revised brief should start the worker.
 
-Event: the account selected for the queued resume changes while the owner is deciding whether to allow overage.
+Once the prior generation has ended with no survivors and the session lease is free, recheck the original dispatcher's authority, the task and holder, account, worktree and binding. Apply control 5 approvals under that dispatcher's identity. Until approval is granted, show `approval_pending` and give the target no assignment or new generation. After the checks pass, one admission transaction converts the queue record into the assignment and generation, stores the launch receipt and settles the queue as `admitted` (6.2). Use `session: "resume"` (the `--resume` path) and send the brief through the vendor launch interface (2.3, control 6.4 and 7.2). The lead submits the dispatch once. A refused admission leaves the dispatcher as holder and settles the queue with the refusal. A failed spawn after admission ends the assignment with `start_failed`. An unconfirmed brief remains inspectable on the admitted generation as in control 6.4.
+
+Event: the owner denies the resumed launch, and the lead needs the refusal to know the fix was never assigned.
 
 When a role is removed (`role.remove`, `project.remove`), its open assignments end with `role_removed`, those under them with `withdrawn`, and the dispatcher gets a `withdrawn` notice with the result `role_removed`. A takeover (2.7) leaves one with `taken_over` in the mailbox of the first role, so that its agent, resumed later, learns that the task is not its own any more. Restarting, resuming, moving or replacing the agent of a role changes no assignment: the same role goes on with the same task, and the journal records `session_changed`. The role, and not its agent's session, is the holder.
 
@@ -291,7 +293,7 @@ ade review resolve SHOP-12 F1.2 --dropped "cannot happen: the field is required"
 ade task dispatch SHOP-12 --to dev-12 --for work --note "Fix F1.1"
 ```
 
-1. If `dev-12` is still running, its attempt 2 stays queued with `author_running`. The core retries the pending stop on each reported turn end or confirmed idle. The tab shows the pending stop. The lead can request it with `ade role stop dev-12 --generation <n>` under its `agent.stop` grant. With input since the last turn end, the stop waits for the owner's draft to be submitted and that turn to settle, or for the owner to confirm **Stop now**.
+1. If `dev-12` is still running, its attempt 2 stays queued with `author_running`. The core retries the pending stop on each reported turn end or confirmed idle. The tab shows the pending stop. The lead can request it with `ade role stop dev-12 --generation <n>` under its `agent.stop` grant. With owner input after the accepted return, the stop waits for the turn processing that input to end with no later unsettled input, or for the owner to confirm **Stop now**. Claude also requires confirmed idle. While pending, the stop command exits 5.
 2. After the old generation ends with no survivors, the tab shows `exited`. The core advances the queued dispatch, waits for any required owner approval, then resumes `dev-12` with the attempt 2 brief. The lead does not send the dispatch again. The launch brief carries the findings through the vendor launch interface.
 3. After `hand-in SHOP-12 work 2: ready`, the lead records `ade review resolve SHOP-12 F1.1 --fixed 2222222`. It can dispatch round 2 with `ade task dispatch SHOP-12 --to rev-12 --for review`. The same queue and resume rules apply to `rev-12` after its verdict. The reviewer receives the round 2 brief in the resumed generation. If the lead verifies the fix itself, it uses `ade review verify-fix SHOP-12 ...` (5.2).
 
@@ -348,9 +350,9 @@ A message goes from a role, a session, the owner or the core to a role, a sessio
 | `note` | default: a status, an instruction, a fact |
 | `question` | needs an answer. A question to the owner stays in the overview's waiting list until it is answered, and puts its task on `owner` (2.5). |
 | `answer` | replies to a question (`reply_to`); the question is then answered |
-| `notice` | from the core only, with `notice.event` saying what happened: `dispatched`, `hand_in`, `verdict`, `withdrawn`, `worker_stopped` (2.4), `ci_final`, `reassigned`, `closed`, `mail_failed`. It carries the journal number, the assignment, the receipt, and for a hand-in or a verdict the commit or report, so nobody has to read the text to tell a hand-in from a worker that stopped. |
+| `notice` | from the core only, with `notice.event` saying what happened: `dispatched`, `hand_in`, `verdict`, `withdrawn`, `worker_stopped` (2.4), `ci_final`, `reassigned`, `closed`, `mail_failed`, `dispatch_settled` (7.4). It carries the journal number, the assignment, the receipt, and for a hand-in or a verdict the commit or report, so nobody has to read the text to tell a hand-in from a worker that stopped. |
 
-Who gets a notice: `hand_in`, `verdict` and `worker_stopped` go to the dispatcher; `dispatched` and `reassigned` to the holder they are about; `withdrawn` to the holder whose assignment ended and to its dispatcher; `ci_final` to the `lead` holder, else the `plan` holder; `closed` to the holders of the chain other than the one that closed it; `mail_failed` to the sender. Nobody gets a notice of what they did themselves. One operation sends each recipient at most one notice: a recall that ends several assignments names to each the one it held, else the one it gave out, and a close with `withdraw` sends `withdrawn` to those whose assignment it ends and `closed` to the others. Event: the PM recalls a worker, and the lead who waits for that worker's return would wait for ever. Where the recipient is the owner, the window shows the fact and no message is written. After a `task.reassign` they go to the new holder.
+Who gets a notice: `hand_in`, `verdict` and `worker_stopped` go to the dispatcher; `dispatched` and `reassigned` to the holder they are about; `withdrawn` to the holder whose assignment ended and to its dispatcher; `ci_final` to the `lead` holder, else the `plan` holder; `closed` to the holders of the chain other than the one that closed it; `mail_failed` to the sender. For `dispatch_settled`, the result goes to the original dispatcher even if it withdrew its own queued request. For other events, nobody gets a notice of what they did themselves. One operation sends each recipient at most one notice: a recall that ends several assignments names to each the one it held, else the one it gave out, and a close with `withdraw` sends `withdrawn` to those whose assignment it ends and `closed` to the others. Event: the PM recalls a worker, and the lead who waits for that worker's return would wait for ever. Where the recipient is the owner, the window shows the fact and no message is written. After a `task.reassign` they go to the new holder.
 
 Addresses: a role by id or key, a session by name, `dispatcher` (the role or session that gave the caller its open `work` or `review` assignment), or `owner`. When the owner gave it, `dispatcher` is refused (`conflict`, `details.reason: "no_mailbox"`), and the agent returns the task as `blocked` instead, which the owner sees in the window.
 
@@ -938,11 +940,37 @@ CREATE UNIQUE INDEX merge_members_approved ON merge_members(task_id) WHERE state
 
 The three partial unique indexes on `task_assignments` hold the rules of 2.1: one open assignment at the top of a task, one under each assignment, and one open `work` or `review` per role. The one on `merge_members` keeps a task out of two approvals at once. `roles.seat` is also in control 9: whichever of S3-T1 and CT-1 lands first adds it, and the other leaves the line out. `task_reports` has no foreign key to `tasks`, so the order in which rows go does not matter; 6.3 deletes both in one transaction.
 
+The return-stop and resume card adds `task_dispatch_queue` in its own migration:
+
+```sql
+CREATE TABLE task_dispatch_queue (
+  op_id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  dispatcher TEXT NOT NULL,                          -- JSON TaskActor of the original caller
+  target_role_id TEXT NOT NULL REFERENCES roles(id),
+  target_generation INTEGER NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('work','review')),
+  attempt INTEGER NOT NULL CHECK (attempt >= 1),
+  args TEXT NOT NULL,                                -- canonical task_dispatch_args without approval proof
+  created_at INTEGER NOT NULL,
+  superseded_at INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('queued','admitted','refused','withdrawn','superseded')),
+  reason TEXT CHECK (reason IN ('author_running','approval_pending')),
+  assignment_id TEXT REFERENCES task_assignments(id),
+  launch_op_id TEXT,
+  error TEXT                                         -- JSON ErrorV1 for a refused dispatch
+) STRICT;
+CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) WHERE state = 'queued';
+```
+
+`superseded_at` is set when a valid replacement dispatch supersedes the queued request. The queue index is independent of the assignment indexes. Holder lookup, assignment attempt counts and `role_busy` read the same assignment rows as before.
+
 ### 6.2 Transactions and start-up
 
 - Each operation of 2.2, 3.4 and section 5 commits its rows, its journal row, the notices it causes and its receipt (core-ipc 2.8) in one transaction, then publishes (7.4). Git, GitHub and account limits are read before that transaction, and what they said is compared again inside it: what each task offers, its holder and `updated_at` must be the ones the check started from, else the operation starts over, up to three times, then `conflict` with `details.reason: "changed"`.
 - `agent.start` with `task` writes the assignment in its admission transaction (core-ipc 4.5.3 step 3) and the `assignment_generations` row with it. `agent.relaunch`, a move and a handover add a row in the admission of each new generation of a role with open assignments, and `session_changed` for each of them.
-- A pending return stop is tied to the generation that returned the work or verdict. A queued dispatch keeps the original request and status together with the assignment entry until admission or refusal (2.2). Recall, task close and role removal settle the queue with their existing assignment outcomes. Check the request still applies under the task and lifecycle locks before spawn. A core crash does not certify an orderly stop or clear the generation's session lease (adapters 10).
+- Store the pending return stop with the returned generation and the owner-input position recorded at acceptance (2.2). Queue creation commits `task_dispatch_queue`, the journal event and the `task.dispatch` receipt together. Repeating that `op_id` returns the original response (core-ipc 2.8). Read the current queue state through `task.get`, the journal or the dispatcher notice. On a clear stop and valid approvals, under the task and lifecycle locks, commit the assignment, its initial generation, launch receipt and the queue's `admitted` state in one transaction. A recovered launch uses that receipt. Recall by queue id, task close and role removal settle queued requests as `withdrawn` (7.4).
+- On restart, recover queued requests from the store. A crash does not certify an orderly stop or clear the previous generation's session lease (adapters 10). Resume queue processing only when generation and survivor evidence allow it, and recheck the dispatcher, holder, target and binding. Approval state is in memory (control 5.2). Ask again under the original dispatcher's recorded role or named session when approval is required, and refuse the queue if that identity no longer has authority. An already admitted queue entry follows launch recovery, without spawning again.
 - Start-up, after core-ipc 1.7 step 6: a message `delivered` to a generation that has ended becomes `queued`, except a notice; a `nudge` with result `pending` becomes `unconfirmed`; open `work` and `review` assignments whose generation is `lost` get `worker_ended` `exited`; an assignment admitted with an `agent.start` that start-up settles as failed ends with `start_failed`. Nothing is sent to GitHub until a head needs a reading.
 - `mail_lease_ms` and `worker_ended_quiet_ms` run from stored times, so a restart neither forgets nor repeats them.
 
@@ -1045,6 +1073,8 @@ Topic `tasks` (`TaskTopic`), added to `Topic` and to the topics that `events.sub
 Both carry whole entities (core-ipc 7.1). The topic has no snapshot, as `roles` has none: a view subscribes, then calls `task.list`. `events.subscribe` with `tasks` on a connection without the feature fails as for `roles`.
 
 The topic is for the window and the phone. Roles have no `events.subscribe` (control 4.4); they use `event.wait`.
+
+Queue creation and blocking reason changes record `dispatch_queued` in the task journal. Admission, refusal, withdrawal or replacement records `dispatch_settled`. Both go through `task.updated` with the affected queue record in the journal data. On settlement the core also writes one `dispatch_settled` notice to the original dispatcher's role or named session. When the owner dispatched, the window shows the settlement from the same journal event (3.1). The notice carries the queue id, final state and any assigned id or refusal error (7.6). Denied or expired approvals and pre-spawn refusals report `refused` with their existing error codes and details. Recall, task close and role removal report `withdrawn`. A replacement reports `superseded`. The same transaction writes the settlement, journal row and notice, so a retry or restart cannot send a second notice. A queued dispatch sends `dispatched` to the target only when an assignment is admitted.
 
 ### 7.5 Errors
 
@@ -1321,9 +1351,43 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
 }
 ```
 
+#### Queued dispatch wire additions
+
+Add `TaskQueuedDispatch` to `common.schema.json` for the return-stop and resume card. The original dispatch `op_id` also identifies the queue record:
+
+```json
+{
+  "TaskQueuedDispatch": {
+    "type": "object",
+    "required": ["op_id", "task_id", "dispatcher", "target_role_id", "purpose", "attempt", "created_at", "superseded_at", "state"],
+    "properties": {
+      "op_id": { "$ref": "#/$defs/Uuid7" },
+      "task_id": { "$ref": "#/$defs/Uuid7" },
+      "dispatcher": { "$ref": "#/$defs/TaskActor" },
+      "target_role_id": { "$ref": "#/$defs/Uuid7" },
+      "purpose": { "enum": ["work", "review"] },
+      "attempt": { "type": "integer", "minimum": 1 },
+      "created_at": { "$ref": "#/$defs/Timestamp" },
+      "superseded_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "state": { "enum": ["queued", "admitted", "refused", "withdrawn", "superseded"] },
+      "reason": { "enum": ["author_running", "approval_pending"] },
+      "assignment_id": { "$ref": "#/$defs/Uuid7" },
+      "error": { "$ref": "#/$defs/ErrorV1" }
+    },
+    "additionalProperties": false
+  }
+}
+```
+
+- `reason` is present only while queued. `assignment_id` is present only when admitted, and `error` only when refused. `superseded_at` is non-null only when superseded. Raw dispatch arguments and launch approval proofs stay off this view.
+- `task_result` gains optional `queued_dispatch: TaskQueuedDispatch`. A queued `task.dispatch` returns `{task, queued_dispatch}` and omits `assignment_id`. An immediate dispatch keeps the existing assignment response. `TaskDetail` gains optional `queued_dispatches: TaskQueuedDispatch[]`, oldest first. `task.recall` accepts `queued_dispatch_id` as an alternative to `assignment_id`, with exactly one of the two plus `why`. Recall of a queued request returns `{task, queued_dispatch}` with the updated record and uses the existing recall authorization for the dispatcher and its chain.
+- `TaskEvent.kind` adds `dispatch_queued` and `dispatch_settled`. Both carry `data.queued_dispatch: TaskQueuedDispatch`. `TaskNotice.event` adds `dispatch_settled` with `queued_dispatch_id: Uuid7` equal to the dispatch `op_id` and `result` equal to the final queue state. It uses `assignment_id` when admitted and null otherwise. Its `receipt_id` is null. For a refusal it carries `error: ErrorV1`. Existing journal and notice fields retain their meanings.
+
 ### 7.7 Conformance examples
 
-`tasks.valid.json` has at least one case per request, response and event. These are the shapes that are easy to get wrong:
+`tasks.valid.json` has at least one case per request, response and event. For the dispatch queue, include the queued receipt without an assignment id for both blocking reasons, the journal record and settlement notice after admission or refusal, and recall by queue id. The invalid fixtures reject a recall with both ids. Replaying the dispatch receipt still returns the initial queued response after the settlement can be read in `task.get`.
+
+These are the shapes that are easy to get wrong:
 
 ```json
 [
@@ -1403,11 +1467,11 @@ Each command is one operation unless the table says otherwise. The program, `--j
 | `ade task list [--mine] [--closed]`, `ade task show <KEY>`, `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
 | `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>]` | `task.create` |
 | `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>` | `task.update` |
-| `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued assignment and reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
+| `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued dispatch id and blocking reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
 | `ade role start ... --task <KEY> --for work\|review [--continues <role> --cause ...] [--same-maker <why>]` | control's command with `task`. `--brief` may then be left out (2.3), and `--for review` passes the set `reviewer` unless `--as` is given. |
 | `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>]` | `task.return`. `--ready` without `--head` offers the report. |
 | `ade task reassign --from <role>\|session:<name> --to <role>\|session:<name> [<KEY>...]` | `task.reassign` |
-| `ade task recall <KEY> --why`, `ade task close <KEY> --as <outcome> [--by <KEY>] [--note] [--withdraw]`, `ade task reopen <KEY> --why [--regression]` | `task.recall`, `task.close`, `task.reopen`. For what the core cannot derive, `close` takes `--gate`, `--first-gate`, `--reviews`, `--verdict`, `--serious`, `--dropped`, `--rollback` and `--commit <id>...` (2.6). It prints the close record with `missing`. |
+| `ade task recall <KEY> [--queued-dispatch <op-id>] --why`, `ade task close <KEY> --as <outcome> [--by <KEY>] [--note] [--withdraw]`, `ade task reopen <KEY> --why [--regression]` | `task.recall`, `task.close`, `task.reopen`. For recall, `--queued-dispatch` selects a pending dispatch by its original `op_id`. For what the core cannot derive, `close` takes `--gate`, `--first-gate`, `--reviews`, `--verdict`, `--serious`, `--dropped`, `--rollback` and `--commit <id>...` (2.6). It prints the close record with `missing`. |
 | `ade mail send [--to <role>\|session:<name>\|owner] [--task <KEY>] [--question] [--reply <id>] [--wait <seconds>] --text-file <file\|->` | `mail.send`, then `event.wait` with `delivered` for `--wait`: exit 0 when delivered, 5 (`unconfirmed`) when still queued at the deadline, 1 when failed. Without `--to` the recipient is the dispatcher. |
 | `ade mail inbox`, `ade mail ack <id>...` | `mail.inbox`, `mail.ack` |
 | `ade event wait [--task <KEY>...] [--ci <commit> [--handin] [--newer-than <receipt>] [--attempt <run>/<n>]] [--no-mail] [--timeout <seconds>]` | `event.wait`, repeated (4.2). One line per event, as in 2.7: what happened, the key, purpose and attempt, the result, the commit or receipt. |
