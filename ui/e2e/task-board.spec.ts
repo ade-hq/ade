@@ -681,3 +681,37 @@ test("a keyboard move reveals the card past the column cut and keeps its opener"
   await page.getByRole("button", { name: "All tasks", exact: true }).click();
   await expect(opener).toBeFocused();
 });
+
+test("Back leaves focus on a tab chosen before the board restores its opener", async ({
+  page,
+}) => {
+  await open(page, teamProject);
+  const card = page.getByRole("button", { name: /^PAY-1 / });
+  await card.click();
+  const tasksTab = page.getByRole("tab", { name: "Tasks", exact: true });
+  const back = page.getByRole("button", { name: "All tasks", exact: true });
+  await back.evaluate(
+    (button, tabId) => {
+      const tab = tabId && document.getElementById(tabId);
+      if (!(button instanceof HTMLButtonElement) || !tab)
+        throw new Error("Expected the Back button and the Tasks tab");
+      button.focus();
+      button.click();
+      tab.focus();
+    },
+    await tasksTab.getAttribute("id"),
+  );
+  await expect(card).toBeVisible();
+  // Let the queued focus restoration run before checking where focus stayed.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
+  await expect(tasksTab).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    page.getByRole("tab", { name: "Agents", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+});

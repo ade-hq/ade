@@ -10,6 +10,7 @@ import type { Common_TaskEvent } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   assigneeName,
+  boardActivityText,
   boardError,
   boardOrder,
   boardStatus,
@@ -43,14 +44,6 @@ function EventMeta(props: { session: TeamSession; event: Common_TaskEvent }) {
       <time datetime={props.event.at}>{when()}</time>
     </span>
   );
-}
-
-function activityLabel(event: Common_TaskEvent): string {
-  if (event.data.fields?.includes("board.archived_at"))
-    return text.taskArchived;
-  if (event.data.fields?.includes("board.status")) return text.taskMoved;
-  if (event.data.fields?.includes("board.position")) return text.reordered;
-  return text.events[event.kind];
 }
 
 export function BoardTaskDetails(props: {
@@ -432,18 +425,7 @@ export function BoardTaskDetails(props: {
               {(event) => (
                 <li>
                   <EventMeta session={props.session} event={event} />
-                  <p>
-                    {activityLabel(event)}
-                    <Show
-                      when={
-                        !event.data.fields?.includes("board.archived_at") &&
-                        !event.data.fields?.includes("board.position") &&
-                        event.data.board
-                      }
-                    >
-                      {(board) => <> · {text.columns[board().status]}</>}
-                    </Show>
-                  </p>
+                  <p>{boardActivityText(event)}</p>
                 </li>
               )}
             </For>

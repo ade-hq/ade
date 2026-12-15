@@ -120,12 +120,13 @@ fn board_follows_execution_and_replays_keep_the_current_placement() {
         assert_eq!(detail(id)["task"]["board"], moved["task"]["board"]);
         assert_eq!(events(id), after_move);
 
-        let closed = write(
+        let close_operation = Some(Uuid::now_v7());
+        let close_args = json!({"task_id":id,"outcome":"abandoned","withdraw":true});
+        let closed = call(
             &Caller::Owner,
             "task.close",
-            json!({
-                "task_id":id,"outcome":"abandoned","withdraw":true,
-            }),
+            close_args.clone(),
+            close_operation,
         );
         assert_eq!(placement(&closed["task"]), ("done".to_owned(), 1024));
         assert_eq!(
@@ -139,10 +140,13 @@ fn board_follows_execution_and_replays_keep_the_current_placement() {
         assert_eq!(events(id)["events"][0]["kind"], "closed");
         assert_eq!(events(id)["events"][0]["data"]["fields"], fields);
 
-        let reopened = write(
+        let reopen_operation = Some(Uuid::now_v7());
+        let reopen_args = json!({"task_id":id,"why":"More work"});
+        let reopened = call(
             &Caller::Owner,
             "task.reopen",
-            json!({"task_id":id,"why":"More work"}),
+            reopen_args.clone(),
+            reopen_operation,
         );
         assert_eq!(
             placement(&reopened["task"]),
@@ -154,6 +158,14 @@ fn board_follows_execution_and_replays_keep_the_current_placement() {
             detail(&in_progress["id"])["task"]["board"],
             in_progress["board"]
         );
+        let current = detail(id);
+        let journal = events(id);
+        assert_eq!(
+            call(&Caller::Owner, "task.close", close_args, close_operation),
+            closed,
+        );
+        assert_eq!(detail(id), current);
+        assert_eq!(events(id), journal);
 
         for (initial, expected, archived) in [
             ("todo", "in_progress", false),
@@ -209,6 +221,14 @@ fn board_follows_execution_and_replays_keep_the_current_placement() {
                 "task_id":id,"board":{"status":"backlog"},"board_before_id":null,
             }),
         );
+        let current = detail(id);
+        let journal = events(id);
+        assert_eq!(
+            call(&Caller::Owner, "task.reopen", reopen_args, reopen_operation),
+            reopened,
+        );
+        assert_eq!(detail(id), current);
+        assert_eq!(events(id), journal);
         let reopened = write(
             &Caller::Owner,
             "task.reopen",

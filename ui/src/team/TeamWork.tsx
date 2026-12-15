@@ -326,8 +326,9 @@ export function TeamPanels(props: {
           `[data-opener="${CSS.escape(opener)}"]`,
         )
       : null;
-    if (control && isRendered(control)) control.focus();
-    else focusTitle(tab);
+    if (!control || !isRendered(control)) return false;
+    control.focus();
+    return true;
   };
 
   const nav: TeamNav = {
@@ -363,21 +364,32 @@ export function TeamPanels(props: {
       const frames = stacks()[tab];
       const left = frames.at(-1);
       if (!left || frames.length < 2) return;
+      const leavingView = panels[tab]?.querySelector(".team-view");
       const origin = left.from;
       const returnTo = origin?.tab ?? tab;
-      const opener =
-        focus ?? (origin?.frames ?? frames.slice(0, -1)).at(-1)?.opener;
+      const returned = (origin?.frames ?? frames.slice(0, -1)).at(-1);
+      const opener = focus ?? returned?.opener;
       setStacks((all) => {
         const next: Stacks = { ...all, [tab]: frames.slice(0, -1) };
         if (origin) next[origin.tab] = origin.frames;
         return next;
       });
       if (returnTo !== tab) props.onTab(returnTo);
+      const canRestore = () => {
+        const focused = document.activeElement;
+        return (
+          props.selected === returnTo &&
+          top(returnTo) === returned &&
+          (!focused ||
+            focused === document.body ||
+            leavingView?.contains(focused))
+        );
+      };
       onSettled(() => {
-        const returned = top(returnTo);
+        if (!canRestore() || focusOpener(returnTo, opener ?? null)) return;
         requestAnimationFrame(() => {
-          if (props.selected === returnTo && top(returnTo) === returned)
-            focusOpener(returnTo, opener ?? null);
+          if (canRestore() && !focusOpener(returnTo, opener ?? null))
+            focusTitle(returnTo);
         });
       });
     },
