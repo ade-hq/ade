@@ -2,7 +2,7 @@
 // account, model or role (docs/contracts/usage.md 3 and 6.3). Five rows on a
 // phone and the rest on a tap; a table of up to a thousand rows on a wide
 // window. A row opens in place and asks for its own breakdown.
-import { For, Show, createSignal, useContext } from "solid-js";
+import { For, Show, createEffect, createSignal, useContext } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
 import { strings } from "../strings";
@@ -23,7 +23,12 @@ import {
   createLanding,
   firstRows,
 } from "./parts";
-import { breakdowns, type Dimension, type SpendBreakdown } from "./address";
+import {
+  breakdowns,
+  calendarMonths,
+  type Dimension,
+  type SpendBreakdown,
+} from "./address";
 import {
   clientName,
   detailOf,
@@ -511,7 +516,6 @@ function MonthCoverage(props: { result: SpendResult }) {
         };
         return (
           <div class="muted usage-month-coverage">
-            <span>{text.utc}</span>
             <Show
               when={retained()}
               fallback={<span>{text.outsideRetention}</span>}
@@ -579,7 +583,9 @@ function TaskKindSpend(props: { result: SpendResult }) {
             </For>
           </tbody>
         </table>
-        <p class="muted">{labels.priceHint}</p>
+        <p class="muted">
+          {labels.priceHint} {labels.scopeHint}
+        </p>
       </Show>
     </>
   );
@@ -592,6 +598,7 @@ export function SpendView(props: {
   /** The dimensions this scope can be split by. */
   offered: readonly Dimension[];
   onBy: (by: SpendBreakdown) => void;
+  onMonths: (months: readonly string[]) => void;
   wide: boolean;
 }) {
   const source = useContext(UsageSourceContext);
@@ -632,6 +639,12 @@ export function SpendView(props: {
       ...(matrixView() ? { matrix: true } : {}),
       ...scope,
     };
+  });
+  createEffect(watch.result, (result) => {
+    if (result)
+      props.onMonths(
+        result.calendar?.months ?? calendarMonths(Date.parse(result.as_of)),
+      );
   });
   const land = createLanding(
     () => list,

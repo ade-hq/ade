@@ -96,9 +96,9 @@ The `headline` is the `name` of the `current` window that ranks highest: a `reac
 
 #### 2.3.1 Burn history and forecast
 
-ADE retains up to 512 local account readings from the last 24 hours in the account's reading record. It samples the reads ADE already receives. Each snapshot carries the observed timestamp, source, window names, provider percentages and explicit resets when supplied. The store retains readings at least five minutes apart and preserves both sides of a new break. A reset, source or window length change, decreasing percent, change in whether a window or percent is supplied, failed read or gap over two hours breaks continuity. A window that consistently lacks a percentage does not force extra samples. Explicit reset timestamps up to two seconds apart in adjacent readings are treated as the same cycle, including when checking whether the old reset has passed and been replaced. A cleared account reading drops its history. Upgrading starts from the latest stored reading. History includes activity outside ADE when the provider includes that activity in its reading. ADE estimates burn by subtracting provider percentages within one window cycle. The estimate covers the sampled segment only.
+ADE retains up to 512 local account readings from the last 24 hours in the account's reading record. It samples the reads ADE already receives. Each snapshot carries the observed timestamp, source, window names, provider percentages and explicit resets when supplied. The store retains readings at least five minutes apart and preserves both sides of a new break. A reset, source or window length change, decreasing percent, change in whether a window or percent is supplied, failed read or gap over two hours breaks continuity. A window that consistently lacks a percentage does not force extra samples. Explicit reset timestamps up to two seconds apart in adjacent readings are treated as the same cycle, including when checking whether the old reset has passed and been replaced. Two adjacent unreached 0% readings with explicit resets also stay in the same cycle when those resets move. A missing reset still breaks continuity. A cleared account reading drops its history. Upgrading starts from the latest stored reading. History includes activity outside ADE when the provider includes that activity in its reading. ADE estimates burn by subtracting provider percentages within one window cycle. The estimate covers the sampled segment only.
 
-A fresh, current window may carry `forecast`. Its `verdict` is `lasts_until_reset`, `runs_out_before_reset` or `not_enough_data`. To estimate, the core requires at least three observations spanning at least 30 minutes in the latest uninterrupted segment. Each observation needs an explicit reset for the same cycle, and the latest reset must be in the future. A reset inferred from window length, a missing percentage, or a reached window gives `not_enough_data`. For a stale or ended window the field is absent. The Qwen console uses the same sampling rules in memory and keeps history across refreshes. Closing the console, requiring sign-in, an unavailable console reading or restarting the core clears that history. Console history belongs to the display path and supplies no CLI quota evidence.
+A fresh, current window may carry `forecast`. Its `verdict` is `lasts_until_reset`, `runs_out_before_reset` or `not_enough_data`. To estimate, the core requires at least three observations spanning at least 30 minutes in the latest uninterrupted segment. Each observation needs an explicit reset and belongs to the same continuous cycle under the rules above. The latest reset must be in the future. A reset inferred from window length, a missing percentage, or a reached window gives `not_enough_data`. For a stale or ended window the field is absent. The Qwen console uses the same sampling rules in memory and keeps history across refreshes. Closing the console, requiring sign-in, an unavailable console reading or restarting the core clears that history. Console history belongs to the display path and supplies no CLI quota evidence.
 
 An estimate carries `rate_pp_per_hour` (percentage points per hour), `sample_span_ms` and `runs_out_at` (UTC timestamp, null for zero burn or exhaustion at or beyond the reset). It projects from the last sample. Exhaustion at the reset counts as lasting until reset. `uncertainty` is `approximate`, or `variable` when the sample intervals' rates disagree on whether the quota lasts to the reset. Either estimate or `not_enough_data` can carry `boundary` when there is evidence of a `reset`, a `gap` or another `discontinuity` just before the sampled segment. These values describe past observations under a constant-rate assumption. They never change a launch gate.
 
@@ -172,7 +172,11 @@ The view subscribes to the topics `accounts`, `roles`, `terminals`, `projects` a
 
 A period is a whole number of bucket hours ending with the current one: `to` is the start of the UTC hour after `as_of`, and `from` is `to` minus 24, 168 or 720 hours for `24h`, `7d` and `30d`. A bucket counts when `from ≤ hour < to`. Periods roll; they are not calendar days, so they mean the same in every time zone. A bucket's hour is that of its record's timestamp, or of the time the adapter read the record when the record has none (adapters 7 rule 6).
 
-`usage.spend` also accepts a UTC calendar month as `period` in `YYYY-MM` form. `from` is midnight on the first day of that month. `to` is the earlier of the following month boundary and the UTC hour after `as_of`. Future months are invalid. Spend offers the current month and earlier months that intersect the ledger's 400-day retention. The same filter, price and launch coverage rules apply. Results for month periods add `month_coverage`: `retained_from` is the first hour within the selected period eligible for retention, or null when the entire period is outside retention. `first_recorded_hour` and `last_recorded_hour` are the earliest and latest matching bucket hours, or null when no bucket matches. They mark the extent of observed usage. The ledger does not attest to collection in the hours between them. The Models period and rolling spend-cap periods keep their existing bounds.
+`usage.spend` accepts a calendar month as `period` in `YYYY-MM` form. The computer running the core supplies the time zone, using its rules at the date of each boundary, including daylight saving. The phone can be in a different zone. Future months are invalid according to the core's current local date.
+
+Each recorded UTC bucket belongs to the local month containing its start. At +05:30, for example, the December boundary is 18:30 UTC on November 30. The 18:00 UTC bucket stays in November and the 19:00 UTC bucket starts December. A bucket is never split. The first UTC hour that starts in the local month is `from`. The earlier of the first bucket of the following month and the UTC hour after `as_of` is `to`. A current month can have `from == to` just after local midnight if its first eligible UTC hour has yet to start.
+
+The response's `calendar` lists the core's current month and earlier months that can contain retained bucket hours. It also gives `refresh_at`, the next local month boundary as a timestamp. Spend uses those choices and includes the selected month while browsing. Month results add `month_coverage`. The `retained_from` value is the first eligible UTC bucket start in the selected month after applying the ledger's 400-day retention, or null if no hour of the month is within retention. The earliest and latest matching bucket starts go in `first_recorded_hour` and `last_recorded_hour`, both null when no bucket matches. Those fields describe observed usage. The ledger cannot attest to collection between those hours. The Models period and rolling spend-cap periods keep their existing bounds.
 
 Each row carries:
 
@@ -475,7 +479,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "project_id": { "$ref": "#/$defs/Uuid7" },
       "name": { "type": "string", "minLength": 1, "maxLength": 255 },
       "relations": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "enum": ["allowed", "bound", "saved", "used"] } },
-      "share": { "description": "Present exactly on subscriptions (usage.md 2.5).", "$ref": "#/$defs/UsageLimitShare" }
+      "share": { "description": "Present exactly on subscriptions (usage.md 2.5).", "$ref": "#/$defs/UsageLimitShare" },
+      "spend_cap": {"$ref":"#/$defs/AccountSpendCap"}
     }
   },
   "UsageLimitsAccount": {
@@ -492,7 +497,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "reading": { "$ref": "#/$defs/UsageLimitsReading" },
       "qwen_console_why": { "description": "Why the console has no monthly reading when the row shows the stored CLI quota error.", "$ref": "common.schema.json#/$defs/UsageNoneWhy" },
       "ceiling": { "$ref": "#/$defs/UsageLimitShare" },
-      "projects": { "description": "Every live related project; no cap (usage.md 5.9).", "type": "array", "items": { "$ref": "#/$defs/UsageLimitsProject" } }
+      "projects": { "description": "Every live related project; no cap (usage.md 5.9).", "type": "array", "items": { "$ref": "#/$defs/UsageLimitsProject" } },
+      "metered": {"type":"boolean"}
     }
   },
   "usage_limits_args": {
@@ -633,9 +639,17 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
     "properties": {
       "retained_from": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
       "first_recorded_hour": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
-      "last_recorded_hour": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+      "last_recorded_hour": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "launch_history_partial": {"type":"boolean"}
     }
   },
+  "UsageCalendar": {"type":"object","required":["months","refresh_at"],"properties":{"months":{"type":"array","minItems":1,"items":{"type":"string","pattern":"^([1-9][0-9]{3}|[0-9][1-9][0-9]{2}|[0-9]{2}[1-9][0-9]|[0-9]{3}[1-9])-(0[1-9]|1[0-2])$"}},"refresh_at":{"$ref":"#/$defs/Timestamp"}}},
+  "UsageSpendMatrix": {"type":"object","required":["columns","rows"],"properties":{"columns":{"type":"array","items":{"$ref":"#/$defs/UsageMatrixColumn"}},"rows":{"type":"array","items":{"$ref":"#/$defs/UsageMatrixRow"}}}},
+  "UsageMatrixColumn": {"allOf":[{"$ref":"#/$defs/UsageMatrixAmount"}],"type":"object","required":["key"],"properties":{"key":{"$ref":"#/$defs/UsageSpendKey"},"account_kind":{"$ref":"#/$defs/AccountKind"}}},
+  "UsageMatrixRow": {"type":"object","required":["cells"],"properties":{"cells":{"type":"array","items":{"$ref":"#/$defs/UsageMatrixCell"}}}},
+  "UsageMatrixCell": {"allOf":[{"$ref":"#/$defs/UsageMatrixAmount"}],"type":"object","required":["column"],"properties":{"column":{"type":"integer","minimum":0}}},
+  "UsageMatrixAmount": {"type":"object","required":["counted_tokens","equivalent"],"properties":{"counted_tokens":{"type":"integer","minimum":0,"maximum":9007199254740991},"equivalent":{"$ref":"#/$defs/UsageEquivalent"}}},
+  "UsageTaskKindTotal": {"type":"object","required":["kind","tasks","counted_tokens"],"properties":{"kind":{"$ref":"#/$defs/TaskKind"},"tasks":{"type":"integer","minimum":1},"counted_tokens":{"type":"integer","minimum":0,"maximum":9007199254740991}}},
   "usage_spend_args": {
     "type": "object",
     "required": ["period", "by"],
@@ -643,7 +657,9 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "period": { "$ref": "#/$defs/UsageSpendPeriod" },
       "by": { "$ref": "#/$defs/UsageDimension" },
       "filter": { "$ref": "#/$defs/UsageSpendFilter" },
-      "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1000 }
+      "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1000 },
+      "matrix": {"type":"boolean"},
+      "task_kinds": {"type":"boolean"}
     },
     "additionalProperties": false
   },
@@ -661,7 +677,10 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "unallocated": { "type": "array", "items": { "$ref": "#/$defs/UsageSpendRow" } },
       "coverage": { "$ref": "#/$defs/UsageCoverage" },
       "month_coverage": { "$ref": "#/$defs/UsageMonthCoverage" },
-      "rates": { "type": "array", "items": { "$ref": "#/$defs/UsageRate" } }
+      "rates": { "type": "array", "items": { "$ref": "#/$defs/UsageRate" } },
+      "calendar": {"$ref":"#/$defs/UsageCalendar"},
+      "matrix": {"$ref":"#/$defs/UsageSpendMatrix"},
+      "task_kinds": {"type":"array","items":{"$ref":"#/$defs/UsageTaskKindTotal"}}
     }
   },
   "UsageKind": {
@@ -1004,7 +1023,7 @@ A loader that finds the file invalid at run time (a build that skipped the test)
 
 - Rail «Лимиты» (`section=limits`): the global view of section 2.
 - Rail «Ресурсы» (`section=resources`): a switch of three parts, «Расход», «Модели» and «Нагрузка» (`view=spend|models|load`, default `spend`). «Нагрузка» is the machine load card and its breakdown that the overview already shows (the `machine` topic, core-ipc 7.1, 7.3); it adds no wire.
-- Address parameters beside `section`, so a reload and the back gesture keep the view: `scope=<project id>` (a project's scope, from the overview's links), `period=24h|7d|30d` (default `7d`, or `YYYY-MM` for Spend), `by=project|account|model|role` (default `project`, or `role` within a scope, or `model` within the scope of a single-agent project). The open row's detail stays in the current view state. Back closes the section as for other sections.
+- Address parameters beside `section`, so a reload and the back gesture keep the view: `scope=<project id>` (a project's scope, from the overview's links), `period=24h|7d|30d` (default `7d`, or `YYYY-MM` for Spend), `by=project|account|matrix|model|task-kind|role` (default `project`, or `role` within a scope, or `model` within the scope of a single-agent project). The open row's detail stays in the current view state. Back closes the section as for other sections.
 - Project overview: the existing cards read the new operations (6.4). Their links open the rail sections with the project's `scope`.
 
 The demo source keeps working: the stand and the developer's demo data get matching demo data for the three operations, and the worst case set (6.6).
@@ -1025,7 +1044,7 @@ The project overview's «Лимиты проекта» card (`LimitsCard`) reads
 
 «Расход» at 390 px, initial state:
 
-1. the period switch «24 ч | 7 д | 30 д | Месяц» and a dropdown styled like the period pills when «Месяц» is active. A note names the UTC month boundaries. The retention boundary and first and last recorded hours display in local time next to the breakdown switch;
+1. the period switch «24 ч | 7 д | 30 д | Месяц» and a dropdown styled like the period pills when «Месяц» is active. The month choices come from the core. The retention boundary and first and last recorded hours display in the viewer's local time next to the breakdown switch;
 2. the total line, «68 тыс. токенов · не меньше $0,66 по ценам API» (the equivalent in the forms of 6.5), with «без чтения кэша» under it; a tap opens the four token kinds, the cache-read note and the footnote;
 3. the breakdown switch «Проекты | Аккаунты | Матрица | Модели | Виды задач | Роли» (no «Проекты» or «Матрица» within a scope);
 4. five rows, requested with `limit: 5`, and the `rest` row as «Остальные · N»; tapping it repeats the request with `limit: 1000` and shows every row in place;
@@ -1093,12 +1112,12 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | relations | `allowed` «в списке проекта», `bound` «работает сейчас», `saved` «сохранён у роли», `used` «расход за 30 д» |
 | folded accounts | «Ещё {N} аккаунтов», «Ещё {N} аккаунтов проекта», «Другие аккаунты · {N}» |
 | window classes | «5 ч», «Неделя»; `quota` «Квота», `spend_limit` «Лимит расходов», other names as the client gives them |
-| sources | «строка состояния Claude Code», «команда /usage Claude Code», «app-server Codex», «agy usage», «ошибка квоты Qwen Code» |
+| sources | «строка состояния Claude Code», «команда /usage Claude Code», «Codex», «agy usage», «ошибка квоты Qwen Code» |
 | counted tokens | «{N} токенов» and, in the detail, «Без чтения кэша: это повторное чтение уже отправленного контекста.» |
 | sessions | «{N} сессий» in a row, «Сессий с расходом: {N}» in a detail |
 | hours with usage | «Часов с расходом: {N}» and «часы, в которые записан хоть один запрос; это не время работы» |
 | equivalent `priced` | «≈ {сумма}» in Spend rows, «≈ {сумма} по ценам API» when shown on its own |
-| equivalent `partial` | «не меньше {сумма}, без цены {доля}% токенов» in the Spend table, «≥ {сумма}» in phone Spend rows. Standalone prices add «по ценам API». {доля} is `unpriced_tokens` over all four token kinds, with or without `lower_bound` |
+| equivalent `partial` | «не меньше {сумма}, без цены {доля}% токенов» in the Spend table, «от {сумма}» in phone Spend rows and the matrix. Standalone prices add «по ценам API». {доля} is `unpriced_tokens` over all four token kinds, with or without `lower_bound` |
 | equivalent `none` | «нет цены»; detail «Цена есть только у моделей с одной публичной ценой у создателя модели» |
 | `priced` with `lower_bound` | «от {сумма}» in Spend rows, «от {сумма} по ценам API» when shown on its own |
 | rate | «цены API: {сайт}, с {дата}» |
@@ -1174,8 +1193,7 @@ period and filters. The matrix shows counted tokens and the API list-price
 equivalent. Projects have subtotals, accounts have column totals, and the
 period total includes every matching bucket. Usage without an account gets
 one column per client. A missing cell means no matching recorded bucket.
-Unpriced or partially
-priced cells keep the rules of 3.4. The matrix can sort projects by name, total
+Unpriced cells say «нет цены». Partially priced cells and prices based on a lower bound both use «от». The matrix can sort projects by name, total
 or an account column, and group columns by client or put API accounts first.
 Historic account labels and removed markers follow 3.2.
 
@@ -1199,7 +1217,7 @@ when unrequested.
 S3 task usage stores assignment totals by generation and model without a bucket
 hour or per-response date. The view labels the scope «Всё время» and explains
 why it has token totals and no API price. Both period attribution and dated API
-pricing need the dates of the underlying requests.
+pricing need the dates of the underlying requests. Usage outside task assignments, including PM, lead and standing-role work, is omitted from Task kinds.
 
 Limits names the saved subscription ceiling and project shares through 2.5.
 For metered accounts the detail shows that provider balance and billing cycle
@@ -1216,10 +1234,7 @@ do not break an otherwise continuous history (2.3.1). A reset that goes
 missing, a passed reset after use, and changes on either side of the idle
 sequence still follow the normal boundary rules.
 
-Calendar months use UTC because adehq stores usage in whole UTC hours, which
-cannot be split at local month boundaries in every time zone. Observations
-display in local time. The picker refreshes within a minute of a UTC month boundary while open and
-keeps the selected month. Launch rows have 90-day retention, so the
+Calendar months follow the core computer's time zone (3.1). Observations display in the viewer's local time. The picker refreshes at the next core-local month boundary and keeps the selected month. Launch rows have 90-day retention, so the
 missing-launch count can understate gaps for a calendar period that starts
 before that horizon. The core sets `month_coverage.launch_history_partial: true`
 for that period.

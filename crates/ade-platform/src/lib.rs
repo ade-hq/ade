@@ -62,6 +62,11 @@ pub use types::*;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// The core host's local date at an instant, using the zone rules for that date.
+pub fn local_date_at(instant: chrono::DateTime<chrono::Utc>) -> chrono::NaiveDate {
+    instant.with_timezone(&chrono::Local).date_naive()
+}
+
 /// One per process (1.1, rule 1).
 pub struct Platform {
     pub pty: Arc<dyn PtySystem>,

@@ -86,10 +86,12 @@ export function isCalendarMonth(value: string): boolean {
   return /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
 
-export function calendarMonths(now: number): string[] {
-  const month = new Date(now);
-  const oldest = new Date(now - retentionMs).toISOString().slice(0, 7);
-  month.setUTCDate(1);
+export function calendarMonths(
+  now: number,
+  keyOf: (date: Date) => string = (date) => date.toISOString().slice(0, 7),
+): string[] {
+  const month = new Date(`${keyOf(new Date(now))}-01T00:00:00Z`);
+  const oldest = keyOf(new Date(retainedUsageHour(now)));
   const months: string[] = [];
   for (;;) {
     const key = month.toISOString().slice(0, 7);

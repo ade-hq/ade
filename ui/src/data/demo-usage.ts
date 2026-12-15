@@ -3,7 +3,11 @@
 // 4.1, 4.2), so a row, its detail and the totals agree.
 import { createMemo, createSignal } from "solid-js";
 import { demoModelOutcomes } from "./demo-model-outcomes";
-import { isCalendarMonth, retainedUsageHour } from "../usage/address";
+import {
+  calendarMonths,
+  isCalendarMonth,
+  retainedUsageHour,
+} from "../usage/address";
 import type {
   Common_AccountClient,
   Common_UsageTaskKindTotal,
@@ -61,15 +65,23 @@ const clientOrder: readonly Common_AccountClient[] = [
 ];
 const places = ["allowed", "bound", "saved", "used"] as const;
 
+function localMonthKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function localMonthBoundary(key: string, monthsLater = 0): number {
+  const month = new Date(`${key}-01T00:00:00Z`);
+  month.setUTCMonth(month.getUTCMonth() + monthsLater);
+  return Date.parse(`${month.toISOString().slice(0, 10)}T00:00:00`);
+}
+
 function times<P extends SpendArgs["period"]>(period: P) {
   const now = Date.now();
   let to = (Math.floor(now / HOUR) + 1) * HOUR;
   let from: number;
   if (isCalendarMonth(period)) {
-    const month = new Date(`${period}-01T00:00:00Z`);
-    from = month.getTime();
-    month.setUTCMonth(month.getUTCMonth() + 1);
-    to = Math.min(to, month.getTime());
+    from = Math.ceil(localMonthBoundary(period) / HOUR) * HOUR;
+    to = Math.min(to, Math.ceil(localMonthBoundary(period, 1) / HOUR) * HOUR);
   } else {
     const hours = period === "24h" ? 24 : period === "30d" ? 720 : 168;
     from = to - hours * HOUR;
@@ -344,13 +356,12 @@ export function createDemoUsageSource(
     task_kinds,
   }: SpendArgs): SpendResult {
     const range = times(period);
+    const now = Date.parse(range.as_of);
+    const months = calendarMonths(now, localMonthKey);
     const calendar = isCalendarMonth(period);
     const until = Date.parse(range.to);
     const start = Date.parse(range.from);
-    const retained = Math.max(
-      start,
-      retainedUsageHour(Date.parse(range.as_of)),
-    );
+    const retained = Math.max(start, retainedUsageHour(now));
     const hours = Math.max(0, (until - (calendar ? retained : start)) / HOUR);
     const scale =
       period === "24h" || period === "7d" || period === "30d"
@@ -449,6 +460,12 @@ export function createDemoUsageSource(
       rows: shown,
       unallocated,
       coverage: coverage(filter),
+      calendar: {
+        months,
+        refresh_at: new Date(
+          localMonthBoundary(localMonthKey(new Date(now)), 1),
+        ).toISOString(),
+      },
       ...(matrix && by === "project" ? { matrix: matrixOf() } : {}),
       ...(task_kinds
         ? { task_kinds: taskKindTotals(ledger(), filter.project_id) }
@@ -457,7 +474,10 @@ export function createDemoUsageSource(
         ? {
             month_coverage: {
               retained_from:
-                hours > 0 ? new Date(retained).toISOString() : null,
+                retained <
+                Math.ceil(localMonthBoundary(period, 1) / HOUR) * HOUR
+                  ? new Date(retained).toISOString()
+                  : null,
               first_recorded_hour: entries.length
                 ? new Date(retained).toISOString()
                 : null,

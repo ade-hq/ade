@@ -343,11 +343,20 @@ export function createCoreUsageSource(
         next: (result) => {
           // An archived month has already ended. Its retention boundary can
           // still move as hours age out of the ledger.
+          const refreshCalendar = delayUntil(
+            result.as_of,
+            result.calendar?.refresh_at ?? null,
+          );
+          let refreshUsage: number | null;
           if (result.month_coverage && result.to <= result.as_of) {
             const hour = 3_600_000;
-            return hour - (Date.parse(result.as_of) % hour) + 1;
+            refreshUsage = hour - (Date.parse(result.as_of) % hour) + 1;
+          } else {
+            refreshUsage = delayUntil(result.as_of, result.to);
           }
-          return delayUntil(result.as_of, result.to);
+          if (refreshCalendar === null) return refreshUsage;
+          if (refreshUsage === null) return refreshCalendar;
+          return Math.min(refreshUsage, refreshCalendar);
         },
       }),
     watchModels: (args) =>

@@ -1,14 +1,7 @@
 // «Ресурсы»: «Расход», «Модели» and «Нагрузка» under one switch
 // (docs/contracts/usage.md 6.1, 6.3). The part, the scope, the period and the
 // dimension are in the address.
-import {
-  Match,
-  Show,
-  Switch,
-  createSignal,
-  onCleanup,
-  useContext,
-} from "solid-js";
+import { Match, Show, Switch, createSignal, useContext } from "solid-js";
 import { MachineBreakdown } from "../overview/LoadBreakdown";
 import { MachineMeters } from "../overview/LoadCard";
 import { OverviewSourceContext } from "../overview/overview-source";
@@ -16,7 +9,6 @@ import { NoData } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import {
-  calendarMonths,
   dimensionsIn,
   periods,
   type UsagePlace,
@@ -52,24 +44,15 @@ function MachineLoad() {
 
 function SpendPeriods(props: {
   place: UsagePlace;
+  months: readonly string[];
   onChange: (next: Partial<UsagePlace>) => void;
 }) {
-  const [months, setMonths] = createSignal(calendarMonths(Date.now()));
-  const refreshMonths = () => {
-    const next = calendarMonths(Date.now());
-    const current = months();
-    if (next[0] !== current[0] || next.at(-1) !== current.at(-1))
-      setMonths(next);
-    return next;
-  };
-  const timer = setInterval(refreshMonths, 60_000);
-  onCleanup(() => clearInterval(timer));
   const month = () => props.place.month;
   const offered = () => {
     const selected = month();
-    return selected && !months().includes(selected)
-      ? [...months(), selected]
-      : months();
+    return selected && !props.months.includes(selected)
+      ? [...props.months, selected]
+      : props.months;
   };
   return (
     <div class="usage-spend-periods">
@@ -77,12 +60,16 @@ function SpendPeriods(props: {
         label={text.periodLabel}
         options={[
           ...periods.map((id) => ({ id, label: text.periods[id] })),
-          { id: "month", label: text.calendarMonth },
+          {
+            id: "month",
+            label: text.calendarMonth,
+            disabled: !month() && props.months.length === 0,
+          },
         ]}
         value={month() ? "month" : props.place.period}
         onChange={(period) => {
           if (period === "month")
-            props.onChange({ month: month() ?? refreshMonths()[0] });
+            props.onChange({ month: month() ?? props.months[0] });
           else {
             const rolling = periods.find((id) => id === period);
             if (rolling) props.onChange({ period: rolling, month: undefined });
@@ -116,6 +103,7 @@ export function ResourcesView(props: {
   onChange: (next: Partial<UsagePlace>) => void;
 }) {
   const wide = createTableWidth();
+  const [months, setMonths] = createSignal<readonly string[]>([]);
   const split = () => dimensionsIn(props.place.scope, props.single);
   const by = () => {
     const { offered, initial } = split();
@@ -149,7 +137,11 @@ export function ResourcesView(props: {
           onChange={(part) => props.onChange({ part })}
         />
         <Show when={props.place.part === "spend" && by() !== "task-kind"}>
-          <SpendPeriods place={props.place} onChange={props.onChange} />
+          <SpendPeriods
+            place={props.place}
+            months={months()}
+            onChange={props.onChange}
+          />
         </Show>
         <Show when={props.place.part === "models"}>
           <Choice
@@ -168,6 +160,7 @@ export function ResourcesView(props: {
             by={by()}
             offered={split().offered}
             onBy={(next) => props.onChange({ by: next })}
+            onMonths={setMonths}
             wide={wide()}
           />
         </Match>

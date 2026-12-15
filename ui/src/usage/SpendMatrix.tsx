@@ -20,13 +20,7 @@ function Amount(props: { value: Common_UsageMatrixAmount | undefined }) {
       {(value) => (
         <>
           <span>{strings.usage.spend.amount(value().counted_tokens)}</span>
-          <span class="muted">
-            {value().equivalent.state === "partial"
-              ? strings.usage.spend.cell.pricedFrom(
-                  strings.moneyShort(value().equivalent.amount_micros),
-                )
-              : priceShort(value(), true)}
-          </span>
+          <span class="muted">{priceShort(value(), true)}</span>
         </>
       )}
     </Show>

@@ -56,7 +56,7 @@ export function createTableWidth(): () => boolean {
 /** A choice of one of a few values. */
 export function Choice<T extends string>(props: {
   label: string;
-  options: readonly { id: T; label: string }[];
+  options: readonly { id: T; label: string; disabled?: boolean }[];
   value: T;
   onChange: (id: T) => void;
   scroll?: boolean;
@@ -91,6 +91,7 @@ export function Choice<T extends string>(props: {
         {(option) => (
           <button
             type="button"
+            disabled={option.disabled}
             aria-pressed={props.value === option.id ? "true" : "false"}
             onClick={() => props.onChange(option.id)}
           >

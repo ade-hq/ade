@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{Months, NaiveDate};
+use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 
 use super::{Fail, client_rank, rates::RateTable};
 use crate::wire::accounts::AccountClient;
@@ -16,8 +16,8 @@ use crate::{
     wire::{
         agents::AdapterTokens,
         usage::{
-            UsageCharges, UsageChargesReason, UsageChargesState, UsageCoverage,
-            UsageCoverageClient, UsageCurrency, UsageDimension, UsageEquivalent,
+            CalendarMonth, UsageCalendar, UsageCharges, UsageChargesReason, UsageChargesState,
+            UsageCoverage, UsageCoverageClient, UsageCurrency, UsageDimension, UsageEquivalent,
             UsageEquivalentState, UsageIntake, UsageKind, UsageKindSource, UsageMatrixAmount,
             UsageMatrixCell, UsageMatrixColumn, UsageMatrixRow, UsageModelKind, UsageModelMeasures,
             UsageModelRow, UsageModelsArgs, UsageModelsResult, UsageMonthCoverage, UsageOutcomes,
@@ -165,27 +165,58 @@ impl Acc {
     }
 }
 
-/// The period's bucket hours. The current hour counts in either kind of period (usage.md 3.1).
+/// Rolling periods count the current UTC bucket hour (usage.md 3.1).
 pub(super) fn period_bounds(period: UsagePeriod, as_of: i64) -> (i64, i64) {
-    let to = as_of.div_euclid(HOUR_MS) * HOUR_MS + HOUR_MS;
+    let to = next_hour(as_of);
     match period {
         UsagePeriod::Day => (to - 24 * HOUR_MS, to),
         UsagePeriod::Week => (to - 168 * HOUR_MS, to),
         UsagePeriod::Month => (to - 720 * HOUR_MS, to),
-        UsagePeriod::Calendar(month) => {
-            let midnight = |date: NaiveDate| {
-                date.and_hms_opt(0, 0, 0)
-                    .unwrap()
-                    .and_utc()
-                    .timestamp_millis()
-            };
-            let next = month
-                .0
-                .checked_add_months(Months::new(1))
-                .expect("four-digit month");
-            (midnight(month.0), to.min(midnight(next)))
+        UsagePeriod::Calendar(_) => unreachable!("calendar spend has its own bounds"),
+    }
+}
+
+fn next_hour(at: i64) -> i64 {
+    (at.div_euclid(HOUR_MS) + 1) * HOUR_MS
+}
+
+fn ceil_hour(at: i64) -> i64 {
+    next_hour(at - 1)
+}
+
+fn local_month(at: i64, local_date: &impl Fn(DateTime<Utc>) -> NaiveDate) -> NaiveDate {
+    let instant = DateTime::from_timestamp_millis(at).expect("usage timestamp");
+    local_date(instant).with_day(1).expect("first day of month")
+}
+
+fn following_month(month: NaiveDate) -> NaiveDate {
+    month
+        .checked_add_months(Months::new(1))
+        .expect("calendar month")
+}
+
+fn local_month_start(month: NaiveDate, local_date: &impl Fn(DateTime<Utc>) -> NaiveDate) -> i64 {
+    let nominal = month
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    // Every UTC offset is less than 24 hours. Find the first bucket start on the
+    // new side of the boundary, then locate the transition within that hour.
+    let mut end = (-24..=24)
+        .map(|hour| nominal + hour * HOUR_MS)
+        .find(|hour| local_month(*hour, local_date) >= month)
+        .expect("local month in the UTC offset range");
+    let mut start = end - HOUR_MS;
+    while end - start > 1 {
+        let middle = start + (end - start) / 2;
+        if local_month(middle, local_date) < month {
+            start = middle;
+        } else {
+            end = middle;
         }
     }
+    end
 }
 
 pub(super) fn intake(_client: AccountClient) -> UsageIntake {
@@ -462,6 +493,16 @@ pub(super) fn spend(
     args: &UsageSpendArgs,
     as_of: i64,
 ) -> Result<UsageSpendResult, Fail> {
+    spend_in_zone(store, table, args, as_of, &ade_platform::local_date_at)
+}
+
+fn spend_in_zone(
+    store: &Store,
+    table: &RateTable,
+    args: &UsageSpendArgs,
+    as_of: i64,
+    local_date: &impl Fn(DateTime<Utc>) -> NaiveDate,
+) -> Result<UsageSpendResult, Fail> {
     let filter_args = args.filter.clone().unwrap_or_default();
     let account_id = filter_args.account_id.as_ref().and_then(|id| id.as_deref());
     check_filter_ids(
@@ -470,15 +511,39 @@ pub(super) fn spend(
         filter_args.role_id.as_deref(),
         account_id,
     )?;
-    let (from, to) = period_bounds(args.period, as_of);
-    if from >= to {
-        return Err(Fail::InvalidPeriod(
-            "A future calendar month has no usage period",
-        ));
-    }
-    let calendar = matches!(args.period, UsagePeriod::Calendar(_));
-    let cutoff = as_of - USAGE_LIFETIME;
-    let retained_from = from.max((cutoff + HOUR_MS - 1).div_euclid(HOUR_MS) * HOUR_MS);
+    let current_month = local_month(as_of, local_date);
+    let oldest_hour = ceil_hour(as_of - USAGE_LIFETIME);
+    let oldest_month = local_month(oldest_hour, local_date);
+    let months = std::iter::successors(Some(current_month), |month| {
+        month.checked_sub_months(Months::new(1))
+    })
+    .take_while(|month| *month >= oldest_month)
+    .map(CalendarMonth)
+    .collect();
+    let next_month = following_month(current_month);
+    let refresh_at = local_month_start(next_month, local_date);
+    let calendar_end = if let UsagePeriod::Calendar(month) = args.period {
+        if month.0 > current_month {
+            return Err(Fail::InvalidPeriod(
+                "A future calendar month has no usage period",
+            ));
+        }
+        let from = ceil_hour(local_month_start(month.0, local_date));
+        let following = following_month(month.0);
+        let end = ceil_hour(if following == next_month {
+            refresh_at
+        } else {
+            local_month_start(following, local_date)
+        });
+        Some((from, end))
+    } else {
+        None
+    };
+    let (from, to) = calendar_end.map_or_else(
+        || period_bounds(args.period, as_of),
+        |(from, end)| (from, end.min(next_hour(as_of))),
+    );
+    let retained_from = from.max(oldest_hour);
     let filter = LedgerFilter {
         project_id: filter_args.project_id.as_deref(),
         role_id: filter_args.role_id.as_deref(),
@@ -489,12 +554,21 @@ pub(super) fn spend(
             Some(Some(id)) => AccountScope::One(id),
         },
     };
-    let ledger = if calendar && retained_from >= to {
+    let ledger_from = if calendar_end.is_some() {
+        retained_from
+    } else {
+        from
+    };
+    let ledger = if ledger_from >= to {
         Vec::new()
     } else {
-        store.ledger(if calendar { retained_from } else { from }, to, &filter)?
+        store.ledger(ledger_from, to, &filter)?
     };
-    let launches = store.launches(from, to, &filter)?;
+    let launches = if from < to {
+        store.launches(from, to, &filter)?
+    } else {
+        Vec::new()
+    };
     let in_scope = |row: &&LedgerRow| {
         filter_args
             .model
@@ -609,8 +683,12 @@ pub(super) fn spend(
         rows,
         unallocated,
         coverage: coverage(&launches, &ledger, &clients, filter_args.model.is_some()),
-        month_coverage: calendar.then(|| UsageMonthCoverage {
-            retained_from: (retained_from < to).then(|| timestamp(retained_from)),
+        calendar: Some(UsageCalendar {
+            months,
+            refresh_at: timestamp(refresh_at),
+        }),
+        month_coverage: calendar_end.map(|(_, end)| UsageMonthCoverage {
+            retained_from: (retained_from < end).then(|| timestamp(retained_from)),
             first_recorded_hour: total.hours.first().copied().map(timestamp),
             last_recorded_hour: total.hours.last().copied().map(timestamp),
             launch_history_partial: (from < as_of - TERMINAL_LIFETIME).then_some(true),

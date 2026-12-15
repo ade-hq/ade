@@ -2926,9 +2926,10 @@ export const en = {
       unavailable: "This core does not provide usage by task kind.",
       priceHint:
         "API list-price totals are unavailable because adehq stores task totals without request dates.",
+      scopeHint:
+        "Usage outside task assignments, including PM, lead and standing-role work, is excluded.",
     },
     monthCoverage: {
-      utc: "Months use UTC because adehq stores usage in whole UTC hours.",
       launchHistory:
         "Launch history covers 90 days. Older gaps may be missing from the count.",
       outsideRetention: "This month is outside the usage retention period.",
@@ -3177,7 +3178,6 @@ export const en = {
         pricedFrom: (amount: string) => `from ${amount}`,
         partial: (amount: string, share: string) =>
           `at least ${amount}, ${share} of tokens without a price`,
-        shortPartial: (amount: string) => `≥ ${amount}`,
       },
       /** A phone's row; its legend and its detail say the whole. */
       short: {

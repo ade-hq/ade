@@ -81,6 +81,7 @@ dependencies = [
 name = "ade-platform"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "core-foundation",
  "libc",
  "objc2",

@@ -1292,6 +1292,39 @@ async function openCore(
   await open(page, query);
 }
 
+test.describe("calendar month choices from the core", () => {
+  test.use({ timezoneId: "Asia/Tokyo" });
+
+  test("starts the picker in the core month when the viewer is already in the next month", async ({
+    page,
+  }) => {
+    const instant = new Date("2026-11-30T20:00:00Z");
+    await page.clock.setFixedTime(instant);
+    await openCore(page, "section=resources", {
+      spend: {
+        ...spend,
+        as_of: instant.toISOString(),
+        to: "2026-11-30T21:00:00Z",
+        calendar: {
+          months: ["2026-11", "2026-10"],
+          refresh_at: "2026-12-01T00:00:00Z",
+        },
+      },
+    });
+    await page
+      .getByRole("group", { name: "Период" })
+      .getByRole("button", { name: "Месяц" })
+      .click();
+    await expect(page).toHaveURL(/[?&]period=2026-11(&|$)/);
+    await page.getByRole("combobox", { name: "Месяц" }).click();
+    const months = page
+      .getByRole("listbox", { name: "Месяц" })
+      .getByRole("option");
+    await expect(months).toHaveCount(2);
+    await expect(months.first()).toContainText("ноябрь");
+  });
+});
+
 function overviewWindow(
   kind: "five_hour" | "week",
   percent: number,
@@ -2250,8 +2283,15 @@ for (const viewport of forecastSizes) {
       await expect(month).toContainText(previousLabel);
       const coverage = page.locator(".usage-month-coverage");
       await expect(coverage).toContainText("Первая и последняя запись");
-      await expect(coverage).toContainText("Месяцы считаются по UTC");
+      await expect(coverage).not.toContainText("Месяцы считаются по UTC");
       await expectWholeForecastWords(coverage);
+      if (viewport.width === 390) {
+        const prices = page.locator(
+          '.usage-list [data-price] > [aria-hidden="true"]',
+        );
+        await expect(prices.filter({ hasText: /^от /u }).first()).toBeVisible();
+        await expect(prices.filter({ hasText: /^≥/u })).toHaveCount(0);
+      }
       await capture(page, info, "spend-calendar-month");
 
       const split = page.getByRole("group", { name: "Разбивка" });

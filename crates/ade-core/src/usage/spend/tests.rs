@@ -1347,11 +1347,12 @@ fn calendar_month_uses_local_midnight_at_plus_seven() {
         let month = serde_json::from_value(serde_json::json!(value)).unwrap();
         fixture
             .with(|store| {
-                spend(
+                spend_in_zone(
                     store,
                     &table,
                     &args(UsageDimension::Project, month),
                     local_now.timestamp_millis(),
+                    &|instant| instant.with_timezone(&zone).date_naive(),
                 )
             })
             .unwrap_or_else(|_| panic!("calendar spend failed"))
@@ -1363,5 +1364,99 @@ fn calendar_month_uses_local_midnight_at_plus_seven() {
     assert_eq!(
         november.month_coverage.unwrap().first_recorded_hour,
         Some(timestamp(parse("2026-10-31T17:00:00Z").timestamp_millis()))
+    );
+}
+
+#[test]
+fn calendar_month_resolves_each_boundary_with_its_own_dst_offset() {
+    let fixture = Fixture::new();
+    let parse = |date| chrono::DateTime::parse_from_rfc3339(date).unwrap().to_utc();
+    let before = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
+    let after = chrono::FixedOffset::west_opt(5 * 3600).unwrap();
+    let fallback = parse("2026-11-01T06:00:00Z");
+    let local_date = |instant: DateTime<Utc>| {
+        instant
+            .with_timezone(if instant < fallback { &before } else { &after })
+            .date_naive()
+    };
+    let result = fixture
+        .with(|store| {
+            let month = serde_json::from_str(r#""2026-11""#).unwrap();
+            spend_in_zone(
+                store,
+                &empty_table(),
+                &args(UsageDimension::Project, month),
+                parse("2026-12-02T12:00:00Z").timestamp_millis(),
+                &local_date,
+            )
+        })
+        .unwrap_or_else(|_| panic!("calendar spend failed"));
+    assert_eq!(result.from, "2026-11-01T04:00:00.000Z");
+    assert_eq!(result.to, "2026-12-01T05:00:00.000Z");
+    assert_eq!(
+        result.month_coverage.unwrap().retained_from,
+        Some(result.from)
+    );
+}
+
+#[test]
+fn partial_boundary_assigns_each_bucket_by_its_start() {
+    let fixture = Fixture::new();
+    let parse = |date| {
+        chrono::DateTime::parse_from_rfc3339(date)
+            .unwrap()
+            .timestamp_millis()
+    };
+    let zone = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap();
+    for (hour, session, input) in [
+        ("2026-11-30T18:00:00Z", "november", 18),
+        ("2026-11-30T19:00:00Z", "december", 19),
+    ] {
+        put(
+            &fixture,
+            ("p1", "dev", None),
+            ("model", session, parse(hour)),
+            [input, 0, 0, 0],
+        );
+    }
+    let table = empty_table();
+    let usage = |month: &str, at| {
+        fixture.with(|store| {
+            let month = serde_json::from_value(serde_json::json!(month)).unwrap();
+            spend_in_zone(
+                store,
+                &table,
+                &args(UsageDimension::Project, month),
+                parse(at),
+                &|instant| instant.with_timezone(&zone).date_naive(),
+            )
+        })
+    };
+    let before_midnight = "2026-11-30T18:25:00Z";
+    assert!(matches!(
+        usage("2026-12", before_midnight),
+        Err(Fail::InvalidPeriod(_))
+    ));
+    let november = usage("2026-11", before_midnight).unwrap_or_else(|_| panic!("November"));
+    assert_eq!(november.total.counted_tokens, 18);
+    let calendar = november.calendar.unwrap();
+    assert_eq!(String::from(calendar.months[0]), "2026-11");
+    assert_eq!(calendar.refresh_at, "2026-11-30T18:30:00.000Z");
+    let after_midnight = usage("2026-12", "2026-11-30T18:45:00Z")
+        .unwrap_or_else(|_| panic!("December before its first bucket starts"));
+    assert_eq!(after_midnight.from, after_midnight.to);
+    assert!(
+        after_midnight
+            .month_coverage
+            .unwrap()
+            .retained_from
+            .is_some()
+    );
+    let december = usage("2026-12", "2026-11-30T19:10:00Z").unwrap_or_else(|_| panic!("December"));
+    assert_eq!(december.from, "2026-11-30T19:00:00.000Z");
+    assert_eq!(december.total.counted_tokens, 19);
+    assert_eq!(
+        String::from(december.calendar.unwrap().months[0]),
+        "2026-12"
     );
 }

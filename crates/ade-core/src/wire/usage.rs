@@ -442,12 +442,20 @@ pub struct UsageSpendResult {
     pub unallocated: Vec<UsageSpendRow>,
     pub coverage: UsageCoverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<UsageCalendar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month_coverage: Option<UsageMonthCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<UsageSpendMatrix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_kinds: Option<Vec<UsageTaskKindTotal>>,
     pub rates: Vec<UsageRate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCalendar {
+    pub months: Vec<CalendarMonth>,
+    pub refresh_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

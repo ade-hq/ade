@@ -248,7 +248,7 @@ export function priceText(
   }
 }
 
-/** The same in a phone's row: «≈ 0,66 $ API», «от…», «≥…» or «нет цены». */
+/** The same in a phone's row: «≈ 0,66 $ API», «от…» or «нет цены». */
 export function priceShort(
   row: { equivalent: Equivalent },
   inColumn = false,
@@ -262,9 +262,7 @@ export function priceShort(
         ? text.pricedFrom(amount)
         : text.priced(amount);
     case "partial":
-      return inColumn
-        ? spend.cell.shortPartial(amount)
-        : spend.short.partial(amount);
+      return inColumn ? text.pricedFrom(amount) : spend.short.partial(amount);
     case "none":
       return spend.unpriced;
   }

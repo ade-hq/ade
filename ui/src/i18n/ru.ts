@@ -2925,9 +2925,10 @@ export const ru: typeof en = {
       unavailable: "Эта версия ядра не возвращает расход по видам задач.",
       priceHint:
         "Суммы по ценам API недоступны: adehq хранит итоги по задачам без дат запросов.",
+      scopeHint:
+        "Расход вне назначений по задачам не учитывается, в том числе работа PM, лидов и постоянных ролей.",
     },
     monthCoverage: {
-      utc: "Месяцы считаются по UTC, потому что adehq хранит расход по часам UTC.",
       launchHistory:
         "История запусков хранится 90 дней. Более ранние пропуски могут не попасть в счётчик.",
       outsideRetention: "Данные за этот месяц уже вышли из срока хранения.",
@@ -3177,7 +3178,6 @@ export const ru: typeof en = {
         pricedFrom: (amount: string) => `от ${amount}`,
         partial: (amount: string, share: string) =>
           `не меньше ${amount}, без цены ${share} токенов`,
-        shortPartial: (amount: string) => `≥ ${amount}`,
       },
       /** A phone's row; its legend and its detail say the whole. */
       short: {

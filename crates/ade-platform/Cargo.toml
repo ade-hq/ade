@@ -61,6 +61,7 @@ path = "tests/macos/paths_shell_secrets.rs"
 
 # Section 13 of the contract. Any other crate, or another windows-sys feature, goes through the lead.
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

@@ -1789,6 +1789,7 @@ export type Common_usage_spend_result = {
   unallocated: Common_UsageSpendRow[];
   coverage: Common_UsageCoverage;
   rates: Common_UsageRate[];
+  calendar?: Common_UsageCalendar;
   month_coverage?: Common_UsageMonthCoverage;
   matrix?: Common_UsageSpendMatrix;
   task_kinds?: Common_UsageTaskKindTotal[];
@@ -3351,6 +3352,11 @@ export type Common_UsageRate = {
     cache_read: number;
     output: number;
   };
+};
+
+export type Common_UsageCalendar = {
+  months: string[];
+  refresh_at: Common_Timestamp;
 };
 
 export type Common_UsageMonthCoverage = {
