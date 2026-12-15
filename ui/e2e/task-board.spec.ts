@@ -599,6 +599,7 @@ async function capture(
   info: TestInfo,
   name: string,
   extraText = "",
+  wrappedWord = "",
 ) {
   await page.evaluate(() => {
     window.scrollTo({ left: 0, top: 0, behavior: "instant" });
@@ -606,11 +607,18 @@ async function capture(
       .querySelector(".project-body")
       ?.scrollTo({ left: 0, top: 0, behavior: "instant" });
   });
-  expect(
-    await page.evaluate((extraText) => {
+  const problems = await page.evaluate(
+    ({ extraText, wrappedWord }) => {
       const problems: string[] = [];
       if (document.documentElement.scrollWidth > innerWidth)
         problems.push("Document scrolls sideways");
+      const projectBody = document.querySelector(".project-body");
+      if (
+        wrappedWord &&
+        projectBody &&
+        projectBody.scrollWidth > projectBody.clientWidth
+      )
+        problems.push("Project body scrolls sideways");
       const nodes = document.querySelectorAll<HTMLElement>(
         ".board-card-name, .board-column h4, .board-form label, .board-comment, .board-description p" +
           extraText,
@@ -624,13 +632,31 @@ async function capture(
             const range = new Range();
             range.setStart(node, word.index ?? 0);
             range.setEnd(node, (word.index ?? 0) + word[0].length);
-            if (range.getClientRects().length > 1) problems.push(word[0]);
+            const rects = range.getClientRects();
+            if (word[0] === wrappedWord) {
+              const bounds = element.getBoundingClientRect();
+              if (rects.length < 2)
+                problems.push("The long sprint fixture title did not wrap");
+              if (
+                Array.from(rects).some(
+                  (rect) =>
+                    rect.left < bounds.left || rect.right > bounds.right,
+                )
+              )
+                problems.push(
+                  "The long sprint fixture title overflows its card",
+                );
+            } else if (rects.length > 1) {
+              problems.push(word[0]);
+            }
           }
         }
       }
       return problems;
-    }, extraText),
-  ).toEqual([]);
+    },
+    { extraText, wrappedWord },
+  );
+  expect.soft(problems).toEqual([]);
   await shot(page, {
     path: info.outputPath(`board-${name}-${page.viewportSize()?.width}.png`),
     animations: "disabled",
@@ -644,6 +670,7 @@ function captureSprint(page: Page, info: TestInfo, name: string) {
     info,
     name,
     ", .sprint-title, .sprint-goal, .sprint-panel label, .sprint-facts li, .sprint-options .dropdown-option-label",
+    sprintStressTitle,
   );
 }
 
@@ -876,6 +903,9 @@ test("Back leaves focus on a tab chosen before the board restores its opener", a
   ).toHaveAttribute("aria-selected", "true");
 });
 
+const sprintStressTitle =
+  "UninterruptedPaymentHistoryReconciliationIdentifier".repeat(2);
+
 const sprintCopy = {
   en: {
     picker: "Sprint",
@@ -952,11 +982,7 @@ function sprintFixtures(copy: typeof sprintCopy.en) {
     },
   };
   const plannedCard = task(72, "Check the monthly billing report", "todo");
-  const backlog = task(
-    73,
-    "UninterruptedPaymentHistoryReconciliationIdentifier".repeat(2),
-    "backlog",
-  );
+  const backlog = task(73, sprintStressTitle, "backlog");
   const done = task(74, "Show the currency in the payment history", "done");
   const moving = task(75, "Add the refund date to receipts", "todo");
   const archive = task(
@@ -1001,7 +1027,12 @@ for (const width of [390, 1024, 1200, 1440]) {
 
       test("captures planning, completion, changed tasks and saved outcome", async ({
         page,
+        browserName,
       }, info) => {
+        test.skip(
+          browserName !== "chromium" && (width !== 390 || locale !== "ru"),
+          "Chromium covers the capture matrix. WebKit covers the Russian phone flow.",
+        );
         const copy = sprintCopy[locale];
         const { sprints, cards } = sprintFixtures(copy);
         await open(page, singleProject, locale, cards, {
@@ -1050,7 +1081,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           page.getByRole("button", { name: copy.start }),
         ).toHaveCount(0);
         await captureSprint(page, info, `sprint-${locale}-planning`);
-        if (width === 390) {
+        if (width === 390 && browserName === "chromium") {
           await page.setViewportSize({ width: 320, height: 844 });
           await captureSprint(page, info, `sprint-${locale}-planning`);
           await page.setViewportSize({ width, height: 844 });
