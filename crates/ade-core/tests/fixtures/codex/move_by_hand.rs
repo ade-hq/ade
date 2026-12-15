@@ -356,11 +356,11 @@ fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 fn a_verified_codex_limit_prompt_moves_automatically() {
     let mut setup = MoveFixture::new(100, false, false);
     setup.write_hook_approval(None);
-    ok(setup.fixture.write(
+    ok(setup.fixture.read(
         "account.project.set",
         json!({
             "project_id":setup.fixture.project,"auto_move":true,
-            "allowed":[{"account_id":setup.target["id"]}],
+            "allowed":[{"account_id":setup.target["id"],"spend_cap":null}],
         }),
     ));
     setup.at_limit();
