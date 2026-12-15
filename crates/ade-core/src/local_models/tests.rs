@@ -1,11 +1,11 @@
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
 use ade_platform::{
     BootId, CpuCounters, MachineCounters, PlatformError, ProcessSample, ProcessTicks, RecordedTree,
+    fixture_fs::{deny_reading, set_file_mode},
 };
 
 use super::*;
@@ -46,11 +46,14 @@ impl MachineLoadSource for Disk {
 
 #[tokio::test]
 async fn unreadable_ollama_store_uses_its_mount_point_for_disk_preflight() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let private = temp.path().join("ollama");
     let store = private.join(".ollama/models");
     fs::create_dir_all(&store).unwrap();
-    fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(deny_reading(&private).unwrap());
     let disk = Arc::new(Disk {
         blocked: private.clone(),
     });
@@ -64,6 +67,6 @@ async fn unreadable_ollama_store_uses_its_mount_point_for_disk_preflight() {
     let result = work
         .disk_available(&Ollama::new(ENDPOINT.into()), &[], disk)
         .await;
-    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    set_file_mode(&private, 0o700).unwrap();
     assert_eq!(result.map_err(|_| "filesystem unreadable"), Ok(AVAILABLE));
 }
