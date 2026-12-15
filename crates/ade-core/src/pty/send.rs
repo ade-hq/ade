@@ -61,6 +61,8 @@ impl Send {
         approval_id: Option<&str>,
     ) -> Result<Start> {
         let shared = service.store_handle().ok_or_else(internal)?;
+        let inline = inline(&args.text);
+        let approval = approvals::Request::for_receipt(&receipt.request, approval_id);
         let (row, role, last_write, sender) = {
             let store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -68,13 +70,16 @@ impl Send {
             }
             let (row, role) = target(service, &store, &args.terminal_id, args.expect_generation)?;
             let (_, last_write) = at_rest(service, &store, &row, &role)?;
+            if !inline && approval.outside() {
+                check_approval(service, &store, &approval, &role, &args.text)?;
+            }
             let sender = sender(&store, &receipt.request.principal)?;
             (row, role, last_write, sender)
         };
 
         let id = receipt.request.op_id;
         let marker = format!("[adehq message {id}");
-        let (body, file) = if inline(&args.text) {
+        let (body, file) = if inline {
             (args.text.clone(), None)
         } else {
             let file = MessageFile::prepare(service, &row, &role.id, id)?;
@@ -97,13 +102,7 @@ impl Send {
         let receipt = scoped_receipt(receipt, &row, None);
         let principal = &receipt.request.principal;
         grants::check_role_mutation(&store, principal, "terminal.send", &role.id)?;
-        let approval = approvals::Request::for_receipt(&receipt.request, approval_id);
-        let mut terms = approval.role_terms(&role);
-        if approval.outside() {
-            terms.subject.text = Some(args.text.chars().take(2000).collect());
-            terms.subject.text_truncated = Some(args.text.chars().count() > 2000);
-        }
-        let checked = service.approvals.check(service, &store, &approval, terms)?;
+        let checked = check_approval(service, &store, &approval, &role, &args.text)?;
         let _pass = enter(&service.lan.fence, principal)?;
         let admitting = progress("admitted");
         if let Some(result) = receipt.admit(&mut store, &admitting, &[])? {
@@ -175,6 +174,21 @@ impl Send {
         )?;
         Ok(result)
     }
+}
+
+fn check_approval(
+    service: &Arc<Service>,
+    store: &Store,
+    approval: &approvals::Request,
+    role: &AdapterRole,
+    text: &str,
+) -> Result<approvals::Checked> {
+    let mut terms = approval.role_terms(role);
+    if approval.outside() {
+        terms.subject.text = Some(text.chars().take(2000).collect());
+        terms.subject.text_truncated = Some(text.chars().count() > 2000);
+    }
+    service.approvals.check(service, store, approval, terms)
 }
 
 fn target(

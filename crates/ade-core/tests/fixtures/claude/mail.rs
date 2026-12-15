@@ -294,8 +294,15 @@ fn terminal_send_refuses_clients_without_claude_idle_evidence() {
         ("qwen_code", "qwen", "qwen 0.29.9\n"),
         ("antigravity", "agy", "1.5.28\n"),
     ] {
-        let home = fixture.account_home.with_file_name(program);
-        fs::create_dir(&home).unwrap();
+        let home = if client == "antigravity" {
+            fixture
+                .account_home
+                .with_file_name(".gemini")
+                .join("antigravity-cli")
+        } else {
+            fixture.account_home.with_file_name(program)
+        };
+        fs::create_dir_all(&home).unwrap();
         let executable = fixture.bin.join(program);
         fs::write(&executable, "").unwrap();
         let (input, received) = channel();

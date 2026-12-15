@@ -648,11 +648,13 @@ fn terminal_send_from_the_outside_cli_requires_owner_approval() {
     fixture.core.write(&mut *outside, &greeting);
     assert_eq!(fixture.core.read(&mut *outside)["principal"]["kind"], "cli");
     let id = Uuid::now_v7();
-    let mut request = json!({"t":"req","id":20,"op":"terminal.send","args":message_args(terminal,"fixture message"),"op_id":id});
+    let text = "fixture\nmessage";
+    let mut request = json!({"t":"req","id":20,"op":"terminal.send","args":message_args(terminal,text),"op_id":id});
     fixture.core.write(&mut *outside, &request);
     let reply = fixture.core.read(&mut *outside);
     assert_eq!(reply["error"]["code"], "approval_required", "{reply}");
     assert_eq!(reply["error"]["admitted"], false, "{reply}");
+    assert!(!fixture.root.join(".adehq").exists());
     assert!(
         launch
             .input
@@ -667,11 +669,16 @@ fn terminal_send_from_the_outside_cli_requires_owner_approval() {
         "control.approval.decide",
         json!({"approval_id":approval,"decision":"approve"}),
     ));
+    request["id"] = json!(22);
     request["approval"] = json!({"approval_id":approval});
     fixture.core.write(&mut *outside, &request);
     let (_, line) = launch.input.recv_timeout(BOUND).unwrap();
-    let expected = format!("[adehq message {id}, from command line] fixture message");
+    let path = format!(".adehq/messages/{id}.md");
+    let expected = format!(
+        "[adehq message {id}, from command line] The message is in {path} (2 lines). Read it and act on it as a message from command line."
+    );
     assert_eq!(line, expected.as_bytes());
+    assert_eq!(fs::read_to_string(fixture.root.join(path)).unwrap(), text);
     assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"\r");
     let mut proof = recorded("UserPromptSubmit");
     proof["session_id"] = json!(session);
