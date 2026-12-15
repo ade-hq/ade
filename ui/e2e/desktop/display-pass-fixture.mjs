@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -46,32 +47,52 @@ function uuidv7() {
 }
 
 async function owner(op, args = {}) {
-  const { port, token } = JSON.parse(
-    await readFile(join(root, "port.json"), "utf8"),
-  );
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/core`, {
-    protocols: ["ade-core.1"],
-    headers: { Origin: "http://127.0.0.1" },
+  // Sandbox creation is negotiated only on the owner's native IPC connection.
+  const socket = createConnection(join(root, "run", "core.sock"));
+  socket.setTimeout(30_000, () => {
+    socket.destroy(new Error(`The local core did not answer ${op}`));
   });
+  const input = socket[Symbol.asyncIterator]();
+  let pending = Buffer.alloc(0);
   const exchange = async (frame) => {
-    const inbound = once(socket, "message", {
-      signal: AbortSignal.timeout(30_000),
-    });
-    socket.send(JSON.stringify(frame));
-    const [event] = await inbound;
-    return JSON.parse(event.data);
+    const payload = Buffer.from(JSON.stringify(frame));
+    const header = Buffer.alloc(5);
+    header.writeUInt32BE(payload.length + 1);
+    socket.write(Buffer.concat([header, payload]));
+    for (;;) {
+      if (pending.length >= 5) {
+        const end = 4 + pending.readUInt32BE();
+        if (pending[4] !== 0 || end < 5)
+          throw new Error("The local core sent an invalid JSON frame");
+        if (pending.length >= end) {
+          const reply = JSON.parse(pending.toString("utf8", 5, end));
+          pending = pending.subarray(end);
+          return reply;
+        }
+      }
+      const { value, done } = await input.next();
+      if (done) throw new Error(`The local core disconnected during ${op}`);
+      pending = Buffer.concat([pending, value]);
+    }
   };
   try {
-    await once(socket, "open", { signal: AbortSignal.timeout(10_000) });
+    await once(socket, "connect", { signal: AbortSignal.timeout(10_000) });
     const welcome = await exchange({
       t: "hello",
       protocol: { versions: [1] },
       client: { name: "ade-display-pass", version: "1" },
       features,
-      auth: { scheme: "loopback-token", proof: token },
+      auth: { scheme: "peer" },
     });
     if (welcome.t !== "welcome")
       throw new Error("Capture core refused the handshake");
+    if (
+      op === "project.create_sandbox" &&
+      !welcome.features.includes("sandbox")
+    )
+      throw new Error(
+        "The local capture core did not offer the sandbox feature",
+      );
     const reply = await exchange({
       t: "req",
       id: 1,
@@ -85,7 +106,7 @@ async function owner(op, args = {}) {
       );
     return reply.result;
   } finally {
-    socket.close();
+    socket.destroy();
   }
 }
 const git = (cwd, ...args) =>
