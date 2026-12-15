@@ -6,10 +6,7 @@ use uuid::Uuid;
 use super::*;
 use crate::wire::{
     agents::AccountClient,
-    tasks::{
-        MailListArgs, MailListResult, TaskMailDeliveryFailed, TaskMailDeliveryNudge,
-        TaskMailDeliveryNudgeResult,
-    },
+    tasks::{MailListArgs, MailListResult, TaskMailDeliveryFailed},
 };
 
 /// A message is delivered this often without a confirmation before it fails.
@@ -286,40 +283,6 @@ impl Store {
         }
         let transaction = self.connection.transaction()?;
         release(&transaction, &ids, at)?;
-        transaction.commit()?;
-        Ok(())
-    }
-
-    /// Roles that have a queued message no nudge covered, each with its project.
-    pub(crate) fn mail_to_nudge(&self) -> Result<Vec<(String, String)>, StoreError> {
-        read_many(
-            &self.connection,
-            "SELECT DISTINCT project_id, to_role_id FROM messages
-             WHERE state = 'queued' AND nudge IS NULL AND to_role_id IS NOT NULL",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-    }
-
-    pub(crate) fn set_mail_nudge(
-        &mut self,
-        ids: &[String],
-        at: Millis,
-        result: TaskMailDeliveryNudgeResult,
-    ) -> Result<(), StoreError> {
-        let nudge = to_json(&TaskMailDeliveryNudge {
-            at: timestamp(at),
-            result,
-        })?;
-        let transaction = self.connection.transaction()?;
-        for id in ids {
-            // A message that was queued again meanwhile counts as new.
-            transaction.execute(
-                "UPDATE messages SET nudge = ?2 WHERE id = ?1
-                     AND (?3 OR json_extract(nudge, '$.result') = 'pending')",
-                params![id, nudge, result == TaskMailDeliveryNudgeResult::Pending],
-            )?;
-        }
         transaction.commit()?;
         Ok(())
     }

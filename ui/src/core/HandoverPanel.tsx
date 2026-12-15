@@ -385,6 +385,9 @@ export function HandoverPanel(props: {
     );
   };
   const noteOn = () => noteAvailable() && (note() ?? true);
+  const noteRequested = () =>
+    noteOn() ||
+    (note() !== false && preview()?.note.reason === "no_note_transport");
   const confirmOn = () =>
     confirm() ?? preview()?.confirm_default ?? !sameClient();
 
@@ -431,7 +434,7 @@ export function HandoverPanel(props: {
           ...choice,
           ...wait,
           handover: {
-            note: noteOn() ? "request" : "skip",
+            note: noteRequested() ? "request" : "skip",
             ...(owner ? { owner_note: owner } : {}),
             confirm: confirmOn(),
           },

@@ -533,6 +533,7 @@ export const en = {
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
       not_requested: "you did not ask for it",
+      no_note_transport: "the agent cannot receive a note request",
       not_running: "the agent is not running",
       unverified: "the session is not confirmed",
       client_cannot_confirm_idle: "this client does not report a pause",

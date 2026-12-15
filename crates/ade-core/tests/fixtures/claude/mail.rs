@@ -1,10 +1,9 @@
-//! Role mail through the real dispatcher with fake clients (tasks.md 3.3): the
-//! nudge typed into a tab at rest, the rest rule of control.md 7.1, and what a
-//! handover takes along.
+//! Role mail through the real dispatcher with fake clients, including the
+//! bytes that reach a terminal and the mail included in a handover.
 
 use std::sync::{
     Mutex,
-    mpsc::{Receiver, channel},
+    mpsc::{Receiver, RecvTimeoutError, channel},
 };
 
 use ade_platform::{TraceEvent, TraceSink, fake::Event};
@@ -75,9 +74,7 @@ struct Tab {
     fixture: Fixture,
     traces: Arc<Traces>,
     launch: Value,
-    lines: Receiver<String>,
-    /// Every byte that reached the client, a line or not.
-    received: Arc<Mutex<Vec<u8>>>,
+    input: Receiver<Vec<u8>>,
     keys: Option<(Box<dyn IpcStream>, Value)>,
 }
 
@@ -86,10 +83,7 @@ impl Tab {
         let traces = Arc::new(Traces::default());
         let mut fixture = mail_fixture(traces.clone());
         fixture.account();
-        let (line, lines) = channel();
-        let line = Mutex::new(line);
-        let received = Arc::new(Mutex::new(Vec::new()));
-        let seen = received.clone();
+        let (seen, input) = channel();
         let home = fixture.account_home.clone();
         fixture.machine.register_program(
             fixture.bin.join("claude"),
@@ -101,23 +95,16 @@ impl Tab {
                     process.write_out(status.to_string().as_bytes()).unwrap();
                 } else {
                     // It prints nothing, so an attached stream stays empty.
-                    let mut typed = Vec::new();
                     let end = Instant::now() + Duration::from_secs(90);
                     while Instant::now() < end {
                         match process.next_event(true, Duration::from_millis(100)) {
                             Ok(Event::Input(bytes)) => {
-                                seen.lock().unwrap().extend_from_slice(&bytes);
-                                typed.extend(bytes);
+                                if seen.send(bytes).is_err() {
+                                    return;
+                                }
                             }
                             Ok(Event::Tick | Event::Resize(_)) => {}
                             _ => return,
-                        }
-                        while let Some(at) = typed.iter().position(|byte| *byte == b'\r') {
-                            let entered: Vec<u8> = typed.drain(..=at).collect();
-                            let _ = line
-                                .lock()
-                                .unwrap()
-                                .send(String::from_utf8_lossy(&entered[..at]).into_owned());
                         }
                     }
                 }
@@ -131,8 +118,7 @@ impl Tab {
             fixture,
             traces,
             launch,
-            lines,
-            received,
+            input,
             keys: None,
         };
         tab.report("SessionStart", json!({}));
@@ -210,92 +196,46 @@ impl Tab {
         send(&mut self.fixture, &self.launch["role"]["id"], text)
     }
 
-    fn line(&self) -> String {
-        self.lines.recv_timeout(BOUND).expect("a line was typed")
-    }
-
     fn nothing_is_typed(&self) {
-        let line = self.lines.recv_timeout(QUIET);
-        assert!(line.is_err(), "{line:?}");
-    }
-
-    fn wait_nudge(&mut self, result: &str, bound: Duration) {
-        let end = Instant::now() + bound;
-        loop {
-            let found = messages(&mut self.fixture);
-            if found
-                .iter()
-                .any(|message| message["delivery"]["nudge"]["result"] == result)
-            {
-                return;
-            }
-            assert!(Instant::now() < end, "no nudge is {result}: {found:?}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let bytes = self.input.recv_timeout(QUIET);
+        assert_eq!(bytes, Err(RecvTimeoutError::Timeout));
     }
 }
 
 #[test]
-fn one_nudge_covers_five_messages_and_only_its_own_prompt_proves_it() {
+fn mail_reaches_the_inbox_without_writing_to_an_active_dialog_or_idle_tab() {
     let mut tab = Tab::start();
-    for _ in 0..5 {
-        let message = tab.send(TEXT);
-        assert_eq!(message["delivery"]["state"], "queued", "{message}");
-        assert_eq!(message["delivery"]["reach"], "nudge", "{message}");
-    }
-    // A running turn is not rest, and neither is an open dialog.
+    let active = tab.send(TEXT);
+    assert_eq!(active["delivery"]["state"], "queued");
+    assert_eq!(active["delivery"]["reach"], "on_read");
     tab.nothing_is_typed();
-    tab.report("PermissionRequest", json!({}));
-    tab.nothing_is_typed();
-    tab.report("Stop", json!({}));
-    tab.report("idle_prompt", json!({}));
-    let line = tab.line();
-    let id = line
-        .strip_prefix("[adehq mail ")
-        .and_then(|rest| rest.split(']').next())
-        .unwrap()
-        .to_owned();
-    assert_eq!(id.len(), 12, "{line}");
-    assert_eq!(
-        line,
-        format!("[adehq mail {id}] You have 5 new message(s). Run: ade mail inbox")
-    );
-    tab.wait_nudge("pending", BOUND);
-    tab.report(
-        "UserPromptSubmit",
-        json!({"prompt":"[adehq message 0197] another prompt"}),
-    );
-    std::thread::sleep(QUIET);
-    tab.wait_nudge("pending", Duration::ZERO);
-    tab.report("UserPromptSubmit", json!({"prompt":line}));
-    tab.wait_nudge("confirmed", BOUND);
-    // The line delivers nothing: the role reads its inbox itself.
-    assert!(
-        messages(&mut tab.fixture)
-            .iter()
-            .all(|message| message["delivery"]["state"] == "queued")
-    );
 
-    // The role was active and rests again, but a minute has not passed.
+    tab.report("PermissionRequest", json!({}));
+    assert!(!tab.at_rest(0));
     tab.send(TEXT);
+    tab.nothing_is_typed();
+
     tab.report("Stop", json!({}));
-    std::thread::sleep(INPUT_GUARD);
     tab.report("idle_prompt", json!({}));
     assert!(tab.at_rest(2_000));
+    tab.send(TEXT);
+    let refused = tab.fixture.write(
+        "terminal.send",
+        json!({"terminal_id":tab.launch["terminal"]["id"], "text":TEXT}),
+    );
+    assert_eq!(refused["error"]["code"], "unsupported");
     tab.nothing_is_typed();
+
+    let queued = messages(&mut tab.fixture);
+    assert_eq!(queued.len(), 3);
+    for message in queued {
+        assert_eq!(message["text"], TEXT);
+        assert_eq!(message["delivery"]["state"], "queued");
+        assert_eq!(message["delivery"]["reach"], "on_read");
+        assert!(message["delivery"]["nudge"].is_null());
+    }
     let traced = format!("{:?}", tab.traces.0.lock().unwrap());
     assert!(!traced.contains(TEXT), "a message's text is in the log");
-}
-
-#[test]
-fn a_nudge_without_its_prompt_report_is_unconfirmed_and_not_repeated() {
-    let mut tab = Tab::start();
-    tab.send(TEXT);
-    tab.report("Stop", json!({}));
-    tab.report("idle_prompt", json!({}));
-    assert!(tab.line().starts_with("[adehq mail "));
-    tab.wait_nudge("unconfirmed", Duration::from_secs(25));
-    tab.nothing_is_typed();
 }
 
 #[test]
@@ -314,13 +254,12 @@ fn a_key_after_the_turn_ended_is_a_draft_and_nothing_is_typed_over_it() {
     let mut tab = Tab::start();
     tab.report("Stop", json!({}));
     tab.type_keys("x");
+    assert_eq!(tab.input.recv_timeout(BOUND).unwrap(), b"x");
     std::thread::sleep(INPUT_GUARD);
     tab.report("idle_prompt", json!({}));
     assert!(!tab.at_rest(500));
     tab.send(TEXT);
     tab.nothing_is_typed();
-    // Only the draft: a nudge typed over it would have added its line and Enter.
-    assert_eq!(*tab.received.lock().unwrap(), b"x");
     assert!(messages(&mut tab.fixture)[0]["delivery"]["nudge"].is_null());
 }
 

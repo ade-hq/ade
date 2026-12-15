@@ -5607,6 +5607,7 @@ export type Common_AdapterHandoverNoteState =
 
 export type Common_AdapterHandoverNoteReason =
   | "not_requested"
+  | "no_note_transport"
   | "not_running"
   | "unverified"
   | "client_cannot_confirm_idle"

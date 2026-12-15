@@ -712,7 +712,6 @@ impl Manager {
             turn_end: Mutex::new(None),
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
-            handover_note: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;

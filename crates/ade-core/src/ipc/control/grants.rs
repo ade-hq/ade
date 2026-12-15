@@ -63,10 +63,6 @@ const TABLE: &[Row] = &[
         cells: b"PPPLL-a",
     },
     Row {
-        ops: &["terminal.send"],
-        cells: b"PPPLL-?",
-    },
-    Row {
         ops: &["agent.start", "agent.stop", "role.remove"],
         cells: b"PT----?",
     },
@@ -185,6 +181,9 @@ pub(in crate::ipc) fn coarse(
     request: &Request,
     control: bool,
 ) -> Result<(), Error<ErrorCode>> {
+    if matches!(request, Request::TerminalSend(_)) {
+        return Err(super::super::dispatch::unsupported(op));
+    }
     if matches!(caller, Caller::Owner) {
         use crate::wire::tasks::TaskWaitFor;
         if matches!(request, Request::MailInbox(_))
@@ -368,7 +367,7 @@ fn role_target(
 ) -> Result<bool, Error<ErrorCode>> {
     if matches!(
         op,
-        "agent.stop" | "agent.relaunch" | "role.remove" | "role.reap" | "terminal.send"
+        "agent.stop" | "agent.relaunch" | "role.remove" | "role.reap"
     ) && principal.role_id.as_deref() == Some(id)
     {
         return Err(denied(principal.set, op, "self"));
@@ -436,10 +435,7 @@ fn terminal_target(
     if let Some(role_id) = store.role_id(id).map_err(|_| internal())? {
         return role_target(store, principal, op, scope, &role_id);
     }
-    Ok(scope == b'P'
-        && tab.closed_at.is_none()
-        && op != "terminal.send"
-        && principal.project_id == tab.project_id)
+    Ok(scope == b'P' && tab.closed_at.is_none() && principal.project_id == tab.project_id)
 }
 
 pub(in crate::ipc) fn scope(
@@ -455,9 +451,6 @@ pub(in crate::ipc) fn scope(
     }
     let out = || denied(caller.seat(), op, "outside_scope");
     let scope = cell(caller.seat(), scoped_op(op, request)).ok_or_else(out)?;
-    if scope == b'?' && matches!(request, Request::TerminalSend(_)) {
-        return Err(super::super::dispatch::unsupported(op));
-    }
     if matches!(scope, b'R' | b'a' | b'?') || op == "control.context" {
         return Ok(());
     }
@@ -508,15 +501,13 @@ pub(in crate::ipc) fn scope(
             }
             is_project(Some(&reap.args.project_id))
         }
-        Request::DialogueRead(_) | Request::TerminalRead(_) | Request::TerminalSend(_) => {
-            terminal_target(
-                store,
-                principal,
-                op,
-                scope,
-                field("terminal_id").ok_or_else(out)?,
-            )?
-        }
+        Request::DialogueRead(_) | Request::TerminalRead(_) => terminal_target(
+            store,
+            principal,
+            op,
+            scope,
+            field("terminal_id").ok_or_else(out)?,
+        )?,
         Request::TerminalWait(wait) => {
             for watch in &wait.args.watch {
                 if !terminal_target(store, principal, op, scope, &watch.terminal_id)? {
@@ -854,7 +845,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (!(op.starts_with("control.")
             || matches!(
                 op,
-                "role.keep" | "role.reap" | "terminal.read" | "terminal.send" | "terminal.wait"
+                "role.keep" | "role.reap" | "terminal.read" | "terminal.wait"
             ))
             || features.control)
         && (!crate::wire::usage::OPS.contains(&op) || features.usage)
@@ -1271,7 +1262,6 @@ pub(super) mod tests {
             "role.keep",
             "role.reap",
             "terminal.read",
-            "terminal.send",
             "terminal.wait",
         ]
         .into_iter()

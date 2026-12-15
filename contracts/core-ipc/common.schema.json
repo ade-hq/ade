@@ -2398,7 +2398,7 @@
     "AdapterHandoverNoteReason": {
       "description": "Why a note is not possible, was skipped or failed (handover.md 2.5, 4.4).",
       "enum": [
-        "not_requested", "not_running", "unverified", "client_cannot_confirm_idle", "not_idle", "draft_possible", "not_submitted",
+        "not_requested", "no_note_transport", "not_running", "unverified", "client_cannot_confirm_idle", "not_idle", "draft_possible", "not_submitted",
         "tool_requested", "error", "exited", "no_marker", "too_long", "empty", "timeout", "not_kept"
       ]
     },

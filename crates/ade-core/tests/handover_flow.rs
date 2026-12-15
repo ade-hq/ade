@@ -17,7 +17,7 @@ use std::{
 use ade_platform::{
     BaseEnvironment, BootId, Environment, ExactSurvivor, IpcStream, KillOutcome, LaunchSpec,
     PipedChild, PipedStdio, Platform, PlatformError, ProcessIdentity, ProcessSupervisor, PtyChild,
-    PtyInput, PtyOutput, PtySize, PtySystem, RecordedTree, ShellInfo, Shells, Survivors, UserId,
+    PtyOutput, PtySize, PtySystem, RecordedTree, ShellInfo, Shells, Survivors, UserId,
     fake::{self, Event, FakeConfig, FakeHandle, ProcCtx},
 };
 use rusqlite::{Connection, params};
@@ -102,29 +102,6 @@ struct Launch {
 struct FixturePty {
     inner: Arc<dyn PtySystem>,
     fail: Arc<AtomicBool>,
-    backpressure: Arc<InputBackpressure>,
-}
-
-#[derive(Default)]
-struct InputBackpressure {
-    block: AtomicBool,
-    writing: AtomicBool,
-}
-
-struct FixtureInput {
-    inner: Box<dyn PtyInput>,
-    backpressure: Arc<InputBackpressure>,
-}
-
-impl PtyInput for FixtureInput {
-    fn write(&mut self, bytes: &[u8], wait: Duration) -> Result<usize, PlatformError> {
-        if self.backpressure.block.load(Ordering::Acquire) {
-            self.backpressure.writing.store(true, Ordering::Release);
-            thread::sleep(wait);
-            return Ok(0);
-        }
-        self.inner.write(bytes, wait)
-    }
 }
 
 impl PtySystem for FixturePty {
@@ -140,12 +117,7 @@ impl PtySystem for FixturePty {
                 detail: String::new(),
             });
         }
-        let mut child = self.inner.spawn(spec, size, output)?;
-        child.input = Box::new(FixtureInput {
-            inner: child.input,
-            backpressure: self.backpressure.clone(),
-        });
-        Ok(child)
+        self.inner.spawn(spec, size, output)
     }
 }
 
@@ -159,7 +131,6 @@ struct Fixture {
     db: Connection,
     launch: mpsc::Receiver<Launch>,
     fail_spawn: Arc<AtomicBool>,
-    backpressure: Arc<InputBackpressure>,
     project: Value,
     _temp: TempDir,
 }
@@ -169,11 +140,9 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let (mut platform, machine) = fake::platform(FakeConfig::new(temp.path())).unwrap();
         let fail_spawn = Arc::new(AtomicBool::new(false));
-        let backpressure = Arc::new(InputBackpressure::default());
         platform.pty = Arc::new(FixturePty {
             inner: platform.pty,
             fail: fail_spawn.clone(),
-            backpressure: backpressure.clone(),
         });
         let root = platform.paths.home().join("project/handover");
         let state = platform.paths.dirs().state.clone();
@@ -250,7 +219,6 @@ impl Fixture {
             db,
             launch,
             fail_spawn,
-            backpressure,
             project: Value::Null,
             _temp: temp,
         };
@@ -336,6 +304,10 @@ impl Fixture {
     }
 
     fn bind(&mut self, terminal: &Value, launch: &Launch) -> String {
+        self.bind_claude(terminal, launch, None)
+    }
+
+    fn bind_claude(&mut self, terminal: &Value, launch: &Launch, text: Option<&str>) -> String {
         let session = launch
             .args
             .windows(2)
@@ -344,7 +316,17 @@ impl Fixture {
             .clone();
         let mut payload = recorded("SessionStart");
         payload["session_id"] = json!(session);
-        payload["transcript_path"] = json!(self._temp.path().join("outgoing.jsonl"));
+        let path = if let Some(text) = text {
+            let folder = self._temp.path().join("claude_code-home/projects/fixture");
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(format!("{session}.jsonl"));
+            let line = json!({"type":"user","message":{"content":text}});
+            fs::write(&path, format!("{line}\n")).unwrap();
+            path
+        } else {
+            self._temp.path().join("outgoing.jsonl")
+        };
+        payload["transcript_path"] = json!(path);
         self.report(terminal, "SessionStart", payload);
         self.until_role(|role| role["session"]["verification"] == "verified");
         session
@@ -639,277 +621,132 @@ fn waiting_idle_and_cancelling_leave_the_original_preferences() {
     assert!(!fixture.state.join("handovers").join(id).exists());
 }
 
-fn begin_note(fixture: &mut Fixture, source: &Value, session: &str) -> Box<dyn IpcStream> {
-    begin_note_with_limit(fixture, source, session, None)
+const EXCERPT: &str = "Continue from the fixture transcript.";
+
+fn outgoing_fixture(fixture: &mut Fixture) -> (Value, Launch, String) {
+    let source = fixture.start("claude_code");
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = fixture.bind_claude(&source["terminal"], &launch, Some(EXCERPT));
+    (source, launch, session)
 }
 
-fn begin_note_with_limit(
-    fixture: &mut Fixture,
-    source: &Value,
-    session: &str,
-    timeout_ms: Option<u32>,
-) -> Box<dyn IpcStream> {
-    fixture.report(
-        &source["terminal"],
-        "Notification",
-        json!({
-            "session_id": session, "notification_type": "idle_prompt"
-        }),
+fn excerpt_handover_args(source: &Value) -> Value {
+    json!({
+        "role_id": source["role"]["id"], "expect_generation": 1,
+        "session": "new", "handover": {"confirm": true, "note": "request"}
+    })
+}
+
+fn assert_excerpt(fixture: &Fixture, result: &Value) {
+    assert_eq!(result["handover"]["phase"], "confirming");
+    assert_eq!(result["handover"]["input_held"], false);
+    assert_eq!(result["handover"]["note"]["state"], "skipped");
+    assert_eq!(result["handover"]["note"]["reason"], "no_note_transport");
+    let pack = fixture
+        .root
+        .join(".adehq/handover")
+        .join(result["handover"]["id"].as_str().unwrap());
+    assert!(!pack.join("note.md").exists());
+    assert!(
+        fs::read_to_string(pack.join("transcript.md"))
+            .unwrap()
+            .contains(EXCERPT)
     );
-    let mut relaunch = connect(&fixture.core);
-    let mut handover = json!({"confirm": true});
-    if let Some(timeout_ms) = timeout_ms {
-        handover["note_timeout_ms"] = json!(timeout_ms);
-    }
-    fixture.core.write(
-        &mut *relaunch,
-        &json!({
-            "t": "req", "id": 20, "op": "agent.relaunch", "op_id": Uuid::now_v7(), "args": {
-                "role_id": source["role"]["id"], "expect_generation": 1,
-                "session": "new", "handover": handover
-            }
-        }),
-    );
-    relaunch
-}
-
-fn request_bytes(launch: &Launch) -> (Instant, String) {
-    let (typed_at, text) = launch.input.recv_timeout(BOUND).unwrap();
-    let prompt = String::from_utf8(text).unwrap();
-    assert!(prompt.starts_with("[adehq handover "), "{prompt}");
-    assert!(prompt.len() <= 1024 && !prompt.contains(['\r', '\n']));
-    (typed_at, prompt)
-}
-
-fn submit_note(
-    fixture: &mut Fixture,
-    terminal: &Value,
-    session: &str,
-    launch: &Launch,
-    typed_at: Instant,
-    prompt: String,
-) {
-    let (submitted_at, carriage) = launch.input.recv_timeout(BOUND).unwrap();
-    assert_eq!(carriage, b"\r");
-    assert!(submitted_at.duration_since(typed_at) >= Duration::from_millis(250));
-    let mut payload = recorded("UserPromptSubmit");
-    payload["session_id"] = json!(session);
-    payload["prompt"] = json!(prompt);
-    fixture.report(terminal, "UserPromptSubmit", payload);
 }
 
 #[test]
-fn note_uses_the_final_stop_and_survives_generation_directory_cleanup() {
-    for final_reason in [None, Some("no_marker"), Some("too_long"), Some("empty")] {
+fn handover_uses_the_excerpt_without_typing_in_idle_active_draft_or_dialog_tabs() {
+    for case in ["idle", "active", "draft", "dialog"] {
         let mut fixture = Fixture::new();
-        let source = fixture.start("claude_code");
+        let (source, launch, session) = outgoing_fixture(&mut fixture);
         let terminal = &source["terminal"];
-        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
-        let session = fixture.bind(terminal, &launch);
-        let mut relaunch = begin_note(&mut fixture, &source, &session);
-        let (typed_at, prompt) = request_bytes(&launch);
-        let marker = prompt
-            .strip_prefix("[adehq handover ")
-            .unwrap()
-            .split(']')
-            .next()
-            .unwrap()
-            .to_owned();
-        let held = fixture.role();
-        assert_eq!(held["handover"]["phase"], "requesting_note");
-        assert_eq!(held["handover"]["input_held"], true);
-        assert_eq!(held["handover"]["running"], "outgoing");
-        submit_note(&mut fixture, terminal, &session, &launch, typed_at, prompt);
-
-        let mut stop = recorded("Stop");
-        stop["session_id"] = json!(session);
-        stop["last_assistant_message"] = json!(format!(
-            "\n[adehq note {marker}]\nContinue from the fixture."
-        ));
-        fixture.report(terminal, "Stop", stop.clone());
-        match final_reason {
-            Some("no_marker") => {
-                stop["last_assistant_message"] = json!("The continuation did not produce a note.");
-                fixture.report(terminal, "Stop", stop);
-            }
-            Some("too_long") => fixture.core.write(
-                &mut *fixture.stream,
-                &json!({
-                    "t": "ntf", "op": "adapter.report", "args": {
-                        "terminal_id": terminal["id"], "generation": 1, "source": "claude_hook",
-                        "event": "Stop", "payload": {}, "truncated": true, "payload_bytes": 262145
-                    }
+        if matches!(case, "idle" | "draft") {
+            fixture.report(terminal, "Stop", json!({"session_id":session}));
+            fixture.report(
+                terminal,
+                "Notification",
+                json!({
+                    "session_id": session, "notification_type": "idle_prompt"
                 }),
-            ),
-            Some("empty") => {
-                stop["last_assistant_message"] = json!(format!("[adehq note {marker}]\n  "));
-                fixture.report(terminal, "Stop", stop);
+            );
+            let tabs = fixture.read("terminal.list", json!({"project_id":fixture.project}));
+            let tab = &ok(&tabs)["terminals"][0];
+            assert!(tab["agent"]["idle_confirmed_at"].is_string(), "{tab}");
+        } else {
+            fixture.report(terminal, "UserPromptSubmit", json!({"session_id":session}));
+            if case == "dialog" {
+                fixture.report(terminal, "PermissionRequest", json!({"session_id":session}));
             }
-            _ => {}
         }
-        // The adapter requires five seconds of quiet input before idle_prompt counts.
-        thread::sleep(Duration::from_millis(5100));
-        fixture.report(
-            terminal,
-            "Notification",
+        if case == "draft" {
+            let (mut controller, stream) = fixture.attach(terminal);
+            let input = fixture.core.request(
+                &mut *controller,
+                12,
+                "terminal.input",
+                json!({"stream": stream, "expect_generation": 1, "data": "ZA=="}),
+            );
+            ok(&input);
+            assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"d");
+        }
+
+        let preview = fixture.read(
+            "agent.handover_pack",
             json!({
-                "session_id": session, "notification_type": "idle_prompt"
+                "role_id":source["role"]["id"],"target":{"session":"new"}
             }),
         );
-        let reply = fixture.core.read(&mut *relaunch);
-        let result = ok(&reply);
-        assert_eq!(result["handover"]["phase"], "confirming");
-        assert_eq!(result["handover"]["input_held"], false);
-        let pack = fixture.root.join(".adehq/handover").join(&marker);
-        if let Some(reason) = final_reason {
-            assert_eq!(result["handover"]["note"]["reason"], reason);
-            assert!(!pack.join("note.md").exists());
-        } else {
-            assert_eq!(result["handover"]["note"]["state"], "received");
-            assert_eq!(
-                fs::read_to_string(pack.join("note.md")).unwrap(),
-                "Continue from the fixture."
-            );
-            assert_eq!(
-                fs::read_to_string(fixture.state.join("handovers").join(marker).join("note.md"))
-                    .unwrap(),
-                "Continue from the fixture."
-            );
+        let note = &ok(&preview)["note"];
+        assert_eq!(note["possible_after_wait"], false, "{case}");
+        assert_eq!(note["eligible_now"], false, "{case}");
+        assert_eq!(note["reason"], "no_note_transport", "{case}");
+        assert_eq!(note["reason_now"], "no_note_transport", "{case}");
+        let mut args = excerpt_handover_args(&source);
+        if case == "idle" {
+            args["wait_ms"] = json!(2_000);
         }
-        let directory = fixture
-            .state
-            .join("agents")
-            .join(terminal["id"].as_str().unwrap())
-            .join("1");
-        assert!(!directory.join("handover-note.md").exists());
-    }
-}
-
-#[test]
-fn missing_submission_and_permission_requests_fall_back_without_blocking_the_handover() {
-    for permission in [false, true] {
-        let mut fixture = Fixture::new();
-        let source = fixture.start("claude_code");
-        let terminal = &source["terminal"];
-        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
-        let session = fixture.bind(terminal, &launch);
-        let mut relaunch = begin_note(&mut fixture, &source, &session);
-        request_bytes(&launch);
-        if permission {
-            let mut payload = recorded("PermissionRequest");
-            payload["session_id"] = json!(session);
-            fixture.report(terminal, "PermissionRequest", payload);
-        }
-        let reply = fixture.core.read(&mut *relaunch);
-        let result = ok(&reply);
-        assert_eq!(result["handover"]["phase"], "confirming");
-        assert_eq!(result["handover"]["note"]["state"], "failed");
+        let reply = fixture.write("agent.relaunch", args);
+        let pending = ok(&reply);
+        assert_excerpt(&fixture, pending);
         assert_eq!(
-            result["handover"]["note"]["reason"],
-            if permission {
-                "tool_requested"
-            } else {
-                "not_submitted"
-            }
+            launch.input.recv_timeout(BOUND),
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "{case}"
         );
+        let started = fixture.write("agent.handover_confirm", confirm_args(pending, "start"));
+        assert_eq!(ok(&started)["handover"]["phase"], "done", "{case}");
+        assert_eq!(fixture.launch.recv_timeout(BOUND).unwrap().generation, 2);
     }
 }
 
-// Run the real 60-second deadline once. CI runs both the workspace and loopback suites.
 #[cfg(feature = "test-loopback")]
 #[test]
-fn an_idle_notification_is_required_after_the_candidate() {
+fn mail_and_handover_write_no_bytes_during_the_stop_hold() {
+    let point = "handover_stopping";
+    let Some(pause) = std::env::var_os("ADE_HANDOVER_HOLD_PAUSE") else {
+        let pause = tempfile::tempdir().unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mail_and_handover_write_no_bytes_during_the_stop_hold",
+                "--nocapture",
+            ])
+            .env("ADE_HANDOVER_HOLD_PAUSE", pause.path())
+            .env(
+                "ADE_TEST_CREATE_FAULT",
+                format!("{point}=pause:{}", pause.path().display()),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        return;
+    };
+    let pause = PathBuf::from(pause);
     let mut fixture = Fixture::new();
-    let source = fixture.start("claude_code");
-    let terminal = &source["terminal"];
-    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
-    let session = fixture.bind(terminal, &launch);
-    let mut relaunch = begin_note_with_limit(&mut fixture, &source, &session, Some(60_000));
-    let (typed_at, prompt) = request_bytes(&launch);
-    let marker = prompt
-        .split_once(']')
-        .unwrap()
-        .0
-        .trim_start_matches("[adehq handover ");
-    let mut payload = recorded("Stop");
-    payload["session_id"] = json!(session);
-    payload["last_assistant_message"] = json!(format!("[adehq note {marker}]\nCandidate."));
-    submit_note(&mut fixture, terminal, &session, &launch, typed_at, prompt);
-    fixture.report(terminal, "Stop", payload);
-    let deadline = typed_at + Duration::from_secs(65);
-    while fixture.role()["handover"]["phase"] == "requesting_note" {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(150));
-    }
-    let result = fixture.core.read(&mut *relaunch);
-    assert_eq!(ok(&result)["handover"]["note"]["reason"], "timeout");
-}
-
-#[test]
-fn unsent_input_skips_the_note_even_after_confirmed_idle() {
-    let mut fixture = Fixture::new();
-    let source = fixture.start("claude_code");
-    let terminal = &source["terminal"];
-    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
-    let session = fixture.bind(terminal, &launch);
-    let mut submitted = recorded("UserPromptSubmit");
-    submitted["session_id"] = json!(session);
-    fixture.report(terminal, "UserPromptSubmit", submitted);
-    let (mut controller, stream) = fixture.attach(terminal);
-    let input = fixture.core.request(
-        &mut *controller,
-        12,
-        "terminal.input",
-        json!({"stream": stream, "expect_generation": 1, "data": "ZA=="}),
-    );
-    ok(&input);
-    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"d");
-    thread::sleep(Duration::from_millis(5100));
-    let mut relaunch = begin_note(&mut fixture, &source, &session);
-    let result = fixture.core.read(&mut *relaunch);
-    let note = &ok(&result)["handover"]["note"];
-    assert_eq!(note["state"], "skipped");
-    assert_eq!(note["reason"], "draft_possible");
-    assert!(launch.input.try_recv().is_err());
-}
-
-#[test]
-fn an_input_write_already_in_progress_prevents_the_note_hold() {
-    let mut fixture = Fixture::new();
-    let source = fixture.start("claude_code");
-    let terminal = &source["terminal"];
-    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
-    let session = fixture.bind(terminal, &launch);
-    let (mut controller, stream) = fixture.attach(terminal);
-    fixture.backpressure.block.store(true, Ordering::Release);
-    fixture.core.write(
-        &mut *controller,
-        &json!({
-            "t": "req", "id": 12, "op": "terminal.input",
-            "args": {"stream": stream, "expect_generation": 1, "data": "ZA=="}
-        }),
-    );
-    let deadline = Instant::now() + BOUND;
-    while !fixture.backpressure.writing.load(Ordering::Acquire) {
-        assert!(Instant::now() < deadline);
-        thread::yield_now();
-    }
-    let mut relaunch = begin_note(&mut fixture, &source, &session);
-    let result = fixture.core.read(&mut *relaunch);
-    fixture.backpressure.block.store(false, Ordering::Release);
-    let note = &ok(&result)["handover"]["note"];
-    assert_eq!(note["state"], "skipped");
-    assert_eq!(note["reason"], "not_idle");
-    assert!(launch.input.try_recv().is_err());
-}
-
-#[test]
-fn a_second_role_can_relaunch_while_the_note_is_pending() {
-    let mut fixture = Fixture::new();
-    let source = fixture.start("claude_code");
-    let terminal = &source["terminal"];
-    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
-    let session = fixture.bind(terminal, &launch);
     fixture
         .db
         .execute(
@@ -917,20 +754,69 @@ fn a_second_role_can_relaunch_while_the_note_is_pending() {
             [fixture.project.as_str().unwrap()],
         )
         .unwrap();
-    let account = source["terminal"]["accounts"][0]["account_id"].clone();
+    let (source, launch, session) = outgoing_fixture(&mut fixture);
+    fixture.report(
+        &source["terminal"],
+        "Notification",
+        json!({
+            "session_id": session, "notification_type": "idle_prompt"
+        }),
+    );
     let other = fixture.write(
         "agent.start",
         json!({
             "project_id": fixture.project, "role": {"key": "lead", "title": "Lead"},
-            "client": "claude_code", "account_id": account
+            "client": "claude_code", "account_id": source["terminal"]["accounts"][0]["account_id"]
         }),
     );
     let other = ok(&other);
     fixture.launch.recv_timeout(BOUND).unwrap();
 
-    let mut relaunch = begin_note(&mut fixture, &source, &session);
-    let (typed_at, prompt) = request_bytes(&launch);
-    submit_note(&mut fixture, terminal, &session, &launch, typed_at, prompt);
+    let mut relaunch = send_write(&fixture, "agent.relaunch", excerpt_handover_args(&source));
+    let deadline = Instant::now() + BOUND;
+    while !pause.join(format!("{point}.reached")).exists() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let roles = fixture.read("role.list", json!({"project_id": fixture.project}));
+    let held = ok(&roles)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["id"] == source["role"]["id"])
+        .unwrap();
+    assert_eq!(held["handover"]["phase"], "stopping");
+    assert_eq!(held["handover"]["input_held"], true);
+    let (mut controller, stream) = fixture.attach(&source["terminal"]);
+    let blocked = fixture.core.request(
+        &mut *controller,
+        12,
+        "terminal.input",
+        json!({"stream":stream,"expect_generation":1,"data":"ZA=="}),
+    );
+    assert_eq!(blocked["error"]["details"]["state"], "handing_over");
+
+    let mut mail = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts", "tasks"]);
+    fixture.core.write(&mut *mail, &greeting);
+    assert_eq!(
+        fixture.core.read(&mut *mail)["features"],
+        greeting["features"]
+    );
+    let sent = write(
+        &fixture.core,
+        &mut *mail,
+        "mail.send",
+        json!({
+            "project_id":fixture.project,"to":{"kind":"role","role_id":source["role"]["id"]},
+            "text":"Still in the mailbox"
+        }),
+        Uuid::now_v7(),
+    );
+    assert_eq!(ok(&sent)["message"]["delivery"]["state"], "queued");
+    assert_eq!(ok(&sent)["message"]["delivery"]["reach"], "on_read");
+
     let restarted = fixture.write(
         "agent.relaunch",
         json!({
@@ -938,15 +824,18 @@ fn a_second_role_can_relaunch_while_the_note_is_pending() {
         }),
     );
     assert_eq!(ok(&restarted)["terminal"]["generation"], 2);
-    let roles = fixture.read("role.list", json!({"project_id": fixture.project}));
-    assert!(ok(&roles)["roles"].as_array().unwrap().iter().any(|role| {
-        role["id"] == source["role"]["id"] && role["handover"]["phase"] == "requesting_note"
-    }));
-    let mut permission = recorded("PermissionRequest");
-    permission["session_id"] = json!(session);
-    fixture.report(terminal, "PermissionRequest", permission);
+    // Mail's queue scan on older cores runs every 500 ms.
+    assert_eq!(
+        launch.input.recv_timeout(Duration::from_millis(1_500)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    fs::write(pause.join(format!("{point}.go")), b"").unwrap();
     let result = fixture.core.read(&mut *relaunch);
-    assert_eq!(ok(&result)["handover"]["note"]["reason"], "tool_requested");
+    assert_excerpt(&fixture, ok(&result));
+    assert_eq!(
+        launch.input.recv_timeout(BOUND),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }
 
 #[test]
@@ -1084,27 +973,17 @@ fn a_refused_launch_and_a_failed_spawn_keep_preferences_and_binding() {
 }
 
 #[test]
-fn owner_stop_interrupts_a_pending_note() {
+fn owner_stop_interrupts_a_handover_waiting_for_idle() {
     let mut fixture = Fixture::new();
-    let source = fixture.start("claude_code");
-    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
-    let session = fixture.bind(&source["terminal"], &launch);
-    let mut relaunch = begin_note(&mut fixture, &source, &session);
-    request_bytes(&launch);
-    let tab = &source["terminal"];
-    let (mut controller, stream) = fixture.attach(tab);
-    let input = fixture.core.request(
-        &mut *controller,
-        12,
-        "terminal.input",
-        json!({
-            "stream": stream, "expect_generation": 1, "data": "ZA=="
-        }),
-    );
-    assert_eq!(
-        input["error"]["details"]["state"], "handing_over",
-        "{input}"
-    );
+    let (source, launch, _) = outgoing_fixture(&mut fixture);
+    let mut args = excerpt_handover_args(&source);
+    args["wait_ms"] = json!(10_000);
+    let mut relaunch = send_write(&fixture, "agent.relaunch", args);
+    let deadline = Instant::now() + BOUND;
+    while fixture.role()["handover"]["phase"] != "waiting_idle" {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
     let stop = fixture.write(
         "agent.stop",
         json!({
@@ -1116,10 +995,13 @@ fn owner_stop_interrupts_a_pending_note() {
     assert_eq!(reply["error"]["code"], "interrupted", "{reply}");
     assert_eq!(reply["error"]["admitted"], true);
     assert_eq!(fixture.role()["handover"]["phase"], "failed");
+    assert_eq!(
+        launch.input.recv_timeout(BOUND),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
     assert!(fixture.launch.try_recv().is_err());
 }
 
-#[cfg(feature = "test-loopback")]
 fn send_write(fixture: &Fixture, op: &str, args: Value) -> Box<dyn IpcStream> {
     let mut stream = connect(&fixture.core);
     fixture.core.write(

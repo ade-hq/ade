@@ -154,7 +154,6 @@ pub(crate) struct Service {
     pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) accounts: crate::accounts::Registry,
     pub(crate) meetings: crate::meetings::Meetings,
-    pub(crate) note_submit: Duration,
     pub(crate) handover_build: Duration,
     pub(crate) worker_ended_quiet_ms: i64,
     pub(crate) usage: crate::usage::Usage,
@@ -307,7 +306,6 @@ impl Service {
             usage: crate::usage::Usage::load(),
             local_models: Default::default(),
             handover_confirm_default: Default::default(),
-            note_submit: Duration::from_secs(15),
             handover_build: Duration::from_secs(30),
             worker_ended_quiet_ms: 300_000,
             client_icons,
@@ -556,7 +554,6 @@ struct Config {
     move_turn_wait_ms: i64,
     move_confirm_ms: i64,
     handover_confirm: crate::handover::ConfirmDefault,
-    note_submit: Duration,
     handover_build: Duration,
     worker_ended_quiet_ms: i64,
     approval_pending_ms: i64,
@@ -580,6 +577,7 @@ const CONFIG_KEYS: &[&str] = &[
     "move_turn_wait_ms",
     "move_confirm_ms",
     "handover_confirm",
+    // Accepted for configurations written before PTY note delivery was removed.
     "note_submit_ms",
     "handover_build_ms",
     "worker_ended_quiet_ms",
@@ -725,7 +723,6 @@ impl Config {
                 0,
                 crate::pty::HISTORY as i64,
             )? as usize,
-            note_submit: Duration::from_millis(number("note_submit_ms", 15_000, 1, 900_000)? as u64),
             worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
             approval_pending_ms: number(
                 "approval_pending_ms",
@@ -913,7 +910,6 @@ pub(crate) fn run_service(
     service.accounts.moves.turn_wait = Duration::from_millis(config.move_turn_wait_ms as u64);
     service.accounts.moves.confirm = Duration::from_millis(config.move_confirm_ms as u64);
     service.handover_confirm_default = config.handover_confirm;
-    service.note_submit = config.note_submit;
     service.handover_build = config.handover_build;
     service.worker_ended_quiet_ms = config.worker_ended_quiet_ms;
     service.approval_pending_ms = config.approval_pending_ms;
@@ -1007,7 +1003,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     // has stopped (after a generation's exit).
     let mut projection_tick = tokio::time::interval(std::time::Duration::from_secs(15));
     projection_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // tasks.md 3.2 and 3.3: delivery leases, the nudge and its proof.
+    // tasks.md 3.2: delivery leases.
     let mut mail_tick = tokio::time::interval(Duration::from_millis(500));
     mail_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = loop {

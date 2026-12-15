@@ -526,6 +526,7 @@ export const ru: typeof en = {
       unknown: "Продолжить сеанс сейчас нельзя.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
+      no_note_transport: "агент не может получить запрос на записку",
       not_requested: "вы её не просили",
       not_running: "агент не запущен",
       unverified: "сеанс не подтверждён",

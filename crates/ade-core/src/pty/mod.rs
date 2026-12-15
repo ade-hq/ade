@@ -1,6 +1,5 @@
 //! Core-owned terminals and their connection-local attachments.
 
-mod handover_note;
 mod input;
 mod launch_state;
 mod lifecycle;
@@ -11,9 +10,7 @@ mod read;
 mod rest;
 mod screen;
 pub(crate) use screen::HISTORY;
-mod typed;
 mod wait;
-pub(crate) use typed::Submission;
 pub(crate) use wait::TerminalWait;
 pub(crate) use wait::WaitSlot;
 
@@ -82,8 +79,6 @@ pub(crate) struct Manager {
     gate_clock: Arc<lifecycle::GateClock>,
     pub(crate) wait_changed: Arc<tokio::sync::Notify>,
     wait_count: Arc<std::sync::atomic::AtomicUsize>,
-    /// Typed lines that wait for their prompt report.
-    submissions: typed::Submissions,
 }
 
 struct Session {
@@ -121,7 +116,6 @@ struct Running {
     turn_end: Mutex<Option<(Option<i64>, i64)>>,
     launch: Mutex<Option<launch_state::Launch>>,
     last_task_report: std::sync::atomic::AtomicI64,
-    handover_note: Mutex<Option<handover_note::NoteTurn>>,
 }
 
 impl Running {
@@ -392,21 +386,6 @@ impl Manager {
         let at = now();
         let accepted = state.report(report, at);
         let verified = state.binding.session.verification == AdapterVerification::Verified;
-        if accepted && verified {
-            service.pty.observe_submission(report);
-        }
-        if before.binding.session.verification == AdapterVerification::Verified
-            && let Some(turn) = process
-                .handover_note
-                .lock()
-                .expect("handover note poisoned")
-                .as_mut()
-        {
-            turn.observe(
-                report,
-                accepted && verified && state.confirmed_idle(process.writer.last_write()),
-            );
-        }
         let effects = state.take_effects();
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
@@ -485,7 +464,6 @@ impl Manager {
             gate_clock: Arc::default(),
             wait_changed: Arc::default(),
             wait_count: Arc::default(),
-            submissions: typed::Submissions::default(),
         }
     }
 
@@ -542,28 +520,6 @@ impl Manager {
         };
         view.input_held = view.running == AdapterHandoverRunning::Outgoing
             && process.is_some_and(|process| process.writer.handover_held());
-    }
-
-    pub(crate) fn handover_note_preview(
-        &self,
-        row: Option<&TerminalRecord>,
-        generation: Option<&crate::claude::Generation>,
-    ) -> crate::wire::agents::AdapterHandoverNotePreview {
-        let process = row.and_then(|row| {
-            self.get(&row.id)?
-                .running()
-                .filter(|process| process.generation == row.generation)
-        });
-        crate::handover::note_preview(
-            generation,
-            process.is_some(),
-            process
-                .as_ref()
-                .and_then(|process| process.writer.last_write()),
-            process
-                .as_ref()
-                .is_some_and(|process| process.writer.unsettled()),
-        )
     }
 
     fn get(&self, id: &str) -> Option<Arc<Session>> {

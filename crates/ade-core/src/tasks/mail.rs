@@ -1,5 +1,5 @@
 //! Role mail (tasks.md 3): addresses, delivery and its states, reach, and
-//! what follows a change. The nudge is in `nudge.rs`, waiting in `wait.rs`.
+//! what follows a change. Waiting is in `wait.rs`.
 
 use std::{
     collections::HashMap,
@@ -18,11 +18,7 @@ use crate::{
         tasks::{Inbox, NewMail},
     },
     supervisor::{Service, now, timestamp},
-    wire::{
-        agents::{AccountClient, AdapterHandoverUnavailable as Unavailable},
-        events::SubscriptionData,
-        tasks::*,
-    },
+    wire::{agents::AdapterHandoverUnavailable as Unavailable, events::SubscriptionData, tasks::*},
 };
 
 /// An inbox answer without a limit, and the largest text one answer carries.
@@ -31,10 +27,9 @@ const PAGE_BYTES: usize = 512 * 1024;
 const TEXT_BYTES: usize = 16 * 1024;
 
 /// What the core keeps about mail between requests. Everything a message is
-/// lives in the store; this is who waits and who was nudged.
+/// lives in the store; this tracks waits and in-flight deliveries.
 pub(crate) struct Mail {
     pub(crate) waits: super::wait::Registry,
-    pub(crate) nudges: super::nudge::Nudges,
     pub(crate) claims: Arc<Claims>,
     /// `mail_lease_ms`: how long a delivery waits for its confirmation.
     pub(crate) lease_ms: Millis,
@@ -44,7 +39,6 @@ impl Default for Mail {
     fn default() -> Self {
         Self {
             waits: Default::default(),
-            nudges: Default::default(),
             claims: Default::default(),
             lease_ms: 600_000,
         }
@@ -284,7 +278,7 @@ fn read(service: &Service, store: &Store, ids: &[String]) -> Result<Vec<TaskMail
         .collect()
 }
 
-/// Which of the three ways in is open to the recipient now (tasks.md 3.3).
+/// How the recipient can reach this message now (tasks.md 3.3).
 pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> TaskMailDeliveryReach {
     use TaskMailDeliveryReach as Reach;
     let holder = match &message.to {
@@ -296,12 +290,11 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
             session: session.clone(),
         },
     };
-    let role = match &holder {
+    match &holder {
         TaskHolder::Role { role_id } => {
             if !matches!(store.live_generation(role_id), Ok(Some(_))) {
                 return Reach::Stopped;
             }
-            Some(role_id)
         }
         TaskHolder::Cli { session } => {
             if !matches!(
@@ -310,22 +303,14 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
             ) {
                 return Reach::Stopped;
             }
-            None
         }
-    };
+    }
     if service
         .mail
         .waits
         .takes(&message.project_id, &holder, message)
     {
         Reach::Waiting
-    } else if role.is_some_and(|role| {
-        matches!(
-            store.mail_role(role),
-            Ok(Some((_, _, AccountClient::ClaudeCode)))
-        )
-    }) {
-        Reach::Nudge
     } else {
         Reach::OnRead
     }
@@ -361,12 +346,11 @@ pub(crate) fn flush(service: &Service, store: &Store) {
     }
 }
 
-/// The part of the mail that moves with time (tasks.md 3.2, 3.3).
+/// The part of the mail that moves with time (tasks.md 3.2).
 pub(crate) fn tick(service: &Service, store: &mut Store, at: Millis) {
     if store.expire_mail(service.mail.lease_ms, at).is_err() {
         service.trace("mail.expiry_failed");
     }
-    super::nudge::tick(service, store, at);
     flush(service, store);
 }
 
