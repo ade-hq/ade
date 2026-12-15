@@ -7,6 +7,7 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  untrack,
 } from "solid-js";
 import { ErrorMessage, useCore } from "../core/parts";
 import type { Args, Result } from "../ipc/wire";
@@ -174,7 +175,7 @@ export function LocalModelsPage(props: {
   createEffect(
     () => core?.connection().state === "live",
     (live) => {
-      if (live) void act({ action: "refresh" });
+      if (live) void untrack(() => act({ action: "refresh" }));
       else {
         revision++;
         setPending(false);
@@ -200,10 +201,10 @@ export function LocalModelsPage(props: {
       }
     };
     timer = setTimeout(() => void poll(), 400);
-    onCleanup(() => {
+    return () => {
       disposed = true;
       clearTimeout(timer);
-    });
+    };
   });
 
   const download = (tag: string) => {

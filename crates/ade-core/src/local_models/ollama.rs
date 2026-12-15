@@ -91,6 +91,10 @@ struct StreamLine {
 
 impl Ollama {
     pub(super) fn new(endpoint: String) -> Self {
+        #[allow(
+            deprecated,
+            reason = "reqwest initializes TLS even for loopback HTTP and ADE ships the ring provider"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = Client::builder()
             .no_proxy()

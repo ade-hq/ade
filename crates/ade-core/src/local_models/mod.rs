@@ -17,8 +17,8 @@ use crate::{
     wire::{
         common::{Error, ErrorCode},
         local_models::{
-            Action, CatalogueModel, InstalledModel, Job, JobKind, JobState, Problem, RuntimeState,
-            View,
+            Action, CatalogueModel, InstalledModel, Job, JobKind, JobState, Problem, Runtime,
+            RuntimeState, View,
         },
     },
 };
@@ -113,11 +113,11 @@ impl Registry {
     pub(crate) fn view(&self) -> View {
         let state = self.lock();
         View {
-            runtime: "ollama",
+            runtime: Runtime::Ollama,
             state: state.runtime,
             version: state.version.clone(),
             models: state.models.clone(),
-            catalogue: &CATALOGUE,
+            catalogue: CATALOGUE.clone(),
             job: state.job.clone(),
             problem: state.problem,
         }

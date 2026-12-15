@@ -1,0 +1,150 @@
+{
+  "cases": [
+    {
+      "name": "Snapshot request includes arguments",
+      "ref": "local_models.schema.json#/$defs/get_request",
+      "message": {
+        "t": "req",
+        "id": 801,
+        "op": "local_models.get",
+        "args": {
+          "tag": "smollm2:135m"
+        }
+      }
+    },
+    {
+      "name": "Try request is missing its prompt",
+      "ref": "local_models.schema.json#/$defs/action_request",
+      "message": {
+        "t": "req",
+        "id": 802,
+        "op": "local_models.action",
+        "args": {
+          "action": "try",
+          "tag": "smollm2:135m"
+        }
+      }
+    },
+    {
+      "name": "Snapshot response has an unknown runtime",
+      "ref": "local_models.schema.json#/$defs/get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "runtime": "other",
+          "state": "unavailable",
+          "version": null,
+          "models": [],
+          "catalogue": [],
+          "job": null,
+          "problem": null
+        }
+      }
+    },
+    {
+      "name": "Action response has a job with negative progress",
+      "ref": "local_models.schema.json#/$defs/action_response",
+      "message": {
+        "t": "res",
+        "id": 802,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "runtime": "ollama",
+          "state": "connected",
+          "version": "0.21.0",
+          "models": [],
+          "catalogue": [],
+          "job": {
+            "id": "01a254bc-f780-7000-8000-5eed00000000",
+            "kind": "pull",
+            "state": "running",
+            "tag": "smollm2:135m",
+            "completed_bytes": -1,
+            "total_bytes": 270898672,
+            "reply": "",
+            "problem": null
+          },
+          "problem": null
+        }
+      }
+    },
+    {
+      "name": "Empty arguments include a path",
+      "ref": "local_models.schema.json#/$defs/empty",
+      "message": {
+        "model_store": "/var/lib/ollama/models"
+      }
+    },
+    {
+      "name": "Cancel has a malformed job ID",
+      "ref": "local_models.schema.json#/$defs/action",
+      "message": {
+        "action": "cancel",
+        "job_id": "bad-id"
+      }
+    },
+    {
+      "name": "View has an unknown runtime state",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "ready",
+        "version": "0.21.0",
+        "models": [],
+        "catalogue": [],
+        "job": null,
+        "problem": null
+      }
+    },
+    {
+      "name": "Installed model has a negative size",
+      "ref": "local_models.schema.json#/$defs/installed_model",
+      "message": {
+        "tag": "smollm2:135m",
+        "digest": "9077fe9d2ae1a4a41a868836b56b8163731a8fe16621397028c2c76f838c6907",
+        "bytes": -1
+      }
+    },
+    {
+      "name": "Catalogue model has a non-boolean verification flag",
+      "ref": "local_models.schema.json#/$defs/catalogue_model",
+      "message": {
+        "tag": "smollm2:135m",
+        "publisher": "Hugging Face",
+        "licence": "Apache-2.0",
+        "source": "https://ollama.com/library/smollm2:135m",
+        "download_bytes": 270898672,
+        "context_tokens": 8192,
+        "tools_declared": false,
+        "tools_verified": "false",
+        "manifest_digest": "9077fe9d2ae1a4a41a868836b56b8163731a8fe16621397028c2c76f838c6907"
+      }
+    },
+    {
+      "name": "Job has an unknown kind",
+      "ref": "local_models.schema.json#/$defs/job",
+      "message": {
+        "id": "01a254bc-f780-7000-8000-5eed00000000",
+        "kind": "install",
+        "state": "running",
+        "tag": "smollm2:135m",
+        "completed_bytes": 84000000,
+        "total_bytes": 270898672,
+        "reply": "",
+        "problem": null
+      }
+    },
+    {
+      "name": "Disk shortage lacks an available byte count",
+      "ref": "local_models.schema.json#/$defs/problem",
+      "message": {
+        "code": "disk_shortage",
+        "required": 405116400
+      }
+    }
+  ]
+}

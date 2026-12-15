@@ -1,9 +1,19 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import catalogue from "../../crates/ade-core/src/local_models/catalogue.json";
+import { readFileSync } from "node:fs";
 import type { Args, Result } from "../src/ipc/wire";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type View = Result<"local_models.get">;
+
+const catalogue = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/src/local_models/catalogue.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as View["catalogue"];
 
 const sizes = [
   { width: 390, height: 844 },

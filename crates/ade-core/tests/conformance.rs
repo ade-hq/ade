@@ -11,7 +11,9 @@ use ade_core::wire::{
     control,
     envelope::{Failure, Frame, Success},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
-    lan, meetings, projects, remote, session, tasks,
+    lan, local_models, meetings, projects, remote,
+    requests::EmptyArgs,
+    session, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -26,6 +28,7 @@ const ACCOUNTS: &str = "accounts.schema.json#/$defs/";
 const AGENTS: &str = "agents.schema.json#/$defs/";
 const TASKS: &str = "tasks.schema.json#/$defs/";
 const USAGE: &str = "usage.schema.json#/$defs/";
+const LOCAL_MODELS: &str = "local_models.schema.json#/$defs/";
 /// The five requests of feature `create_project` (projects.md 2).
 const CREATE_PROJECT: [&str; 5] = [
     "projects.schema.json#/$defs/plan_request",
@@ -490,6 +493,10 @@ fn response(example: &Example) -> Value {
         "usage.schema.json#/$defs/models_response" => {
             round_trip::<usage::UsageModelsResponse>(example)
         }
+        "local_models.schema.json#/$defs/get_response"
+        | "local_models.schema.json#/$defs/action_response" => {
+            round_trip::<Success<local_models::View>>(example)
+        }
         "lan.schema.json#/$defs/status_response" => round_trip::<lan::StatusResponse>(example),
         "lan.schema.json#/$defs/configure_response" => {
             round_trip::<lan::ConfigureResponse>(example)
@@ -569,6 +576,19 @@ fn response(example: &Example) -> Value {
 fn control_example(example: &Example) -> bool {
     example.reference.starts_with("control.schema.json#/$defs/")
         || example.message["args"].get("control").is_some()
+}
+
+fn local_models_value(example: &Example) -> Option<Value> {
+    Some(match example.reference.strip_prefix(LOCAL_MODELS)? {
+        "empty" => round_trip::<EmptyArgs>(example),
+        "action" => round_trip::<local_models::Action>(example),
+        "view" => round_trip::<local_models::View>(example),
+        "installed_model" => round_trip::<local_models::InstalledModel>(example),
+        "catalogue_model" => round_trip::<local_models::CatalogueModel>(example),
+        "job" => round_trip::<local_models::Job>(example),
+        "problem" => round_trip::<local_models::Problem>(example),
+        _ => return None,
+    })
 }
 
 fn decode_example(
@@ -721,8 +741,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 15);
-    assert_eq!(examples.len(), 26);
+    assert_eq!(schemas.len(), 16);
+    assert_eq!(examples.len(), 28);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));
@@ -771,6 +791,16 @@ fn core_ipc_conformance() {
             }
 
             open_registry.assert_valid(schema, &example.message, &example.name);
+            if let Some(encoded) = local_models_value(example) {
+                assert_eq!(
+                    encoded, example.message,
+                    "{} changed during typed round-trip",
+                    example.name
+                );
+                covered.insert(example.reference.as_str());
+                valid += 1;
+                continue;
+            }
             open_registry.assert_valid(
                 envelope,
                 &example.message,

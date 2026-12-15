@@ -8,6 +8,7 @@ pub enum Action {
     Disconnect,
     Pull {
         tag: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         model_store: Option<String>,
     },
     Try {
@@ -22,7 +23,13 @@ pub enum Action {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Runtime {
+    Ollama,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeState {
     Unsupported,
@@ -33,14 +40,14 @@ pub enum RuntimeState {
     Error,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct InstalledModel {
     pub tag: String,
     pub digest: String,
     pub bytes: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CatalogueModel {
     pub tag: String,
     pub publisher: String,
@@ -53,7 +60,7 @@ pub struct CatalogueModel {
     pub manifest_digest: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Problem {
     Runtime,
@@ -68,7 +75,7 @@ pub enum Problem {
     ReplyLimit,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
     Pull,
@@ -76,7 +83,7 @@ pub enum JobKind {
     Delete,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
     Running,
@@ -86,7 +93,7 @@ pub enum JobState {
     Succeeded,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
     pub kind: JobKind,
@@ -98,13 +105,13 @@ pub struct Job {
     pub problem: Option<Problem>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct View {
-    pub runtime: &'static str,
+    pub runtime: Runtime,
     pub state: RuntimeState,
     pub version: Option<String>,
     pub models: Vec<InstalledModel>,
-    pub catalogue: &'static [CatalogueModel],
+    pub catalogue: Vec<CatalogueModel>,
     pub job: Option<Job>,
     pub problem: Option<Problem>,
 }
