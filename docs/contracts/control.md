@@ -255,6 +255,8 @@ Store who enabled `worktree` with the role, using the owner, stable role id or n
 
 Start controls read `core.status.sandbox.worktree` (`{available, reason?}`) from the core running the client, so a phone's OS has no bearing on the choice. The effective generation mode and saved role preference are independent properties in responses.
 
+A role that normally runs in the main checkout needs a linked worktree to use `worktree` on Linux. The same choice applies to PMs and single-agent roles.
+
 On the ADE-228 `origin/main` baseline (`0463df079a85c8657d4d17114dab2af14ee1a95b`), the start path checks the caller and target in `crates/ade-core/src/pty/lifecycle/roles.rs:284-298`, with P and T resolved in `crates/ade-core/src/ipc/control/grants.rs:312-358`. Relaunch checks the target and expected generation in `crates/ade-core/src/pty/lifecycle/roles.rs:573-587`.
 
 ### 4.2 Scopes
@@ -735,7 +737,11 @@ Two implementation cards after this contract, estimated at 4,000–5,600 changed
 
 The first card also covers the role and request constructors in `crates/ade-core/src/projects/{create/run,sandbox}.rs`, approval-term constructors in `crates/ade-core/src/control/sessions.rs` and `crates/ade-core/src/git/remove.rs`, and fixtures in `crates/ade-core/tests/{handover_pack,store_handovers,vendor_dialogue}.rs`.
 
-The first card checks migration to `off`, both ways to set the mode, recovery across limit, crash and restart, relaunch rollback, owner and delegated authority on each entry point, self-refusal, approvals and paired-phone parity. It also checks refusal on unsupported platforms and an old tab surviving preflight failure. The second card uses actual Bubblewrap on Linux. Its fixture stages and commits in the assigned worktree, observes the commit at the correct host ref, runs the normal hook, and verifies that a sibling checkout, its index and shared config stay read-only. It checks that the client home and private temporary storage accept writes, and that the ADE hook reports, scoped CLI calls and a network request work. Qualify folder trust, sign-in and hooks for all four clients on Linux, including a native `.claude.json` replacement and a Secret Service-backed sign-in. Record the vendor versions and identify fixture and real client results. Capture the changed screens at 390, 1024, 1200 and 1440 px with the rail and project list open where applicable. Older clients and settings that fail qualification get the reason in their launch result.
+The first card checks migration to `off`, both ways to set the mode, recovery across limit, crash and restart, relaunch rollback, owner and delegated authority on each entry point, self-refusal, approvals and paired-phone parity. It also checks refusal on unsupported platforms and an old tab surviving preflight failure.
+
+The second card uses actual Bubblewrap on Linux. Its fixture stages and commits in the assigned worktree, observes the commit at the correct host ref, runs the normal hook, and verifies that a sibling checkout, its index and shared config stay read-only. Exercise a packed sibling in the writable ref directory and document the observed boundary. Fetch and push against a fixture remote, check which local tracking updates the mount refuses, and read the actual remote branch after the push. Check that the default Claude home view preserves a home-installed executable, Git identity and the owner's global hook, and that a new top-level host entry appears on the next generation. Check an atomic `.claude.json` replacement, merges with an unrelated project change and with a different key in the same project entry, and the notice and retained change on a same-key conflict. The fixture also checks client-home and temporary writes, ADE hook reports, scoped CLI calls and a network request.
+
+Qualify folder trust, sign-in and hooks for all four clients on Linux, including a Secret Service-backed sign-in. Record the vendor versions and identify fixture and real client results. Capture the changed screens at 390, 1024, 1200 and 1440 px with the rail and project list open where applicable. Older clients and settings that fail qualification get the reason in their launch result.
 
 ### 12.1 The cards
 
