@@ -1,6 +1,11 @@
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 
+/** Granite is the sample project with imported meeting recordings. */
+export function hasDemoMeetings(projectId: string): boolean {
+  return projectId === "demo-granit";
+}
+
 export function demoMeetings(): {
   catalogue: Result<"meeting.list">;
   transcript: Result<"meeting.get">;

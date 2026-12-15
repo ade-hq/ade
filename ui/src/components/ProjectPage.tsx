@@ -14,6 +14,7 @@ import {
   type Project,
 } from "../data/projects-source";
 import { desktopWindow } from "../desktop";
+import { hasDemoMeetings } from "../meetings/demo";
 import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
 import { CiTab } from "../overview/CiTab";
@@ -54,7 +55,8 @@ export function ProjectPage(props: {
   // On the real source the Worktree and Settings tabs act through the core.
   const core = useContext(ProjectsSourceContext).core;
   const meetings =
-    !props.project.sandbox && (!core || desktopWindow() !== null);
+    !props.project.sandbox &&
+    (core ? desktopWindow() !== null : hasDemoMeetings(projectId));
   if (core && !props.project.sandbox)
     syncDeployPreference(core, () => (props.active ? projectId : null));
   // Single-agent mode shows the one agent and nothing of a team (adapters.md 9).
