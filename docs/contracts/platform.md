@@ -224,7 +224,7 @@ pub struct LaunchSpec {
     pub env: Environment,
     /// Opaque ADE ids (terminal id and generation) for traces and records.
     pub tag: String,
-    /// Must be None in S1; S2 sets it through Sandbox::wrap (section 7).
+    /// None for an ordinary launch; ADE-228 sets it for an opted-in role (section 7).
     pub sandbox: Option<SandboxProfile>,
 }
 ```
@@ -1313,7 +1313,7 @@ pub struct SandboxProfile {
 pub enum NetworkPolicy { Host, None }
 ```
 
-In S1 every implementation returns `SandboxCapability::None`, `wrap` returns `Unsupported`, and `LaunchSpec::sandbox` must be `None`. S2's sandboxed-launcher card implements Linux with bubblewrap, which builds on unprivileged user namespaces ([bubblewrap](https://github.com/containers/bubblewrap)), and S12 builds role isolation on it. Windows and macOS report `None` until S9 qualifies a sandbox there. The profile carries what S2 and S12 need from it: the worktree's `.git` file and Git's administrative directories go in `read_only`, another role's key goes in `hidden`. Left to S2: an interactive agent needs its controlling terminal inside the sandbox, so bwrap's `--new-session` does not fit, and S2 decides how it blocks terminal input injection instead. A role key that S12 passes to a child as an inherited handle needs the `LaunchSpec` extension named in 1.3.
+In S1 every implementation returns `SandboxCapability::None`, `wrap` returns `Unsupported`, and `LaunchSpec::sandbox` must be `None`. ADE-228 supersedes ADE-1b's plan to sandbox every Linux role. The implementation card adds Bubblewrap on Linux for roles that select `worktree` (adapters.md 2.1.1, control.md 4.1). `off` is the default. Windows and macOS report `None` with their platform reason until their own card. Keep the controlling PTY in the wrapped launch and pass the existing generation capability by its file path (control.md 3.2).
 
 ## 8. WebView differences the UI must handle
 

@@ -244,6 +244,14 @@ How a role gets its set. A new role takes `control.set` of `agent.start`, whose 
 
 Other standing roles, such as design or marketing, have the set `worker`: they read their project and answer whoever runs it.
 
+**Sandbox preference (ADE-228).** `AdapterRole.sandbox` is `off | worktree`. A new role and a role from an older store both default to `off`, including ADE's own PM, leads, workers and single agent. Save the preference through `role.set_sandbox` (`op_id`, `{role_id, sandbox}`, returns `{role}` and publishes `role.updated`). This takes effect on the next start. `agent.start` and `agent.relaunch` accept an optional top-level `sandbox` for that launch. An explicit value wins over the saved preference and never changes it. A new role created by a one-time `worktree` start still saves `off`. Record the effective value on the generation, for display and recovery. Older generation records read as `off`.
+
+The owner may set either value. PMs may do so in scope P, and leads in scope T for the workers and reviewers they may already start. Sessions of those sets use the same scopes. `role.set_sandbox` uses those same P and T checks. A one-time override also needs the grant for the underlying start or relaunch. A duty relaunch may use the saved mode through its existing grant. Its grant does not let it set the mode. An outside CLI caller needs the existing owner's approval for the specific start or relaunch, including its mode. The preferences and overrides give no caller a grant to start another role. The scope check stops a lead from changing another lead's worker by selecting the wrong role.
+
+Offer `--sandbox off|worktree` on `ade role start` and `ade role relaunch`, and `ade role set-sandbox <role> <off|worktree>` to save the preference. The paired phone has the same owner access to the preference as the window. Start controls read availability and its reason from the core running the client, so a phone's OS has no bearing on the choice.
+
+On the ADE-228 `origin/main` baseline (`0463df079a85c8657d4d17114dab2af14ee1a95b`), the start path checks the caller and target in `crates/ade-core/src/pty/lifecycle/roles.rs:284-298`, with P and T resolved in `crates/ade-core/src/ipc/control/grants.rs:312-358`. Relaunch checks the target and expected generation in `crates/ade-core/src/pty/lifecycle/roles.rs:573-587`.
+
 ### 4.2 Scopes
 
 | Letter | Scope | On the wire |
@@ -280,6 +288,7 @@ A caller never stops, relaunches, removes or reaps itself, or sends to itself: `
 | `terminal.send` | P | P | P | L | L | no | ask |
 | `agent.start` * | P | T | no | no | no | no | ask |
 | `agent.relaunch` * | P | T | P | no | no | no | ask |
+| `role.set_sandbox` | P | T | no | no | no | no | no |
 | `agent.stop`, `role.remove` | P | T | no | no | no | no | ask |
 | `role.keep`, `role.reap` | P | T | P | no | no | no | ask |
 | `worktree.create` | P | P | no | no | no | no | ask |
@@ -424,6 +433,10 @@ No new code. The reserved codes of core-ipc 2.9 come into use, and `DetailsByCod
 | `not_idle` | optional `reason`: `working`, `draft_possible`, `needs_owner`, `no_source` (7.1) |
 
 ### 6.4 The result of a launch
+
+For ADE-228, resolve the mode at admission and include it in the existing approval terms. If a pending approval relied on a saved preference and that preference changes, the old approval gives `terms_changed`. This stops a launch from running with broader filesystem access than the approval showed. A handover confirmation uses the mode in its stored request. An automatic account move or rollback that continues a generation inherits that generation's effective mode. An explicit relaunch into a move supplies the target's mode and keeps the source's mode for rollback.
+
+Check sandbox availability before starting the process or stopping the old one. A missing Bubblewrap executable gives `spawn_failed` with `details.platform_code: "bubblewrap_missing"`. An unusable Linux setup, such as disabled user namespaces, gives `sandbox_setup_failed` in the same detail field and explains the failed prerequisite. Windows and macOS give `unsupported` with `details.reason: "sandbox_platform_unavailable"`. A spawned wrapper alone is insufficient evidence to mark the generation sandboxed. Require bounded confirmation that setup reached the client launch. If setup fails after admission, use the ordinary failed-start lifecycle for the attempted generation. In every case, the core either starts in the requested mode or reports a failure. This stops a start requested as `worktree` from writing to the owner's checkout when setup fails.
 
 `agent.start` and `agent.relaunch` answer when the process exists. That is no sign that the brief arrived: in a folder the client does not know, it first shows its trust dialog, runs no hook ([Claude Code, workspace trust](https://code.claude.com/docs/en/hooks#workspace-trust)) and waits. `ControlLaunch` says how far a launch came: `{generation, state, reason?, evidence?, spawned_at, at}`. It belongs to one generation and lives in the core's memory, as the generation does.
 
@@ -670,6 +683,7 @@ Screens are designed in code by the card.
 - A role whose launch is `unverified` says so in its header and roster row, with «Открыть вкладку». Event: the trust dialog waits in a tab nobody looks at.
 - Where role control is not offered, the sets, the sessions and the approvals are absent, and Settings gives the cause of 3.3 in one sentence.
 - The role's header and the roster show the set, who started the role and an active keep. The owner changes the set in the role's menu.
+- In the start dialog, including the single-agent start, **Sandbox** offers **Off** and **Worktree**. It opens on the saved role preference or **Off** for a new role. The role settings store the preference for later launches. A running generation with effective mode `worktree` shows **Sandboxed** on the roster row and tab header. On Windows and macOS, **Worktree** stays visible and disabled with “Worktree sandboxing is not available on Windows yet” or “Worktree sandboxing is not available on macOS yet.” On Linux when Bubblewrap is missing, the refusal reads “Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.” The approval row shows the effective mode too. Localize these strings in English and Russian.
 - Project settings: «Один агент» or «Команда» (`project.set_agent_mode`).
 - Settings, «Доступ из командной строки»: the sessions with project, set and end time, and «Завершить».
 
@@ -702,6 +716,19 @@ Text of a mail message follows 2.4: `ade mail send --text-file <file|->`. Short 
 The task journal, mail and receipts are in [the tasks contract](tasks.md). [The role recovery contract](recovery.md) owns unattended resume and the outside duty lease (R6). Native account and model selection (R4 and R5), typed compaction (R7), and launches with full access (S12-fa, ADE-123) have their own cards. ADE launches each client with the permissions its configuration gives it until S12-fa lands.
 
 ## 12. Cards
+
+### ADE-228 follow-up implementation
+
+One card after this contract, estimated at 1,300–1,900 changed lines including tests and generated wire types. It reuses the registered checkout and client homes, with Git metadata mounted read-only.
+
+| Area | File list |
+| --- | --- |
+| Wire, preferences and permissions | `contracts/core-ipc/{agents,common,control,events,session}.schema.json` and the matching conformance examples. `crates/ade-core/src/wire/{agents,common,control,decoder,events,requests,session}.rs`, `crates/ade-core/src/store/{database,entities,control,claude}.rs`, `crates/ade-core/src/ipc/{dispatch.rs,control/grants.rs,websocket.rs}`, `crates/ade-core/src/cli/roles.rs`. |
+| Launch and preflight | `crates/ade-platform/src/{api,linux}/sandbox.rs`, `crates/ade-core/src/pty/lifecycle.rs`, `crates/ade-core/src/pty/lifecycle/{roles,roles_approval,handovers,moves}.rs`, `crates/ade-core/src/pty/lifecycle/moves/relaunch.rs`, a new sibling `sandbox.rs` for the role mount plan, `crates/ade-core/src/agents/folder_trust.rs`, and `crates/ade-core/src/git/registry.rs` for checkout facts. |
+| Window and phone | `ui/src/core/{CoreRoster,ProjectTerminals,RoleControl,RoleTabHeader,SingleAgent}.tsx`, `ui/src/team/RoleForm.tsx`, `ui/src/data/{core-source,demo-control}.ts`, `ui/src/i18n/{en,ru}.ts`, and `ui/src/ipc/wire.generated.ts`. |
+| Qualification | `crates/ade-platform/tests/linux/services.rs`, `crates/ade-platform/tests/contract/secrets.rs`, `crates/ade-core/tests/{conformance,store_control}.rs`, `crates/ade-core/tests/fixtures/claude/control_approvals.rs`, `ui/e2e/roles.spec.ts` and `ui/e2e/role-tab.spec.ts`. |
+
+Hosted checks cover defaults on old roles, persisted and one-time values, P/T scope and denial, approval drift, the old tab surviving preflight refusal, and platform and Bubblewrap absence. A Linux launch fixture must use actual Bubblewrap to show that the checkout, effective home and private temporary directory accept writes, that sibling checkouts and Git common metadata reject writes, and that the ADE hook reports, scoped CLI calls and a network request work. Qualify folder trust, sign-in and hooks for all four clients on Linux, including a Secret Service-backed sign-in. Record vendor versions and the distinction between fixture results and real client results. Capture the changed screens at 390, 1024, 1200 and 1440 px with the rail and project list open where applicable. Older clients and settings that fail qualification get the reason in their launch result.
 
 ### 12.1 The cards
 
