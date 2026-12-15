@@ -1,131 +1,209 @@
 #!/usr/bin/env node
-// Which jobs of the gate (.github/workflows/gate.yml) a run needs. Prints
-// `lane=<full|quick|docs|green>` and `green-run=<id>` for $GITHUB_OUTPUT.
-//
-// - full: every job. Schedules, manual runs, pull requests and a push to
-//   full/** are always full, and so is a push to main this script cannot judge.
-//   A push to full/<branch> is how the full gate of a branch runs
-//   (scripts/ci/full-gate.mjs): the ruleset counts only the `gate` check of a
-//   push run.
-// - quick: a push to any other branch (quick.yml, which has no job named
-//   `gate`: a skipped required check counts as passing, so a quick run must
-//   publish none). The quick checks, the check and the unit tests run on
-//   Linux (ADE-116).
-// - docs: only documents changed since the base (a pull request's base; for a
-//   branch, where it left main; for main, the previous push), so the quick
-//   checks run and the builds and tests do not (gate.yml adds the history
-//   scan).
-// - green: a push to main of a commit whose gate already passed in a push run
-//   on a full/** branch of this repository. The jobs are not run again; the
-//   gate names that run.
+// Selects the jobs for gate.yml and quick.yml and writes to GITHUB_OUTPUT.
 import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
-// Documents no build or test reads. The quick checks, the private-content
-// check among them, still run on them. LICENSE is not one: Cargo and the
-// licence checks read it.
+// LICENSE is read by Cargo and the licence checks.
 const docsOnly = (path) =>
   /^(?:docs\/.+\.md|[^/]+\.md|\.github\/ISSUE_TEMPLATE\/[^/]+)$/.test(path);
+const captureSpec = /^ui\/e2e\/(?:concept|research)-[^/]+\.spec\.ts$/;
+const conceptBranch = /-(?:design-concept|research)(-webkit)?$/;
+
+export const diagnosticJobs = [
+  "browser-webkit",
+  "browser-chromium",
+  "phone",
+  "unit",
+  "check",
+  "cross",
+  "desktop-smoke",
+  "desktop-core",
+  "history-and-dependencies",
+  "native",
+];
 
 function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8" }).trim();
+  return execFileSync("git", args, { encoding: "utf8" });
 }
 
 function changedSince(base) {
-  if (!/^[0-9a-f]{40}$/.test(base ?? "") || /^0+$/.test(base)) return null;
+  if (!/^[0-9a-f]{40}$/.test(base ?? "") || /^0+$/.test(base)) return [];
   try {
     git("cat-file", "-e", `${base}^{commit}`);
+    // A move into docs or a capture spec must still expose the old path.
+    return git("diff", "--name-only", "--no-renames", "-z", base, "HEAD")
+      .split("\0")
+      .filter(Boolean);
   } catch {
-    return null;
+    return [];
   }
-  return git("diff", "--name-only", "-z", base, "HEAD")
-    .split("\0")
-    .filter(Boolean);
 }
 
-// `otherwise` is the lane for anything but a change of documents alone.
-function laneFor(paths, otherwise) {
-  if (!paths || !paths.length) return otherwise;
-  return paths.every(docsOnly) ? "docs" : otherwise;
+function branchChanges() {
+  try {
+    return changedSince(git("merge-base", "origin/main", "HEAD").trim());
+  } catch {
+    return [];
+  }
 }
 
 function gh(endpoint) {
   return JSON.parse(
     execFileSync("gh", ["api", endpoint], {
       encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 10_000,
     }),
   );
 }
 
-// The run's `gate` job succeeded, not only the run.
-function gatePassed(repository, runId) {
-  const { jobs } = gh(
-    `repos/${repository}/actions/runs/${runId}/jobs?per_page=100`,
-  );
+export function isFullPush(run, repository, sha, currentRunId) {
   return (
-    Array.isArray(jobs) &&
-    jobs.some((job) => job.name === "gate" && job.conclusion === "success")
+    run.head_sha === sha &&
+    run.conclusion === "success" &&
+    run.event === "push" &&
+    run.head_branch?.startsWith("full/") &&
+    run.head_repository?.full_name === repository &&
+    run.path === ".github/workflows/gate.yml" &&
+    String(run.id) !== currentRunId
   );
 }
 
-// A push to a full/** branch of this repository, on this commit, whose `gate`
-// job succeeded. A run there is always full; a push to another branch, a pull
-// request, a manual run and a docs run never count.
+export function passedGate(jobs) {
+  return jobs.some(
+    (job) => job.name === "gate" && job.conclusion === "success",
+  );
+}
+
+// Reuse a successful gate job on the exact head. A reduced run has no
+// successful job named gate, including when it runs on full/**.
 function greenElsewhere() {
-  const repository = process.env.GITHUB_REPOSITORY;
-  const sha = process.env.GITHUB_SHA;
+  const {
+    GITHUB_REPOSITORY: repository,
+    GITHUB_SHA: sha,
+    GITHUB_RUN_ID: currentRunId,
+  } = process.env;
   try {
     const { workflow_runs: runs } = gh(
       `repos/${repository}/actions/workflows/gate.yml/runs?head_sha=${sha}&event=push&status=success&per_page=100`,
     );
-    const run = runs.find(
-      (candidate) =>
-        candidate.head_sha === sha &&
-        candidate.conclusion === "success" &&
-        candidate.event === "push" &&
-        candidate.head_branch?.startsWith("full/") &&
-        candidate.head_repository?.full_name === repository &&
-        candidate.path === ".github/workflows/gate.yml" &&
-        String(candidate.id) !== process.env.GITHUB_RUN_ID &&
-        gatePassed(repository, candidate.id),
-    );
-    if (run) return String(run.id);
-  } catch (error) {
-    // Without the answer the run is full, never skipped.
-    console.error(`could not read earlier runs: ${error.message}`);
+    for (const run of runs) {
+      if (!isFullPush(run, repository, sha, currentRunId)) continue;
+      const { jobs } = gh(
+        `repos/${repository}/actions/runs/${run.id}/jobs?per_page=100`,
+      );
+      if (passedGate(jobs)) return String(run.id);
+    }
+  } catch {
+    console.error("Could not confirm an earlier full gate");
   }
   return "";
 }
 
-function main() {
-  const event = process.env.EVENT;
-  let lane = "full";
-  let green = "";
-  if (event === "pull_request") {
-    lane = laneFor(changedSince(process.env.BASE_SHA), "full");
-  } else if (event === "push") {
-    if (process.env.GITHUB_REF?.startsWith("refs/heads/full/")) {
-      lane = "full";
-    } else if (process.env.GITHUB_REF === "refs/heads/main") {
-      green = greenElsewhere();
-      lane = green
-        ? "green"
-        : laneFor(changedSince(process.env.BEFORE), "full");
-    } else {
-      let base = null;
-      try {
-        base = git("merge-base", "origin/main", "HEAD");
-      } catch {
-        base = null;
-      }
-      lane = laneFor(changedSince(base), "quick");
+function taskLabels(branch) {
+  const { GITHUB_REPOSITORY: repository, GITHUB_SHA: sha } = process.env;
+  const owner = repository.split("/")[0];
+  const head = encodeURIComponent(`${owner}:${branch}`);
+  const labels = [];
+  // TEAM-JOIN.md names GitHub task branches <member>/<issue>-<short-name>.
+  const issue = branch.match(/^[^/]+\/([1-9]\d*)-/)?.[1];
+  if (issue) {
+    try {
+      const task = gh(
+        `repos/${repository}/issues/${issue}/labels?per_page=100`,
+      );
+      labels.push(...task.map(({ name }) => name));
+    } catch {
+      console.error("Could not read labels from the GitHub task");
     }
   }
-  console.log(`lane=${lane}`);
-  console.log(`green-run=${green}`);
-  console.error(
-    `lane ${lane}${green ? ` (gate already passed in run ${green})` : ""}`,
-  );
+  try {
+    const pulls = gh(
+      `repos/${repository}/pulls?state=open&head=${head}&base=main`,
+    );
+    const matching = pulls
+      .filter(
+        (pr) =>
+          pr.head.sha === sha &&
+          pr.head.ref === branch &&
+          pr.head.repo?.full_name === repository,
+      )
+      .flatMap((pr) => pr.labels.map(({ name }) => name));
+    labels.push(...matching);
+  } catch {
+    console.error("Could not read task labels from the pull request");
+  }
+  return labels;
 }
 
-main();
+export function chooseLane(
+  { event, ref, job },
+  { greenRun, mainChanges, workChanges, labels },
+) {
+  switch (event) {
+    case "pull_request":
+      return { lane: "pr" };
+    case "workflow_dispatch":
+      if (!diagnosticJobs.includes(job))
+        throw new Error("Select one diagnostic job from gate.yml");
+      return { lane: "dispatch", job };
+    case "push":
+      break;
+    default:
+      return { lane: "full" };
+  }
+
+  const branch = ref.replace(/^refs\/heads\//, "");
+  const fullRef = branch.startsWith("full/");
+  const workBranch = fullRef ? branch.slice("full/".length) : branch;
+  if (!fullRef) {
+    const green = greenRun();
+    if (green) return { lane: "green", green };
+  }
+
+  const main = branch === "main";
+  const paths = main ? mainChanges() : workChanges();
+  if (
+    !main &&
+    paths.length &&
+    paths.every((p) => docsOnly(p) || captureSpec.test(p))
+  ) {
+    const suffix = workBranch.match(conceptBranch);
+    const task = suffix?.[1] ? [] : labels(workBranch);
+    if (suffix || task.includes("concept")) {
+      return {
+        lane:
+          suffix?.[1] || task.includes("concept-webkit")
+            ? "shots-webkit"
+            : "shots",
+      };
+    }
+  }
+
+  if (fullRef) return { lane: "full" };
+  if (paths.length && paths.every(docsOnly)) return { lane: "docs" };
+  return { lane: main ? "full" : "quick" };
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const options = {
+    event: process.env.EVENT,
+    ref: process.env.GITHUB_REF || "",
+    job: process.env.DIAGNOSTIC_JOB,
+  };
+  const {
+    lane,
+    green = "",
+    job = "",
+  } = chooseLane(options, {
+    greenRun: greenElsewhere,
+    mainChanges: () => changedSince(process.env.BEFORE),
+    workChanges: branchChanges,
+    labels: taskLabels,
+  });
+  console.log(`lane=${lane}\ngreen-run=${green}\njob=${job}`);
+  console.error(`lane ${lane}${green ? ` (gate passed in run ${green})` : ""}`);
+}

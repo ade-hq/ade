@@ -2,6 +2,12 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { parseSync } from "vite";
+import {
+  chooseLane,
+  diagnosticJobs,
+  isFullPush,
+  passedGate,
+} from "./ci/lane.mjs";
 
 const policy = process.argv[2];
 const checks = ["product", "workflows"];
@@ -455,6 +461,15 @@ const here = [
 // literals, context paths, ==, !=, !, &&, || and parentheses, with GitHub's
 // case-insensitive string comparison and number coercion. Anything else
 // throws, so a guard the policy cannot read fails the check.
+const truthy = (value) =>
+  !(
+    value === false ||
+    value === null ||
+    value === "" ||
+    value === 0 ||
+    Number.isNaN(value)
+  );
+
 function evaluate(source, context) {
   const tokens = [];
   const pattern =
@@ -480,14 +495,6 @@ function evaluate(source, context) {
     if (peek()?.op !== op) throw new Error(`expected ${op}`);
     index++;
   };
-  const truthy = (value) =>
-    !(
-      value === false ||
-      value === null ||
-      value === "" ||
-      value === 0 ||
-      Number.isNaN(value)
-    );
   const number = (value) =>
     value === null
       ? 0
@@ -572,7 +579,7 @@ function evaluate(source, context) {
   };
   const value = or();
   if (index !== tokens.length) throw new Error("unexpected trailing tokens");
-  return truthy(value);
+  return value;
 }
 
 // A job without `if` runs on every event; `${{ }}` around the whole value is
@@ -584,7 +591,7 @@ function runsFor(condition, context) {
   const wrapped = condition.trim().match(/^\$\{\{([\s\S]*)\}\}$/);
   const source = wrapped ? wrapped[1] : condition;
   if (source.includes("${{")) throw new Error("if mixes text and ${{ }}");
-  return evaluate(source, context);
+  return truthy(evaluate(source, context));
 }
 
 // The guard's own fixtures: if the evaluator stops telling this repository
@@ -912,9 +919,142 @@ function checkGateName(file, workflow, jobs) {
     );
 }
 
+function checkLanePolicy(file, workflow, jobs) {
+  const quick = file === ".github/workflows/quick.yml";
+  if (quick && Object.keys(workflow.on ?? {}).join() !== "push")
+    fail(file, "quick must only trigger on a work branch push");
+  if (!quick) {
+    const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
+    if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
+      fail(file, "dispatch must offer exactly the diagnostic jobs");
+  }
+
+  const work = "refs/heads/DXVSI/task";
+  const full = "refs/heads/full/DXVSI/task";
+  const main = "refs/heads/main";
+  const concept = `${full}-design-concept`;
+  const docs = ["docs/research.md"];
+  const spec = ["ui/e2e/concept-shot.spec.ts"];
+  const product = ["ui/src/main.tsx", ...spec];
+  const fullJobs = ["plan", ...diagnosticJobs, "gate"];
+  const quickJobs = ["plan", "unit", "check", "quick"];
+  function check(
+    description,
+    ref,
+    paths,
+    expected,
+    { event = "push", labels = [], green = "", job } = {},
+  ) {
+    const result = chooseLane(
+      { event, ref, job },
+      {
+        greenRun: () => green,
+        mainChanges: () => paths,
+        workChanges: () => paths,
+        labels: () => labels,
+      },
+    );
+    const context = eventIn(ownRepository, event);
+    context.github.ref = ref;
+    context.needs.plan = {
+      result: "success",
+      outputs: { lane: result.lane, job: result.job ?? "" },
+    };
+    const selected = Object.keys(jobs).filter((id) =>
+      runsFor(jobs[id].if, context),
+    );
+    if (selected.sort().join() !== expected.toSorted().join())
+      fail(file, `${description} selects ${selected.join(", ")}`);
+    if (quick) return;
+    // GitHub may count a skipped job under its display name.
+    const expression = jobs.gate.name.match(/^\$\{\{([\s\S]*)\}\}$/);
+    const name = expression ? evaluate(expression[1], context) : jobs.gate.name;
+    const counted = event === "push" && expected.includes("gate");
+    if ((name === "gate") !== counted)
+      fail(file, `${description} publishes the wrong gate check name`);
+  }
+
+  if (quick) {
+    check("work push without prior gate", work, product, quickJobs);
+    check("work push with exact green gate", work, product, ["plan"], {
+      green: "123",
+    });
+    check("docs", work, docs, ["plan", "quick"]);
+    check("concept waits for full ref", `${work}-research`, spec, ["plan"]);
+    return;
+  }
+  check("full ref", full, product, fullJobs);
+  check("nightly", main, [], fullJobs, { event: "schedule" });
+  check("main without a prior gate", main, product, fullJobs);
+  check("main with a prior gate", main, product, ["plan", "gate"], {
+    green: "123",
+  });
+  check("main docs", main, docs, ["plan", "history-and-dependencies", "gate"]);
+  check("PR with product changes", work, product, ["plan"], {
+    event: "pull_request",
+  });
+  check("concept capture", concept, spec, ["plan", "browser-chromium"]);
+  check("research capture with WebKit", `${full}-research-webkit`, docs, [
+    "plan",
+    "browser-chromium",
+    "browser-webkit",
+  ]);
+  check("task concept label", full, spec, ["plan", "browser-chromium"], {
+    labels: ["concept"],
+  });
+  check("concept changes product", concept, product, fullJobs);
+  check("labeled task changes product", full, product, fullJobs, {
+    labels: ["concept"],
+  });
+  check("concept changes workflows", concept, [file, ...docs], fullJobs);
+  check("concept diff unavailable", concept, [], fullJobs);
+  for (const job of diagnosticJobs)
+    check(`dispatch ${job}`, full, product, ["plan", job], {
+      event: "workflow_dispatch",
+      job,
+    });
+}
+
+function checkFullReuseFixtures() {
+  const self = "scripts/check-policy.mjs";
+  const run = {
+    id: 123,
+    head_sha: "a".repeat(40),
+    conclusion: "success",
+    event: "push",
+    head_branch: "full/DXVSI/task",
+    head_repository: { full_name: ownRepository },
+    path: ".github/workflows/gate.yml",
+  };
+  const eligible = (candidate) =>
+    isFullPush(candidate, ownRepository, run.head_sha, "456");
+  if (!eligible(run) || !passedGate([{ name: "gate", conclusion: "success" }]))
+    fail(self, "quick must reuse a green full push on the exact head");
+  for (const variant of [
+    { head_sha: "b".repeat(40) },
+    { conclusion: "failure" },
+    { event: "workflow_dispatch" },
+    { event: "pull_request" },
+    { head_branch: "DXVSI/task" },
+    { head_repository: { full_name: "someone/ade" } },
+    { path: ".github/workflows/quick.yml" },
+  ])
+    if (eligible({ ...run, ...variant }))
+      fail(
+        self,
+        `quick accepts an ineligible run: ${Object.keys(variant).join()}`,
+      );
+  if (
+    passedGate([{ name: "gate", conclusion: "skipped" }]) ||
+    passedGate([{ name: "Browser e2e (Chromium)", conclusion: "success" }])
+  )
+    fail(self, "quick accepts a skipped gate or a successful capture");
+}
+
 function checkWorkflows() {
   checkGuardFixtures();
   checkPrivateCheckFixtures();
+  checkFullReuseFixtures();
   for (const file of files.filter((path) =>
     /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path),
   )) {
@@ -934,6 +1074,11 @@ function checkWorkflows() {
     }
     for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
     checkGateName(file, workflow, jobs);
+    if (
+      file === ".github/workflows/gate.yml" ||
+      file === ".github/workflows/quick.yml"
+    )
+      checkLanePolicy(file, workflow, jobs);
     for (const name of privateCheckLate(jobs))
       fail(
         file,

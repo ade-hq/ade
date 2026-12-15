@@ -20,12 +20,28 @@ on:
   schedule:
     - cron: "17 21 * * *"
   workflow_dispatch:
+    inputs:
+      job:
+        description: Job to run after the plan
+        required: true
+        type: choice
+        options:
+          - browser-webkit
+          - browser-chromium
+          - phone
+          - unit
+          - check
+          - cross
+          - desktop-smoke
+          - desktop-core
+          - history-and-dependencies
+          - native
 
 permissions:
   contents: read
 
 concurrency:
-  group: ade-gate-${{ github.event_name }}-${{ github.ref }}
+  group: ade-gate-${{ github.event_name }}-${{ github.ref }}-${{ inputs.job || 'all' }}
   cancel-in-progress: true
 
 # Every Rust job builds from scratch, so incremental state is not kept, and
@@ -41,13 +57,16 @@ jobs:
     name: Plan and quick checks
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read
+      issues: read
+      pull-requests: read
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       green-run: ${{ steps.lane.outputs.green-run }}
+      job: ${{ steps.lane.outputs.job }}
     steps:
       - &checkout-history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,7 +93,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DIAGNOSTIC_JOB: ${{ inputs.job }}
           BEFORE: ${{ github.event.before }}
         run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
 
@@ -110,10 +129,35 @@ jobs:
           node scripts/check-policy.mjs
           node scripts/check-inventory.mjs
 
+      - name: Install the Linux build libraries
+        if: steps.lane.outputs.lane == 'full'
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh build
+
+      - name: Restore the Cargo download cache
+        if: steps.lane.outputs.lane == 'full'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &cargo-cache
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Compile the Linux workspace before starting the full gate
+        if: steps.lane.outputs.lane == 'full'
+        run: |
+          bun run build
+          cargo check --locked --workspace --all-targets
+
   browser-webkit:
     name: Browser e2e (WebKit)
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.lane == 'shots-webkit' ||
+      needs.plan.outputs.job == 'browser-webkit')
     runs-on: ubuntu-24.04
     timeout-minutes: 21
     env:
@@ -144,7 +188,15 @@ jobs:
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
         timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 10 || 6 }}
-        run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)"
+        shell: bash
+        env:
+          LANE: ${{ needs.plan.outputs.lane }}
+        run: |
+          specs=()
+          if [[ $LANE == shots* ]]; then
+            specs+=('/(projects|(concept|research)-[^/]+)\.spec\.ts$')
+          fi
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${specs[@]}"
 
       - name: Upload browser screenshots
         if: always()
@@ -158,7 +210,12 @@ jobs:
   browser-chromium:
     name: Browser e2e (Chromium)
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.lane == 'shots' ||
+      needs.plan.outputs.lane == 'shots-webkit' ||
+      needs.plan.outputs.job == 'browser-chromium')
     runs-on: ubuntu-24.04
     timeout-minutes: 17
     env:
@@ -172,7 +229,10 @@ jobs:
   phone:
     name: Build phone wasm and run phone e2e
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'phone')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -200,7 +260,10 @@ jobs:
   unit:
     name: ${{ matrix.name }}
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'unit')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -222,12 +285,7 @@ jobs:
       - &restore-cargo
         name: Restore the Cargo download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: &cargo-cache
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        with: *cargo-cache
       - name: Run Vitest
         if: matrix.suite == 'workspace'
         timeout-minutes: 1
@@ -259,7 +317,10 @@ jobs:
   check:
     name: Check
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'check')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -279,7 +340,10 @@ jobs:
   cross:
     name: Check Windows and macOS targets
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'cross')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -300,7 +364,10 @@ jobs:
   desktop-smoke:
     name: Desktop smoke
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'desktop-smoke')
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     env: &desktop-env
@@ -333,7 +400,10 @@ jobs:
   desktop-core:
     name: Desktop real-core e2e
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'desktop-core')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env: *desktop-env
@@ -361,7 +431,11 @@ jobs:
   history-and-dependencies:
     name: History and dependencies
     needs: plan
-    if: github.repository == 'ade-hq/ade' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.lane == 'docs')
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.lane == 'docs' ||
+      needs.plan.outputs.job == 'history-and-dependencies')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -392,7 +466,10 @@ jobs:
   native:
     name: ${{ matrix.name }} check and unit tests
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'native')
     strategy:
       # Each platform reports in the same run, whichever fails first.
       fail-fast: false
@@ -464,7 +541,9 @@ jobs:
         with: *cargo-cache
 
   gate:
-    name: gate
+    # A skipped check can satisfy branch protection. Only the counted push
+    # lanes may publish the required name, even when a job is skipped.
+    name: ${{ github.event_name == 'push' && needs.plan.outputs.lane != 'shots' && needs.plan.outputs.lane != 'shots-webkit' && 'gate' || 'Gate summary' }}
     needs:
       [
         plan,
@@ -479,7 +558,10 @@ jobs:
         history-and-dependencies,
         native,
       ]
-    if: ${{ always() && github.repository == 'ade-hq/ade' }}
+    if: >-
+      ${{ always() && github.repository == 'ade-hq/ade' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'push' && needs.plan.outputs.lane != 'shots' && needs.plan.outputs.lane != 'shots-webkit')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -25,8 +25,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # The quick checks run first and pick the lane (scripts/ci/lane.mjs): `quick`,
-  # or `docs` when only documents changed, where nothing is built or tested.
+  # Decide before installing dependencies. A green full gate on this SHA
+  # already ran the checks. Concept captures run on the lead's full/ push.
   plan:
     name: Plan and quick checks
     if: github.repository == 'ade-hq/ade'
@@ -35,6 +35,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: read
+      pull-requests: read
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
     steps:
@@ -60,23 +62,24 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
 
-      - &bun
-        name: Install pinned Bun
+      - name: Install pinned Bun
+        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         shell: bash
         run: bash scripts/ci/hosted-setup.sh bun
 
-      - &restore-bun
-        name: Restore the Bun download cache
+      - name: Restore the Bun download cache
+        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &bun-cache
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
 
-      - &install
-        name: Install locked dependencies
+      - name: Install locked dependencies
+        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         run: bun install --frozen-lockfile
 
       - name: Format, lint, types and the policy checks
+        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         run: |
           bun run format:check
           bun run lint
@@ -106,8 +109,13 @@ jobs:
       - name: Install pinned Bun, the build libraries, the keyring and a user bus
         shell: bash
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
-      - *restore-bun
-      - *install
+      - &restore-bun
+        name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *bun-cache
+      - &install
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
       - &restore-cargo
         name: Restore the Cargo download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -162,7 +170,10 @@ jobs:
   quick:
     name: quick
     needs: [plan, check, unit]
-    if: ${{ always() && github.repository == 'ade-hq/ade' }}
+    if: >-
+      ${{ always() && github.repository == 'ade-hq/ade' &&
+      needs.plan.outputs.lane != 'green' && needs.plan.outputs.lane != 'shots' &&
+      needs.plan.outputs.lane != 'shots-webkit' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -29,6 +29,13 @@ Development, pull requests, CI and task issues all live in `ade-hq/ade`. Its `ga
 - Logs, screenshots and other files for a task are attached to its issue or pull request, or taken from its CI run.
 - Credentials stay on the machine that uses them. Nobody on the project asks for a token, password or key in writing, and none belongs in the repository.
 
+## CI lanes
+
+- A push to a work branch starts the Linux quick checks. When a successful full push gate already exists for that exact commit, the planning job reuses it and skips the duplicate jobs.
+- A pull request runs the planning checks. The lead runs the gate that qualifies the commit for merge by pushing the exact head to `full/<branch>`.
+- A `full/<branch>` push takes screenshots only when the work branch ends in `-design-concept` or `-research`, or the GitHub task or an open PR for that head has the `concept` label, and the diff contains only documentation or dedicated `ui/e2e/concept-*.spec.ts` and `ui/e2e/research-*.spec.ts` files. Add `-webkit` to the suffix or the `concept-webkit` label to include WebKit. Product or CI edits take the full lane.
+- To investigate one job, the lead can dispatch `gate.yml` with the `job` input. That run covers the planning checks and the selected job. Merge qualification requires the `gate` check from a push.
+
 ## Windows and macOS
 
 The Windows and macOS checks run on GitHub's hosted runners. No member's machine runs CI jobs for `ade-hq/ade`, and the repository accepts no self-hosted runner.
