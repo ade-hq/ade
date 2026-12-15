@@ -193,7 +193,10 @@ for (const family of [
     const response = schemas[family][name.replace(/_request$/, "_response")];
     operations[request.properties.op.const] = typeObject({
       args: toType(request.properties.args, family),
-      result: toType(response.properties.result, family),
+      result:
+        response.$ref === "envelope.schema.json#/$defs/error_response_v1"
+          ? keyword(SyntaxKind.NeverKeyword)
+          : toType(response.properties.result, family),
       idempotent: literal(request.required?.includes("op_id") ?? false),
     });
   }

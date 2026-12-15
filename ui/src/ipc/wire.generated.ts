@@ -737,7 +737,7 @@ export type Wire = {
     };
     "terminal.send": {
       args: Common_control_terminal_send_args;
-      result: Common_control_terminal_send_result;
+      result: never;
       idempotent: true;
     };
     "terminal.wait": {
@@ -2085,14 +2085,6 @@ export type Common_control_terminal_send_args = {
   terminal_id: Common_Uuid7;
   expect_generation?: number;
   text: string;
-};
-
-export type Common_control_terminal_send_result = {
-  terminal_id: Common_Uuid7;
-  generation: number;
-  sent_at: Common_Timestamp;
-  submission: "confirmed" | "unconfirmed";
-  file?: string;
 };
 
 export type Common_control_terminal_wait_args = {
@@ -6024,6 +6016,14 @@ export type Common_ControlReceiptRequester =
   | {
       kind: "outside";
     };
+
+export type Common_control_terminal_send_result = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  sent_at: Common_Timestamp;
+  submission: "confirmed" | "unconfirmed";
+  file?: string;
+};
 
 export type Common_ControlPermissionReason =
   | "not_in_set"
