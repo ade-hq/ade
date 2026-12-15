@@ -116,14 +116,14 @@
     justify-self: stretch;
   }
 
-  .usage-resource-choice {
+  .segmented.usage-resource-choice {
     flex-wrap: nowrap;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: thin;
   }
 
-  .usage-resource-choice button {
+  .segmented.usage-resource-choice button {
     flex-shrink: 0;
   }
 }
