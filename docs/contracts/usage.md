@@ -94,6 +94,14 @@ What a `current` window draws:
 
 The `headline` is the `name` of the `current` window that ranks highest: a `reached` window above any window that is not, then the higher `used_percent`, ties going to the window listed first. A window with no percent that is not reached does not rank. Null when no window ranks. The rank only chooses the window. The bar and the amount always show the stored `used_percent` and `reached`, so a reached window without a percent draws the exhausted text, not 100%. The phone row draws the headline only; the detail draws all.
 
+#### 2.3.1 Burn history and forecast
+
+ADE retains up to 24 hours of locally stored account readings. Each sample carries the observed timestamp, source, window name, provider percent and explicit reset when supplied. The store retains readings at least five minutes apart and starts a new segment at a reset, source change, decreasing percent, missing window or missing percent. A failed read and a gap over two hours also break continuity. A cleared account reading drops its history. Upgrading starts from the latest stored reading. History is local to the account, including activity outside ADE that is already reflected in the provider reading. ADE estimates burn by subtracting provider percentages within one window cycle. It cannot measure usage across a reset or through a gap.
+
+A fresh, current window may carry `forecast`. Its `verdict` is `lasts_until_reset`, `runs_out_before_reset` or `not_enough_data`. To estimate, the core requires at least three observations spanning at least 30 minutes in the latest uninterrupted segment and the same explicit future reset in each. A reset inferred from window length, a missing percentage, or a reached window gives `not_enough_data`. For a stale or ended window the field is absent. A reading available only in memory has no persisted samples.
+
+An estimate carries `rate_pp_per_hour` (percentage points per hour), `sample_span_ms` and `runs_out_at` (UTC timestamp, null for zero burn or exhaustion beyond the reset). It projects from the last sample. Exhaustion at the reset counts as lasting until reset. `uncertainty` is `approximate` for every estimate and `variable` when the intervals' rates disagree on whether the quota lasts to the reset. These values describe past observations under a constant-rate assumption. They never change a launch gate.
+
 ### 2.4 Relations and order
 
 An account relates to a project in up to four ways at `as_of`. An account carries every relation that holds:
@@ -163,6 +171,8 @@ The view subscribes to the topics `accounts`, `roles`, `terminals`, `projects` a
 ### 3.1 Tokens and periods
 
 A period is a whole number of bucket hours ending with the current one: `to` is the start of the UTC hour after `as_of`, and `from` is `to` minus 24, 168 or 720 hours for `24h`, `7d` and `30d`. A bucket counts when `from ≤ hour < to`. Periods roll; they are not calendar days, so they mean the same in every time zone. A bucket's hour is that of its record's timestamp, or of the time the adapter read the record when the record has none (adapters 7 rule 6).
+
+`usage.spend` also accepts a UTC calendar month as `period` in `YYYY-MM` form. `from` is midnight on the first day of that month. `to` is the earlier of the following month boundary and the UTC hour after `as_of`. Future months are invalid. Spend offers the current month and earlier months that intersect the ledger's 400-day retention. The same filter, price and launch coverage rules apply. Results for month periods add `month_coverage`: `retained_from` is the first hour within the selected period eligible for retention, or null when the entire period is outside retention. `first_recorded_hour` and `last_recorded_hour` are the earliest and latest matching bucket hours, or null when no bucket matches. They mark the extent of observed usage. The ledger does not attest to collection in the hours between them. The Models period and rolling spend-cap periods keep their existing bounds.
 
 Each row carries:
 
@@ -1115,7 +1125,7 @@ Sizes are my estimate of the change, tests included. Every card adds tests, fixt
 | --- | --- | --- |
 | O-1 | Spend caps (3.7): how a cap is enforced when the equivalent is `partial`, `none` or a lower bound, and whether S10-h waits for it. | Automatic moves take only non-metered targets (accounts A1), so they involve no cap; the lead may let S10-h's automatic moves go ahead without cap enforcement and keep moves onto metered accounts off until a card defines the rule. |
 | O-2 | How rate updates reach installed copies between releases. | With releases for now; the separate update channel for built-in content in `docs/product.md` can carry the file later. |
-| O-3 | Month-over-month comparison in «Расход» (core-ipc 13.4 keeps 400 days for it). | Not in these cards; the wire's `period` can gain longer periods later. |
+| O-3 | Side-by-side month comparison in «Расход». | ADE-212 adds selection of one calendar month at a time (3.1). |
 | O-4 | The owner's own rates for a negotiated API price. | Not in these cards; an owner file beside `config.toml` with the same entry shape is a small addition if asked. |
 | O-5 | The decision log of ADE's own model pick in «Модели». | A later card adds it as another part of the view; nothing here blocks it. The pick itself needs separate inputs, not these views' text: the reading's source, window amounts and reset evidence, the verdict at move time and its freshness, the ceiling and share gates, the allowed order, the saved and bound account, metering and the departure fence. Prices and coverage can inform a later policy but never prove room or a charge. |
 | O-6 | Evidence the store does not keep: the reader's completeness flag (2.2), why a read gave nothing (2.2), a fallback mark on a bucket's model or hour (3.4), why a launch has no usage (3.6). | Each needs a reader or adapter change and a migration. Not in these cards; a later card adds the one a view needs, and the view then shows it in place of `unknown`. |

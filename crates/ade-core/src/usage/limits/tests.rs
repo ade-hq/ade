@@ -939,3 +939,77 @@ fn an_out_of_range_weight_is_a_store_error_on_both_paths_and_never_a_panic() {
         (20_000, 0)
     );
 }
+
+fn forecast_at(samples: &[(i64, f64, i64)]) -> serde_json::Value {
+    let fixture = Fixture::new();
+    fixture.account(claude("k1", 1));
+    {
+        let handle = fixture.service.store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        let mut account = store.account("k1").unwrap().unwrap();
+        for &(at, used, reset) in samples {
+            let observed = reading(
+                LimitSource::ClaudeStatusline,
+                at,
+                LimitVerdict::Room,
+                vec![window("five_hour", Some(used), Some(reset))],
+            );
+            store
+                .save_account_limits(&mut account, Some(observed), at)
+                .unwrap();
+        }
+    }
+    let result = at(&fixture, None, AS_OF);
+    let window = &body(find(&result, "k1")).windows[0];
+    serde_json::to_value(window).unwrap()["forecast"].clone()
+}
+
+#[test]
+fn forecast_with_thin_samples_has_no_projection() {
+    let forecast = forecast_at(&[(AS_OF, 70.0, AS_OF + HOUR)]);
+    assert_eq!(forecast["verdict"], "not_enough_data");
+    assert!(forecast.get("rate_pp_per_hour").is_none());
+    assert!(forecast.get("runs_out_at").is_none());
+}
+
+#[test]
+fn forecast_does_not_mix_observations_across_a_reset() {
+    let past_reset = AS_OF - 20 * MINUTE;
+    let reset = AS_OF + HOUR;
+    let forecast = forecast_at(&[
+        (AS_OF - HOUR, 35.0, past_reset),
+        (AS_OF - 45 * MINUTE, 60.0, past_reset),
+        (AS_OF - 15 * MINUTE, 5.0, reset),
+        (AS_OF, 10.0, reset),
+    ]);
+    assert_eq!(forecast["verdict"], "not_enough_data");
+    assert!(forecast.get("rate_pp_per_hour").is_none());
+}
+
+#[test]
+fn forecast_with_flat_rate_lasts_until_reset() {
+    let reset = AS_OF + HOUR;
+    let forecast = forecast_at(&[
+        (AS_OF - 30 * MINUTE, 70.0, reset),
+        (AS_OF - 15 * MINUTE, 70.0, reset),
+        (AS_OF, 70.0, reset),
+    ]);
+    assert_eq!(forecast["verdict"], "lasts_until_reset");
+    assert_eq!(forecast["rate_pp_per_hour"].as_f64(), Some(0.0));
+    assert_eq!(forecast["sample_span_ms"], 30 * MINUTE);
+    assert!(forecast["runs_out_at"].is_null());
+}
+
+#[test]
+fn forecast_with_fast_burn_runs_out_before_reset() {
+    let reset = AS_OF + HOUR;
+    let forecast = forecast_at(&[
+        (AS_OF - 30 * MINUTE, 30.0, reset),
+        (AS_OF - 15 * MINUTE, 60.0, reset),
+        (AS_OF, 90.0, reset),
+    ]);
+    assert_eq!(forecast["verdict"], "runs_out_before_reset");
+    assert_eq!(forecast["rate_pp_per_hour"].as_f64(), Some(120.0));
+    assert_eq!(forecast["runs_out_at"], timestamp(AS_OF + 5 * MINUTE));
+    assert_eq!(forecast["uncertainty"], "approximate");
+}
