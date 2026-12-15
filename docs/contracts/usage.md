@@ -1188,12 +1188,18 @@ read. Each amount is rounded from its own aggregate. The project column stays
 visible during horizontal scrolling. An omitted request flag
 keeps the existing response. Non-project breakdowns omit the matrix.
 
-Spend also offers a Task kind view. S3 task usage counts tokens over an
-assignment, generation and model. It retains neither a bucket hour nor the
-per-response time with those totals. Model outcomes can sample tasks by
-closure date, but that cannot place their spend in the selected time period.
-The Spend view shows that period attribution is unavailable until ADE stores
-that evidence. It does not use role names as task kinds or report zero.
+Spend offers an all-time Task kinds view. When called with `task_kinds: true`,
+`usage.spend` adds `task_kinds` beside the period-based results. Each row gives
+the task kind, the number of distinct tasks with saved usage, and counted tokens
+(input, cache writes and output) across those tasks' assignments. These rows
+honor a project filter. The view requests only that filter and hides the period
+control. An empty array means no task usage was recorded. The field is omitted
+when unrequested.
+
+S3 task usage stores assignment totals by generation and model without a bucket
+hour or per-response date. The view labels the scope «Всё время» and explains
+why it has token totals and no API price. Both period attribution and dated API
+pricing need the dates of the underlying requests.
 
 Limits names the saved subscription ceiling and project shares through 2.5.
 For metered accounts the detail shows that provider balance and billing cycle
@@ -1210,8 +1216,9 @@ do not break an otherwise continuous history (2.3.1). A reset that goes
 missing, a passed reset after use, and changes on either side of the idle
 sequence still follow the normal boundary rules.
 
-Calendar month boundaries are UTC even when displayed observations use local
-time. The picker refreshes within a minute of a UTC month boundary while open and
+Calendar months use UTC because adehq stores usage in whole UTC hours, which
+cannot be split at local month boundaries in every time zone. Observations
+display in local time. The picker refreshes within a minute of a UTC month boundary while open and
 keeps the selected month. Launch rows have 90-day retention, so the
 missing-launch count can understate gaps for a calendar period that starts
 before that horizon. The core sets `month_coverage.launch_history_partial: true`

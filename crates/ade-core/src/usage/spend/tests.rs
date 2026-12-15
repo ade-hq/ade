@@ -1239,6 +1239,72 @@ fn project_account_matrix_keeps_unknown_accounts_and_period_totals() {
 }
 
 #[test]
+fn task_kind_totals_include_all_recorded_assignments_and_respect_project_scope() {
+    let fixture = base();
+    let old = AS_OF - 500 * 24 * HOUR;
+    fixture.with(|store| {
+        let db = store.connection();
+        for (task, project, kind, at) in [
+            ("a", "p1", "implementation", old),
+            ("b", "p1", "research", AS_OF),
+            ("c", "p2", "research", AS_OF),
+        ] {
+            db.execute(
+                "INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,close,created_by,
+                                    created_at,opened_at,updated_at,closed_at)
+                 VALUES (?1,?2,?1,?1,?3,'closed','merge',json_object('outcome','merged'),'{}',
+                         ?4,?4,?4,?4)",
+                rusqlite::params![task, project, kind, at],
+            )
+            .unwrap();
+            for (purpose, id) in [("work", format!("{task}-work")), ("review", format!("{task}-review"))] {
+                db.execute(
+                    "INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at,ended_at)
+                     VALUES (?1,?2,?3,?4,1,'{}',?5,?5)",
+                    rusqlite::params![id, task, if project == "p1" { "r1" } else { "r3" }, purpose, at],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO task_usage (assignment_id,terminal_id,generation,model,input_tokens,
+                                             cache_read_tokens,cache_write_tokens,output_tokens)
+                     VALUES (?1,?1,1,'model',10,1000,20,30)",
+                    [&id],
+                )
+                .unwrap();
+            }
+        }
+    });
+    let mut request =
+        serde_json::to_value(args(UsageDimension::Project, UsagePeriod::Day)).unwrap();
+    request["task_kinds"] = serde_json::json!(true);
+    let spend = |value| {
+        serde_json::to_value(run(
+            &fixture,
+            &empty_table(),
+            &serde_json::from_value(value).expect("task kind spend request"),
+        ))
+        .unwrap()
+    };
+    let all = spend(request.clone());
+    assert_eq!(
+        all["task_kinds"],
+        serde_json::json!([
+            {"kind":"implementation","tasks":1,"counted_tokens":120},
+            {"kind":"research","tasks":2,"counted_tokens":240}
+        ]),
+    );
+    request["filter"] = serde_json::json!({"project_id": "p1"});
+    let project = spend(request);
+    assert_eq!(
+        project["task_kinds"],
+        serde_json::json!([
+            {"kind":"implementation","tasks":1,"counted_tokens":120},
+            {"kind":"research","tasks":1,"counted_tokens":120}
+        ]),
+    );
+}
+
+#[test]
 fn calendar_month_marks_the_limits_of_launch_coverage() {
     let fixture = Fixture::new();
     let month = |value: &str| serde_json::from_value(serde_json::json!(value)).unwrap();
