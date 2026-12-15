@@ -713,6 +713,13 @@ export function TaskBoard(props: {
     </For>
   );
   const hasBoard = () => Boolean(sprints?.list().length || tasks().length);
+  const newTaskInHeading = () =>
+    Boolean(
+      props.session.board &&
+      (hasBoard() || sprints?.available()) &&
+      !mode() &&
+      selected()?.state !== "completed",
+    );
 
   return (
     <section
@@ -727,33 +734,30 @@ export function TaskBoard(props: {
         <Show when={shown().length && selected()?.state !== "completed"}>
           <span class="count">{strings.number(shown().length)}</span>
         </Show>
-        <Show when={sprints?.available()}>
-          <button
-            type="button"
-            class="quiet sprint-new"
-            aria-expanded={mode() === "create" ? "true" : "false"}
-            disabled={!sprintWritable() || Boolean(mode()) || starting()}
-            onClick={(event) => openMode("create", event.currentTarget)}
-          >
-            {sprintText.new}
-          </button>
-        </Show>
-        <Show
-          when={
-            hasBoard() &&
-            props.session.board &&
-            !mode() &&
-            selected()?.state !== "completed"
-          }
-        >
-          <button
-            type="button"
-            class="quiet board-new"
-            data-opener="board:new"
-            onClick={() => props.onCreate("board:new")}
-          >
-            {text.newTask}
-          </button>
+        <Show when={sprints?.available() || newTaskInHeading()}>
+          <div class="board-heading-actions">
+            <Show when={sprints?.available()}>
+              <button
+                type="button"
+                class="quiet sprint-new"
+                aria-expanded={mode() === "create" ? "true" : "false"}
+                disabled={!sprintWritable() || Boolean(mode()) || starting()}
+                onClick={(event) => openMode("create", event.currentTarget)}
+              >
+                {sprintText.new}
+              </button>
+            </Show>
+            <Show when={newTaskInHeading()}>
+              <button
+                type="button"
+                class="quiet"
+                data-opener="board:new"
+                onClick={() => props.onCreate("board:new")}
+              >
+                {text.newTask}
+              </button>
+            </Show>
+          </div>
         </Show>
       </div>
       <Show when={sprints?.loadFailed()}>
@@ -789,7 +793,7 @@ export function TaskBoard(props: {
           fallback={
             <div class="region-empty board-empty">
               <p>{props.single ? text.empty : strings.team.tasks.empty}</p>
-              <Show when={props.session.board}>
+              <Show when={props.session.board && !newTaskInHeading()}>
                 <button
                   type="button"
                   class="quiet"
@@ -846,7 +850,7 @@ export function TaskBoard(props: {
                   type="search"
                   class="role-input"
                   aria-label={text.search}
-                  placeholder={text.search}
+                  placeholder={text.searchPlaceholder}
                   value={props.filters.query}
                   onInput={(event) =>
                     props.onFilter({ query: event.currentTarget.value })

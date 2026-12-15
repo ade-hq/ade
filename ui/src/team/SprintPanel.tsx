@@ -26,6 +26,7 @@ import {
   sprintDates,
   sprintErrorReason,
   sprintOptions,
+  sprintProgress,
   type ProjectSprints,
 } from "./sprints";
 import type { Task } from "./team-source";
@@ -192,11 +193,7 @@ export function SprintHeader(props: {
   onComplete: (opener: HTMLButtonElement) => void;
 }) {
   const head = createUniqueId();
-  const progress = () =>
-    text.progress(
-      props.tasks.filter((task) => boardStatus(task) === "done").length,
-      props.tasks.length,
-    );
+  const progress = createMemo(() => sprintProgress(props.tasks));
   const remaining = () => {
     const today = calendarDate();
     if (props.sprint.state === "completed") return "";
@@ -230,8 +227,8 @@ export function SprintHeader(props: {
         <Show when={remaining()}>
           <li>{remaining()}</li>
         </Show>
-        <Show when={props.sprint.state !== "completed" && props.tasks.length}>
-          <li>{progress()}</li>
+        <Show when={props.sprint.state !== "completed" && progress().total}>
+          <li>{text.progress(progress().done, progress().total)}</li>
         </Show>
       </ul>
       <Show when={props.sprint.goal}>

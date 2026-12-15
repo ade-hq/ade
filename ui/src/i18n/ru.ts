@@ -1386,6 +1386,7 @@ export const ru: typeof en = {
       noMatches: "Нет задач по этим фильтрам.",
       emptyColumn: "Нет задач",
       search: "Поиск по названию или номеру",
+      searchPlaceholder: "Поиск задач",
       who: "Кто что делает",
       board: "Доска",
       archived: "Архив",

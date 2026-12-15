@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type {
   Common_Project,
   Common_Sprint,
@@ -911,6 +917,10 @@ const sprintCopy = {
     picker: "Sprint",
     allTasks: "All tasks",
     newSprint: "New sprint",
+    newTask: "New task",
+    progress: "1 of 3 done",
+    search: "Search tasks",
+    searchName: "Search by title or key",
     complete: "Complete sprint",
     destination: "Move unfinished tasks to",
     changed: "The list changed. Check it before completing the sprint.",
@@ -928,6 +938,10 @@ const sprintCopy = {
     picker: "Спринт",
     allTasks: "Все задачи",
     newSprint: "Новый спринт",
+    newTask: "Новая задача",
+    progress: "Выполнено 1 из 3",
+    search: "Поиск задач",
+    searchName: "Поиск по названию или номеру",
     complete: "Завершить спринт",
     destination: "Куда перенести незавершённые задачи",
     changed: "Список изменился. Проверьте его перед завершением.",
@@ -1016,6 +1030,15 @@ async function chooseByKeyboard(page: Page, label: string, steps: number) {
   await page.keyboard.press("Enter");
 }
 
+async function expectCenteredSprintActions(region: Locator) {
+  const buttons = region.getByRole("button");
+  await expect(buttons).toHaveCount(2);
+  for (const button of await buttons.all()) {
+    await expect(button).toHaveCSS("justify-content", "center");
+    await expect(button).toHaveCSS("text-align", "center");
+  }
+}
+
 for (const width of [390, 1024, 1200, 1440]) {
   for (const locale of ["en", "ru"] as const) {
     test.describe(`Sprint screen at ${width}px in ${locale}`, () => {
@@ -1061,10 +1084,44 @@ for (const width of [390, 1024, 1200, 1440]) {
         ).toBeVisible();
         await expect(page.locator('[data-board-card="PAY-1"]')).toBeVisible();
         await expect(page.locator('[data-board-card="PAY-72"]')).toHaveCount(0);
+        const header = page.locator(".sprint-header");
+        await expect(header).toContainText(copy.progress);
+        await expect(
+          page.getByRole("searchbox", { name: copy.searchName, exact: true }),
+        ).toHaveAttribute("placeholder", copy.search);
+        const createButtons = page
+          .locator(".board-heading-actions")
+          .getByRole("button");
+        await expect(createButtons).toHaveText([copy.newSprint, copy.newTask]);
+        if (width === 390) {
+          await expectCenteredSprintActions(header);
+          expect(
+            await createButtons.evaluateAll(([sprint, task]) => {
+              const title = sprint
+                ?.closest(".board-heading")
+                ?.querySelector("h3");
+              if (!title || !sprint || !task) return false;
+              const first = sprint.getBoundingClientRect();
+              const last = task.getBoundingClientRect();
+              return (
+                first.top === last.top &&
+                first.top >= title.getBoundingClientRect().bottom
+              );
+            }),
+          ).toBe(true);
+        }
         if (width >= 1024)
           await expect(page.locator("nav.rail .project-list")).toBeVisible();
-        if (width >= 1200)
+        if (width >= 1200) {
           await expect(page.locator(".workspace > .sections")).toBeVisible();
+          const rowGap = await page
+            .locator(".board-toolbar")
+            .evaluate((toolbar) => getComputedStyle(toolbar).rowGap);
+          await expect(page.locator(".board-filters")).toHaveCSS(
+            "row-gap",
+            rowGap,
+          );
+        }
         await captureSprint(page, info, `sprint-${locale}-active`);
 
         await chooseByKeyboard(page, copy.picker, 1);
@@ -1113,6 +1170,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(completion).toContainText("PAY-75");
         await expect(completion).toContainText("PAY-74");
         await expect(finish).toBeEnabled();
+        if (width === 390) await expectCenteredSprintActions(completion);
         await captureSprint(page, info, `sprint-${locale}-completing`);
 
         await page.keyboard.press("Tab");
@@ -1147,6 +1205,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           name: copy.start,
           exact: true,
         });
+        if (width === 390) await expectCenteredSprintActions(header);
         await start.focus();
         await page.keyboard.press("Enter");
         await expect(page.locator(".sprint-header")).toContainText(copy.active);

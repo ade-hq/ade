@@ -1392,6 +1392,7 @@ export const en = {
       noMatches: "No tasks match these filters.",
       emptyColumn: "No tasks",
       search: "Search by title or key",
+      searchPlaceholder: "Search tasks",
       who: "Work by assignee",
       board: "Board",
       archived: "Archived",

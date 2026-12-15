@@ -9,7 +9,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { columns } from "./board";
-import type { SprintActions } from "./team-source";
+import type { SprintActions, Task } from "./team-source";
 
 const order = { active: 0, planned: 1, completed: 2 };
 
@@ -91,6 +91,17 @@ export function sprintDates(start: string, end: string) {
     timeZone: "UTC",
   });
   return format.formatRange(new Date(start), new Date(end));
+}
+
+export function sprintProgress(tasks: readonly Pick<Task, "board">[]) {
+  let done = 0;
+  let total = 0;
+  for (const { board } of tasks) {
+    if (!board || board.archived_at) continue;
+    total++;
+    if (board.status === "done") done++;
+  }
+  return { done, total };
 }
 
 export function outcomeOf(
