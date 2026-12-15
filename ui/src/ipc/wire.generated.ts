@@ -770,6 +770,16 @@ export type Wire = {
       result: Common_task_result;
       idempotent: true;
     };
+    "task.comment": {
+      args: Common_task_comment_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
+    "task.archive": {
+      args: Common_task_archive_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
     "task.dispatch": {
       args: Common_task_dispatch_args;
       result: Common_task_result;
@@ -2047,6 +2057,7 @@ export type Common_control_terminal_wait_result = {
 };
 
 export type Common_task_list_args = {
+  board?: Common_TaskBoardFilter;
   project_id: Common_Uuid7;
   state?: "open" | "closed" | "all";
   parent_id?: Common_Uuid7;
@@ -2089,6 +2100,7 @@ export type Common_task_report_result = {
 };
 
 export type Common_task_create_args = {
+  board?: Common_TaskBoardPatch;
   project_id: Common_Uuid7;
   key?: Common_TaskKey;
   title: string;
@@ -2107,6 +2119,8 @@ export type Common_task_result = {
 };
 
 export type Common_task_update_args = {
+  board?: Common_TaskBoardPatch;
+  parent_id?: Common_Uuid7 | null;
   task_id: Common_Uuid7;
   title?: string;
   kind?: Common_TaskKind;
@@ -2116,6 +2130,15 @@ export type Common_task_update_args = {
   worktree_id?: Common_Uuid7;
   stacked_on?: Common_Uuid7 | null;
   max_review_rounds?: number;
+};
+
+export type Common_task_comment_args = {
+  task_id: Common_Uuid7;
+  body: Common_TaskCommentBody;
+};
+
+export type Common_task_archive_args = {
+  task_id: Common_Uuid7;
 };
 
 export type Common_task_dispatch_args = {
@@ -3613,6 +3636,14 @@ export type Common_ControlTab = {
   limit: Common_AdapterLimit | null;
 };
 
+export type Common_TaskBoardFilter = {
+  status?: Common_TaskBoardStatus;
+  assignee?: Common_TaskBoardAssignee;
+  label?: Common_TaskBoardLabel;
+  sprint_id?: Common_Uuid7;
+  archived?: boolean;
+};
+
 export type Common_TaskHolder =
   | {
       kind: "role";
@@ -3632,6 +3663,7 @@ export type Common_TaskSummary = {
   state: Common_TaskState;
   step: Common_TaskStep;
   status: Common_TaskStatus;
+  board?: Common_TaskBoard;
   holder: {
     holder: Common_TaskHolder;
     assignment_id: Common_Uuid7;
@@ -3709,6 +3741,8 @@ export type Common_TaskEvent = {
   by: Common_TaskActor;
   at: Common_Timestamp;
   data: {
+    board?: Common_TaskBoard;
+    comment?: Common_TaskCommentBody;
     assignment_id?: Common_Uuid7;
     receipt_id?: Common_Uuid7;
     finding?: Common_TaskFindingId;
@@ -3735,6 +3769,14 @@ export type Common_TaskReportRef = {
   kept: boolean;
 };
 
+export type Common_TaskBoardPatch = {
+  status?: Common_TaskBoardStatus;
+  position?: number;
+  assignees?: Common_TaskBoardAssignee[];
+  labels?: Common_TaskBoardLabel[];
+  sprint_id?: Common_Uuid7 | null;
+};
+
 export type Common_TaskKey = string;
 
 export type Common_TaskKind =
@@ -3745,6 +3787,8 @@ export type Common_TaskWords = {
   said_at?: Common_Timestamp;
   source?: string;
 };
+
+export type Common_TaskCommentBody = string;
 
 export type Common_TaskText = string;
 
@@ -4902,12 +4946,31 @@ export type Common_ControlLaunch = {
   at: Common_Timestamp;
 };
 
+export type Common_TaskBoardStatus =
+  "backlog" | "todo" | "in_progress" | "done";
+
+export type Common_TaskBoardAssignee = {
+  kind: "person" | "role";
+  id: Common_Uuid7;
+};
+
+export type Common_TaskBoardLabel = string;
+
 export type Common_TaskState = "open" | "closed";
 
 export type Common_TaskStep = "pm" | "lead" | "worker" | "review" | "merge";
 
 export type Common_TaskStatus =
   "working" | "waiting" | "owner" | "returned" | "failed" | "closed";
+
+export type Common_TaskBoard = {
+  status: Common_TaskBoardStatus;
+  position: number;
+  assignees: Common_TaskBoardAssignee[];
+  labels: Common_TaskBoardLabel[];
+  sprint_id: Common_Uuid7 | null;
+  archived_at: Common_Timestamp | null;
+};
 
 export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
 

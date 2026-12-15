@@ -40,6 +40,8 @@ impl Command {
                 "report" => "task.report",
                 "create" => "task.create",
                 "update" => "task.update",
+                "comment" => "task.comment",
+                "archive" => "task.archive",
                 "dispatch" => "task.dispatch",
                 "return" => "task.return",
                 "recall" => "task.recall",
@@ -58,7 +60,11 @@ impl Command {
             worktree: None,
         };
         let options = match action {
-            "list" => Options::parse(words, &[], &["--mine", "--closed"])?,
+            "list" => Options::parse(
+                words,
+                &["--board-status", "--assignee", "--label", "--sprint"],
+                &["--mine", "--closed", "--active", "--archived"],
+            )?,
             "create" => Options::parse(
                 words,
                 &[
@@ -71,6 +77,11 @@ impl Command {
                     "--parent",
                     "--stacked-on",
                     "--key",
+                    "--board-status",
+                    "--position",
+                    "--assignees",
+                    "--labels",
+                    "--sprint",
                 ],
                 &[],
             )?,
@@ -87,9 +98,16 @@ impl Command {
                     "--stacked-on",
                     "--max-rounds",
                     "--worktree",
+                    "--parent",
+                    "--board-status",
+                    "--position",
+                    "--assignees",
+                    "--labels",
+                    "--sprint",
                 ],
                 &[],
             )?,
+            "comment" => Options::parse(words, &["--body"], &[])?,
             "dispatch" => Options::parse(
                 words,
                 &[
@@ -146,6 +164,27 @@ impl Command {
                 if options.has("--mine") {
                     command.input["holder"] = Value::Null;
                 }
+                let mut filter = json!({});
+                strings(
+                    &mut filter,
+                    &options,
+                    &[("--board-status", "status"), ("--label", "label")],
+                );
+                if let Some(assignee) = options.value("--assignee") {
+                    filter["assignee"] = board_assignee(assignee)?;
+                }
+                if let Some(sprint) = options.value("--sprint") {
+                    filter["sprint_id"] = json!(id(sprint, "Sprint id")?);
+                }
+                match (options.has("--active"), options.has("--archived")) {
+                    (true, true) => return Err(Failure::usage("Choose --active or --archived")),
+                    (true, false) => filter["archived"] = json!(false),
+                    (false, true) => filter["archived"] = json!(true),
+                    (false, false) => {}
+                }
+                if filter != json!({}) {
+                    command.input["board"] = filter;
+                }
             }
             "report" => {
                 command.input["report_id"] = json!(id(&options.one_name()?, "Report id")?);
@@ -178,7 +217,11 @@ impl Command {
                         "source":options.require("--source")?
                     }]);
                 }
-                command.link(&options, "--parent", "parent_id");
+                if !create && options.value("--parent") == Some("none") {
+                    command.input["parent_id"] = Value::Null;
+                } else {
+                    command.link(&options, "--parent", "parent_id");
+                }
                 if !create && options.value("--stacked-on") == Some("none") {
                     command.input["stacked_on"] = Value::Null;
                 } else {
@@ -191,6 +234,39 @@ impl Command {
                     "max_review_rounds",
                 )?;
                 command.worktree = options.value("--worktree").map(str::to_owned);
+                let mut patch = json!({});
+                strings(&mut patch, &options, &[("--board-status", "status")]);
+                number(&mut patch, &options, "--position", "position")?;
+                if let Some(assignees) = options.value("--assignees") {
+                    let assignees = if assignees.is_empty() {
+                        Vec::new()
+                    } else {
+                        assignees
+                            .split(',')
+                            .map(board_assignee)
+                            .collect::<Result<Vec<_>, _>>()?
+                    };
+                    patch["assignees"] = json!(assignees);
+                }
+                if let Some(labels) = options.value("--labels") {
+                    let labels: Vec<String> = serde_json::from_str(labels)
+                        .map_err(|_| Failure::usage("--labels requires a JSON array of strings"))?;
+                    patch["labels"] = json!(labels);
+                }
+                if let Some(sprint) = options.value("--sprint") {
+                    patch["sprint_id"] = if sprint == "none" {
+                        Value::Null
+                    } else {
+                        json!(id(sprint, "Sprint id")?)
+                    };
+                }
+                if patch != json!({}) {
+                    command.input["board"] = patch;
+                }
+            }
+            "comment" => {
+                command.input["body"] =
+                    json!(read_file(options.require("--body")?, "comment", 16 * 1024)?);
             }
             "dispatch" => {
                 command.to = Some(options.require("--to")?.into());
@@ -355,6 +431,9 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
             "task.events" => {
                 for event in items(result, "events") {
                     row(event, &["n", "kind", "at"]);
+                    if let Some(body) = event["data"]["comment"].as_str() {
+                        println!("{body}");
+                    }
                 }
             }
             "task.report" => {
@@ -385,6 +464,14 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn board_assignee(value: &str) -> Result<Value, Failure> {
+    let (kind, value) = value
+        .split_once(':')
+        .filter(|(kind, _)| matches!(*kind, "person" | "role"))
+        .ok_or_else(|| Failure::usage("Give an assignee as person:UUID or role:UUID"))?;
+    Ok(json!({"kind":kind, "id":id(value, "Assignee id")?}))
 }
 
 pub(super) struct Assignment {

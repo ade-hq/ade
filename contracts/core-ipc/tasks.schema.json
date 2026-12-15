@@ -139,6 +139,58 @@
         }
       }
     },
+    "task_comment_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.comment"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_comment_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_comment_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
+    "task_archive_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.archive"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_archive_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_archive_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
     "task_dispatch_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

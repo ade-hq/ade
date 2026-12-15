@@ -125,6 +125,8 @@ requests! {
     TaskReport(Call<tasks::TaskReportArgs>) => "task.report", "tasks", "task_report_request";
     TaskCreate(IdempotentCall<tasks::TaskCreateArgs>) => "task.create", "tasks", "task_create_request";
     TaskUpdate(IdempotentCall<tasks::TaskUpdateArgs>) => "task.update", "tasks", "task_update_request";
+    TaskComment(IdempotentCall<tasks::TaskCommentArgs>) => "task.comment", "tasks", "task_comment_request";
+    TaskArchive(IdempotentCall<tasks::TaskArchiveArgs>) => "task.archive", "tasks", "task_archive_request";
     TaskDispatch(IdempotentCall<tasks::TaskDispatchArgs>) => "task.dispatch", "tasks", "task_dispatch_request";
     TaskReturn(IdempotentCall<tasks::TaskReturnArgs>) => "task.return", "tasks", "task_return_request";
     TaskRecall(IdempotentCall<tasks::TaskRecallArgs>) => "task.recall", "tasks", "task_recall_request";

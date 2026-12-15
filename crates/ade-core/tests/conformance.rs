@@ -198,7 +198,9 @@ fn response(example: &Example) -> Value {
         "tasks.schema.json#/$defs/task_create_response" => {
             round_trip::<Success<tasks::TaskResult>>(example)
         }
-        "tasks.schema.json#/$defs/task_update_response" => {
+        "tasks.schema.json#/$defs/task_update_response"
+        | "tasks.schema.json#/$defs/task_comment_response"
+        | "tasks.schema.json#/$defs/task_archive_response" => {
             round_trip::<Success<tasks::TaskResult>>(example)
         }
         "tasks.schema.json#/$defs/task_dispatch_response" => {

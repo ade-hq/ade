@@ -116,7 +116,7 @@ The open assignments of a task form one chain. The PM holds the task for `plan`,
 | `work` | any role without another open `work` or `review` | lead, PM, owner | `worker` |
 | `review` | any role that 5.2 accepts, usually with the set `reviewer` | lead, PM, owner | `review` |
 
-A small team without a lead works the same way: the PM hands `work` and `review` out itself. In a project in single-agent mode (adapters 9) the operations of this contract are refused (`conflict`, `details.reason: "single_agent_project"`), and the window shows no tasks.
+A small team without a lead works the same way: the PM hands `work` and `review` out itself. In single-agent mode (adapters 9), [built-in board operations](task-board.md) work through IPC and the CLI. Execution operations still require a team project and return `conflict` with `details.reason: "single_agent_project"` otherwise.
 
 ### 2.2 Operations
 
@@ -960,6 +960,8 @@ Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `tas
 | `task.report` | read | task | none needed | `task_report_args` / `task_report_result` |
 | `task.create` | write | project | `op_id` | `task_create_args` / `task_result` |
 | `task.update` | write | task | `op_id` | `task_update_args` / `task_result` |
+| `task.comment` | write | task | `op_id` | `task_comment_args` / `task_result` |
+| `task.archive` | write | task | `op_id` | `task_archive_args` / `task_result` |
 | `task.dispatch` | write | task | `op_id` | `task_dispatch_args` / `task_result` |
 | `task.return` | write | task | `op_id` | `task_return_args` / `task_result` |
 | `task.recall` | write | task | `op_id` | `task_recall_args` / `task_result` |
@@ -992,7 +994,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `task.list`, `task.get`, `task.events`, `task.report`, `task.policy.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
-| `task.create` | P | P | no | no | no | no | no |
+| `task.create`, `task.comment`, `task.archive` | P | P | no | no | no | no | no |
 | `task.update`, `task.dispatch`, `agent.start` with `task`, `task.recall`, `task.close`, `task.reopen` | H | H | no | no | no | no | no |
 | `task.reassign` | P | S | no | no | no | no | no |
 | `task.return` | H, O | H, O | no | O | O | no | no |

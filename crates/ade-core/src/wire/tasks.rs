@@ -17,6 +17,8 @@ pub const OPS: &[&str] = &[
     "task.report",
     "task.create",
     "task.update",
+    "task.comment",
+    "task.archive",
     "task.dispatch",
     "task.return",
     "task.recall",
@@ -407,6 +409,8 @@ pub struct TaskSummary {
     pub state: TaskState,
     pub step: TaskStep,
     pub status: TaskStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<TaskBoard>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub holder: Option<TaskCurrentHolder>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -428,6 +432,77 @@ pub struct TaskSummary {
     pub outcome: Option<TaskOutcome>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+wire_enum!(TaskBoardStatus {
+    Backlog,
+    Todo,
+    InProgress,
+    Done
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TaskBoardAssignee {
+    Person { id: Uuid7 },
+    Role { id: Uuid7 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskBoard {
+    pub status: TaskBoardStatus,
+    pub position: u32,
+    pub assignees: Vec<TaskBoardAssignee>,
+    pub labels: Vec<String>,
+    pub sprint_id: Option<Uuid7>,
+    pub archived_at: Option<Timestamp>,
+}
+
+impl Default for TaskBoard {
+    fn default() -> Self {
+        Self {
+            status: TaskBoardStatus::Backlog,
+            position: 0,
+            assignees: Vec::new(),
+            labels: Vec::new(),
+            sprint_id: None,
+            archived_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskBoardPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskBoardStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignees: Option<Vec<TaskBoardAssignee>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sprint_id: Option<Option<Uuid7>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskBoardFilter {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskBoardStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<TaskBoardAssignee>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sprint_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +561,10 @@ wire_enum!(TaskEventDataCause {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskEventData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<TaskBoard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1101,6 +1180,8 @@ wire_enum!(TaskListArgsState { Open, Closed, All });
 pub struct TaskListArgs {
     pub project_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<TaskBoardFilter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<TaskListArgsState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<Uuid7>,
@@ -1165,6 +1246,8 @@ pub struct TaskReportResult {
 pub struct TaskCreateArgs {
     pub project_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<TaskBoardPatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<TaskKey>,
     pub title: String,
     pub kind: TaskKind,
@@ -1194,6 +1277,14 @@ pub struct TaskResult {
 pub struct TaskUpdateArgs {
     pub task_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<TaskBoardPatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub parent_id: Option<Option<Uuid7>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<TaskKind>,
@@ -1213,6 +1304,19 @@ pub struct TaskUpdateArgs {
     pub stacked_on: Option<Option<Uuid7>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_review_rounds: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskCommentArgs {
+    pub task_id: Uuid7,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskArchiveArgs {
+    pub task_id: Uuid7,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

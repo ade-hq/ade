@@ -95,7 +95,7 @@ const TABLE: &[Row] = &[
         cells: b"PPPPPPa",
     },
     Row {
-        ops: &["task.create"],
+        ops: &["task.create", "task.comment", "task.archive"],
         cells: b"PP-----",
     },
     Row {
@@ -535,6 +535,13 @@ pub(in crate::ipc) fn scope(
             },
             project,
         )?,
+        Request::TaskComment(call) => task_id_in_project(store, &call.args.task_id, project)?,
+        Request::TaskUpdate(call)
+            if call.args.head.is_none() && crate::tasks::is_solo(store, project)? =>
+        {
+            task_id_in_project(store, &call.args.task_id, project)?
+        }
+        Request::TaskArchive(call) => task_id_in_project(store, &call.args.task_id, project)?,
         Request::TaskReassign(reassign) => {
             let own = scope != b'S'
                 || crate::tasks::caller_holder(caller).as_ref() == Some(&reassign.args.from);
@@ -699,6 +706,20 @@ fn task_in_project(
         .task(reference)
         .map_err(|_| internal())?
         .is_some_and(|task| task.summary.project_id == project))
+}
+
+fn task_id_in_project(
+    store: &Store,
+    task_id: &str,
+    project: &str,
+) -> Result<bool, Error<ErrorCode>> {
+    task_in_project(
+        store,
+        &TaskRef::Id {
+            task_id: task_id.into(),
+        },
+        project,
+    )
 }
 
 fn task_assignment_scope(
@@ -1007,6 +1028,8 @@ pub(in crate::ipc) fn context(
                     | "task.policy.get"
                     | "task.create"
                     | "task.update"
+                    | "task.comment"
+                    | "task.archive"
             )
         })
         .filter_map(|op| {

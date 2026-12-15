@@ -1,7 +1,11 @@
+use std::collections::HashSet;
+
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{TaskFault, caller_holder, denied, invalid, missing, project, require_planner};
+use super::{
+    TaskFault, board, caller_holder, denied, invalid, is_solo, missing, project, require_planner,
+};
 use crate::{
     ipc::{Caller, error, internal},
     store::{
@@ -13,9 +17,9 @@ use crate::{
         common::ErrorCode,
         control::ControlSet,
         tasks::{
-            TaskActor, TaskCiState, TaskCreateArgs, TaskCurrentHolder, TaskDetail, TaskErrorCode,
-            TaskEventData, TaskEventKind, TaskHolder, TaskPolicy, TaskPurpose, TaskRef, TaskResult,
-            TaskState, TaskStatus, TaskStep, TaskSummary, TaskUpdateArgs,
+            TaskActor, TaskBoard, TaskCiState, TaskCreateArgs, TaskCurrentHolder, TaskDetail,
+            TaskErrorCode, TaskEventData, TaskEventKind, TaskHolder, TaskPolicy, TaskPurpose,
+            TaskRef, TaskResult, TaskState, TaskStatus, TaskStep, TaskSummary, TaskUpdateArgs,
         },
     },
 };
@@ -121,7 +125,15 @@ pub(crate) fn create(
     validate_body(&body)?;
     let (key, next) = allocate_key(store, policy, args)?;
     let by = actor(caller)?;
-    let holder = initial_assignment(store, caller, &args.project_id, at)?;
+    let mut board = TaskBoard::default();
+    if let Some(patch) = &args.board {
+        board::apply(store, &args.project_id, &mut board, patch)?;
+    }
+    let holder = if is_solo(store, &args.project_id)? {
+        None
+    } else {
+        initial_assignment(store, caller, &args.project_id, at)?
+    };
     let status = if let Some(TaskHolder::Role { role_id }) =
         holder.as_ref().map(|current| &current.holder)
         && store
@@ -144,6 +156,7 @@ pub(crate) fn create(
         at,
         data: TaskEventData {
             assignment_id: holder.as_ref().map(|current| current.assignment_id.clone()),
+            board: args.board.as_ref().map(|_| board.clone()),
             ..TaskEventData::default()
         },
     };
@@ -161,6 +174,7 @@ pub(crate) fn create(
                     .as_ref()
                     .map_or(TaskStep::Pm, |current| step(current.purpose)),
                 status,
+                board: Some(board),
                 holder,
                 parent_id: args.parent_id.clone(),
                 worktree_id: None,
@@ -259,6 +273,7 @@ pub(crate) fn update(
     require_planner(caller, OP)?;
     let by = actor(caller)?;
     if let Some(holder) = caller_holder(caller)
+        && !is_solo(store, &task.summary.project_id)?
         && !same_creator(&by, &task.created_by)
         && !store
             .task_has_planning_assignment(&task.summary.id, &holder)
@@ -274,6 +289,48 @@ pub(crate) fn update(
     require_open(task)?;
     let mut fields = Vec::new();
     let summary = &mut task.summary;
+    let mut board_change = None;
+    if let Some(patch) = &args.board {
+        let current = summary.board.as_mut().ok_or_else(internal)?;
+        let mut updated = current.clone();
+        board::apply(store, &summary.project_id, &mut updated, patch)?;
+        if *current != updated {
+            board_change = Some(updated.clone());
+            replace(current, updated, "board", &mut fields);
+        }
+    }
+    if let Some(parent) = &args.parent_id
+        && parent != &summary.parent_id
+    {
+        let mut link = parent.clone();
+        let mut seen = HashSet::from([summary.id.clone()]);
+        while let Some(id) = link {
+            if !seen.insert(id.clone()) {
+                return Err(invalid(
+                    "/args/parent_id",
+                    "Task parents cannot be circular",
+                ));
+            }
+            let candidate = linked_task(
+                store,
+                caller,
+                OP,
+                &summary.project_id,
+                &id,
+                "/args/parent_id",
+            )?;
+            if parent.as_ref() == Some(&id) {
+                require_open(&candidate)?;
+            }
+            link = candidate.summary.parent_id;
+        }
+        replace(
+            &mut summary.parent_id,
+            parent.clone(),
+            "parent_id",
+            &mut fields,
+        );
+    }
     if let Some(title) = &args.title {
         validate_title(title)?;
         replace(&mut summary.title, title.clone(), "title", &mut fields);
@@ -365,6 +422,7 @@ pub(crate) fn update(
         at,
         data: TaskEventData {
             fields: Some(fields),
+            board: board_change,
             ..TaskEventData::default()
         },
     }))
