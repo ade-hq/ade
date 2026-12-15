@@ -590,7 +590,7 @@ fn a_verified_claude_limit_prompt_moves_automatically() {
         return;
     };
     let source = fixture.account();
-    let (target, _) = fixture.mv_account("claude-second", "none");
+    let (target, target_home) = fixture.mv_account("claude-second", "none");
     let first = fixture.start();
     fixture.verify(&first, "startup");
     fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
@@ -614,11 +614,125 @@ fn a_verified_claude_limit_prompt_moves_automatically() {
         moved["evidence"]["signal"],
         "claude_stop_failure_rate_limit"
     );
+    let tab = &first["terminal"]["id"];
+    let session = Fixture::mv_session(&first);
+    fixture.mv_wait_generation(tab, 2);
+    let transcript = target_home
+        .join("projects/fixture")
+        .join(format!("{}.jsonl", session.as_str().unwrap()));
+    fixture.mv_resumed(tab, 2, &session, &transcript);
+    assert_eq!(fixture.mv_wait(&id, "done")["outcome"], "moved");
+}
+
+#[test]
+fn automatic_move_records_every_skipped_claude_target_in_order() {
+    let Some(mut setup) = at_limit() else { return };
+    let mut allowed = Vec::new();
+    let mut expected = Vec::new();
+    for reason in [
+        "home",
+        "signed_out",
+        "left_on_limit",
+        "reading_full",
+        "reading_unknown",
+        "metered",
+        "billing_route_unknown",
+    ] {
+        let (id, home) = setup.fixture.mv_account(
+            &format!("claude-{reason}"),
+            if reason == "metered" {
+                "unknown"
+            } else {
+                "none"
+            },
+        );
+        match reason {
+            "home" => fs::remove_dir_all(home).unwrap(),
+            "signed_out" => {
+                setup.fixture.db().execute(
+                    "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out') WHERE id = ?1",
+                    [id.as_str().unwrap()],
+                ).unwrap();
+            }
+            "left_on_limit" => {
+                setup.fixture.db().execute(
+                    "INSERT INTO account_departures (role_key, account_id, until) VALUES (?1, ?2, ?3)",
+                    params![setup.first["role"]["id"].as_str(), id.as_str(), (unix_seconds() + 3600) * 1000],
+                ).unwrap();
+            }
+            "reading_full" | "reading_unknown" => {
+                let usage = if reason == "reading_full" {
+                    Usage::Full
+                } else {
+                    Usage::Unreadable
+                };
+                setup.claude.usage.lock().unwrap().insert(home, usage);
+            }
+            "billing_route_unknown" => {
+                fs::write(
+                    home.join("settings.json"),
+                    r#"{"apiKeyHelper":"fixture-helper"}"#,
+                )
+                .unwrap();
+                let preview = ok(setup.fixture.read("account.move.preview", json!({
+                    "terminal_id":setup.tab(),"expect_generation":setup.generation(),"to_account_id":id,
+                })));
+                assert_eq!(preview["billing_route_verified"], false);
+            }
+            _ => {}
+        }
+        allowed.push(json!({"account_id":id,"spend_cap":null}));
+        expected.push(json!({"account_id":id,"reason":reason}));
+    }
+    ok(setup.fixture.read(
+        "account.project.set",
+        json!({
+            "project_id":setup.fixture.project,"auto_move":true,"allowed":allowed,
+        }),
+    ));
+    let skipped = poll("automatic move blocked", || {
+        setup
+            .fixture
+            .mv_row("SELECT skipped FROM account_move_blocks", [])
+    });
+    assert_eq!(
+        serde_json::from_str::<Value>(skipped.as_str().unwrap()).unwrap(),
+        json!(expected)
+    );
+    assert_eq!(setup.fixture.mv_tab(&setup.tab())["generation"], 1);
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
+    assert_eq!(setup.claude.launches(), 1);
 }
 
 #[test]
 fn a_session_at_the_limit_prompt_moves_to_another_account() {
     let Some(mut setup) = at_limit() else { return };
+    ok(setup.fixture.read(
+        "account.project.set",
+        json!({
+            "project_id":setup.fixture.project,"auto_move":false,
+            "allowed":[{"account_id":setup.target,"spend_cap":null}],
+        }),
+    ));
+    // Leave two adapter ticks for an incorrectly enabled automatic move.
+    std::thread::sleep(Duration::from_millis(550));
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_move_blocks", []),
+        0
+    );
     let (tab, id) = (setup.tab(), Fixture::mv_session(&setup.first));
     let generation = setup.generation();
     let op_id = Uuid::now_v7();
@@ -732,6 +846,17 @@ fn a_session_that_is_not_idle_at_the_limit_prompt_is_refused_and_not_stopped() {
     let generation = first["terminal"]["generation"].as_u64().unwrap();
     let tab = first["terminal"]["id"].clone();
     let id = Fixture::mv_session(&first);
+    let project = fixture.project.clone();
+    let set_auto = |fixture: &mut Fixture, auto_move| {
+        ok(fixture.read(
+            "account.project.set",
+            json!({
+                "project_id":project,"auto_move":auto_move,
+                "allowed":[{"account_id":target,"spend_cap":null}],
+            }),
+        ));
+    };
+    set_auto(&mut fixture, true);
     let refused = |fixture: &mut Fixture| {
         let reply = fixture.mv_move(&first, generation, &target);
         failed(reply, "move_not_supported", false)["reason"].clone()
@@ -780,6 +905,11 @@ fn a_session_that_is_not_idle_at_the_limit_prompt_is_refused_and_not_stopped() {
         fixture.mv_count("SELECT COUNT(*) FROM account_moves", []),
         0
     );
+    assert_eq!(
+        fixture.mv_count("SELECT COUNT(*) FROM account_move_blocks", []),
+        0
+    );
+    set_auto(&mut fixture, false);
     // Confirmed idle makes the same request admissible.
     fixture.mv_idle(&first);
     let moved = ok(fixture.mv_move(&first, generation, &target));
@@ -1362,6 +1492,39 @@ fn a_target_made_metered_during_the_launch_planning_is_never_spawned() {
     ));
     hold.release();
     setup.rolled_back_without_the_target(&started, "metered_target");
+}
+
+#[test]
+fn automatic_move_rechecks_the_billing_route_after_launch_planning() {
+    let Some(mut setup) = at_limit() else { return };
+    let default_home = setup.fixture.account_home.clone();
+    let hold = setup.claude.hold(&default_home, Held::Version);
+    ok(setup.fixture.read(
+        "account.project.set",
+        json!({
+            "project_id":setup.fixture.project,"auto_move":true,
+            "allowed":[{"account_id":setup.target,"spend_cap":null}],
+        }),
+    ));
+    poll("the launch planning", || hold.reached().then_some(()));
+    fs::write(
+        setup.target_home.join("settings.json"),
+        r#"{"apiKeyHelper":"fixture-helper"}"#,
+    )
+    .unwrap();
+    let id = setup
+        .fixture
+        .mv_row(
+            "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+            [],
+        )
+        .unwrap();
+    hold.release();
+    setup.rolled_back_without_the_target(&json!({"move_id":id}), "no_move_target");
+    assert_eq!(
+        setup.fixture.mv_wait(&id, "failed")["failure"]["details"]["skipped"]["reason"],
+        "billing_route_unknown"
+    );
 }
 
 #[test]

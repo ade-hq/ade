@@ -31,6 +31,7 @@ pub(crate) fn snapshot(
         terminals: None,
         operations: None,
         accounts: None,
+        account_move_blocked: None,
     };
     let Some(store) = store else {
         return Ok(result);

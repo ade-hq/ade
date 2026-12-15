@@ -103,6 +103,7 @@ requests! {
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
     AccountMove(IdempotentCall<accounts::MoveArgs>) => "account.move", "accounts", "move_request";
     AccountMoveGet(Call<accounts::MoveGetArgs>) => "account.move.get", "accounts", "move_get_request";
+    AccountMovePreview(Call<accounts::MovePreviewArgs>) => "account.move.preview", "accounts", "move_preview_request";
     AccountInstall(IdempotentCall<accounts::InstallArgs>) => "account.install", "accounts", "install_request";
     AccountInstallGet(Call<accounts::InstallGetArgs>) => "account.install.get", "accounts", "install_get_request";
     AccountClientIcons(Call<EmptyArgs>) => "account.client_icons", "accounts", "client_icons_request";

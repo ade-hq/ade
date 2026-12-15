@@ -356,6 +356,41 @@ fn a_verified_qwen_limit_prompt_skips_a_target_without_cli_quota() {
 }
 
 #[test]
+fn automatic_qwen_move_skips_api_key_auth() {
+    let mut setup = at_limit(false, false);
+    fs::write(
+        setup.target_home.join("settings.json"),
+        r#"{"security":{"auth":{"selectedType":"openai"}}}"#,
+    )
+    .unwrap();
+    ok(setup.fixture.read("account.project.set", json!({
+        "project_id":setup.fixture.project,"auto_move":true,"allowed":[{"account_id":setup.target,"spend_cap":null}],
+    })));
+    let skipped = poll("automatic move blocked", || {
+        setup
+            .fixture
+            .db()
+            .query_row("SELECT skipped FROM account_move_blocks", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+    });
+    assert_eq!(
+        serde_json::from_str::<Value>(&skipped).unwrap(),
+        json!([
+            {"account_id":setup.target,"reason":"billing_route_unknown"},
+        ])
+    );
+    assert_eq!(setup.fixture.qw_tab(&setup.tab())["generation"], 1);
+    assert_eq!(
+        setup
+            .fixture
+            .qw_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
+}
+
+#[test]
 fn a_session_stopped_at_its_quota_resumes_with_the_same_id_on_the_target() {
     let mut setup = at_limit(false, false);
     let (tab, generation) = (setup.tab(), setup.generation());

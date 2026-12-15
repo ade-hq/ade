@@ -1,7 +1,7 @@
 //! Moving a session to another account (accounts.md section 5).
 //!
-//! Admission runs in the caller's request and records the move. Manual moves
-//! continue on their own thread, while a relaunch waits for the outcome. The
+//! Admission records the move. Manual and automatic moves continue on their
+//! own thread, while a relaunch waits for the outcome. The
 //! project and tab locks are released between steps and during confirmation.
 //! A step never calls `terminal.close`.
 
@@ -14,16 +14,19 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    accounts::moves::TargetRequest,
+    accounts::{
+        billing_route,
+        moves::{BillingCheck, TargetRequest, skipped},
+    },
     agents::codex_binding,
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
     store::{CarriedFile, Departure, MoveRecord},
     wire::{
         accounts::{
-            AccountBinding, AccountLimitReading, AccountMoveEvidence, LimitSource, MoveArgs,
-            MoveLoss, MoveOutcome, MoveResult, MoveSignal, MoveState, MoveTrigger,
-            parse_limit_timestamp,
+            AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
+            AccountMoveSkip, LimitSource, MoveArgs, MoveLoss, MoveOutcome, MoveResult, MoveSignal,
+            MoveSkipReason, MoveState, MoveTrigger, parse_limit_timestamp,
         },
         agents::{AdapterLimitKind, AdapterSessionMode, AdapterState, AdapterVerification},
         projects::ProjectOrigin,
@@ -32,6 +35,7 @@ use crate::{
 };
 
 use super::{roles::*, *};
+use crate::wire::accounts::{MovePreviewArgs, MovePreviewResult};
 use crate::wire::{
     accounts::ResolvedBy,
     agents::{AccountClient, AdapterSession},
@@ -116,6 +120,60 @@ fn idle_at_limit(
         AccountClient::QwenCode => qwen_idle_at_limit(adapter, running, last_write),
         _ => claude_idle_at_limit(adapter, running, last_write, at).map(Some),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PromptKey {
+    at: i64,
+    input: Option<i64>,
+}
+
+fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Option<PromptKey> {
+    if adapter.binding.session.verification != AdapterVerification::Verified
+        || adapter.binding.session.id.is_none()
+    {
+        return None;
+    }
+    let input = process.writer.last_write();
+    let prompt_at = if adapter.binding.client == AccountClient::Codex {
+        codex_binding::limit_prompt_at(adapter, input, at).ok()?
+    } else {
+        idle_at_limit(adapter, true, input, at).ok()?;
+        parse_limit_timestamp(&adapter.binding.state_since)?
+    };
+    Some(PromptKey {
+        at: prompt_at,
+        input,
+    })
+}
+
+fn codex_openai_thread(service: &Service, adapter: &Generation) -> bool {
+    adapter
+        .binding
+        .session
+        .id
+        .as_deref()
+        .is_some_and(|id| billing_route::codex_saved_openai(service, id))
+}
+
+fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {
+    let mut env = terminal_environment(service)?;
+    billing_route::subscription_environment(client, &mut env);
+    Ok(env)
+}
+
+fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
+    let reason = match error.code {
+        ErrorCode::MeteredTarget => MoveSkipReason::Metered,
+        ErrorCode::NoMoveTarget => error
+            .details
+            .get("skipped")
+            .and_then(|skip| skip.get("reason"))
+            .and_then(|reason| serde_json::from_value(reason.clone()).ok())
+            .unwrap_or(MoveSkipReason::Unavailable),
+        _ => MoveSkipReason::Unavailable,
+    };
+    AccountMoveSkip { account_id, reason }
 }
 
 /// Corroborate Codex's completed turn with the source account's own reached window.
@@ -255,6 +313,103 @@ fn still_moved(
 }
 
 impl Manager {
+    /// Look for a verified prompt after the adapter watcher commits its state.
+    /// Each generation attempts a prompt once, including when every target is skipped.
+    pub(super) fn observe_automatic_move(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        session: &Session,
+        process: &Running,
+        attempted: &mut Option<PromptKey>,
+    ) {
+        if process.agent.is_none() || session.moving().is_some() {
+            return;
+        }
+        let adapter = {
+            let store = store.lock().expect("store poisoned");
+            let Ok(Some(row)) = store.terminal(&session.id) else {
+                return;
+            };
+            if row.generation != process.generation || row.state != State::Running {
+                return;
+            }
+            let Some(project) = row.project_id else {
+                return;
+            };
+            let Ok(Some(adapter)) = store.claude_generation(&session.id, process.generation) else {
+                return;
+            };
+            if adapter.binding.state != AdapterState::AtLimit
+                || !store
+                    .project_accounts(&project)
+                    .is_ok_and(|settings| settings.auto_move)
+            {
+                return;
+            }
+            adapter
+        };
+        let Some(prompt) = prompt_key(&adapter, process, now()) else {
+            return;
+        };
+        if *attempted == Some(prompt) {
+            return;
+        }
+        *attempted = Some(prompt);
+        let service = service.clone();
+        let store = store.clone();
+        let id = session.id.clone();
+        let generation = process.generation;
+        drop(tokio::task::spawn_blocking(move || {
+            if let Err(error) =
+                service
+                    .pty
+                    .move_from_prompt(&service, &store, &id, generation, None, Some(prompt))
+                && error.code == ErrorCode::Internal
+            {
+                service.trace("account.auto_move_failed");
+            }
+        }));
+    }
+
+    pub(crate) fn preview_account_move(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        args: &MovePreviewArgs,
+    ) -> Result<JsonObject> {
+        let (row, adapter, target) = {
+            let store = store.lock().expect("store poisoned");
+            let row = terminal(&store, &args.terminal_id)?;
+            ensure_open(&row)?;
+            expect_generation(row.generation, Some(args.expect_generation))?;
+            let adapter = store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+                .ok_or_else(|| unsupported("no_session_id"))?;
+            let target = store
+                .account(&args.to_account_id)
+                .map_err(store_failure)?
+                .filter(|target| target.account.client == adapter.binding.client)
+                .ok_or_else(|| not_found("account", &args.to_account_id))?;
+            (row, adapter, target)
+        };
+        let client = adapter.binding.client;
+        let env = billing_environment(service, client)?;
+        let verified = service.move_billing_verified(
+            &target,
+            row.cwd_canonical.as_path(),
+            BillingCheck {
+                env: &env,
+                codex_openai_thread: client == AccountClient::Codex
+                    && codex_openai_thread(service, &adapter),
+            },
+        );
+        Ok(object(MovePreviewResult {
+            billing_route_verified: verified,
+        }))
+    }
+
     /// `account.move`: admit the move, record it, and run its steps on a
     /// thread of their own. The result is the move in `waiting_turn_end`.
     pub(crate) fn move_account(
@@ -264,14 +419,35 @@ impl Manager {
         receipt: &Receipt,
         args: &MoveArgs,
     ) -> Result<JsonObject> {
+        self.move_from_prompt(
+            service,
+            store,
+            &args.terminal_id,
+            args.expect_generation,
+            Some((receipt, args)),
+            None,
+        )
+    }
+
+    fn move_from_prompt(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        terminal_id: &str,
+        generation: u64,
+        manual: Option<(&Receipt, &MoveArgs)>,
+        automatic: Option<PromptKey>,
+    ) -> Result<JsonObject> {
         let (row, role, adapter, source, project, session, resume, restored) = {
             let store = store.lock().expect("store poisoned");
-            if let Some(result) = receipt.check(&*store)? {
+            if let Some((receipt, _)) = manual
+                && let Some(result) = receipt.check(&*store)?
+            {
                 return Ok(result);
             }
-            let row = terminal(&store, &args.terminal_id)?;
+            let row = terminal(&store, terminal_id)?;
             ensure_open(&row)?;
-            expect_generation(row.generation, Some(args.expect_generation))?;
+            expect_generation(row.generation, Some(generation))?;
             let Some(role_id) = store.role_id(&row.id).map_err(store_failure)? else {
                 return Err(unsupported("no_session_id"));
             };
@@ -321,7 +497,10 @@ impl Manager {
             let running = process
                 .as_ref()
                 .is_some_and(|process| process.generation == row.generation);
-            let restore_limit = restore_move_limit(&store, receipt, &row)?;
+            let restore_limit = match manual {
+                Some((receipt, _)) => restore_move_limit(&store, receipt, &row)?,
+                None => None,
+            };
             if restore_limit.is_none() {
                 idle_at_limit(
                     &adapter,
@@ -343,32 +522,99 @@ impl Manager {
                 restore_limit.is_some(),
             )
         };
-        if args.to_account_id == source.account_id {
-            return Err(invalid_argument("/args/to_account_id", "same_account"));
-        }
-        let target = service.admit_move_target(&TargetRequest {
-            role_key: &role.id,
-            source: &source.account_id,
-            target: &args.to_account_id,
-            client: role.client,
-            cwd: row.cwd_canonical.as_path(),
-            project: Some(&role.project_id),
-            confirm_spend: args.confirm_spend.unwrap_or(false),
-        })?;
-        if role.client == AccountClient::Codex && !restored {
+        let id = resume.id.clone().ok_or_else(internal)?;
+        let check_history = |target: &crate::store::AccountRecord| -> Result<()> {
+            match role.client {
+                AccountClient::Codex => codex_shared_session(service, &id)?,
+                AccountClient::QwenCode => {
+                    shared_session(service, &id)?;
+                }
+                _ => {
+                    let target_home = service.account_home(&target).ok_or_else(internal)?;
+                    carry::route(&adapter.home, &target_home, &id).map_err(carry_failure)?;
+                }
+            }
+            Ok(())
+        };
+        let admit = |target: &str, confirm_spend, billing: Option<BillingCheck<'_>>| {
+            service.admit_move_target(&TargetRequest {
+                role_key: &role.id,
+                source: &source.account_id,
+                target,
+                client: role.client,
+                cwd: row.cwd_canonical.as_path(),
+                project: Some(&role.project_id),
+                confirm_spend,
+                billing,
+            })
+        };
+        let mut skipped_targets = Vec::new();
+        let mut settings_at_admission = None;
+        let target = if let Some((_, args)) = manual {
+            if args.to_account_id == source.account_id {
+                return Err(invalid_argument("/args/to_account_id", "same_account"));
+            }
+            Some(admit(
+                &args.to_account_id,
+                args.confirm_spend.unwrap_or(false),
+                None,
+            )?)
+        } else {
+            let settings = store
+                .lock()
+                .expect("store poisoned")
+                .project_accounts(&project.id)
+                .map_err(store_failure)?;
+            if !settings.auto_move {
+                return Err(unsupported("not_at_limit"));
+            }
+            if role.client == AccountClient::Codex {
+                service.read_account_limits(&source.account_id)?;
+                let at = now();
+                let reading = store
+                    .lock()
+                    .expect("store poisoned")
+                    .account(&source.account_id)
+                    .map_err(store_failure)?
+                    .and_then(|record| record.account.limits);
+                codex_limit_reset(reading.as_ref(), at, service.accounts.limits.fresh_ms)
+                    .map_err(unsupported)?;
+            }
+            let env = billing_environment(service, role.client)?;
+            let billing = BillingCheck {
+                env: &env,
+                codex_openai_thread: role.client == AccountClient::Codex
+                    && codex_openai_thread(service, &adapter),
+            };
+            let mut target = None;
+            for entry in &settings.allowed {
+                if entry.client != Some(role.client) || entry.account_id == source.account_id {
+                    continue;
+                }
+                match admit(&entry.account_id, false, Some(billing)).and_then(|account| {
+                    check_history(&account)?;
+                    Ok(account)
+                }) {
+                    Ok(account) => {
+                        target = Some(account);
+                        break;
+                    }
+                    Err(error) if error.code == ErrorCode::Internal => return Err(error),
+                    Err(error) => skipped_targets.push(skip_for(entry.account_id.clone(), &error)),
+                }
+            }
+            settings_at_admission = Some(settings);
+            target
+        };
+        if role.client == AccountClient::Codex && manual.is_some() && !restored {
             service.read_account_limits(&source.account_id)?;
         }
-        let id = resume.id.clone().ok_or_else(internal)?;
-        match role.client {
-            AccountClient::Codex => codex_shared_session(service, &id)?,
-            AccountClient::QwenCode => {
-                shared_session(service, &id)?;
-            }
-            _ => {
-                let target_home = service.account_home(&target).ok_or_else(internal)?;
-                carry::route(&adapter.home, &target_home, &id).map_err(carry_failure)?;
-            }
+        if manual.is_some()
+            && let Some(target) = &target
+        {
+            check_history(target)?;
         }
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| internal())?;
         let operations = self.project_role_operations(&project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -380,7 +626,8 @@ impl Manager {
             // that no other role operation or step can run.
             let current = terminal(&store, &row.id)?;
             super::handovers::refuse(&store, &role.id)?;
-            expect_generation(current.generation, Some(args.expect_generation))?;
+            ensure_open(&current)?;
+            expect_generation(current.generation, Some(generation))?;
             if let Some(running) = store.running_move(&role.id).map_err(store_failure)? {
                 return Err(error(
                     ErrorCode::MoveInProgress,
@@ -402,7 +649,23 @@ impl Manager {
                 .as_ref()
                 .is_some_and(|process| process.generation == row.generation);
             let at = now();
-            let restore_limit = restore_move_limit(&store, receipt, &current)?;
+            if let Some(expected) = automatic
+                && (self.stopping.load(std::sync::atomic::Ordering::Acquire)
+                    || !running
+                    || process
+                        .as_ref()
+                        .and_then(|process| prompt_key(&adapter, process, at))
+                        != Some(expected)
+                    || adapter.binding.session.id.as_deref() != Some(&id)
+                    || settings_at_admission.as_ref()
+                        != Some(&store.project_accounts(&project.id).map_err(store_failure)?))
+            {
+                return Err(unsupported("not_at_limit"));
+            }
+            let restore_limit = match manual {
+                Some((receipt, _)) => restore_move_limit(&store, receipt, &current)?,
+                None => None,
+            };
             if restored != restore_limit.is_some() {
                 return Err(unsupported("not_at_limit"));
             }
@@ -449,9 +712,30 @@ impl Manager {
                 limit_until = until;
                 evidence
             };
+            let Some(target) = target else {
+                let block = AccountMoveBlocked {
+                    block_id: Uuid::now_v7().to_string(),
+                    terminal_id: row.id.clone(),
+                    role_id: Some(role.id.clone()),
+                    client,
+                    from_account_id: source.account_id,
+                    evidence,
+                    skipped: skipped_targets,
+                    created_at: crate::supervisor::timestamp(at),
+                };
+                store
+                    .record_move_block(&block, &role.id, at)
+                    .map_err(store_failure)?;
+                service.hub.publish(
+                    SubscriptionData::AccountMoveBlocked { block },
+                    row.project_id,
+                );
+                self.publish_updated(service, &store, current)?;
+                return Ok(JsonObject::new());
+            };
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
-                op_id: Some(receipt.request.op_id),
+                op_id: manual.map(|(receipt, _)| receipt.request.op_id),
                 terminal_id: row.id.clone(),
                 role_key: role.id.clone(),
                 has_role: true,
@@ -459,7 +743,11 @@ impl Manager {
                 client,
                 from_account_id: source.account_id.clone(),
                 to_account_id: target.account.id.clone(),
-                trigger: MoveTrigger::Manual,
+                trigger: if manual.is_some() {
+                    MoveTrigger::Manual
+                } else {
+                    MoveTrigger::LimitPrompt
+                },
                 evidence: Some(evidence),
                 vendor_session_id: id,
                 state: MoveState::WaitingTurnEnd,
@@ -471,25 +759,31 @@ impl Manager {
                 updated_at: at,
                 finished_at: None,
             };
-            let receipt = scoped_receipt(receipt, &row, None);
-            let progress = progress("waiting_turn_end");
-            if let Some(result) =
-                receipt.admit(&mut store, &progress, &[Change::PutMove(&record)])?
-            {
-                return Ok(result);
+            if let Some((receipt, _)) = manual {
+                let receipt = scoped_receipt(receipt, &row, None);
+                let progress = progress("waiting_turn_end");
+                if let Some(result) =
+                    receipt.admit(&mut store, &progress, &[Change::PutMove(&record)])?
+                {
+                    return Ok(result);
+                }
+                let result = object(MoveResult {
+                    r#move: record.view(),
+                });
+                settle(
+                    &mut store,
+                    &receipt,
+                    &progress,
+                    &Completion::Succeeded(result),
+                    &[],
+                )?;
+                publish_receipt(service, &store, &receipt)?;
+            } else {
+                store
+                    .apply(&[Change::PutMove(&record)])
+                    .map_err(store_failure)?;
             }
-            let result = object(MoveResult {
-                r#move: record.view(),
-            });
-            settle(
-                &mut store,
-                &receipt,
-                &progress,
-                &Completion::Succeeded(result),
-                &[],
-            )?;
             publish_move(service, &record, &row.project_id);
-            publish_receipt(service, &store, &receipt)?;
             record
         };
         session.begin_move(&record.move_id);
@@ -507,10 +801,10 @@ impl Manager {
             spawned: None,
             stopped_source: restored,
             relaunch: None,
+            automatic,
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| internal())?;
         let handle = std::thread::Builder::new()
             .name("account-move".into())
             .spawn(move || {
@@ -595,6 +889,7 @@ struct Run {
     spawned: Option<u64>,
     stopped_source: bool,
     relaunch: Option<relaunch::Launch>,
+    automatic: Option<PromptKey>,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -748,10 +1043,21 @@ impl Run {
                     .map_err(|reason| Exit::Failed(unsupported(reason)))?;
                 }
                 let last_write = process.writer.last_write();
+                if let Some(expected) = self.automatic
+                    && (prompt_key(&adapter, &process, now()) != Some(expected)
+                        || adapter.binding.session.id.as_deref()
+                            != Some(&self.record.vendor_session_id))
+                {
+                    return Err(Exit::Failed(unsupported("not_at_limit")));
+                }
+                self.check_automatic_setting()?;
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.stop_if_unchanged(last_write)
                 {
                     return Ok(());
+                }
+                if self.automatic.is_some() {
+                    return Err(Exit::Failed(unsupported("not_idle")));
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -880,9 +1186,11 @@ impl Run {
         // A close sets its mark under this same lock, so the mark read here
         // holds until the spawn (accounts.md 5.4).
         self.begin_step()?;
-        if !rollback {
-            self.recheck_target()?;
-        }
+        let target = if rollback {
+            None
+        } else {
+            Some(self.recheck_target()?)
+        };
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
         let (mut role, row, binding, project, location) = {
@@ -928,6 +1236,60 @@ impl Run {
             },
         )
         .map_err(Exit::Failed)?;
+        let codex_openai_thread = target.is_some() && self.codex_target_uses_openai();
+        if let Some(target) = &target
+            && self.record.client == AccountClient::Codex
+            && codex_openai_thread
+            && let Some(home) = service.account_home(target)
+            && !billing_route::prepare_codex(
+                &service,
+                &home,
+                &launch.plan.spec.cwd,
+                &mut launch.plan.spec.env,
+            )
+            && self.automatic.is_some()
+        {
+            return Err(Exit::Failed(skipped(
+                account,
+                MoveSkipReason::BillingRouteUnknown,
+            )));
+        }
+        if let Some(target) = target.as_ref().filter(|_| self.automatic.is_some()) {
+            let plan = &mut launch.plan;
+            let billing = BillingCheck {
+                env: &plan.spec.env,
+                codex_openai_thread,
+            };
+            if !service.move_billing_verified(target, &plan.spec.cwd, billing) {
+                return Err(Exit::Failed(skipped(
+                    account,
+                    MoveSkipReason::BillingRouteUnknown,
+                )));
+            }
+            if self.record.client == AccountClient::Codex {
+                // Keep the verified provider even if resume reads a newer thread setting.
+                let provider = ["-c", "model_provider=\"openai\""];
+                plan.spec.args.splice(0..0, provider.map(Into::into));
+                if let Some(args) = plan
+                    .recorded
+                    .get_mut("args")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    args.splice(0..0, provider.map(serde_json::Value::from));
+                }
+            }
+        }
+        if codex_openai_thread {
+            launch.plan.recorded["env_names"] = json!(
+                launch
+                    .plan
+                    .spec
+                    .env
+                    .names()
+                    .map(|name| name.to_string_lossy())
+                    .collect::<Vec<_>>()
+            );
+        }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;
         launch.rollback = rollback;
@@ -954,10 +1316,39 @@ impl Run {
         Ok(generation)
     }
 
-    /// The whole rule of accounts.md 5.3 again, with a reading taken now, right
-    /// before the target's spawn and whatever the age of the move: the owner
-    /// can have changed the account since admission.
-    fn recheck_target(&self) -> Step {
+    fn codex_target_uses_openai(&self) -> bool {
+        self.record.client == AccountClient::Codex
+            && billing_route::codex_saved_openai(&self.service, &self.record.vendor_session_id)
+    }
+
+    fn check_automatic_setting(&self) -> Step {
+        if self.automatic.is_none() {
+            return Ok(());
+        }
+        let settings = self
+            .store
+            .lock()
+            .expect("store poisoned")
+            .project_accounts(&self.project)
+            .map_err(|cause| Exit::Failed(store_failure(cause)))?;
+        if !settings.auto_move
+            || !settings
+                .allowed
+                .iter()
+                .any(|entry| entry.account_id == self.record.to_account_id)
+        {
+            return Err(Exit::Failed(skipped(
+                &self.record.to_account_id,
+                MoveSkipReason::Unavailable,
+            )));
+        }
+        Ok(())
+    }
+
+    /// The whole rule of accounts.md 5.3 again, with a fresh reading. The
+    /// account may have changed since admission.
+    fn recheck_target(&self) -> Step<crate::store::AccountRecord> {
+        self.check_automatic_setting()?;
         let row = self
             .store
             .lock()
@@ -965,6 +1356,18 @@ impl Run {
             .terminal(&self.record.terminal_id)
             .map_err(|_| Exit::Failed(internal()))?
             .ok_or(Exit::Failed(internal()))?;
+        let env = if self.automatic.is_some() {
+            Some(billing_environment(&self.service, self.record.client).map_err(Exit::Failed)?)
+        } else {
+            None
+        };
+        let billing = match env.as_ref() {
+            Some(env) => Some(BillingCheck {
+                env,
+                codex_openai_thread: self.codex_target_uses_openai(),
+            }),
+            None => None,
+        };
         self.service
             .admit_move_target(&TargetRequest {
                 role_key: &self.record.role_key,
@@ -974,8 +1377,8 @@ impl Run {
                 cwd: row.cwd_canonical.as_path(),
                 project: Some(&self.project),
                 confirm_spend: false,
+                billing,
             })
-            .map(drop)
             .map_err(Exit::Failed)
     }
 

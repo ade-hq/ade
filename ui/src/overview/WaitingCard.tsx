@@ -138,6 +138,7 @@ export function WaitingCard(props: {
   session: TeamSession | null;
   hasRoster?: boolean;
   pm?: Common_Terminal;
+  terminals?: readonly Common_Terminal[];
   onTerminal?: (id: string) => void;
   allHref: string;
   onAll: () => void;
@@ -145,7 +146,8 @@ export function WaitingCard(props: {
 }) {
   const pmWait = () => {
     const agent = props.pm?.agent;
-    if (props.pm?.state !== "running") return null;
+    if (props.pm?.state !== "running" || props.pm.account_move_blocked)
+      return null;
     if (agent?.state === "waiting_approval" || agent?.state === "at_limit")
       return agent.state;
     return agent?.state === "waiting_input" && !agent.idle_confirmed_at
@@ -153,6 +155,8 @@ export function WaitingCard(props: {
       : null;
   };
   const questions = () => props.session?.team.questions ?? [];
+  const blocked = () =>
+    props.terminals?.filter((terminal) => terminal.account_move_blocked) ?? [];
   // A task with an open question shows as that question.
   const items = () =>
     props.session
@@ -174,6 +178,7 @@ export function WaitingCard(props: {
     items().length +
     approvals().length +
     questions().length +
+    blocked().length +
     Number(pmWait() !== null);
   const hasConsents = () => keptConsents(props.projectId).length > 0;
   const shown = () =>
@@ -206,6 +211,27 @@ export function WaitingCard(props: {
           when={count() > 0 || hasConsents()}
           fallback={<NoData title={text.empty} text={text.emptyText} />}
         >
+          <Show when={blocked().length}>
+            <ul class="ov-rows">
+              <For each={blocked()}>
+                {(terminal) => (
+                  <li>
+                    <button
+                      type="button"
+                      class="ov-row ov-waiting-row"
+                      onClick={() => props.onTerminal?.(terminal.id)}
+                    >
+                      <QuestionIcon />
+                      <span class="ov-row-main">
+                        {strings.terminal.role.moveBlocked(terminal.title)}
+                      </span>
+                      <span class="ov-row-meta">{text.openTerminal}</span>
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
           <Show when={pmWait()}>
             {(kind) => (
               <ul class="ov-rows">

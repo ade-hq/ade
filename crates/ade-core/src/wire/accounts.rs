@@ -46,6 +46,7 @@ pub(crate) const OPS: &[&str] = &[
     "account.project.set",
     "account.move",
     "account.move.get",
+    "account.move.preview",
     "account.install",
     "account.install.get",
     "account.client_icons",
@@ -209,7 +210,9 @@ wire_enum!(MoveSkipReason {
     LeftOnLimit,
     ReadingFull,
     ReadingUnknown,
-    Metered
+    Metered,
+    BillingRouteUnknown,
+    Unavailable
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,6 +716,7 @@ args!(MoveArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid
     confirm_spend: bool,
 });
 args!(MoveGetArgs { move_id: Uuid7 } optional {});
+args!(MovePreviewArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid7 } optional {});
 args!(InstallArgs { client: AccountClient } optional {});
 args!(InstallGetArgs { client: AccountClient } optional {});
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -848,6 +852,11 @@ pub struct ProjectionResolveResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveResult {
     pub r#move: AccountMove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovePreviewResult {
+    pub billing_route_verified: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -136,7 +136,8 @@ impl MoveFixture {
     fn rollout(&self, event: Value) {
         let dir = home(&self.source).join("sessions/2026/12/12");
         fs::create_dir_all(&dir).unwrap();
-        let meta = json!({"type":"session_meta","payload":{"id":SESSION_ID}});
+        let meta =
+            json!({"type":"session_meta","payload":{"id":SESSION_ID,"model_provider":"openai"}});
         let row = json!({
             "type":"event_msg","timestamp":Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             "payload":event,
@@ -380,6 +381,43 @@ fn a_verified_codex_limit_prompt_moves_automatically() {
     assert_eq!(moved["to_account_id"], setup.target["id"]);
     assert_eq!(moved["evidence"]["signal"], "codex_usage_limit_exceeded");
     assert_eq!(moved["outcome"], "moved");
+}
+
+#[test]
+#[cfg(feature = "test-loopback")]
+fn automatic_codex_move_skips_a_custom_billing_provider() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.write_hook_approval(None);
+    let path = home(&setup.target).join("config.toml");
+    let mut config = fs::read_to_string(&path)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    config["model_provider"] = toml_edit::value("fixture-provider");
+    config["model_providers"]["fixture-provider"]["env_key"] =
+        toml_edit::value("FIXTURE_PROVIDER_KEY");
+    config["model_providers"]["fixture-provider"]["requires_openai_auth"] = toml_edit::value(true);
+    fs::write(path, config.to_string()).unwrap();
+    ok(setup.fixture.read("account.project.set", json!({
+        "project_id":setup.fixture.project,"auto_move":true,"allowed":[{"account_id":setup.target["id"],"spend_cap":null}],
+    })));
+    setup.at_limit();
+    let skipped = poll("automatic move blocked", || {
+        setup
+            .fixture
+            .db()
+            .query_row("SELECT skipped FROM account_move_blocks", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+    });
+    assert_eq!(
+        serde_json::from_str::<Value>(&skipped).unwrap(),
+        json!([
+            {"account_id":setup.target["id"],"reason":"billing_route_unknown"},
+        ])
+    );
+    setup.still_running();
 }
 
 #[test]

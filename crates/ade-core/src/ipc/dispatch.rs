@@ -929,6 +929,10 @@ impl Service {
                     r#move: moved.view(),
                 })
             }
+            Request::AccountMovePreview(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                self.pty.preview_account_move(self, &store, &call.args)
+            }
             Request::AccountInstallGet(call) => object(self.install_status(call.args.client)?),
             Request::AccountClientIcons(_) => object(ClientIconsResult {
                 icons: self.client_icons.clone(),

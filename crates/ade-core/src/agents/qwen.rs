@@ -446,6 +446,16 @@ impl Sources {
     }
 }
 
+pub(crate) fn billing_settings(env: &Environment, cwd: &Path, home: &Path) -> [PathBuf; 4] {
+    let sources = Sources::new(env, cwd, home);
+    [
+        sources.system,
+        sources.workspace,
+        sources.user,
+        sources.defaults,
+    ]
+}
+
 /// `QWEN_HOME`, else `~/.qwen` (qw-src `storage.ts` `getGlobalQwenDir`); the account's home
 /// is what ADE sets `QWEN_HOME` to.
 fn global_dir(owner_home: &Path, account_home: Option<&Path>) -> PathBuf {

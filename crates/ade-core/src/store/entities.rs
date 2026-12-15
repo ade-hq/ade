@@ -714,7 +714,7 @@ fn put_worktree(connection: &Connection, record: &WorktreeRecord) -> Result<(), 
 }
 
 fn put_terminal(connection: &Connection, record: &TerminalRecord) -> Result<(), StoreError> {
-    upsert!(connection, terminals, [id: record.id], [], {
+    let written: Result<(), StoreError> = upsert!(connection, terminals, [id: record.id], [], {
         project_id: record.project_id,
         worktree_id: record.worktree_id,
         cwd: record.cwd,
@@ -731,7 +731,21 @@ fn put_terminal(connection: &Connection, record: &TerminalRecord) -> Result<(), 
         created_at: record.created_at,
         updated_at: record.updated_at,
         closed_at: record.closed_at,
-    })
+    });
+    written?;
+    if matches!(
+        record.state,
+        crate::wire::terminals::State::Closed
+            | crate::wire::terminals::State::Exited
+            | crate::wire::terminals::State::Lost
+    ) {
+        connection.execute(
+            "UPDATE account_move_blocks SET cleared_at = ?2 WHERE terminal_id = ?1 AND cleared_at IS NULL
+             AND (?3 OR NOT EXISTS (SELECT 1 FROM account_moves WHERE terminal_id = ?1 AND finished_at IS NULL))",
+            params![record.id, record.updated_at, record.state == crate::wire::terminals::State::Closed],
+        )?;
+    }
+    Ok(())
 }
 
 fn put_generation(connection: &Connection, record: &GenerationRecord) -> Result<(), StoreError> {

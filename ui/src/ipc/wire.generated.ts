@@ -553,6 +553,11 @@ export type Wire = {
       result: Common_account_move_get_result;
       idempotent: false;
     };
+    "account.move.preview": {
+      args: Common_account_move_preview_args;
+      result: Common_account_move_preview_result;
+      idempotent: false;
+    };
     "account.install": {
       args: Common_account_install_args;
       result: Common_account_install_result;
@@ -1349,6 +1354,7 @@ export type Common_Terminal = {
   created_at: Common_Timestamp;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
+  account_move_blocked?: Common_AccountMoveBlocked;
   restore_limit?: {
     resets_at: Common_Timestamp | null;
   };
@@ -1715,6 +1721,16 @@ export type Common_account_move_get_args = {
 
 export type Common_account_move_get_result = {
   move: Common_AccountMove;
+};
+
+export type Common_account_move_preview_args = {
+  terminal_id: Common_Uuid7;
+  expect_generation: number;
+  to_account_id: Common_Uuid7;
+};
+
+export type Common_account_move_preview_result = {
+  billing_route_verified: boolean;
 };
 
 export type Common_account_install_args = {
@@ -3012,6 +3028,17 @@ export type Common_AdapterBinding = {
   usage: Common_AdapterTokens | null;
   notes: Common_AdapterNote[];
   gate_stop?: Common_AccountGateStop;
+};
+
+export type Common_AccountMoveBlocked = {
+  block_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  evidence: Common_AccountMoveEvidence;
+  skipped: Common_AccountMoveSkip[];
+  created_at: Common_Timestamp;
 };
 
 export type Terminals_Cwd =
@@ -4676,6 +4703,30 @@ export type Common_AccountGateStop = {
   resets_at: Common_Timestamp | null;
 };
 
+export type Common_AccountMoveEvidence = {
+  signal:
+    | "claude_stop_failure_rate_limit"
+    | "claude_usage_limit_line"
+    | "codex_usage_limit_exceeded"
+    | "codex_usage_limit_line"
+    | "qwen_quota_exhausted";
+  detail: string;
+  reading: Common_AccountLimitReading | null;
+};
+
+export type Common_AccountMoveSkip = {
+  account_id: Common_Uuid7;
+  reason:
+    | "home"
+    | "signed_out"
+    | "left_on_limit"
+    | "reading_full"
+    | "reading_unknown"
+    | "metered"
+    | "billing_route_unknown"
+    | "unavailable";
+};
+
 export type Common_ControlRole = {
   set: Common_ControlSet;
   started_by: Common_ControlStartedBy;
@@ -4767,17 +4818,6 @@ export type Common_AdapterHandoverFailure = {
 };
 
 export type Common_AdapterHandoverRunning = "outgoing" | "none" | "incoming";
-
-export type Common_AccountMoveEvidence = {
-  signal:
-    | "claude_stop_failure_rate_limit"
-    | "claude_usage_limit_line"
-    | "codex_usage_limit_exceeded"
-    | "codex_usage_limit_line"
-    | "qwen_quota_exhausted";
-  detail: string;
-  reading: Common_AccountLimitReading | null;
-};
 
 export type Common_AccountMoveLosses = (
   "pending_continuation" | "prompt_input"
@@ -5806,17 +5846,6 @@ export type Common_TaskCiRequirement = {
   };
 };
 
-export type Common_AccountMoveBlocked = {
-  block_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  evidence: Common_AccountMoveEvidence;
-  skipped: Common_AccountMoveSkip[];
-  created_at: Common_Timestamp;
-};
-
 export type Events_terminal_load = {
   terminal_id: Common_Uuid7;
   position: Common_Seq;
@@ -5895,17 +5924,6 @@ export type Common_SprintTaskOutcome =
       kind: "moved";
       destination_id: Common_Uuid7 | null;
     };
-
-export type Common_AccountMoveSkip = {
-  account_id: Common_Uuid7;
-  reason:
-    | "home"
-    | "signed_out"
-    | "left_on_limit"
-    | "reading_full"
-    | "reading_unknown"
-    | "metered";
-};
 
 export type Common_OpName =
   | "core.status"

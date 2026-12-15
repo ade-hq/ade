@@ -283,13 +283,15 @@ fn collect(
 
 /// The id in the file's first line, `session_meta`.
 fn meta_id(path: &Path) -> Option<String> {
+    session_meta(path)?["id"].as_str().map(str::to_owned)
+}
+
+pub(crate) fn session_meta(path: &Path) -> Option<Value> {
     let file = File::open(path).ok()?;
     let mut line = String::new();
     BufReader::new(file.take(META_BYTES))
         .read_line(&mut line)
         .ok()?;
-    let row: Value = serde_json::from_str(&line).ok()?;
-    (row["type"] == "session_meta")
-        .then(|| row["payload"]["id"].as_str().map(str::to_owned))
-        .flatten()
+    let mut row: Value = serde_json::from_str(&line).ok()?;
+    (row["type"] == "session_meta").then(|| row["payload"].take())
 }
