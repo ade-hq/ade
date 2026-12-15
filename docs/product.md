@@ -141,3 +141,4 @@ Each point belongs in the implementation plan.
 22. Local models: download from a reviewed catalogue, try, make a team role, compare on a task.
 23. Team meetings: import a call or hold one in adehq, a transcript that names who spoke, a summary and task drafts a person approves.
 24. A document base per project, private or shared with the team, readable by agents.
+25. Built-in task tracking for solo projects and a shared team kanban board with sprints, subtasks, several assignees with avatars, who does what, history, and links to code, CI and team documents; import from GitHub Issues and Projects; optional connection to an outside tracker such as Linear, Jira or GitLab in project settings.
