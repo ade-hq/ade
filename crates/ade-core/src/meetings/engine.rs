@@ -139,9 +139,7 @@ pub(super) async fn transcribe(
     let engine = work.join(&artifact.name).join("whisper-cli");
     let mut segments = Vec::new();
     for (track_number, track) in tracks.iter().enumerate() {
-        let mut track_segments = job
-            .while_active(run_track(&engine, &model, &work, track))
-            .await?;
+        let mut track_segments = run_track(&engine, &model, &work, track, job).await?;
         if segments.len() + track_segments.len() > MAX_SEGMENTS {
             return Err(Failure::Engine);
         }
@@ -283,11 +281,13 @@ async fn run_track(
     model: &Path,
     work: &Path,
     track: &Track,
+    job: &Job,
 ) -> Result<Vec<Segment>, Failure> {
     let prefix = work.join("recognition");
     let output = prefix.with_extension("json");
     let threads = std::thread::available_parallelism().map_or(1, |workers| workers.get().min(4));
-    let status = Command::new(engine)
+    let mut command = Command::new(engine);
+    command
         .env_clear()
         .current_dir(work)
         .kill_on_drop(true)
@@ -309,17 +309,33 @@ async fn run_track(
         .arg("--output-file")
         .arg(&prefix)
         .arg("--file")
-        .arg(&track.path)
-        .status()
-        .await
-        .map_err(|_| Failure::Engine)?;
-    if !status.success() {
-        return Err(Failure::Engine);
-    }
-    let bytes = files::read_limited(&output, MAX_OUTPUT).map_err(|_| Failure::Engine)?;
-    let segments = read_segments(&bytes, track.speaker.as_ref(), track.duration_ms)?;
-    files::remove_file(&output).map_err(|_| Failure::Storage)?;
-    Ok(segments)
+        .arg(&track.path);
+    job.while_active(async {
+        let status = command.status().await.map_err(|_| Failure::Engine)?;
+        status.success().then_some(()).ok_or(Failure::Engine)
+    })
+    .await?;
+    let job = job.clone();
+    let speaker = track.speaker.clone();
+    let duration_ms = track.duration_ms;
+    // Await this worker even on cancellation so job cleanup cannot race the read.
+    tokio::task::spawn_blocking(move || {
+        job.check()?;
+        let file = open_regular_nofollow(&output).map_err(|_| Failure::Engine)?;
+        let bytes = files::read_bounded(job.io(file), MAX_OUTPUT);
+        job.check()?;
+        let segments = read_segments(
+            &bytes.map_err(|_| Failure::Engine)?,
+            speaker.as_ref(),
+            duration_ms,
+        );
+        job.check()?;
+        let segments = segments?;
+        files::remove_file(&output).map_err(|_| Failure::Storage)?;
+        Ok(segments)
+    })
+    .await
+    .map_err(|_| Failure::Engine)?
 }
 
 #[derive(Deserialize)]

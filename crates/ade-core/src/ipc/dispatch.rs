@@ -130,6 +130,7 @@ impl Call {
                 | Request::AccountProjectionResolve(_)
                 | Request::CoreSetProjectsRoot(_)
                 | Request::MeetingGet(_)
+                | Request::MeetingEdit(_)
                 | Request::CorePrepareWindowClose(_)
                 | Request::CoreCancelWindowClose(_)
                 | Request::CoreSetFolderTrust(_)
@@ -605,6 +606,7 @@ impl Service {
                 | Request::MeetingGet(_)
                 | Request::MeetingCancel(_)
                 | Request::MeetingDelete(_)
+                | Request::MeetingEdit(_)
         ) && (principal.kind != PrincipalKind::Owner
             || principal.via != crate::wire::common::AuthScheme::Peer)
         {
@@ -695,7 +697,8 @@ impl Service {
             | Request::MeetingImport(_)
             | Request::MeetingGet(_)
             | Request::MeetingCancel(_)
-            | Request::MeetingDelete(_) => self.dispatch_meeting(request)?,
+            | Request::MeetingDelete(_)
+            | Request::MeetingEdit(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
                 close_behavior: call
                     .features

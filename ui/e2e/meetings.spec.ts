@@ -110,6 +110,62 @@ for (const width of [390, 1024, 1200, 1440]) {
       await deleteMenu.click();
     }
 
+    const actions = transcript.getByRole("button", {
+      name: "Действия с фрагментом в 00:00",
+    });
+    await actions.click();
+    await transcript
+      .getByRole("button", { name: "Переименовать говорящего" })
+      .click();
+    const rename = page.getByRole("dialog", {
+      name: "Переименовать говорящего",
+    });
+    await rename.getByRole("textbox", { name: "Имя говорящего" }).fill("Анна");
+    await shot(page, {
+      path: info.outputPath(`meetings-rename-${width}.png`),
+      animations: "disabled",
+    });
+    await rename.getByRole("button", { name: "Сохранить" }).click();
+    await expect(rename).toHaveCount(0);
+    await expect(actions).toBeFocused();
+    await expect(transcript.getByText("Анна", { exact: true })).toHaveCount(2);
+    await expect(
+      transcript.getByText("Разработчик", { exact: true }),
+    ).toHaveCount(2);
+
+    await actions.click();
+    await transcript
+      .getByRole("button", { name: "Изменить текст фрагмента" })
+      .click();
+    const edit = page.getByRole("dialog", { name: "Изменить текст фрагмента" });
+    const edited = "Сборка готова. Проверяем версию для телефона.";
+    await edit.getByRole("textbox", { name: "Текст фрагмента" }).fill(edited);
+    await edit.getByRole("button", { name: "Сохранить" }).click();
+    const original = transcript.getByRole("checkbox", {
+      name: "Показать исходный текст",
+    });
+    const machine = transcript.getByText(
+      "Десктопная сборка готова к проверке. Что осталось в версии для телефона?",
+      { exact: true },
+    );
+    const corrected = transcript.getByText(edited, { exact: true });
+    await expect(corrected).toBeVisible();
+    await expect(machine).toHaveCount(0);
+    await shot(page, {
+      path: info.outputPath(`meetings-edited-${width}.png`),
+      animations: "disabled",
+    });
+    await original.check();
+    await expect(machine).toBeVisible();
+    await expect(corrected).toHaveCount(0);
+    await expect(transcript.getByText("Анна", { exact: true })).toHaveCount(2);
+    await shot(page, {
+      path: info.outputPath(`meetings-original-${width}.png`),
+      animations: "disabled",
+    });
+    await original.uncheck();
+    await expect(corrected).toBeVisible();
+
     await panel.getByRole("button", { name: /Планирование недели/ }).click();
     await expect(
       transcript.getByText(/WAV PCM 16 бит, моно или стерео, от 8 до 48 кГц/),

@@ -366,7 +366,8 @@ fn response(example: &Example) -> Value {
             round_trip::<Success<meetings::GetResult>>(example)
         }
         "meetings.schema.json#/$defs/cancel_response"
-        | "meetings.schema.json#/$defs/delete_response" => {
+        | "meetings.schema.json#/$defs/delete_response"
+        | "meetings.schema.json#/$defs/edit_response" => {
             round_trip::<Success<ade_core::wire::requests::EmptyArgs>>(example)
         }
         "session.schema.json#/$defs/status_response" => {

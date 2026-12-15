@@ -1,6 +1,7 @@
 //! Private meeting records and a single cancellable CPU import job on the owner's host.
 
 mod audio;
+mod edits;
 mod engine;
 mod files;
 mod job;
@@ -27,6 +28,7 @@ use crate::wire::meetings::{
     Failure, GetResult, Import, ListResult, Meeting, Remove, RemoveTarget, Segment, Selection,
     Source, Speaker, Status,
 };
+use edits::Edits;
 use files::{read_json, remove_dir, remove_file, replace_json};
 use job::Job;
 
@@ -37,6 +39,7 @@ const PAGE: usize = 60;
 const JOB_LIMIT: Duration = Duration::from_secs(45 * 60);
 const RECORD: &str = "meeting.json";
 const TRANSCRIPT: &str = "transcript.json";
+const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 
 struct Track {
     path: PathBuf,
@@ -78,6 +81,7 @@ struct State {
 pub(crate) struct Meetings {
     paths: Arc<dyn Paths>,
     state: Arc<Mutex<State>>,
+    files: Arc<Mutex<()>>,
     idle: Arc<Notify>,
 }
 
@@ -86,6 +90,7 @@ impl Meetings {
         Self {
             paths,
             state: Arc::default(),
+            files: Arc::default(),
             idle: Arc::default(),
         }
     }
@@ -120,11 +125,11 @@ impl Meetings {
 
     /// Remove unfinished private copies from an interrupted job on core startup.
     pub(crate) fn recover(&self) -> io::Result<()> {
-        let state = self.state.lock().expect("meeting state poisoned");
+        let _files = self.files.lock().expect("meeting files poisoned");
         let root = self.paths.dirs().data.join("meetings");
         for project in files::directories(&root)? {
             if Uuid::parse_str(&project.file_name().unwrap_or_default().to_string_lossy()).is_ok() {
-                self.records(&project, &state)?;
+                self.records(&project)?;
             }
         }
         Ok(())
@@ -134,7 +139,7 @@ impl Meetings {
         self.paths.dirs().data.join("meetings").join(project)
     }
 
-    fn records(&self, project: &Path, state: &State) -> io::Result<Vec<Meeting>> {
+    fn records(&self, project: &Path) -> io::Result<Vec<Meeting>> {
         let mut records = Vec::new();
         for directory in files::directories(project)? {
             let name = directory.file_name().unwrap_or_default().to_string_lossy();
@@ -146,20 +151,26 @@ impl Meetings {
                     remove_dir(&directory)?;
                     continue;
                 }
-                records.push(self.record(&directory, state)?);
+                records.push(self.record(&directory)?);
             }
         }
         records.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.id.cmp(&a.id)));
         Ok(records)
     }
 
-    fn record(&self, directory: &Path, state: &State) -> io::Result<Meeting> {
-        let mut record: Meeting = read_json(&directory.join(RECORD), 8_192)?;
-        if state
+    fn active_at(&self, directory: &Path) -> bool {
+        self.state
+            .lock()
+            .expect("meeting state poisoned")
             .active
             .as_ref()
             .is_some_and(|active| active.directory == directory)
-        {
+    }
+
+    // Callers hold the files lock while checking a record or repairing its files.
+    fn record(&self, directory: &Path) -> io::Result<Meeting> {
+        let mut record: Meeting = read_json(&directory.join(RECORD), 8_192)?;
+        if self.active_at(directory) {
             return Ok(record);
         }
         files::remove_temporaries(directory)?;
@@ -177,13 +188,18 @@ impl Meetings {
     }
 
     fn list(&self, project: &str, roster: Vec<Speaker>) -> Result<ListResult, Refusal> {
-        let state = self.state.lock().expect("meeting state poisoned");
+        let _files = self.files.lock().expect("meeting files poisoned");
         let cache = engine::cache(&*self.paths);
         Ok(ListResult {
-            meetings: self.records(&self.project(project), &state)?,
+            meetings: self.records(&self.project(project))?,
             roster,
             supported: engine::artifact().is_some(),
-            importing: state.active.is_some(),
+            importing: self
+                .state
+                .lock()
+                .expect("meeting state poisoned")
+                .active
+                .is_some(),
             download_bytes: engine::download_bytes(&cache),
         })
     }
@@ -194,20 +210,31 @@ impl Meetings {
             .join(&selection.meeting_id);
         // IPC runs this read on a blocking worker. Acquire the file together
         // with its metadata, then read it independently of cancel and delete.
-        let (meeting, transcript) = {
-            let state = self.state.lock().expect("meeting state poisoned");
-            let meeting = self.record(&directory, &state)?;
+        let (meeting, transcript, edits) = {
+            let _files = self.files.lock().expect("meeting files poisoned");
+            let meeting = self.record(&directory)?;
             let transcript = meeting
                 .transcript_present
                 .then(|| open_regular_nofollow(&directory.join(TRANSCRIPT)))
                 .transpose()?;
-            (meeting, transcript)
+            let edits = if transcript.is_some() {
+                edits::open(&directory)?
+            } else {
+                None
+            };
+            (meeting, transcript, edits)
         };
         let offset = selection.offset.unwrap_or_default();
         let segments = if let Some(file) = transcript {
-            let bytes = files::read_bounded(file, 64 * 1024 * 1024)?;
+            let bytes = files::read_bounded(file, MAX_TRANSCRIPT_BYTES)?;
             let all: Vec<Segment> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-            all.into_iter().skip(offset).take(PAGE).collect::<Vec<_>>()
+            let edits = Edits::read(edits)?;
+            all.into_iter()
+                .enumerate()
+                .skip(offset)
+                .take(PAGE)
+                .map(|(index, segment)| edits.overlay(index, segment))
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
@@ -227,20 +254,23 @@ impl Meetings {
         roster: &[Speaker],
     ) -> Result<Meeting, Refusal> {
         let speakers = validate_import(import, roster)?;
-        let mut state = self.state.lock().expect("meeting state poisoned");
+        let _files = self.files.lock().expect("meeting files poisoned");
         let project = self.project(&import.project_id);
         let directory = project.join(&import.meeting_id);
         // The window retries the same id if an admitted reply was lost.
         if directory.join(RECORD).is_file() {
-            return self.record(&directory, &state).map_err(Refusal::from);
+            return self.record(&directory).map_err(Refusal::from);
         }
-        if state.stopping || state.active.is_some() {
-            return Err(Refusal::Busy);
+        {
+            let state = self.state.lock().expect("meeting state poisoned");
+            if state.stopping || state.active.is_some() {
+                return Err(Refusal::Busy);
+            }
         }
         if engine::artifact().is_none() {
             return Err(Refusal::Unsupported);
         }
-        if self.records(&project, &state)?.len() >= MAX_MEETINGS {
+        if self.records(&project)?.len() >= MAX_MEETINGS {
             return Err(Refusal::Full);
         }
         let record = Meeting {
@@ -272,10 +302,18 @@ impl Meetings {
         replace_json(&*self.paths, &directory.join(RECORD), &record)
             .map_err(|_| Refusal::Storage)?;
         let (cancel, signal) = watch::channel(false);
-        state.active = Some(Active {
-            directory: directory.clone(),
-            cancel: Some(cancel),
-        });
+        {
+            let mut state = self.state.lock().expect("meeting state poisoned");
+            if state.stopping {
+                drop(state);
+                remove_dir(&directory)?;
+                return Err(Refusal::Busy);
+            }
+            state.active = Some(Active {
+                directory: directory.clone(),
+                cancel: Some(cancel),
+            });
+        }
         let store = self.clone();
         let job_record = record.clone();
         let inputs = import
@@ -302,8 +340,6 @@ impl Meetings {
             store.settle(&directory, &mut record, result, &job);
         })
         .await;
-        self.state.lock().expect("meeting state poisoned").active = None;
-        self.idle.notify_one();
     }
 
     async fn process(
@@ -341,10 +377,10 @@ impl Meetings {
             self.store_transcript(directory, record, &segments, job)?;
             Ok(segments.len())
         });
+        let _files = self.files.lock().expect("meeting files poisoned");
         let outcome = {
             let mut state = self.state.lock().expect("meeting state poisoned");
-            // Keep deletion and new imports out until the final record is on disk.
-            // Cancel and publication are ordered here without holding the lock for I/O.
+            // Cancel and publication are ordered under the job lock.
             let outcome = job.check().and(outcome);
             if let Some(active) = &mut state.active {
                 active.cancel = None;
@@ -358,6 +394,9 @@ impl Meetings {
         if settled.is_err() {
             let _ = self.fail(directory, record, Failure::Storage);
         }
+        // Readers see the terminal record only after the import slot is released.
+        self.state.lock().expect("meeting state poisoned").active = None;
+        self.idle.notify_one();
     }
 
     fn store_transcript(
@@ -409,11 +448,12 @@ impl Meetings {
     }
 
     fn cancel(&self, selection: &Selection) -> Result<(), Refusal> {
-        let state = self.state.lock().expect("meeting state poisoned");
+        let _files = self.files.lock().expect("meeting files poisoned");
         let directory = self
             .project(&selection.project_id)
             .join(&selection.meeting_id);
-        self.record(&directory, &state)?;
+        self.record(&directory)?;
+        let state = self.state.lock().expect("meeting state poisoned");
         if let Some(cancel) = state
             .active
             .as_ref()
@@ -426,20 +466,16 @@ impl Meetings {
     }
 
     fn delete(&self, remove: &Remove) -> Result<(), Refusal> {
-        let state = self.state.lock().expect("meeting state poisoned");
+        let _files = self.files.lock().expect("meeting files poisoned");
         let project = self.project(&remove.project_id);
         let directory = project.join(&remove.meeting_id);
         if !directory.exists() {
             return Ok(());
         }
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.directory == directory)
-        {
+        if self.active_at(&directory) {
             return Err(Refusal::Busy);
         }
-        let mut record = self.record(&directory, &state)?;
+        let mut record = self.record(&directory)?;
         if matches!(record.status, Status::Importing | Status::Processing) {
             return Err(Refusal::Busy);
         }
@@ -450,6 +486,7 @@ impl Meetings {
                 record.keep_audio = false;
             }
             RemoveTarget::Transcript => {
+                remove_file(&directory.join(edits::FILE))?;
                 remove_file(&directory.join(TRANSCRIPT))?;
                 record.transcript_present = false;
                 record.segment_count = 0;

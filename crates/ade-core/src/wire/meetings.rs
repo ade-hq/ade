@@ -38,6 +38,21 @@ pub struct Selection {
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub project_id: String,
+    pub meeting_id: String,
+    pub change: Change,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    Speaker { track: usize, name: String },
+    Segment { index: usize, text: String },
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Remove {
     pub project_id: String,
     pub meeting_id: String,
@@ -95,6 +110,16 @@ pub struct Segment {
     pub text: String,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ReviewedSegment {
+    #[serde(flatten)]
+    pub original: Segment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited_text: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Meeting {
     pub id: String,
@@ -127,6 +152,6 @@ pub struct ImportResult {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct GetResult {
     pub meeting: Meeting,
-    pub segments: Vec<Segment>,
+    pub segments: Vec<ReviewedSegment>,
     pub next_offset: Option<usize>,
 }

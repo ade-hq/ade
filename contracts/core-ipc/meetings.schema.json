@@ -140,6 +140,16 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 500
+        },
+        "speaker_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "edited_text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
         }
       },
       "additionalProperties": false
@@ -446,6 +456,95 @@
       "unevaluatedProperties": false
     },
     "delete_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "edit_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "meeting.edit"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "project_id",
+            "meeting_id",
+            "change"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "meeting_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "change": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "track",
+                    "name"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "speaker"
+                    },
+                    "track": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 7
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 160
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "index",
+                    "text"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "segment"
+                    },
+                    "index": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 11999
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 500
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "edit_response": {
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": {
         "result": {

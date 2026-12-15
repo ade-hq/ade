@@ -931,6 +931,25 @@ export type Wire = {
       result: Record<string, never>;
       idempotent: false;
     };
+    "meeting.edit": {
+      args: {
+        project_id: Common_Uuid7;
+        meeting_id: Common_Uuid7;
+        change:
+          | {
+              kind: "speaker";
+              track: number;
+              name: string;
+            }
+          | {
+              kind: "segment";
+              index: number;
+              text: string;
+            };
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -2342,6 +2361,8 @@ export type Meetings_segment = {
   start_ms: number;
   end_ms: number;
   text: string;
+  speaker_name?: string;
+  edited_text?: string;
 };
 
 export type Session_hello = {

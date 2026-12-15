@@ -204,12 +204,12 @@ async fn hosted_whisper_import_transcribes_a_public_domain_recording() {
     assert!(
         view.segments
             .iter()
-            .all(|part| part.speaker.as_ref() == Some(&member))
+            .all(|part| part.original.speaker.as_ref() == Some(&member))
     );
     assert!(
         view.segments
             .iter()
-            .any(|part| part.text.to_lowercase().contains("country"))
+            .any(|part| part.original.text.to_lowercase().contains("country"))
     );
     assert!(!view.meeting.audio_present);
     assert!(
@@ -319,4 +319,75 @@ fn settled_import_can_be_deleted_as_soon_as_it_reads_ready() {
         })
         .unwrap();
     assert!(!directory.exists());
+}
+
+#[test]
+fn saving_edits_survives_reopen_and_deleting_transcript_removes_them() {
+    use crate::wire::meetings::{Change, Edit};
+
+    let (_scratch, store, mut selection, mut record, segments) = transcript_fixture();
+    let directory = store
+        .project(&selection.project_id)
+        .join(&selection.meeting_id);
+    store.finish(&directory, &mut record, &segments).unwrap();
+    let before = fs::read(directory.join(TRANSCRIPT)).unwrap();
+    let mut request = Edit {
+        project_id: selection.project_id.clone(),
+        meeting_id: selection.meeting_id.clone(),
+        change: Change::Speaker {
+            track: 0,
+            name: " Ana ".into(),
+        },
+    };
+    store.edit(&request).unwrap();
+    request.change = Change::Segment {
+        index: PAGE,
+        text: " First line\nSecond line ".into(),
+    };
+    store.edit(&request).unwrap();
+    request.change = Change::Segment {
+        index: PAGE + 1,
+        text: "Outside the transcript".into(),
+    };
+    assert!(matches!(
+        store.edit(&request),
+        Err(Refusal::Invalid("segment_index"))
+    ));
+    request.change = Change::Speaker {
+        track: 0,
+        name: "   ".into(),
+    };
+    assert!(matches!(
+        store.edit(&request),
+        Err(Refusal::Invalid("speaker_name"))
+    ));
+
+    let reopened = Meetings::new(store.paths.clone());
+    reopened.recover().unwrap();
+    let first = reopened.view(&selection).unwrap();
+    assert_eq!(first.segments[0].speaker_name.as_deref(), Some("Ana"));
+    assert_eq!(first.segments[0].edited_text, None);
+    selection.offset = first.next_offset;
+    let next = reopened.view(&selection).unwrap();
+    assert_eq!(next.segments[0].speaker_name.as_deref(), Some("Ana"));
+    assert_eq!(
+        next.segments[0].edited_text.as_deref(),
+        Some("First line\nSecond line")
+    );
+    assert_eq!(fs::read(directory.join(TRANSCRIPT)).unwrap(), before);
+
+    let mut removal = Remove {
+        project_id: selection.project_id,
+        meeting_id: selection.meeting_id,
+        target: RemoveTarget::Audio,
+    };
+    reopened.delete(&removal).unwrap();
+    assert!(directory.join(edits::FILE).exists());
+    removal.target = RemoveTarget::Transcript;
+    reopened.delete(&removal).unwrap();
+    assert!(!directory.join(edits::FILE).exists());
+    assert!(matches!(
+        reopened.edit(&request),
+        Err(Refusal::Invalid("transcript_unavailable"))
+    ));
 }

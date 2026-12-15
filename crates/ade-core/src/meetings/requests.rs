@@ -26,6 +26,7 @@ impl Service {
                 (&call.args.project_id, false)
             }
             Request::MeetingDelete(call) => (&call.args.project_id, false),
+            Request::MeetingEdit(call) => (&call.args.project_id, false),
             _ => return Err(internal()),
         };
         let store = self.store_handle().ok_or_else(internal)?;
@@ -71,6 +72,10 @@ impl Service {
                 self.meetings.delete(&call.args)?;
                 object(EmptyArgs {})
             }
+            Request::MeetingEdit(call) => {
+                self.meetings.edit(&call.args)?;
+                object(EmptyArgs {})
+            }
             _ => return Err(internal()),
         })
     }
@@ -81,7 +86,7 @@ impl From<Refusal> for Error<ErrorCode> {
         let (code, message, reason) = match refusal {
             Refusal::Invalid(reason) => (
                 ErrorCode::InvalidArgument,
-                "Check the meeting import fields",
+                "Check the meeting fields",
                 reason,
             ),
             Refusal::Busy => (

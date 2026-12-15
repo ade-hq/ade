@@ -14,6 +14,11 @@ export function meetingError(cause: unknown): string {
       case "track_count":
       case "audio_path":
       case "roster":
+      case "transcript_unavailable":
+      case "speaker_name":
+      case "speaker_track":
+      case "segment_text":
+      case "segment_index":
       case "busy":
       case "missing":
       case "storage":

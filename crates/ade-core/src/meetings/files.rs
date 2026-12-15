@@ -47,7 +47,7 @@ pub(super) fn remove_temporaries(path: &Path) -> io::Result<()> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if let Some((kind, id)) = name.split_once(".tmp-")
-            && matches!(kind, "meeting" | "transcript")
+            && matches!(kind, "meeting" | "transcript" | "edits")
             && Uuid::parse_str(id).is_ok()
         {
             remove_file(&entry.path())?;

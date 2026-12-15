@@ -14,6 +14,7 @@ import { strings } from "../strings";
 import { demoMeetings, hasDemoMeetings } from "./demo";
 import { meetingError } from "./errors";
 import { MeetingImport } from "./MeetingImport";
+import { applyTranscriptEdit, MeetingTranscript } from "./MeetingTranscript";
 import "./meetings.css";
 
 const text = strings.meetings;
@@ -25,19 +26,6 @@ function current(meeting: Meeting) {
   return meeting.status === "importing" || meeting.status === "processing";
 }
 
-function stamp(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  const parts = [
-    Math.floor(seconds / 3600),
-    Math.floor((seconds % 3600) / 60),
-    seconds % 60,
-  ];
-  return parts
-    .slice(parts[0] ? 0 : 1)
-    .map((value) => String(value).padStart(2, "0"))
-    .join(":");
-}
-
 export function MeetingsPanel(props: {
   client?: CoreClient;
   projectId: string;
@@ -47,6 +35,7 @@ export function MeetingsPanel(props: {
     !props.client && hasDemoMeetings(props.projectId)
       ? demoMeetings()
       : undefined;
+  let demoTranscript = demo?.transcript;
   const [catalogue, setCatalogue] = createSignal<Catalogue | null>(
     demo?.catalogue ?? null,
   );
@@ -54,7 +43,7 @@ export function MeetingsPanel(props: {
     demo?.catalogue.meetings[0]?.id ?? null,
   );
   const [transcript, setTranscript] = createSignal<Transcript | null>(
-    demo?.transcript ?? null,
+    demoTranscript ?? null,
   );
   const [failure, setFailure] = createSignal<unknown>();
   const [importForm, setImportForm] = createSignal<{ previous?: Meeting }>();
@@ -93,10 +82,11 @@ export function MeetingsPanel(props: {
 
   function select(id: string | null) {
     setConfirm(undefined);
+    ++transcriptRevision;
     setSelected(id);
     setTranscript(null);
     if (demo) {
-      if (demo.transcript.meeting.id === id) setTranscript(demo.transcript);
+      if (demoTranscript?.meeting.id === id) setTranscript(demoTranscript);
     } else if (id) void loadTranscript(id);
   }
 
@@ -141,6 +131,25 @@ export function MeetingsPanel(props: {
       return () => clearInterval(timer);
     },
   );
+
+  async function edit(id: string, change: Args<"meeting.edit">["change"]) {
+    const client = props.client;
+    if (client) {
+      await client.request("meeting.edit", {
+        ...scope,
+        meeting_id: id,
+        change,
+      });
+    } else if (demoTranscript?.meeting.id === id) {
+      demoTranscript = applyTranscriptEdit(demoTranscript, change);
+    }
+    if (selected() === id) {
+      ++transcriptRevision;
+      setTranscript((page) =>
+        page?.meeting.id === id ? applyTranscriptEdit(page, change) : page,
+      );
+    }
+  }
 
   async function manage(target: Target | "cancel") {
     const id = selected();
@@ -424,43 +433,13 @@ export function MeetingsPanel(props: {
                             fallback={<p class="muted">{text.loading}</p>}
                           >
                             {(page) => (
-                              <Show
-                                when={page().segments.length}
-                                fallback={<p class="muted">{text.noSpeech}</p>}
-                              >
-                                <ol class="meeting-segments">
-                                  <For each={page().segments}>
-                                    {(segment) => (
-                                      <li>
-                                        <span class="meeting-time muted">
-                                          {stamp(segment.start_ms)}–
-                                          {stamp(segment.end_ms)}
-                                        </span>
-                                        <div>
-                                          <strong>
-                                            {segment.speaker?.name ??
-                                              text.mixedSpeaker}
-                                          </strong>
-                                          <p>{segment.text}</p>
-                                        </div>
-                                      </li>
-                                    )}
-                                  </For>
-                                </ol>
-                                <Show when={page().next_offset}>
-                                  {(offset) => (
-                                    <button
-                                      type="button"
-                                      class="ov-button quiet"
-                                      onClick={() =>
-                                        void loadTranscript(item().id, offset())
-                                      }
-                                    >
-                                      {text.more}
-                                    </button>
-                                  )}
-                                </Show>
-                              </Show>
+                              <MeetingTranscript
+                                page={page()}
+                                onEdit={(change) => edit(item().id, change)}
+                                onMore={(offset) =>
+                                  void loadTranscript(item().id, offset)
+                                }
+                              />
                             )}
                           </Show>
                         </Show>

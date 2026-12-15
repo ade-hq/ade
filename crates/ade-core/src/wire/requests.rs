@@ -65,6 +65,7 @@ requests! {
     MeetingGet(Call<meetings::Selection>) => "meeting.get", "meetings", "get_request";
     MeetingCancel(Call<meetings::Selection>) => "meeting.cancel", "meetings", "cancel_request";
     MeetingDelete(Call<meetings::Remove>) => "meeting.delete", "meetings", "delete_request";
+    MeetingEdit(Call<meetings::Edit>) => "meeting.edit", "meetings", "edit_request";
     ControlContext(Call<EmptyArgs>) => "control.context", "control", "context_request";
     ControlApprovalWait(Call<control::ApprovalWaitArgs>) => "control.approval.wait", "control", "approval_wait_request";
     ControlApprovalList(Call<control::ApprovalListArgs>) => "control.approval.list", "control", "approval_list_request";
