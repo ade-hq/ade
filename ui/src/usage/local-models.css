@@ -4,7 +4,7 @@
 
 .local-models .card {
   min-inline-size: 0;
-  padding: var(--space-3) clamp(var(--space-3), 2vw, var(--space-5));
+  padding: var(--space-3) clamp(var(--space-3), 2vw, var(--space-6));
 }
 
 .local-models-line,
