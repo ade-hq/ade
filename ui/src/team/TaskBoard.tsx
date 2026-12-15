@@ -1132,14 +1132,21 @@ export function TaskBoard(props: {
                 <Show when={props.filters.view === "people"}>
                   <div class="board-groups">
                     <For each={groups()} keyed={([key]) => key}>
-                      {(entry) => (
-                        <section class="board-column">
-                          <h4>{entry()[1].label}</h4>
-                          <ol class="board-cards" aria-label={entry()[1].label}>
-                            {cards(() => entry()[1].tasks, entry()[0])}
-                          </ol>
-                        </section>
-                      )}
+                      {(entry) => {
+                        const [key] = entry();
+                        const taskCards = cards(() => entry()[1].tasks, key);
+                        return (
+                          <section class="board-column">
+                            <h4>{entry()[1].label}</h4>
+                            <ol
+                              class="board-cards"
+                              aria-label={entry()[1].label}
+                            >
+                              {taskCards}
+                            </ol>
+                          </section>
+                        );
+                      }}
                     </For>
                   </div>
                 </Show>
