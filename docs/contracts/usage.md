@@ -1061,7 +1061,7 @@ At 1440 px: a table with Модель, Клиент, Сессии, Часы с �
 
 ### 6.4 Project overview cards
 
-- «Расход» (`SpendCard`, a one-line block of the overview): summary «7 д: 2,4 млн токенов · ≈ $38 по ценам API», with the equivalent always in the forms of 6.5, «от» and «не меньше» included; open: the four kinds and the top three models; «Весь расход» opens «Ресурсы» with the scope. The demo «share of a budget» goes: no budget exists.
+- «Расход» (`SpendCard`, a one-line block of the overview): summary «7 д: 2,4 млн токенов · ≈ $38 по ценам API», with the full equivalent in the forms of 6.5. The compact summary shows a partial price as «от {сумма} API». Open: the four kinds and the top three models. «Весь расход» opens «Ресурсы» with the scope. The demo «share of a budget» goes: no budget exists.
 - «Модели» (`ModelsCard`): summary of the first three models by sessions; open: the models with sessions and tokens, no rank numbers, and the no-rating line; «Все модели» opens «Ресурсы», «Модели», with the scope.
 - Both read their operation with `filter.project_id` and `period: "7d"`, «Расход» with `limit: 3`, and ask again as 3.8 says.
 
@@ -1221,7 +1221,8 @@ pricing need the dates of the underlying requests. Usage outside task assignment
 
 Limits names the saved subscription ceiling and project shares through 2.5.
 For metered accounts the detail shows that provider balance and billing cycle
-are unavailable. No supported balance or cycle source exists (3.5). A quota
+are unavailable. For a subscription without a saved project cap, one message
+covers both fields. No supported balance or cycle source exists (3.5). A quota
 reset is not evidence of a billing cycle. Each related project can carry
 `spend_cap`, the exact saved account/project cap from accounts 3.4. The detail
 shows the amount, currency and rolling period and explains that ADE does not

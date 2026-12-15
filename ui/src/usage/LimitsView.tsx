@@ -218,16 +218,23 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       </Show>
       <Show when={metered()}>
         <div class="usage-budget">
-          <dl>
-            <div>
-              <dt>{text.budget.balance}</dt>
-              <dd class="muted">{text.budget.unavailable}</dd>
-            </div>
-            <div>
-              <dt>{text.budget.cycle}</dt>
-              <dd class="muted">{text.budget.unavailable}</dd>
-            </div>
-          </dl>
+          <Show
+            when={props.account.kind !== "subscription" || hasCap()}
+            fallback={
+              <p class="muted">{text.budget.balanceAndCycleUnavailable}</p>
+            }
+          >
+            <dl>
+              <div>
+                <dt>{text.budget.balance}</dt>
+                <dd class="muted">{text.budget.unavailable}</dd>
+              </div>
+              <div>
+                <dt>{text.budget.cycle}</dt>
+                <dd class="muted">{text.budget.unavailable}</dd>
+              </div>
+            </dl>
+          </Show>
           <Show when={!hasCap()}>
             <p class="muted">{text.budget.noCaps}</p>
           </Show>

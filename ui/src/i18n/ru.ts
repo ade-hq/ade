@@ -2985,6 +2985,8 @@ export const ru: typeof en = {
       budget: {
         balance: "Баланс у провайдера",
         cycle: "Расчётный период",
+        balanceAndCycleUnavailable:
+          "Провайдер не сообщает баланс и расчётный период.",
         unavailable: "недоступен (провайдер не сообщает)",
         noCaps: "Для этого аккаунта нет бюджетов по проектам.",
         informational: "Указанные бюджеты не останавливают работу.",
@@ -3210,7 +3212,7 @@ export const ru: typeof en = {
       short: {
         priced: (amount: string) => `≈ ${amount} API`,
         pricedFrom: (amount: string) => `от ${amount} API`,
-        partial: (amount: string) => `≥ ${amount} API`,
+        partial: (amount: string) => `от ${amount} API`,
       },
       legend: "токены · по ценам API",
       unpriced: "нет цены",

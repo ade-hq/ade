@@ -2985,6 +2985,8 @@ export const en = {
       budget: {
         balance: "Provider balance",
         cycle: "Billing cycle",
+        balanceAndCycleUnavailable:
+          "The provider does not report the balance or billing cycle.",
         unavailable: "unavailable (the provider does not report it)",
         noCaps: "No project budgets set for this account.",
         informational: "Displayed budgets do not stop work.",
@@ -3209,7 +3211,7 @@ export const en = {
       short: {
         priced: (amount: string) => `≈ ${amount} API`,
         pricedFrom: (amount: string) => `from ${amount} API`,
-        partial: (amount: string) => `≥ ${amount} API`,
+        partial: (amount: string) => `from ${amount} API`,
       },
       legend: "tokens · at API prices",
       unpriced: "no price",

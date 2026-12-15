@@ -1522,7 +1522,7 @@ Recommendation: (a). The wire's terminal signals reach PTY trees, which have the
 
 ## 13. Dependencies
 
-Versions, dates and licences read from crates.io on 2026-12-08. Cards may use these without asking; any other crate goes through the lead, because P0 owns the manifest.
+Versions, dates and licences checked against the package registry. Cards may use these without asking; any other crate goes through the lead, because P0 owns the manifest.
 
 | Crate | Version | Released | Licence | Used for |
 | --- | --- | --- | --- | --- |
@@ -1530,6 +1530,7 @@ Versions, dates and licences read from crates.io on 2026-12-08. Cards may use th
 | serde | 1.0.229 | 2026-07-18 | MIT OR Apache-2.0 | records that the core stores |
 | serde_json | 1.0.157 | 2026-12-07 | MIT OR Apache-2.0 | trace lines, fixture markers |
 | tokio | 1.54.1 | 2026-10-21 | MIT | IPC (`net`, `io-util`); the core uses it too |
+| chrono | 0.4.45 | 2026-06-04 | MIT OR Apache-2.0 | local calendar dates in the core host's time zone (`clock`) |
 | zeroize | 1.9.2 | 2026-11-17 | Apache-2.0 OR MIT | `SecretValue` |
 | libc | 0.2.191 | 2026-10-16 | MIT OR Apache-2.0 | Unix system calls, libproc, kqueue |
 | windows-sys | 0.101.0 | 2026-11-30 | MIT OR Apache-2.0 | ConPTY, jobs, pipes, security, credentials, known folders, environment blocks, file ids, the session window |

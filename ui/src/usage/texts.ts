@@ -248,7 +248,7 @@ export function priceText(
   }
 }
 
-/** The same in a phone's row: «≈ 0,66 $ API», «от…» or «нет цены». */
+/** Compact prices for Overview and Spend. A partial price reads «от 0,66 $ API», with the API suffix omitted in a price column. */
 export function priceShort(
   row: { equivalent: Equivalent },
   inColumn = false,

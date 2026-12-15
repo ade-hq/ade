@@ -2158,6 +2158,21 @@ const forecastSizes = [
   { width: 1200, height: 900 },
 ] as const;
 
+async function showCard3Rail(page: Page, width: number) {
+  // At 1024px the rail is normally a drawer. Capture the content beside it.
+  if (width === 1024) {
+    await page.addStyleTag({
+      content: `
+        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+        .sections { grid-row: 2; grid-column: 1; display: flex; }
+        .shell { grid-row: 2; grid-column: 2; }
+        .topbar-menu { display: none; }
+      `,
+    });
+  }
+  if (width > 390) await expect(page.locator(".sections")).toBeVisible();
+}
+
 async function expectWholeForecastWords(forecasts: Locator) {
   await expect(
     await forecasts.evaluateAll((items) =>
@@ -2182,6 +2197,57 @@ async function expectWholeForecastWords(forecasts: Locator) {
 for (const viewport of forecastSizes) {
   test.describe(`limit forecasts and calendar usage at ${String(viewport.width)}px`, () => {
     test.use({ viewport });
+
+    test("captures partial project spend and the subscription balance note", async ({
+      page,
+    }, info) => {
+      const fixture = overviewFixture();
+      await addCoreBridge(page, coreBridge, {
+        ...fixture,
+        limits: {
+          ...fixture.limits,
+          accounts: fixture.limits.accounts.map((item) => ({
+            ...item,
+            metered: item.account_id === codexId,
+          })),
+        },
+        spend: {
+          ...fixture.spend,
+          total: {
+            ...measures,
+            equivalent: {
+              ...measures.equivalent,
+              state: "partial",
+              amount_micros: 660_000,
+              unpriced_tokens: 234,
+            },
+          },
+        },
+      });
+
+      await page.goto(`/?project=${projectId}`);
+      await showCard3Rail(page, viewport.width);
+      if (viewport.width > 390)
+        await expect(page.locator("#projects")).toBeVisible();
+      const card = page.locator(".ov-spend");
+      await expect(card.locator(".ov-row-brief")).toHaveText(
+        /^7 д: .+ токенов · от 0,66\s\$ API$/,
+      );
+      await expectWholeForecastWords(card.locator(".ov-row-summary"));
+      await captureAt(card, info, "overview-spend-partial");
+
+      await open(page, "section=limits");
+      await showCard3Rail(page, viewport.width);
+      const codex = page.locator(`[data-account="${codexId}"]`);
+      await opener(codex).click();
+      const budget = page.locator(".usage-account-detail .usage-budget");
+      await expect(budget.locator("dl")).toHaveCount(0);
+      await expect(budget).toContainText(
+        "Провайдер не сообщает баланс и расчётный период.",
+      );
+      await expectWholeForecastWords(budget);
+      await captureAt(budget, info, "limits-subscription-balance");
+    });
 
     test("captures the demo forecast details, project card and calendar period", async ({
       page,
@@ -2308,6 +2374,7 @@ for (const viewport of forecastSizes) {
         .click();
       const apiColumn = matrix.getByRole("columnheader").nth(2);
       await expect(apiColumn).toContainText("claude-old");
+      await expect(apiColumn).toHaveCSS("text-align", "end");
       await apiColumn.getByRole("button").click();
       await expect(apiColumn).toHaveAttribute("aria-sort", "descending");
       await expect(apiColumn.getByRole("button")).not.toHaveAttribute(
@@ -2373,6 +2440,8 @@ for (const viewport of forecastSizes) {
       });
       await expectWholeForecastWords(matrix.locator("th, td, p"));
       await capture(page, info, "spend-matrix");
+      await showCard3Rail(page, viewport.width);
+      await captureAt(scrolling, info, "spend-matrix-card3");
 
       await split
         .getByRole("button", { name: "Виды задач", exact: true })

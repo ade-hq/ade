@@ -749,9 +749,18 @@
   display: block;
 }
 
-.usage-matrix-table td {
+.usage-matrix-table tr > :not(:first-child) {
   text-align: end;
   font-variant-numeric: tabular-nums;
+}
+
+.usage-matrix-table th:not(:first-child) .usage-matrix-sort {
+  padding-inline-end: 0;
+}
+
+.usage-matrix-table thead th .usage-chip {
+  display: table;
+  margin-inline-start: auto;
 }
 
 .usage-matrix-table tfoot {
@@ -777,4 +786,26 @@
   color: var(--text);
   text-decoration: underline;
   text-underline-offset: 0.2em;
+}
+
+@media (max-width: 43.99rem) {
+  .usage-matrix-table :is(th, td) {
+    padding-inline: var(--space-1);
+  }
+
+  .usage-matrix-project {
+    max-inline-size: 6rem;
+  }
+
+  .usage-matrix-table tbody th .usage-chip {
+    display: table;
+    margin-inline-start: 0;
+  }
+
+  .usage-matrix-sort {
+    max-inline-size: 6rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+  }
 }

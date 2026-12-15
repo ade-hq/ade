@@ -96,7 +96,12 @@ export function SpendMatrix(props: {
     return rest ? [...sorted, rest] : sorted;
   };
   const sortButton = (id: string, label: string) => (
-    <button type="button" class="usage-matrix-sort" onClick={() => setSort(id)}>
+    <button
+      type="button"
+      class="usage-matrix-sort"
+      title={label}
+      onClick={() => setSort(id)}
+    >
       {label}
     </button>
   );
