@@ -134,6 +134,7 @@ pub(crate) struct Service {
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
     pub(crate) creation_lock: Mutex<()>,
     pub(crate) machine_load: Mutex<crate::wire::telemetry::MachineLoad>,
+    pub(crate) hosts: crate::hosts::Registry,
     pub(crate) ci: crate::ci::Cache,
     pub(crate) ci_receipts: crate::tasks::ci_receipts::Reader,
     pub(crate) task_status: crate::tasks::status::Coalescer,
@@ -284,6 +285,7 @@ impl Service {
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
+            hosts: crate::hosts::Registry::default(),
             ci: crate::ci::Cache::default(),
             ci_receipts: crate::tasks::ci_receipts::Reader::default(),
             task_status: crate::tasks::status::Coalescer::default(),

@@ -1,32 +1,21 @@
-//! GitHub Actions summaries for the registered project's main checkout.
+//! CI summaries for the registered project's main checkout.
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::OsStr,
-    io::Read,
     path::Path,
-    path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, Signal};
-use chrono::{DateTime, SecondsFormat, Utc};
-use serde::{Deserialize, de::DeserializeOwned};
-
 use crate::{
     git::{GitContext, GitRunner, RepositoryIdentity, run_git_read, verify_identity},
+    hosts::{HostError, Operation},
     store::ProjectRecord,
     supervisor::Service,
-    wire::{
-        events::SubscriptionData,
-        telemetry::{CiJob, CiRun, CiStatus, ProjectCi},
-    },
+    wire::{events::SubscriptionData, telemetry::ProjectCi},
 };
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
 pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Cache {
@@ -173,8 +162,12 @@ fn refresh_project(service: &Service, project_id: String) {
         service.ci.complete(project_id, None, publish);
         return;
     };
-    let status =
-        service.with_git_context(&store, |context| read(&service.platform, context, &project));
+    let status = service.with_git_context(&store, |context| read(service, context, &project));
+    let status = status.unwrap_or_else(|error| match error {
+        HostError::Unsupported(Operation::ListRuns) => ProjectCi::NotGithub,
+        HostError::ConnectionRequired => ProjectCi::ConnectGithub,
+        _ => ProjectCi::Unavailable,
+    });
     let store = store.lock().expect("store poisoned");
     let result = store
         .project(&project_id)
@@ -194,23 +187,26 @@ fn refresh_project(service: &Service, project_id: String) {
     service.ci.complete(project_id, result, publish);
 }
 
-fn read(platform: &Platform, context: &GitContext<'_>, project: &ProjectRecord) -> ProjectCi {
-    let Ok(turn) = context.queue.enter(&project.common_dir) else {
-        return ProjectCi::Unavailable;
-    };
-    if !matches!(
-        verify_identity(context, &turn, project),
-        Ok(RepositoryIdentity::Unchanged)
-    ) {
-        return ProjectCi::Unavailable;
+fn read(
+    service: &Service,
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+) -> Result<ProjectCi, HostError> {
+    let turn = context
+        .queue
+        .enter(&project.common_dir)
+        .map_err(|_| HostError::ProviderUnavailable)?;
+    match verify_identity(context, &turn, project) {
+        Ok(RepositoryIdentity::Unchanged) => {}
+        Ok(_) => return Err(HostError::Stale),
+        Err(_) => return Err(HostError::ProviderUnavailable),
     }
     let path = project.canonical_path.as_path();
-    let Ok(remote) = origin_url(context.runner, path) else {
-        return ProjectCi::Unavailable;
-    };
-    let Some(repository) = remote.as_deref().and_then(github_repo) else {
-        return ProjectCi::NotGithub;
-    };
+    let remote = origin_url(context.runner, path).map_err(|()| HostError::ProviderUnavailable)?;
+    let binding = service
+        .hosts
+        .bind("origin", remote.as_deref())
+        .ok_or(HostError::Unsupported(Operation::ListRuns))?;
     let branch = git_value(
         context.runner,
         path,
@@ -218,53 +214,12 @@ fn read(platform: &Platform, context: &GitContext<'_>, project: &ProjectRecord) 
         1,
     );
     drop(turn);
-    let Ok(branch) = branch else {
-        return ProjectCi::Unavailable;
-    };
+    let branch = branch.map_err(|()| HostError::ProviderUnavailable)?;
     let branches = branches_to_query(project.default_branch.as_deref(), branch.as_deref());
-    if branches.is_empty() {
-        return ProjectCi::Ready { runs: Vec::new() };
-    }
-    let gh = match Gh::connect(platform) {
-        Ok(gh) => gh,
-        Err(status) => return status,
-    };
-    read_branches(&gh, repository, branches)
-}
-
-fn read_branches(gh: &Gh<'_>, repository: &str, branches: Vec<&str>) -> ProjectCi {
-    let endpoint = format!("repos/{repository}/actions/runs");
-    let mut runs = Vec::new();
-    for branch in branches {
-        let filter = format!("branch={branch}");
-        let response = gh.read(&[
-            "api",
-            "--hostname",
-            "github.com",
-            "--method",
-            "GET",
-            &endpoint,
-            "-H",
-            "X-GitHub-Api-Version: 2022-11-28",
-            "-f",
-            &filter,
-            "-F",
-            "per_page=5",
-        ]);
-        let Some(latest) = response
-            .as_deref()
-            .and_then(|bytes| map_runs(bytes, branch).ok())
-        else {
-            return ProjectCi::Unavailable;
-        };
-        runs.extend(latest);
-    }
-    if let Some((Some(id), run)) = runs.first_mut() {
-        run.jobs = read_jobs(gh, repository, *id);
-    }
-    ProjectCi::Ready {
-        runs: runs.into_iter().map(|(_, run)| run).collect(),
-    }
+    service
+        .hosts
+        .overview(&service.platform, &binding, branches)
+        .map(|runs| ProjectCi::Ready { runs })
 }
 
 fn branches_to_query<'a>(default_branch: Option<&'a str>, head: Option<&'a str>) -> Vec<&'a str> {
@@ -295,299 +250,11 @@ pub(crate) fn origin_url(runner: &GitRunner, path: &Path) -> Result<Option<Strin
     git_value(runner, path, &["remote", "get-url", "origin"], 2)
 }
 
-pub(crate) fn github_repo(remote: &str) -> Option<&str> {
-    let path = if let Some((scheme, address)) = remote.split_once("://") {
-        let (authority, path) = address.split_once('/')?;
-        let host = authority.rsplit('@').next()?;
-        let valid_host = host.eq_ignore_ascii_case("github.com")
-            || (scheme == "ssh" && host.eq_ignore_ascii_case("ssh.github.com:443"));
-        (matches!(scheme, "https" | "ssh" | "git" | "http") && valid_host).then_some(path)?
-    } else {
-        let (authority, path) = remote.split_once(':')?;
-        authority
-            .rsplit('@')
-            .next()?
-            .eq_ignore_ascii_case("github.com")
-            .then_some(path)?
-    };
-    let path = path.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let (owner, name) = path.split_once('/')?;
-    let valid = |part: &str| {
-        !matches!(part, "" | "." | "..")
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-    };
-    (valid(owner) && valid(name)).then_some(path)
-}
-
-pub(crate) struct Gh<'a> {
-    platform: &'a Platform,
-    program: PathBuf,
-    env: Environment,
-    token: String,
-}
-
-impl<'a> Gh<'a> {
-    pub(crate) fn connect(platform: &'a Platform) -> Result<Self, ProjectCi> {
-        let mut env = platform
-            .shells
-            .base_environment(false)
-            .map_err(|_| ProjectCi::Unavailable)?
-            .env;
-        let program = platform
-            .shells
-            .resolve_program(OsStr::new("gh"), &env)
-            .map_err(|_| ProjectCi::ConnectGithub)?;
-        env.remove(OsStr::new("GH_DEBUG"));
-        env.remove(OsStr::new("DEBUG"));
-        env.remove(OsStr::new("GH_FORCE_TTY"));
-        env.set("GH_PROMPT_DISABLED", "1");
-        env.set("GH_NO_UPDATE_NOTIFIER", "1");
-        env.set("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
-        let token = gh(
-            platform,
-            &program,
-            env.clone(),
-            &["auth", "token", "--hostname", "github.com"],
-            4096,
-        )
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or(ProjectCi::ConnectGithub)?;
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(ProjectCi::ConnectGithub);
-        }
-        env.set("GH_TOKEN", token);
-        Ok(Self {
-            platform,
-            program,
-            env,
-            token: token.to_owned(),
-        })
-    }
-
-    fn read(&self, args: &[&str]) -> Option<Vec<u8>> {
-        gh(
-            self.platform,
-            &self.program,
-            self.env.clone(),
-            args,
-            MAX_RESPONSE_BYTES,
-        )
-    }
-
-    pub(crate) fn api<T: DeserializeOwned>(&self, endpoint: &str, flags: &[&str]) -> Result<T, ()> {
-        let mut args = vec![
-            "api",
-            "--hostname",
-            "github.com",
-            "--method",
-            "GET",
-            "-H",
-            "X-GitHub-Api-Version: 2022-11-28",
-        ];
-        args.extend_from_slice(flags);
-        args.push(endpoint);
-        let bytes = gh(
-            self.platform,
-            &self.program,
-            self.env.clone(),
-            &args,
-            8 * MAX_RESPONSE_BYTES,
-        )
-        .ok_or(())?;
-        if bytes
-            .windows(self.token.len())
-            .any(|bytes| bytes == self.token.as_bytes())
-        {
-            return Err(());
-        }
-        serde_json::from_slice(&bytes).map_err(|_| ())
-    }
-}
-
-fn gh(
-    platform: &Platform,
-    program: &Path,
-    env: Environment,
-    args: &[&str],
-    limit: u64,
-) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
-    let mut child = platform
-        .processes
-        .spawn_piped(
-            &LaunchSpec {
-                program: program.to_owned(),
-                args: args.iter().map(|arg| (*arg).into()).collect(),
-                cwd: platform.paths.home().to_owned(),
-                env,
-                tag: format!("github:{}", uuid::Uuid::now_v7()),
-                sandbox: None,
-            },
-            PipedStdio {
-                stdin: false,
-                stdout: true,
-                stderr: false,
-            },
-        )
-        .ok()?;
-    let result = (|| {
-        let stdout = child.stdout.take()?;
-        let (send, receive) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("ade-gh-stdout".into())
-            .spawn(move || {
-                let mut bytes = Vec::new();
-                let read = stdout.take(limit + 1).read_to_end(&mut bytes);
-                let _ = send.send(
-                    read.ok()
-                        .filter(|size| *size as u64 <= limit)
-                        .map(|_| bytes),
-                );
-            })
-            .ok()?;
-        let remaining = || deadline.saturating_duration_since(Instant::now());
-        if !matches!(
-            child.tree.wait(remaining()).ok()?,
-            Some(ExitStatus::UnixCode { code: 0 } | ExitStatus::WindowsCode { code: 0 })
-        ) {
-            return None;
-        }
-        receive.recv_timeout(remaining()).ok()?
-    })();
-    if result.is_none() {
-        let _ = child.tree.stop(Signal::Terminate, Duration::from_secs(1));
-    }
-    result
-}
-
-#[derive(Deserialize)]
-struct Response {
-    workflow_runs: Vec<WorkflowRun>,
-}
-
-#[derive(Deserialize)]
-struct WorkflowRun {
-    id: Option<u64>,
-    run_number: u64,
-    name: String,
-    head_branch: Option<String>,
-    head_sha: String,
-    status: String,
-    conclusion: Option<String>,
-    created_at: String,
-    run_started_at: Option<String>,
-    updated_at: String,
-}
-
-fn ci_status(status: &str, conclusion: Option<&str>) -> CiStatus {
-    match (status, conclusion) {
-        ("in_progress", _) => CiStatus::Running,
-        ("queued" | "requested" | "pending" | "waiting", _) => CiStatus::Queued,
-        ("completed", Some("success")) => CiStatus::Passed,
-        (
-            "completed",
-            Some("failure" | "timed_out" | "action_required" | "startup_failure" | "stale"),
-        ) => CiStatus::Failed,
-        ("completed", Some("skipped")) => CiStatus::Skipped,
-        ("completed", Some("cancelled")) => CiStatus::Cancelled,
-        ("completed", Some("neutral")) => CiStatus::Neutral,
-        _ => CiStatus::Unknown,
-    }
-}
-
-fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<(Option<u64>, CiRun)>, serde_json::Error> {
-    let response: Response = serde_json::from_slice(bytes)?;
-    let mut runs: Vec<_> = response
-        .workflow_runs
-        .into_iter()
-        .filter(|run| run.head_branch.as_deref() == Some(branch))
-        .filter_map(|run| {
-            let status = ci_status(&run.status, run.conclusion.as_deref());
-            let started = DateTime::parse_from_rfc3339(
-                run.run_started_at.as_deref().unwrap_or(&run.created_at),
-            )
-            .ok()?;
-            let duration_seconds = if run.status == "completed" {
-                DateTime::parse_from_rfc3339(&run.updated_at)
-                    .ok()
-                    .and_then(|updated| u64::try_from((updated - started).num_seconds()).ok())
-            } else {
-                None
-            };
-            Some((
-                run.id,
-                CiRun {
-                    number: run.run_number,
-                    workflow: run.name,
-                    branch: branch.to_owned(),
-                    head_sha: run.head_sha,
-                    status,
-                    started_at: started.to_utc().to_rfc3339_opts(SecondsFormat::Secs, true),
-                    duration_seconds,
-                    jobs: None,
-                },
-            ))
-        })
-        .collect();
-    runs.sort_by(|a, b| b.1.started_at.cmp(&a.1.started_at));
-    runs.truncate(5);
-    Ok(runs)
-}
-
-#[derive(Deserialize)]
-struct JobsPage {
-    jobs: Vec<WorkflowJob>,
-}
-
-#[derive(Deserialize)]
-struct WorkflowJob {
-    name: String,
-    status: String,
-    conclusion: Option<String>,
-    started_at: Option<String>,
-    completed_at: Option<String>,
-}
-
-fn jobs_endpoint(repository: &str, run_id: u64) -> String {
-    format!("repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
-}
-
-fn read_jobs(gh: &Gh<'_>, repository: &str, run_id: u64) -> Option<Vec<CiJob>> {
-    let pages: Vec<JobsPage> = gh
-        .api(
-            &jobs_endpoint(repository, run_id),
-            &["--paginate", "--slurp"],
-        )
-        .ok()?;
-    let now = Utc::now().fixed_offset();
-    Some(
-        pages
-            .into_iter()
-            .flat_map(|page| page.jobs)
-            .map(|job| {
-                let status = ci_status(&job.status, job.conclusion.as_deref());
-                let timestamp = |value: Option<&str>| DateTime::parse_from_rfc3339(value?).ok();
-                let started = timestamp(job.started_at.as_deref());
-                let ended = match status {
-                    CiStatus::Running => Some(now),
-                    CiStatus::Queued | CiStatus::Skipped => None,
-                    _ => timestamp(job.completed_at.as_deref()),
-                };
-                CiJob {
-                    name: job.name,
-                    status,
-                    duration_seconds: ended
-                        .zip(started)
-                        .and_then(|(end, start)| u64::try_from((end - start).num_seconds()).ok()),
-                }
-            })
-            .collect(),
-    )
-}
+#[cfg(test)]
+use crate::{
+    hosts::test_support::{Gh, jobs_endpoint, map_runs, read_branches},
+    wire::telemetry::CiStatus,
+};
 
 #[cfg(test)]
 mod tests {

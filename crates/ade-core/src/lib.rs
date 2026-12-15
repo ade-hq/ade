@@ -9,6 +9,7 @@ pub mod events;
 pub mod git;
 pub mod handover;
 pub mod homes;
+mod hosts;
 pub mod ipc;
 mod lan;
 pub mod projects;

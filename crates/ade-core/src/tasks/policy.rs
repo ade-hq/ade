@@ -4,8 +4,9 @@ use serde_json::json;
 
 use super::{TaskFault, denied, project};
 use crate::{
-    ci::{github_repo, origin_url},
+    ci::origin_url,
     git::{RepositoryIdentity, verify_identity},
+    hosts::{Operation, Registry},
     ipc::{Caller, error, internal},
     store::{ProjectRecord, Store},
     supervisor::Service,
@@ -22,15 +23,21 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) struct Origin {
     present: bool,
-    github: bool,
+    commit_checks: bool,
 }
 
 impl Origin {
-    fn from_url(url: Option<&str>) -> Self {
+    fn resolve(hosts: &Registry, url: Option<&str>) -> Self {
+        let binding = hosts.bind("origin", url);
         Self {
             present: url.is_some(),
-            github: url.and_then(github_repo).is_some(),
+            commit_checks: hosts.supports(binding.as_ref(), Operation::ReadCommitChecks),
         }
+    }
+
+    #[cfg(test)]
+    fn from_url(url: Option<&str>) -> Self {
+        Self::resolve(&Registry::default(), url)
     }
 }
 
@@ -80,7 +87,7 @@ fn read_origin(
             return Err(unavailable());
         }
         origin_url(context.runner, registered.canonical_path.as_path())
-            .map(|url| Origin::from_url(url.as_deref()))
+            .map(|url| Origin::resolve(&service.hosts, url.as_deref()))
             .map_err(|()| unavailable())
     })
 }
@@ -103,7 +110,7 @@ pub(crate) fn validate_ci_origin(
         "task.policy.set",
         &args.project_id,
     )?;
-    if read_origin(service, store, &registered)?.github {
+    if read_origin(service, store, &registered)?.commit_checks {
         Ok(())
     } else {
         Err(error(
@@ -231,7 +238,7 @@ fn defaults(
             pushed: false,
             ci: TaskCiChecks::None,
         },
-        ci: if origin.github {
+        ci: if origin.commit_checks {
             TaskCiChecks::All
         } else {
             TaskCiChecks::None

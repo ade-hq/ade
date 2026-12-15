@@ -10,22 +10,22 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use uuid::Uuid;
 
 use crate::{
-    ci::{Gh, github_repo, origin_url},
+    ci::origin_url,
     git::{RepositoryIdentity, verify_identity},
+    hosts::{CommitChecks, HostError},
     ipc::{Caller, error, internal},
     store::{Store, StoreError},
-    supervisor::{Service, now, timestamp},
+    supervisor::{Service, now},
     wire::{
         common::ErrorCode,
         tasks::{
             EventWaitArgs, EventWaitResultMetItem, EventWaitResultMetItemCi,
             EventWaitResultMetItemCiState, TaskCiChecks, TaskCiReceipt,
-            TaskCiReceiptRefused as Refused, TaskCiReceiptRun, TaskCiReceiptRunner,
-            TaskCiReceiptStatus as Status, TaskCiRequirement, TaskCiState as State, TaskPolicy,
-            TaskSummary, TaskWaitFor, TaskWaitForAttempt, TaskWaitForChecks,
+            TaskCiReceiptRefused as Refused, TaskCiReceiptStatus as Status, TaskCiRequirement,
+            TaskCiState as State, TaskPolicy, TaskSummary, TaskWaitFor, TaskWaitForAttempt,
+            TaskWaitForChecks,
         },
     },
 };
@@ -36,66 +36,18 @@ const OPEN_PERIOD: Duration = Duration::from_secs(60);
 const FAILED_PERIOD: Duration = Duration::from_secs(300);
 const FAILED_WINDOW: Duration = Duration::from_secs(24 * 3600);
 
-#[derive(Deserialize)]
-struct Page {
-    check_runs: Vec<Check>,
-}
-
-#[derive(Deserialize)]
-struct Check {
-    id: u64,
-    name: String,
-    head_sha: String,
-    status: String,
-    conclusion: Option<String>,
-    app: Option<App>,
-}
-
-#[derive(Deserialize)]
-struct App {
-    slug: String,
-}
-
-#[derive(Deserialize)]
-struct Job {
-    id: Option<u64>,
-    run_id: Option<u64>,
-    run_attempt: Option<u64>,
-    head_sha: Option<String>,
-    labels: Option<Vec<String>>,
-    runner_group_name: Option<String>,
-    runner_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Run {
-    id: Option<u64>,
-    run_attempt: Option<u64>,
-    status: Option<String>,
-    head_sha: Option<String>,
-    head_repository: Option<Repository>,
-    path: Option<String>,
-    event: Option<String>,
-    head_branch: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Repository {
-    full_name: String,
-}
-
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct CiEvidence {
     #[serde(flatten)]
     pub receipt: TaskCiReceipt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    workflow: Option<WorkflowReading>,
+    pub(crate) workflow: Option<WorkflowReading>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-struct WorkflowReading {
-    latest_attempt: u64,
-    completed: bool,
+pub(crate) struct WorkflowReading {
+    pub latest_attempt: u64,
+    pub completed: bool,
 }
 
 impl Deref for CiEvidence {
@@ -106,184 +58,14 @@ impl Deref for CiEvidence {
     }
 }
 
-fn commit(sha: &str) -> bool {
+pub(crate) fn commit(sha: &str) -> bool {
     sha.len() == 40
         && sha
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-/// No receipt is changed until all pages and related GitHub answers have been read.
-fn read(
-    gh: &Gh<'_>,
-    repository: &str,
-    project_id: &str,
-    head: &str,
-    checks: &TaskCiChecks,
-    at: i64,
-    cached: &[CiEvidence],
-) -> Result<Vec<CiEvidence>, ()> {
-    let root = format!("repos/{repository}");
-    let pages: Vec<Page> = gh.api(
-        &format!("{root}/commits/{head}/check-runs?filter=all&per_page=100"),
-        &["--paginate", "--slurp"],
-    )?;
-    if pages.is_empty() {
-        return Err(());
-    }
-    let mut workflow_runs = HashMap::<u64, Run>::new();
-    let cached: HashMap<_, _> = cached.iter().map(|r| (r.check_id, r)).collect();
-    let mut receipts = BTreeMap::new();
-    let read_at = timestamp(at);
-    for check in pages.into_iter().flat_map(|page| page.check_runs) {
-        if !includes(checks, &check.name) {
-            continue;
-        }
-        if check.id == 0 || i64::try_from(check.id).is_err() || !commit(&check.head_sha) {
-            return Err(());
-        }
-        let std::collections::btree_map::Entry::Vacant(slot) = receipts.entry(check.id) else {
-            continue;
-        };
-        let app = check.app.map(|app| app.slug);
-        let cached_job = cached.get(&check.id).filter(|prior| {
-            prior.status == Status::Completed
-                && check.status == "completed"
-                && prior.conclusion == check.conclusion
-                && prior.app == app
-                && prior.head == check.head_sha
-                && prior.run.as_ref().is_some_and(|run| {
-                    run.url == format!("https://github.com/{repository}/actions/runs/{}", run.id)
-                })
-        });
-        let (run, runner, workflow) = if let Some(prior) = cached_job {
-            if matches!(checks, TaskCiChecks::All)
-                && prior.workflow.is_none_or(|workflow| !workflow.completed)
-                && let Some(run) = &prior.run
-            {
-                read_run(gh, &root, &mut workflow_runs, run.id)?;
-            }
-            (prior.run.clone(), prior.runner.clone(), prior.workflow)
-        } else if app.as_deref() == Some("github-actions")
-            && (!matches!(checks, TaskCiChecks::All) || check.status == "completed")
-        {
-            let job: Job = gh.api(&format!("{root}/actions/jobs/{}", check.id), &[])?;
-            let (run_id, attempt) = match (job.id, job.run_id, job.run_attempt) {
-                (Some(id), Some(run), Some(attempt))
-                    if id == check.id
-                        && sqlite_id(run)
-                        && sqlite_id(attempt)
-                        && job
-                            .head_sha
-                            .as_ref()
-                            .is_none_or(|sha| sha == &check.head_sha) =>
-                {
-                    (run, attempt)
-                }
-                _ => (0, 0),
-            };
-            let run = if run_id == 0 {
-                None
-            } else {
-                let run = read_run(gh, &root, &mut workflow_runs, run_id)?;
-                run.evidence(repository, run_id, attempt)
-            };
-            let runner = job.labels.map(|labels| TaskCiReceiptRunner {
-                labels,
-                group: job.runner_group_name,
-                name: job.runner_name,
-            });
-            (run, runner, None)
-        } else {
-            (None, None, None)
-        };
-        let receipt = TaskCiReceipt {
-            id: Uuid::now_v7().to_string(),
-            project_id: project_id.to_owned(),
-            head: check.head_sha,
-            check: check.name,
-            check_id: check.id,
-            app,
-            status: match check.status.as_str() {
-                "queued" | "requested" | "pending" | "waiting" => Status::Queued,
-                "in_progress" => Status::Running,
-                "completed" => Status::Completed,
-                _ => Status::Unknown,
-            },
-            conclusion: check.conclusion,
-            run,
-            runner,
-            accepted: false,
-            refused: None,
-            superseded_by: None,
-            read_at: read_at.clone(),
-        };
-        slot.insert(CiEvidence { receipt, workflow });
-    }
-    // A fresh answer for a run also updates any cached jobs from that run.
-    for evidence in receipts.values_mut() {
-        if let Some(run) = &evidence.receipt.run
-            && let Some(current) = workflow_runs.get(&run.id)
-        {
-            evidence.workflow = current.reading(run);
-        }
-    }
-    Ok(receipts.into_values().rev().collect())
-}
-
-fn read_run<'a>(
-    gh: &Gh<'_>,
-    root: &str,
-    runs: &'a mut HashMap<u64, Run>,
-    id: u64,
-) -> Result<&'a Run, ()> {
-    Ok(match runs.entry(id) {
-        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            entry.insert(gh.api(&format!("{root}/actions/runs/{id}"), &[])?)
-        }
-    })
-}
-
-fn sqlite_id(id: u64) -> bool {
-    id > 0 && i64::try_from(id).is_ok()
-}
-
-impl Run {
-    fn reading(&self, run: &TaskCiReceiptRun) -> Option<WorkflowReading> {
-        let latest_attempt = self.run_attempt.unwrap_or(run.attempt);
-        (self.id == Some(run.id)
-            && self.head_sha.as_ref() == Some(&run.head)
-            && latest_attempt >= run.attempt)
-            .then_some(WorkflowReading {
-                latest_attempt,
-                completed: self.status.as_deref() == Some("completed"),
-            })
-    }
-
-    fn evidence(&self, repository: &str, id: u64, attempt: u64) -> Option<TaskCiReceiptRun> {
-        let head = self.head_sha.as_ref().filter(|sha| commit(sha))?;
-        if self.id != Some(id) || self.run_attempt.is_some_and(|latest| latest < attempt) {
-            return None;
-        }
-        Some(TaskCiReceiptRun {
-            id,
-            attempt,
-            head: head.clone(),
-            repository: self
-                .head_repository
-                .as_ref()
-                .map_or_else(String::new, |repo| repo.full_name.clone()),
-            workflow: self.path.clone()?,
-            event: self.event.clone()?,
-            r#ref: self.head_branch.clone(),
-            // Canonical URL built from origin rather than a URL supplied in a response.
-            url: format!("https://github.com/{repository}/actions/runs/{id}"),
-        })
-    }
-}
-
-pub(super) fn includes(policy: &TaskCiChecks, name: &str) -> bool {
+pub(crate) fn includes(policy: &TaskCiChecks, name: &str) -> bool {
     match policy {
         TaskCiChecks::None => false,
         TaskCiChecks::All => true,
@@ -710,32 +492,32 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
         return Err(());
     }
     service.ci.wait_for_read();
-    let repository = service.with_git_context(&store, |context| {
-        let turn = context.queue.enter(&project.common_dir).map_err(|_| ())?;
-        if !matches!(
-            verify_identity(context, &turn, &project),
-            Ok(RepositoryIdentity::Unchanged)
-        ) {
-            return Err(());
+    let binding = service.with_git_context(&store, |context| {
+        let turn = context
+            .queue
+            .enter(&project.common_dir)
+            .map_err(|_| HostError::ProviderUnavailable)?;
+        match verify_identity(context, &turn, &project) {
+            Ok(RepositoryIdentity::Unchanged) => {}
+            Ok(_) => return Err(HostError::Stale),
+            Err(_) => return Err(HostError::ProviderUnavailable),
         }
-        origin_url(context.runner, project.canonical_path.as_path())?
-            .as_deref()
-            .and_then(github_repo)
-            .map(str::to_owned)
-            .ok_or(())
+        let remote = origin_url(context.runner, project.canonical_path.as_path())
+            .map_err(|()| HostError::ProviderUnavailable)?;
+        Ok(service.hosts.bind("origin", remote.as_deref()))
     });
     let at = now();
-    let reading = repository.and_then(|repository| {
-        let gh = Gh::connect(&service.platform).map_err(|_| ())?;
-        let cached = if background { old.as_slice() } else { &[] };
-        read(
-            &gh,
-            &repository,
-            &target.project,
-            &target.head,
-            &checks,
-            at,
-            cached,
+    let reading = binding.and_then(|binding| {
+        service.hosts.read_commit_checks(
+            &service.platform,
+            binding.as_ref(),
+            CommitChecks {
+                project_id: &target.project,
+                head: &target.head,
+                policy: &checks,
+                at,
+                cached: if background { &old } else { &[] },
+            },
         )
     });
     let previous = assess(&target.head, &checks, &old);
@@ -788,7 +570,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
             }
             result
         }
-        Err(()) => {
+        Err(_) => {
             if background {
                 let (state, changed) = service
                     .ci_receipts
@@ -1179,6 +961,14 @@ impl Reader {
         &self.updated
     }
 }
+
+#[cfg(test)]
+use crate::{
+    hosts::test_support::{Gh, read},
+    supervisor::timestamp,
+};
+#[cfg(test)]
+use uuid::Uuid;
 
 #[cfg(test)]
 pub(crate) mod tests;
