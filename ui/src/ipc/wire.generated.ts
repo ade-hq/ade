@@ -5296,7 +5296,7 @@ export type Common_TaskPullRequestUrl = string;
 
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;
-  tasks: Common_SprintTask[];
+  tasks: Common_SprintOutcomeTask[];
 };
 
 export type Common_SprintDetails = {
@@ -5757,6 +5757,14 @@ export type Common_TaskVendor =
   | "zhipu"
   | "unknown";
 
+export type Common_SprintOutcomeTask = {
+  task_id: Common_Uuid7;
+  key: Common_TaskKey;
+  title: string;
+  status: Common_TaskBoardStatus;
+  outcome?: Common_SprintTaskOutcome;
+};
+
 export type Common_TaskCiRequirement = {
   check: string;
   workflow?: string;
@@ -5844,6 +5852,18 @@ export type Common_UsageForecast =
       sample_span_ms: number;
       runs_out_at: Common_Timestamp | null;
       uncertainty: "approximate" | "variable";
+    };
+
+export type Common_SprintTaskOutcome =
+  | {
+      kind: "done";
+    }
+  | {
+      kind: "archived";
+    }
+  | {
+      kind: "moved";
+      destination_id: Common_Uuid7 | null;
     };
 
 export type Common_AccountMoveSkip = {

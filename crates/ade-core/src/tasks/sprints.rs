@@ -131,7 +131,7 @@ pub(crate) fn start(store: &Store, sprint: &mut Sprint) -> Result<(), TaskFault>
 pub(crate) struct Rollover {
     pub sprint: Sprint,
     pub preview: SprintPreview,
-    scope: Vec<SprintTask>,
+    outcome: SprintOutcome,
 }
 
 pub(crate) struct CompletedSprint {
@@ -164,10 +164,25 @@ pub(crate) fn rollover(
     let scope = store
         .sprint_scope(&args.project_id, &sprint.id)
         .map_err(|_| internal())?;
-    let tasks: Vec<_> = scope
-        .iter()
-        .filter(|task| task.status != TaskBoardStatus::Done)
-        .cloned()
+    let mut tasks = Vec::new();
+    let outcomes = scope
+        .into_iter()
+        .map(|member| {
+            let outcome = if member.task.status == TaskBoardStatus::Done {
+                SprintTaskOutcome::Done
+            } else if member.archived {
+                SprintTaskOutcome::Archived
+            } else {
+                tasks.push(member.task.clone());
+                SprintTaskOutcome::Moved {
+                    destination_id: args.destination_id.clone(),
+                }
+            };
+            SprintOutcomeTask {
+                task: member.task,
+                outcome: Some(outcome),
+            }
+        })
         .collect();
     let ids: Vec<_> = tasks.iter().map(|task| task.task_id.as_str()).collect();
     let input =
@@ -181,7 +196,10 @@ pub(crate) fn rollover(
             preview_token: token,
         },
         sprint,
-        scope,
+        outcome: SprintOutcome {
+            destination_id: args.destination_id.clone(),
+            tasks: outcomes,
+        },
     })
 }
 
@@ -196,7 +214,7 @@ impl Rollover {
         let Self {
             mut sprint,
             preview,
-            scope,
+            outcome,
         } = self;
         if token != preview.preview_token {
             return Err(error(
@@ -228,10 +246,7 @@ impl Rollover {
             })
             .collect::<Result<Vec<_>, TaskFault>>()?;
         sprint.state = SprintState::Completed;
-        sprint.outcome = Some(SprintOutcome {
-            destination_id: preview.destination_id,
-            tasks: scope,
-        });
+        sprint.outcome = Some(outcome);
         Ok(CompletedSprint { sprint, moves })
     }
 }

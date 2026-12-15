@@ -148,12 +148,15 @@ impl Command {
                 }
                 let outcome = &sprint["outcome"];
                 if outcome.is_object() {
-                    let destination = outcome["destination_id"].as_str().unwrap_or("backlog");
                     for task in items(outcome, "tasks") {
-                        let detail = if task["status"] == "done" {
-                            "Done"
-                        } else {
-                            destination
+                        let disposition = &task["outcome"];
+                        let detail = match disposition["kind"].as_str() {
+                            Some("done") => "Done".into(),
+                            Some("archived") => "Archived".into(),
+                            Some("moved") => moved_to(&disposition["destination_id"]),
+                            // Earlier snapshots identify Done cards by their board status.
+                            _ if task["status"] == "done" => "Done".into(),
+                            _ => moved_to(&outcome["destination_id"]),
                         };
                         println!("{}  {}  {detail}", field(task, "key"), field(task, "title"));
                     }
@@ -164,6 +167,11 @@ impl Command {
             }
         }
     }
+}
+
+fn moved_to(destination: &Value) -> String {
+    let destination = destination.as_str().unwrap_or("backlog");
+    format!("Moved to {destination}")
 }
 
 pub(super) fn preview_text(preview: &Value) -> String {

@@ -825,9 +825,13 @@ mod tests {
         use crate::{
             ipc::Caller,
             store::Change,
-            tasks::record,
-            wire::tasks::{
-                TaskBoardStatus, TaskEventsArgs, TaskListArgs, TaskRef, TaskState, TaskUpdateArgs,
+            tasks::{record, sprints},
+            wire::{
+                sprints::{SprintAction, SprintCreateArgs},
+                tasks::{
+                    TaskBoardStatus, TaskEventsArgs, TaskListArgs, TaskRef, TaskState,
+                    TaskUpdateArgs,
+                },
             },
         };
         use serde_json::json;
@@ -937,27 +941,67 @@ mod tests {
             [task.summary.clone()]
         );
 
-        for patch in [
-            json!({"title":"Still editable"}),
-            json!({"board":{"sprint_id":null}}),
-        ] {
-            let mut patch = patch;
+        let edit = |store: &mut Store,
+                    task: &mut crate::store::tasks::TaskRecord,
+                    mut patch: serde_json::Value| {
             patch["task_id"] = json!(OPEN);
             let args: TaskUpdateArgs = serde_json::from_value(patch).unwrap();
-            let event = record::update(
-                &store,
-                &Caller::Owner,
-                &mut task,
-                &args,
-                crate::supervisor::now(),
-            )
-            .unwrap()
-            .unwrap();
-            store.apply(&[Change::UpdateTask(&task, &event)]).unwrap();
-            let board = store.task(&open).unwrap().unwrap().summary.board.unwrap();
-            assert_eq!(board.legacy_sprint_id.is_some(), args.board.is_none());
-        }
+            let event =
+                record::update(store, &Caller::Owner, task, &args, crate::supervisor::now())
+                    .unwrap()
+                    .unwrap();
+            store.apply(&[Change::UpdateTask(task, &event)]).unwrap();
+            store.task(&open).unwrap().unwrap().summary.board.unwrap()
+        };
+        let title = edit(&mut store, &mut task, json!({"title":"Still editable"}));
+        assert_eq!(title.legacy_sprint_id.as_deref(), Some(LEGACY));
+        let board = edit(&mut store, &mut task, json!({"board":{"status":"todo"}}));
+        assert_eq!(board.status, TaskBoardStatus::Todo);
+        assert_eq!(board.legacy_sprint_id.as_deref(), Some(LEGACY));
+        assert_eq!(board.sprint_id, None);
+        assert_eq!(store.task_list(&filter).unwrap().tasks.len(), 1);
+
+        let sprint_args: SprintCreateArgs = serde_json::from_value(json!({
+            "project_id":PROJECT,"name":"Managed sprint","start_date":"2026-12-15",
+            "end_date":"2026-12-22","goal":""
+        }))
+        .unwrap();
+        let sprint = sprints::create(&sprint_args).unwrap();
+        let event = sprints::event(
+            &Caller::Owner,
+            &sprint,
+            SprintAction::Created,
+            crate::supervisor::now(),
+        )
+        .unwrap();
+        store.apply(&[Change::PutSprint(&sprint, &event)]).unwrap();
+        let mut legacy_task = task.clone();
+        let cleared = edit(
+            &mut store,
+            &mut legacy_task,
+            json!({"board":{"sprint_id":null}}),
+        );
+        assert_eq!(cleared.legacy_sprint_id, None);
+        assert_eq!(cleared.sprint_id, None);
         assert!(store.task_list(&filter).unwrap().tasks.is_empty());
+
+        // Exercise assignment from the same pre-clear legacy record.
+        let board = edit(
+            &mut store,
+            &mut task,
+            json!({"board":{"sprint_id":sprint.id}}),
+        );
+        assert_eq!(board.legacy_sprint_id, None);
+        assert_eq!(board.sprint_id.as_deref(), Some(sprint.id.as_str()));
+        assert!(store.task_list(&filter).unwrap().tasks.is_empty());
+        let managed_filter: TaskListArgs = serde_json::from_value(json!({
+            "project_id":PROJECT,"board":{"sprint_id":sprint.id}
+        }))
+        .unwrap();
+        assert_eq!(
+            store.task_list(&managed_filter).unwrap().tasks,
+            [task.summary]
+        );
     }
 
     #[test]

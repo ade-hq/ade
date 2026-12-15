@@ -49,7 +49,24 @@ pub struct SprintTask {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SprintOutcome {
     pub destination_id: Option<Uuid7>,
-    pub tasks: Vec<SprintTask>,
+    pub tasks: Vec<SprintOutcomeTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SprintOutcomeTask {
+    #[serde(flatten)]
+    pub task: SprintTask,
+    // Earlier sprint snapshots and operation receipts lack a per-task outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<SprintTaskOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SprintTaskOutcome {
+    Done,
+    Archived,
+    Moved { destination_id: Option<Uuid7> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

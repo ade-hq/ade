@@ -22,6 +22,20 @@ fn rejected(reply: &Value, code: &str, detail: &str, reason: &str) {
     assert_eq!(reply["error"]["details"][detail], reason, "{reply}");
 }
 
+fn as_role(
+    core: &Core,
+    caller: &Caller,
+    op: &str,
+    args: Value,
+) -> Result<JsonObject, super::super::TaskFault> {
+    let mut request = json!({"t":"req","id":1,"op":op,"args":args});
+    if op != "sprint.preview" {
+        request["op_id"] = json!(Uuid::now_v7());
+    }
+    core.service
+        .dispatch_granted_as(caller, &mail::principal(core, caller), request)
+}
+
 #[test]
 fn sprint_membership_and_completion_refuse_invalid_sources_and_targets() {
     run(async {
@@ -32,12 +46,25 @@ fn sprint_membership_and_completion_refuse_invalid_sources_and_targets() {
         let other = core.seed_project("other");
         let sprint = planned(&mut owner, &project).await;
         let foreign = planned(&mut owner, &other).await;
+        let foreign_planned = planned(&mut owner, &other).await;
         let closed = planned(&mut owner, &project).await;
+        let destination = planned(&mut owner, &project).await;
+        let db = Connection::open(core.database()).unwrap();
+        let (_, proof) = mail::approved_session(&db, &project, "planner", "pm");
+        let mut planner = mail::cli(&core, &proof).await;
         let closed_args = json!({"project_id":project, "sprint_id":closed});
         let completed_preview =
             json!({"project_id":project,"sprint_id":closed,"destination_id":null});
         let mut args = completed_preview.clone();
         args["preview_token"] = json!("0".repeat(64));
+        rejected(
+            &owner
+                .request("sprint.preview", completed_preview.clone(), None)
+                .await,
+            "conflict",
+            "reason",
+            "sprint_not_active",
+        );
         rejected(
             &write(&mut owner, "sprint.complete", args.clone()).await,
             "conflict",
@@ -55,10 +82,18 @@ fn sprint_membership_and_completion_refuse_invalid_sources_and_targets() {
             .await,
         );
         let preview = owner
-            .request("sprint.preview", completed_preview, None)
+            .request("sprint.preview", completed_preview.clone(), None)
             .await;
         args["preview_token"] = result(&preview)["preview_token"].clone();
         result(&write(&mut owner, "sprint.complete", args.clone()).await);
+        rejected(
+            &owner
+                .request("sprint.preview", completed_preview, None)
+                .await,
+            "conflict",
+            "reason",
+            "sprint_not_active",
+        );
         rejected(
             &write(&mut owner, "sprint.complete", args).await,
             "conflict",
@@ -77,6 +112,20 @@ fn sprint_membership_and_completion_refuse_invalid_sources_and_targets() {
         let created = owner.create(&project, None).await;
         let task = &result(&created)["task"];
         let missing = json!(Uuid::now_v7());
+        for source in [&missing, &foreign] {
+            let preview = json!({"project_id":project,"sprint_id":source,"destination_id":null});
+            let mut complete = preview.clone();
+            complete["preview_token"] = json!("0".repeat(64));
+            for (op, args, op_id) in [
+                ("sprint.preview", preview, None),
+                ("sprint.complete", complete, Some(Uuid::now_v7())),
+            ] {
+                let response = owner.request(op, args.clone(), op_id).await;
+                rejected(&response, "not_found", "kind", "sprint");
+                let response = planner.request(op, args, op_id).await;
+                rejected(&response, "permission_denied", "reason", "outside_scope");
+            }
+        }
         for (target, code, detail, reason) in [
             (
                 &missing,
@@ -123,7 +172,7 @@ fn sprint_membership_and_completion_refuse_invalid_sources_and_targets() {
                 None,
             )
             .await;
-        for impossible in [&missing, &foreign, &sprint, &closed] {
+        for impossible in [&missing, &foreign_planned, &sprint, &closed] {
             let mut rollover =
                 json!({"project_id":project,"sprint_id":sprint, "destination_id":impossible});
             let reply = owner
@@ -143,6 +192,36 @@ fn sprint_membership_and_completion_refuse_invalid_sources_and_targets() {
                 "/args/destination_id",
             );
         }
+        let mut rollover =
+            json!({"project_id":project,"sprint_id":sprint,"destination_id":destination});
+        let preview = owner
+            .request("sprint.preview", rollover.clone(), None)
+            .await;
+        rollover["preview_token"] = result(&preview)["preview_token"].clone();
+        // Starting the destination through IPC would require completing the source first.
+        // Change only the destination to isolate the completion-time eligibility check.
+        assert_eq!(
+            db.execute(
+                "UPDATE sprints SET record = json_set(record, '$.state', 'completed') WHERE id = ?1",
+                [destination.as_str().unwrap()],
+            )
+            .unwrap(),
+            1
+        );
+        rejected(
+            &write(&mut owner, "sprint.complete", rollover).await,
+            "invalid_argument",
+            "pointer",
+            "/args/destination_id",
+        );
+        let source = owner
+            .request(
+                "sprint.get",
+                json!({"project_id":project,"sprint_id":sprint}),
+                None,
+            )
+            .await;
+        assert_eq!(result(&source)["sprint"]["state"], "active");
         rejected(&write(&mut owner, "sprint.create", json!({
             "project_id":project,"name":"Bad date","start_date":"2026-02-30","end_date":"2026-03-05","goal":""
         })).await, "invalid_argument", "pointer", "/args/start_date");
@@ -161,21 +240,15 @@ fn sprint_rollover_leaves_a_working_team_task_and_its_assignments_intact() {
         owner.ready().await;
         let project = core.seed_project("shop");
         let db = Connection::open(core.database()).unwrap();
-        let _pm = running_role(&db, &project, "planner", "pm");
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead = running_role(&db, &project, "lead", "lead");
         let worker = running_role(&db, &project, "builder", "worker");
         let worker_holder = super::super::caller_holder(&worker).unwrap();
         let sprint = planned(&mut owner, &project).await;
         let start = json!({"project_id":project,"sprint_id":sprint});
-        let worker_error = core
-            .service
-            .dispatch_granted_as(
-                &worker,
-                &mail::principal(&core, &worker),
-                json!({"t":"req","id":1,"op":"sprint.start","op_id":Uuid::now_v7(),"args":start}),
-            )
-            .unwrap_err();
+        let worker_error = as_role(&core, &worker, "sprint.start", start.clone()).unwrap_err();
         assert_eq!(worker_error.code, ErrorCode::PermissionDenied);
-        result(&write(&mut owner, "sprint.start", start).await);
+        as_role(&core, &pm, "sprint.start", start).unwrap();
         let created = write(
             &mut owner,
             "task.create",
@@ -200,9 +273,10 @@ fn sprint_rollover_leaves_a_working_team_task_and_its_assignments_intact() {
         let get = json!({"task":{"task_id":id}});
         let before = owner.request("task.get", get.clone(), None).await;
         let mut args = json!({"project_id":project,"sprint_id":sprint,"destination_id":null});
-        let preview = owner.request("sprint.preview", args.clone(), None).await;
-        args["preview_token"] = result(&preview)["preview_token"].clone();
-        result(&write(&mut owner, "sprint.complete", args).await);
+        let preview = as_role(&core, &pm, "sprint.preview", args.clone()).unwrap();
+        assert_eq!(&preview["tasks"][0]["task_id"], id);
+        args["preview_token"] = preview["preview_token"].clone();
+        as_role(&core, &lead, "sprint.complete", args).unwrap();
         let after = owner.request("task.get", get, None).await;
         let before = &result(&before)["task"];
         let after = &result(&after)["task"];
@@ -212,5 +286,127 @@ fn sprint_rollover_leaves_a_working_team_task_and_its_assignments_intact() {
         let mut board = before["board"].clone();
         board["sprint_id"] = Value::Null;
         assert_eq!(after["board"], board);
+    });
+}
+
+#[test]
+fn concurrent_sprint_starts_admit_one_sprint_per_project() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        let mut other_owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        other_owner.ready().await;
+        let project = core.seed_project("shop");
+        let first = planned(&mut owner, &project).await;
+        let second = planned(&mut owner, &project).await;
+        let (left, right) = tokio::join!(
+            write(
+                &mut owner,
+                "sprint.start",
+                json!({"project_id":project,"sprint_id":first})
+            ),
+            write(
+                &mut other_owner,
+                "sprint.start",
+                json!({"project_id":project,"sprint_id":second})
+            ),
+        );
+        let (accepted, refused) = if left["ok"] == true {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let winner = &result(&accepted)["sprint"]["id"];
+        rejected(&refused, "conflict", "reason", "sprint_already_active");
+        let list = owner
+            .request("sprint.list", json!({"project_id":project}), None)
+            .await;
+        let sprints = result(&list)["sprints"].as_array().unwrap();
+        assert_eq!(sprints.len(), 2);
+        for sprint in sprints {
+            let expected = if &sprint["id"] == winner {
+                "active"
+            } else {
+                "planned"
+            };
+            assert_eq!(sprint["state"], expected, "{sprint}");
+        }
+    });
+}
+
+#[test]
+fn solo_sprint_planning_refuses_unapproved_callers() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let other = core.seed_project("other");
+        core.service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[Change::SetAgentMode {
+                project: &project,
+                mode: AdapterAgentMode::Single,
+            }])
+            .unwrap();
+        let sprint = planned(&mut owner, &project).await;
+        let db = Connection::open(core.database()).unwrap();
+        let (_, duty_proof) = mail::approved_session(&db, &project, "solo-duty", "duty");
+        let (_, foreign_proof) = mail::approved_session(&db, &other, "other-pm", "pm");
+        let role = running_role(&db, &project, "planner", "pm");
+        let mut duty = mail::cli(&core, &duty_proof).await;
+        let mut foreign = mail::cli(&core, &foreign_proof).await;
+        let mut outside = core
+            .connect(
+                Authentication::LocalPeer {
+                    pid: Some(std::process::id()),
+                    parent: None,
+                },
+                Some(json!({"scheme":"cli-approval"})),
+                &FEATURES,
+            )
+            .await;
+        for (op, args) in [
+            (
+                "sprint.create",
+                json!({"project_id":project,"name":"Blocked","start_date":"2026-12-15","end_date":"2026-12-22","goal":""}),
+            ),
+            (
+                "sprint.update",
+                json!({"project_id":project,"sprint_id":sprint,"patch":{"name":"Blocked"}}),
+            ),
+            (
+                "sprint.start",
+                json!({"project_id":project,"sprint_id":sprint}),
+            ),
+            (
+                "sprint.preview",
+                json!({"project_id":project,"sprint_id":sprint,"destination_id":null}),
+            ),
+            (
+                "sprint.complete",
+                json!({"project_id":project,"sprint_id":sprint,"destination_id":null,"preview_token":"0".repeat(64)}),
+            ),
+        ] {
+            for (caller, reason) in [
+                (&mut outside, "owner_only"),
+                (&mut duty, "not_in_set"),
+                (&mut foreign, "outside_scope"),
+            ] {
+                let op_id = (op != "sprint.preview").then(Uuid::now_v7);
+                let response = caller.request(op, args.clone(), op_id).await;
+                rejected(&response, "permission_denied", "reason", reason);
+            }
+            let error = as_role(&core, &role, op, args).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict, "{op}: {error:?}");
+            assert_eq!(
+                error.details["reason"], "single_agent_project",
+                "{op}: {error:?}"
+            );
+        }
     });
 }
