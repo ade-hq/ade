@@ -97,6 +97,10 @@ export function summaryTask(
   const status = statusOf(summary);
   return {
     id: summary.key,
+    recordId: summary.id,
+    parentId: summary.parent_id,
+    board: summary.board,
+    commentCount: summary.comment_count,
     title: summary.title,
     step: summary.step,
     status,
@@ -677,6 +681,7 @@ export function detailTask(
   detail: Common_TaskDetail,
   parts: {
     events: readonly Common_TaskEvent[];
+    olderActivity?: number | null;
     mail: readonly Common_TaskMail[];
     check: Common_TaskMergeCheck | null;
     /** The policy's required jobs; null when every job counts (`all`). */
@@ -693,6 +698,8 @@ export function detailTask(
     : undefined;
   return {
     ...base,
+    activity: parts.events,
+    olderActivity: parts.olderActivity,
     handoffs: handoffsOf(detail, parts.events),
     messages: threadOf(parts.mail),
     reviewLog: reviewLogOf(detail, parts.check),

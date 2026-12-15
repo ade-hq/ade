@@ -1,258 +1,663 @@
-// The task board: how many tasks are on each step of the path, then every open
-// task with its path and the step it is on, what needs attention first; closed
-// tasks collapse under one row.
-import { For, Show, createMemo, createUniqueId } from "solid-js";
-import { ChevronDown } from "../components/icons";
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onSettled,
+} from "solid-js";
 import { strings } from "../strings";
 import {
-  Badge,
-  StepperInline,
-  holderProblem,
-  stepPosition,
-  taskTone,
-} from "./parts";
+  assigneeKey,
+  assigneeName,
+  boardAssignees,
+  boardError,
+  boardOrder,
+  boardStatus,
+  columns,
+  safePullRequest,
+  type Assignee,
+  type BoardStatus,
+} from "./board";
+import { AgentsIcon } from "./icons";
+import { Badge, holderProblem, stepPosition, taskTone } from "./parts";
 import type { TeamSession } from "./session";
 import { outcomeLabel } from "./TaskParts";
-import { isClosed, taskSteps, type Task } from "./team-source";
+import type { Task } from "./team-source";
 
-const text = strings.team;
+const text = strings.team.board;
 
-/** Open tasks the board shows before «Показать все». */
-const shownOpen = 8;
+export interface BoardFilters {
+  query: string;
+  assignee: string;
+  label: string;
+  view: "board" | "people" | "archived";
+}
 
-function TaskRow(props: {
+const noAssignee = "unassigned";
+
+export function AssigneeAvatars(props: {
+  session: TeamSession;
+  assignees: readonly Assignee[];
+}) {
+  const visible = () => props.assignees.slice(0, 3);
+  const names = () =>
+    props.assignees.map((person) => assigneeName(props.session, person));
+  const initials = (name: string) =>
+    name
+      .trim()
+      .split(/\s+/u)
+      .slice(0, 2)
+      .map((part) => [...part][0])
+      .join("")
+      .toLocaleUpperCase(strings.locale);
+  return (
+    <Show when={props.assignees.length}>
+      <span
+        class="board-avatars"
+        role="img"
+        aria-label={names().join(", ")}
+        title={names().join(", ")}
+      >
+        <For each={visible()}>
+          {(person) => (
+            <span
+              class="board-avatar"
+              aria-hidden="true"
+              title={assigneeName(props.session, person)}
+            >
+              {person.kind === "role" ? (
+                <AgentsIcon />
+              ) : (
+                initials(assigneeName(props.session, person))
+              )}
+            </span>
+          )}
+        </For>
+        <Show when={props.assignees.length > 3}>
+          <span class="board-avatar board-avatar-more" aria-hidden="true">
+            +{strings.number(props.assignees.length - 3)}
+          </span>
+        </Show>
+      </span>
+    </Show>
+  );
+}
+
+interface Move {
+  status: BoardStatus;
+  before: string | null;
+}
+
+function TaskCard(props: {
   session: TeamSession;
   task: Task;
+  opener: string;
+  childrenTasks: readonly Task[];
+  canMove: boolean;
+  busy: boolean;
+  lane?: readonly Task[];
+  onDrag: (id: string | null) => void;
+  onMove: (task: Task, move: Move) => void;
   onOpen: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
   const detailsId = createUniqueId();
-  const problem = () => holderProblem(props.session, props.task);
-  const round = () =>
-    isClosed(props.task)
-      ? 0
-      : (props.task.rounds?.used ?? props.task.review?.round ?? 0);
-  const meta = () => {
-    const parts: string[] = [];
-    if (props.task.holder)
-      parts.push(text.tasks.holder(props.session.partyName(props.task.holder)));
-    if (round() > 0) parts.push(text.tasks.round(round()));
-    parts.push(text.ago(props.task.updatedMinutes));
-    return parts.join(" · ");
-  };
   const status = () =>
     props.task.status === "closed" && props.task.outcome
       ? outcomeLabel(props.task.outcome, props.task.close?.supersededBy ?? null)
-      : text.taskStatus[props.task.status];
+      : strings.team.taskStatus[props.task.status];
+  const pr = () => safePullRequest(props.task.board?.pull_request_url);
+  const problem = () => holderProblem(props.session, props.task);
+  const done = () =>
+    props.childrenTasks.filter((task) => boardStatus(task) === "done").length;
+  const index = () =>
+    props.lane?.findIndex((task) => task.id === props.task.id) ?? -1;
+  const canMoveLater = () =>
+    index() >= 0 && index() < (props.lane?.length ?? 0) - 1;
+  const round = () => props.task.rounds?.used ?? props.task.review?.round ?? 0;
+  let menu: HTMLDetailsElement | undefined;
+  const move = (status: BoardStatus, before: string | null) => {
+    if (menu) menu.open = false;
+    props.onMove(props.task, { status, before });
+  };
+
   return (
-    <button
-      type="button"
-      class="task-row"
-      data-opener={`board:${props.task.id}`}
-      data-status={props.task.status}
-      aria-labelledby={titleId}
-      aria-describedby={detailsId}
-      onClick={() => props.onOpen(props.task.id, `board:${props.task.id}`)}
+    <li
+      class="board-card"
+      data-board-card={props.task.id}
+      draggable={props.canMove && !props.busy ? "true" : "false"}
+      onDragStart={(event) => {
+        if (!props.canMove || props.busy || !event.dataTransfer) {
+          event.preventDefault();
+          return;
+        }
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", props.task.id);
+        props.onDrag(props.task.id);
+      }}
+      onDragEnd={() => props.onDrag(null)}
     >
-      <span class="task-row-text">
-        <span id={titleId} class="task-row-title">
+      <button
+        type="button"
+        class="board-card-title"
+        data-opener={props.opener}
+        aria-labelledby={titleId}
+        aria-describedby={detailsId}
+        onClick={() => props.onOpen(props.task.id, props.opener)}
+      >
+        <span id={titleId} class="board-card-name">
           <span class="task-id" translate="no">
             {props.task.id}
           </span>{" "}
-          {props.task.title}
+          <span>{props.task.title}</span>
         </span>
-        <span id={detailsId} class="task-row-details">
-          <span class="team-badges">
+      </button>
+      <div class="board-card-state" id={detailsId}>
+        <Show
+          when={
+            props.task.holder ||
+            !props.task.recordId ||
+            props.task.status !== "waiting"
+          }
+        >
+          <div class="board-chips">
             <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
             <Show when={problem()}>
               {(label) => <Badge tone="danger">{label()}</Badge>}
             </Show>
-          </span>
-          <span class="task-row-meta">{meta()}</span>
-          <span class="team-sr-only">{stepPosition(props.task)}</span>
-        </span>
-      </span>
-      <StepperInline task={props.task} />
-    </button>
-  );
-}
-
-function TaskList(props: {
-  session: TeamSession;
-  tasks: readonly Task[];
-  label: string;
-  id?: string;
-  onOpen: (taskId: string, opener: string) => void;
-}) {
-  return (
-    <ul class="task-list" id={props.id} aria-label={props.label}>
-      <For each={props.tasks}>
-        {(task) => (
-          <li>
-            <TaskRow
-              session={props.session}
-              task={task}
-              onOpen={props.onOpen}
-            />
-          </li>
-        )}
-      </For>
-    </ul>
-  );
-}
-
-/**
- * Closed tasks: collapsed to a count, like the shell's worktree row. «Влиты»
- * while every one was merged, «Закрыты» once one ended otherwise.
- */
-function MergedTasks(props: {
-  session: TeamSession;
-  tasks: readonly Task[];
-  expanded: boolean;
-  onToggle: () => void;
-  onOpen: (taskId: string, opener: string) => void;
-}) {
-  const expanded = () => props.expanded;
-  const panelId = createUniqueId();
-  const label = () =>
-    props.tasks.every((task) => task.status === "merged")
-      ? text.tasks.merged
-      : text.tasks.closed;
-  return (
-    <section class="row-group merged-tasks">
-      <h4 class="row-heading">
-        <button
-          type="button"
-          class="row-toggle"
-          aria-expanded={expanded() ? "true" : "false"}
-          aria-controls={panelId}
-          onClick={() => props.onToggle()}
-        >
-          <span class="row-title">{label()}</span>{" "}
-          <span class="count">{strings.number(props.tasks.length)}</span>
-          <span class="chevron">
-            <ChevronDown />
-          </span>
-        </button>
-      </h4>
-      <div id={panelId} class="row-panel" hidden={!expanded()}>
-        <Show when={expanded()}>
-          <TaskList
-            session={props.session}
-            tasks={props.tasks}
-            label={label()}
-            onOpen={props.onOpen}
-          />
+          </div>
         </Show>
+        <Show when={props.task.holder}>
+          {(holder) => (
+            <span class="board-meta">
+              {strings.team.tasks.holder(props.session.partyName(holder()))}
+            </span>
+          )}
+        </Show>
+        <Show when={round() > 0}>
+          <span class="board-meta">{strings.team.tasks.round(round())}</span>
+        </Show>
+        <span class="team-sr-only">{stepPosition(props.task)}</span>
       </div>
-    </section>
+      <Show when={props.task.board?.labels.length}>
+        <div class="board-chips">
+          <For each={props.task.board?.labels ?? []}>
+            {(label) => <Badge tone="muted">{label}</Badge>}
+          </For>
+        </div>
+      </Show>
+      <Show
+        when={
+          props.task.branch ||
+          pr() ||
+          (props.task.ci && props.task.ci !== "none")
+        }
+      >
+        <div class="board-evidence">
+          <Show when={props.task.branch}>
+            {(branch) => (
+              <span class="board-branch mono" title={branch()} translate="no">
+                {branch()}
+              </span>
+            )}
+          </Show>
+          <Show when={pr()}>
+            {(link) => (
+              <a
+                href={link()}
+                target="_blank"
+                rel="noreferrer"
+                class="team-link"
+              >
+                {text.pr}
+              </a>
+            )}
+          </Show>
+          <Show
+            when={props.task.ci && props.task.ci !== "none" && props.task.ci}
+          >
+            {(ci) => <span data-ci={ci()}>{text.checks[ci()]}</span>}
+          </Show>
+        </div>
+      </Show>
+      <Show
+        when={
+          props.task.commentCount !== undefined || props.childrenTasks.length
+        }
+      >
+        <div class="board-meta board-metrics">
+          <Show when={props.childrenTasks.length}>
+            {text.subtasksCount(done(), props.childrenTasks.length)}
+          </Show>
+          <Show when={props.task.commentCount !== undefined}>
+            <span>{text.commentsCount(props.task.commentCount ?? 0)}</span>
+          </Show>
+        </div>
+      </Show>
+      <Show when={props.task.board?.assignees.length || props.canMove}>
+        <div class="board-card-footer">
+          <AssigneeAvatars
+            session={props.session}
+            assignees={props.task.board?.assignees ?? []}
+          />
+          <Show when={props.canMove}>
+            <details class="board-move" ref={(element) => (menu = element)}>
+              <summary
+                class="quiet"
+                aria-label={text.moveTask(props.task.id)}
+                data-board-move={props.task.id}
+              >
+                {text.move}
+              </summary>
+              <div class="board-move-actions">
+                <For
+                  each={columns.filter(
+                    (column) => column !== boardStatus(props.task),
+                  )}
+                >
+                  {(column) => (
+                    <button
+                      type="button"
+                      class="quiet"
+                      disabled={props.busy}
+                      onClick={() => move(column, null)}
+                    >
+                      {text.columns[column]}
+                    </button>
+                  )}
+                </For>
+                <button
+                  type="button"
+                  class="quiet"
+                  disabled={props.busy || index() <= 0}
+                  onClick={() =>
+                    move(
+                      boardStatus(props.task),
+                      props.lane?.[index() - 1]?.recordId ?? null,
+                    )
+                  }
+                >
+                  {text.moveEarlier}
+                </button>
+                <button
+                  type="button"
+                  class="quiet"
+                  disabled={props.busy || !canMoveLater()}
+                  onClick={() =>
+                    move(
+                      boardStatus(props.task),
+                      props.lane?.[index() + 2]?.recordId ?? null,
+                    )
+                  }
+                >
+                  {text.moveLater}
+                </button>
+              </div>
+            </details>
+          </Show>
+        </div>
+      </Show>
+    </li>
   );
 }
 
 export function TaskBoard(props: {
   session: TeamSession;
-  /** Kept by the region, so the list is still open on the way back. */
-  mergedExpanded: boolean;
-  onToggleMerged: () => void;
-  /** Every open task, or only the first `shownOpen`. Kept by the region too. */
-  allOpen: boolean;
-  onToggleAllOpen: () => void;
+  filters: BoardFilters;
+  onFilter: (patch: Partial<BoardFilters>) => void;
   onOpenTask: (taskId: string, opener: string) => void;
+  onCreate: (opener: string) => void;
 }) {
   const titleId = createUniqueId();
-  const listId = createUniqueId();
+  const [dragged, setDragged] = createSignal<string | null>(null);
+  const [drop, setDrop] = createSignal<BoardStatus | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [notice, setNotice] = createSignal("");
+  let root: HTMLElement | undefined;
+  let mounted = true;
+  onCleanup(() => {
+    mounted = false;
+  });
+  const writable = () =>
+    Boolean(props.session.board && props.session.team.ready);
   const tasks = () => props.session.team.tasks;
+  const active = createMemo(() =>
+    tasks().filter((task) => !task.board?.archived_at),
+  );
+  const archived = createMemo(() =>
+    tasks().filter((task) => task.board?.archived_at),
+  );
+  const shown = () =>
+    props.filters.view === "archived" ? archived() : active();
+  const assignees = createMemo(() => boardAssignees(shown()));
+  const labels = createMemo(() =>
+    [...new Set(shown().flatMap((task) => task.board?.labels ?? []))].sort(
+      (a, b) => a.localeCompare(b, strings.locale),
+    ),
+  );
+  const children = createMemo(() => {
+    const byParent = new Map<string, Task[]>();
+    for (const task of active()) {
+      if (!task.parentId) continue;
+      const list = byParent.get(task.parentId);
+      if (list) list.push(task);
+      else byParent.set(task.parentId, [task]);
+    }
+    return byParent;
+  });
+  const visible = createMemo(() => {
+    const { assignee, label, query } = props.filters;
+    const term = query.trim().toLocaleLowerCase(strings.locale);
+    return shown()
+      .filter((task) => {
+        const people = task.board?.assignees ?? [];
+        return (
+          (!term ||
+            `${task.id} ${task.title}`
+              .toLocaleLowerCase(strings.locale)
+              .includes(term)) &&
+          (!label || task.board?.labels.includes(label)) &&
+          (!assignee ||
+            (assignee === noAssignee
+              ? people.length === 0
+              : people.some((person) => assigneeKey(person) === assignee)))
+        );
+      })
+      .sort(boardOrder);
+  });
+  const lanes = createMemo(() => ({
+    backlog: active()
+      .filter((task) => boardStatus(task) === "backlog")
+      .sort(boardOrder),
+    todo: active()
+      .filter((task) => boardStatus(task) === "todo")
+      .sort(boardOrder),
+    in_progress: active()
+      .filter((task) => boardStatus(task) === "in_progress")
+      .sort(boardOrder),
+    done: active()
+      .filter((task) => boardStatus(task) === "done")
+      .sort(boardOrder),
+  }));
+  const groups = createMemo(() => {
+    const memberships = new Map<string, { label: string; tasks: Task[] }>();
+    for (const task of visible()) {
+      const people = task.board?.assignees ?? [];
+      for (const person of people.length ? people : [null]) {
+        const key = person ? assigneeKey(person) : noAssignee;
+        const group = memberships.get(key);
+        if (group) group.tasks.push(task);
+        else
+          memberships.set(key, {
+            label: person
+              ? assigneeName(props.session, person)
+              : text.unassigned,
+            tasks: [task],
+          });
+      }
+    }
+    return [...memberships.entries()].sort(([, a], [, b]) =>
+      a.label.localeCompare(b.label, strings.locale),
+    );
+  });
 
-  /** What needs the owner or is stuck comes first, then by step, latest first. */
-  const rank = (task: Task) =>
-    task.status === "owner"
-      ? 0
-      : task.status === "returned" || task.status === "failed"
-        ? 1
-        : holderProblem(props.session, task)
-          ? 2
-          : task.status === "working"
-            ? 3
-            : 4;
-  const open = createMemo(() =>
-    tasks()
-      .filter((task) => !isClosed(task))
-      .sort(
-        (a, b) =>
-          rank(a) - rank(b) ||
-          taskSteps.indexOf(b.step) - taskSteps.indexOf(a.step),
-      ),
+  const onDrag = (id: string | null) => {
+    setDragged(id);
+    if (!id) setDrop(null);
+  };
+  const move = async (task: Task, target: Move, restoreFocus: boolean) => {
+    const actions = props.session.board;
+    if (!actions || !writable() || busy()) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await actions.update(task.id, {
+        board: { status: target.status },
+        board_before_id: target.before,
+      });
+      setNotice(text.moved);
+    } catch (error) {
+      setError(boardError(error));
+    } finally {
+      setBusy(false);
+      if (restoreFocus && mounted)
+        onSettled(() => {
+          const control = root?.querySelector<HTMLElement>(
+            `[data-board-move="${CSS.escape(task.id)}"]`,
+          );
+          (
+            control ?? root?.querySelector<HTMLElement>("[data-view-title]")
+          )?.focus();
+        });
+    }
+  };
+  const cards = (
+    items: readonly Task[],
+    group: string,
+    lane?: readonly Task[],
+  ) => (
+    <For each={items}>
+      {(task) => (
+        <TaskCard
+          session={props.session}
+          task={task}
+          opener={group ? `board:${task.id}:${group}` : `board:${task.id}`}
+          childrenTasks={children().get(task.recordId ?? "") ?? []}
+          canMove={Boolean(lane && writable() && task.recordId)}
+          busy={busy()}
+          lane={lane}
+          onDrag={onDrag}
+          onMove={(task, target) => void move(task, target, true)}
+          onOpen={props.onOpenTask}
+        />
+      )}
+    </For>
   );
-  const shown = createMemo(() =>
-    props.allOpen ? open() : open().slice(0, shownOpen),
-  );
-  const merged = createMemo(() => tasks().filter((task) => isClosed(task)));
-  const onStep = (step: Task["step"]) =>
-    open().filter((task) => task.step === step).length;
+  const hasTasks = () => active().length > 0 || archived().length > 0;
 
   return (
-    <section class="team-section" aria-labelledby={titleId}>
-      <div class="team-section-head">
+    <section
+      class="team-section built-in-board"
+      aria-labelledby={titleId}
+      ref={(element) => (root = element)}
+    >
+      <div class="team-section-head board-heading">
         <h3 id={titleId} tabindex="-1" data-view-title>
-          {text.tasks.title}
+          {strings.team.tasks.title}
         </h3>
-        <span class="count">{strings.number(tasks().length)}</span>
+        <span class="count">{strings.number(shown().length)}</span>
+        <Show when={hasTasks() && props.session.board}>
+          <button
+            type="button"
+            class="quiet board-new"
+            data-opener="board:new"
+            onClick={() => props.onCreate("board:new")}
+          >
+            {text.newTask}
+          </button>
+        </Show>
       </div>
       <Show
-        when={tasks().length > 0}
+        when={hasTasks()}
         fallback={
-          <div class="region-empty">
-            <p class="empty-title">{text.tasks.empty}</p>
-            <p class="muted">{text.tasks.emptyText}</p>
+          <div class="region-empty board-empty">
+            <p>{text.empty}</p>
+            <Show when={props.session.board}>
+              <button
+                type="button"
+                class="quiet"
+                data-opener="board:new"
+                onClick={() => props.onCreate("board:new")}
+              >
+                {text.newTask}
+              </button>
+            </Show>
           </div>
         }
       >
-        <ol class="pipeline" aria-label={text.tasks.pipeline}>
-          <For each={taskSteps}>
-            {(step) => (
-              <li
-                class="pipeline-step"
-                data-empty={onStep(step) === 0 ? "" : undefined}
-                aria-label={text.tasks.onStep(text.steps[step], onStep(step))}
-              >
-                <span class="pipeline-name">{text.steps[step]}</span>
-                <span class="pipeline-count">
-                  {strings.number(onStep(step))}
-                </span>
-              </li>
-            )}
-          </For>
-        </ol>
-        <Show when={open().length > 0}>
-          <TaskList
-            session={props.session}
-            tasks={shown()}
-            label={text.tasks.active}
-            id={listId}
-            onOpen={props.onOpenTask}
-          />
-          <Show when={open().length > shownOpen}>
-            <button
-              type="button"
-              class="quiet team-more"
-              aria-expanded={props.allOpen ? "true" : "false"}
-              aria-controls={listId}
-              onClick={() => props.onToggleAllOpen()}
+        <div class="board-toolbar">
+          <div class="board-views">
+            <For each={["board", "people", "archived"] as const}>
+              {(view) => (
+                <button
+                  type="button"
+                  class="project-tab"
+                  aria-pressed={props.filters.view === view ? "true" : "false"}
+                  onClick={() =>
+                    props.onFilter({ view, label: "", assignee: "" })
+                  }
+                >
+                  {view === "people" ? text.who : text[view]}
+                </button>
+              )}
+            </For>
+          </div>
+          <div class="board-filters">
+            <input
+              type="search"
+              class="role-input"
+              aria-label={text.search}
+              placeholder={text.search}
+              value={props.filters.query}
+              onInput={(event) =>
+                props.onFilter({ query: event.currentTarget.value })
+              }
+            />
+            <select
+              class="role-input"
+              aria-label={text.assignees}
+              value={props.filters.assignee}
+              onChange={(event) =>
+                props.onFilter({ assignee: event.currentTarget.value })
+              }
             >
-              {props.allOpen
-                ? text.tasks.showFewer
-                : text.tasks.showAll(open().length)}
-            </button>
-          </Show>
+              <option value="">{text.allAssignees}</option>
+              <option value={noAssignee}>{text.unassigned}</option>
+              <For each={assignees()}>
+                {(person) => (
+                  <option value={assigneeKey(person)}>
+                    {assigneeName(props.session, person)}
+                  </option>
+                )}
+              </For>
+            </select>
+            <select
+              class="role-input"
+              aria-label={text.labels}
+              value={props.filters.label}
+              onChange={(event) =>
+                props.onFilter({ label: event.currentTarget.value })
+              }
+            >
+              <option value="">{text.allLabels}</option>
+              <For each={labels()}>
+                {(label) => <option value={label}>{label}</option>}
+              </For>
+            </select>
+          </div>
+        </div>
+        <Show when={error()}>
+          {(message) => (
+            <p class="role-error" role="alert">
+              {message()}
+            </p>
+          )}
         </Show>
-        <Show when={merged().length > 0}>
-          <MergedTasks
-            session={props.session}
-            tasks={merged()}
-            expanded={props.mergedExpanded}
-            onToggle={props.onToggleMerged}
-            onOpen={props.onOpenTask}
-          />
+        <span class="team-sr-only" role="status">
+          {notice()}
+        </span>
+        <Show
+          when={
+            visible().length === 0 &&
+            (props.filters.view !== "board" || shown().length)
+          }
+        >
+          <p class="muted">
+            {props.filters.view === "archived" && !archived().length
+              ? text.noArchived
+              : text.noMatches}
+          </p>
+        </Show>
+        <Show when={props.filters.view === "board"}>
+          <div class="board-columns">
+            <For each={columns}>
+              {(column) => {
+                const heading = createUniqueId();
+                const items = createMemo(() =>
+                  visible().filter((task) => boardStatus(task) === column),
+                );
+                return (
+                  <section
+                    class="board-column"
+                    aria-labelledby={heading}
+                    data-column={column}
+                    data-drop={drop() === column ? "" : undefined}
+                    onDragOver={(event) => {
+                      if (dragged() && !busy()) {
+                        event.preventDefault();
+                        setDrop(column);
+                      }
+                    }}
+                    onDrop={(event) => {
+                      const task = props.session.task(dragged());
+                      if (!task) return;
+                      event.preventDefault();
+                      const key =
+                        event.target instanceof Element
+                          ? event.target.closest<HTMLElement>(
+                              "[data-board-card]",
+                            )?.dataset.boardCard
+                          : undefined;
+                      const before = key ? props.session.task(key) : undefined;
+                      onDrag(null);
+                      if (before?.id === task.id) return;
+                      void move(
+                        task,
+                        { status: column, before: before?.recordId ?? null },
+                        false,
+                      );
+                    }}
+                  >
+                    <header class="board-column-head">
+                      <h4 id={heading}>{text.columns[column]}</h4>
+                      <span class="count">
+                        {strings.number(items().length)}
+                      </span>
+                    </header>
+                    <ol class="board-cards" aria-labelledby={heading}>
+                      {cards(items(), "", lanes()[column])}
+                    </ol>
+                    <Show when={!items().length}>
+                      <p class="board-column-empty muted">{text.emptyColumn}</p>
+                    </Show>
+                  </section>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+        <Show when={props.filters.view === "people"}>
+          <div class="board-groups">
+            <For each={groups()}>
+              {([key, group]) => (
+                <section class="board-column">
+                  <h4>{group.label}</h4>
+                  <ol class="board-cards" aria-label={group.label}>
+                    {cards(group.tasks, key)}
+                  </ol>
+                </section>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={props.filters.view === "archived"}>
+          <ol class="board-cards board-groups" aria-label={text.archived}>
+            {cards(visible(), "archive")}
+          </ol>
         </Show>
       </Show>
     </section>

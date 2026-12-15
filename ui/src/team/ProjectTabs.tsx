@@ -104,8 +104,8 @@ export interface ProjectTabs {
 }
 
 /**
- * `hidden` takes tabs off the bar while it says so: single-agent mode has no
- * «Задачи» and «Агенты» (adapters.md 9). A link to a hidden tab opens «Обзор».
+ * `hidden` takes tabs off the bar while it says so. A link to a hidden tab
+ * opens «Обзор».
  */
 export function createProjectTabs(
   tabFromRoute: Accessor<string>,

@@ -2,8 +2,9 @@
 // request, the messages, the review, the checks and the merge, and the close
 // record once closed. On a phone every part folds to one line and the first
 // part that needs attention is open (tasks.md 9.2).
-import { For, Show, createUniqueId, untrack } from "solid-js";
+import { For, Show, createEffect, createUniqueId, untrack } from "solid-js";
 import { strings } from "../strings";
+import { BoardTaskDetails } from "./BoardTaskDetails";
 import {
   Badge,
   PathSteps,
@@ -512,11 +513,22 @@ function TaskBody(props: {
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
+  onOpenTask: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
   const problem = () => holderProblem(props.session, props.task);
   // A task from the core reads its whole record when it opens.
-  props.session.openTask(props.task.id);
+  createEffect(
+    () => props.task.id,
+    (id) => props.session.openTask(id),
+  );
+  const solo = () =>
+    Boolean(
+      props.task.recordId &&
+      !props.task.holder &&
+      props.task.handoffs.length === 0 &&
+      props.task.status === "waiting",
+    );
   const closedLabel = () =>
     props.task.outcome
       ? outcomeLabel(props.task.outcome, props.task.close?.supersededBy ?? null)
@@ -531,16 +543,18 @@ function TaskBody(props: {
         <h3 id={titleId} tabindex="-1" data-view-title>
           {props.task.title}
         </h3>
-        <div class="team-badges">
-          <Badge tone={taskTone[props.task.status]}>
-            {props.task.status === "closed"
-              ? closedLabel()
-              : text.taskStatus[props.task.status]}
-          </Badge>
-          <Show when={problem()}>
-            {(label) => <Badge tone="danger">{label()}</Badge>}
-          </Show>
-        </div>
+        <Show when={!solo()}>
+          <div class="team-badges">
+            <Badge tone={taskTone[props.task.status]}>
+              {props.task.status === "closed"
+                ? closedLabel()
+                : text.taskStatus[props.task.status]}
+            </Badge>
+            <Show when={problem()}>
+              {(label) => <Badge tone="danger">{label()}</Badge>}
+            </Show>
+          </div>
+        </Show>
         <dl class="team-facts">
           <Show when={props.task.holder}>
             {(holder) => (
@@ -582,9 +596,21 @@ function TaskBody(props: {
             <dd>{text.ago(props.task.updatedMinutes)}</dd>
           </div>
         </dl>
-        <TaskActions session={props.session} task={props.task} />
+        <Show when={!solo()}>
+          <TaskActions session={props.session} task={props.task} />
+        </Show>
       </header>
 
+      <Show when={props.task.recordId && props.task.id} keyed>
+        {(id) => (
+          <BoardTaskDetails
+            session={props.session}
+            task={props.session.task(id) ?? props.task}
+            onOpenTask={props.onOpenTask}
+            plainDescription={solo()}
+          />
+        )}
+      </Show>
       <Show
         when={!props.task.partial}
         fallback={
@@ -593,11 +619,13 @@ function TaskBody(props: {
           </p>
         }
       >
-        <TaskParts
-          session={props.session}
-          task={props.task}
-          onOpenAgent={props.onOpenAgent}
-        />
+        <Show when={!solo()}>
+          <TaskParts
+            session={props.session}
+            task={props.task}
+            onOpenAgent={props.onOpenAgent}
+          />
+        </Show>
       </Show>
     </div>
   );
@@ -609,6 +637,7 @@ export function TaskDetail(props: {
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
+  onOpenTask: (taskId: string, opener: string) => void;
 }) {
   return (
     <Show
@@ -629,6 +658,7 @@ export function TaskDetail(props: {
           backLabel={props.backLabel}
           onBack={props.onBack}
           onOpenAgent={props.onOpenAgent}
+          onOpenTask={props.onOpenTask}
         />
       )}
     </Show>

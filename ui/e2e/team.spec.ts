@@ -113,7 +113,7 @@ function taskCount(page: Page) {
 }
 
 function board(page: Page) {
-  return tasksPanel(page).getByRole("list", { name: "В работе", exact: true });
+  return tasksPanel(page).locator(".board-columns");
 }
 
 function roster(page: Page) {
@@ -324,29 +324,13 @@ for (const { width, height } of [
         tasks.getByRole("heading", { level: 3, name: "Задачи" }),
       ).toBeVisible();
 
-      // How many open tasks wait on each step of the path.
-      const pipeline = tasks.getByRole("list", { name: "Задачи по шагам" });
-      await expect(pipeline.getByRole("listitem")).toHaveCount(5);
-      for (const step of [
-        "ПМ: 1 задача",
-        "Лид: 1 задача",
-        "Воркер: 2 задачи",
-        "Ревью: 1 задача",
-        "Слияние: 0 задач",
-      ])
-        await expect
-          .soft(pipeline.getByRole("listitem", { name: step, exact: true }))
-          .toBeVisible();
-
-      // Open tasks: what waits for the owner or came back first, each with
-      // its path and the step it is on.
-      await expect(board(page).getByRole("button")).toHaveText([
-        /^F-418 Тёмная тема/,
-        /^F-415 Поиск по адресу/,
-        /^F-409 Вход по почте/,
-        /^F-412 Экран оплаты картой/,
-        /^F-416 Округление суммы в корзине/,
+      await expect(board(page).getByRole("heading")).toHaveText([
+        "Бэклог",
+        "К выполнению",
+        "В работе",
+        "Готово",
       ]);
+      await expect(board(page).getByRole("listitem")).toHaveCount(6);
       await expect(
         board(page).getByRole("button", { name: "F-415 Поиск по адресу" }),
       ).toHaveAccessibleDescription(
@@ -356,12 +340,10 @@ for (const { width, height } of [
         board(page).getByRole("button", { name: "F-418 Тёмная тема" }),
       ).toHaveAccessibleDescription(/ждёт вас.*шаг 1 из 5: ПМ/);
       await expect(
-        tasks.getByRole("button", { name: "Влиты 1", exact: true }),
-      ).toHaveAttribute("aria-expanded", "false");
-      // Five open tasks fit under the cap, so nothing to show more of.
-      await expect(
-        tasks.getByRole("button", { name: /^Показать все/ }),
-      ).toHaveCount(0);
+        board(page)
+          .getByRole("list", { name: "Готово", exact: true })
+          .getByRole("listitem"),
+      ).toHaveCount(1);
       expect(await horizontalOverflow(page), "tasks").toEqual([]);
       await capture(page, info, "tasks", tabBar(page), true);
 
@@ -407,7 +389,7 @@ for (const { width, height } of [
       ]) {
         await openPage(page, `${url}&tab=tasks`);
         const owner = await board(page)
-          .getByRole("button")
+          .getByRole("listitem")
           .filter({ hasText: "ждёт вас" })
           .count();
         expect(owner, `tasks waiting for you on ${url}`).toBeGreaterThan(0);
@@ -921,49 +903,23 @@ for (const { width, height } of [
         "/?data=worst&project=worst-payments-gateway&tab=tasks",
       );
 
-      // Many tasks: 19 open, the first 8 shown, what needs you or came back
-      // first; 11 merged under one row.
       const tasks = tasksPanel(page);
-      await expect
-        .soft(board(page).getByRole("listitem"), "at most 8 open tasks")
-        .toHaveCount(8, quick);
-      await expect
-        .soft(board(page).getByRole("button"), "attention first")
-        .toHaveText(
-          [
-            /^PAY-1010 /,
-            /^PAY-1005 /,
-            /^PAY-1013 /,
-            /^PAY-1003 /,
-            /^PAY-1004 /,
-            /^PAY-1008 /,
-            /^PAY-1017 /,
-            /^PAY-1011 /,
-          ],
-          quick,
-        );
+      await expect(board(page).getByRole("listitem")).toHaveCount(30);
+      await expect(
+        board(page)
+          .getByRole("list", { name: "Готово", exact: true })
+          .getByRole("listitem"),
+      ).toHaveCount(11);
       expect.soft(await horizontalOverflow(page), "board").toEqual([]);
       await capture(page, info, "worst-tasks", tabBar(page));
-      const more = tasks.getByRole("button", {
-        name: "Показать все (19)",
-        exact: true,
-      });
-      await expect.soft(more, "a way to all 19").toBeVisible(quick);
-      await more.click();
-      await expect(board(page).getByRole("listitem")).toHaveCount(19);
-      const fewer = tasks.getByRole("button", {
-        name: "Свернуть",
-        exact: true,
-      });
-      await expect(fewer).toHaveAttribute("aria-expanded", "true");
-      await expect(
-        tasks.getByRole("button", { name: "Влиты 11", exact: true }),
-      ).toHaveAttribute("aria-expanded", "false");
-      await expect(
-        tasks
-          .getByRole("list", { name: "Задачи по шагам" })
-          .getByRole("listitem", { name: "Воркер: 8 задач", exact: true }),
-      ).toBeVisible();
+      const search = tasks.getByRole("searchbox");
+      await search.fill("PAY-1005");
+      await expect(board(page).getByRole("listitem")).toHaveCount(1);
+      await expect(board(page).getByRole("button")).toHaveAccessibleName(
+        /^PAY-1005 /,
+      );
+      await search.clear();
+      await expect(board(page).getByRole("listitem")).toHaveCount(30);
       // A failed review, a stuck agent, an agent with no account.
       await expect(
         board(page).getByRole("button", {
@@ -980,10 +936,6 @@ for (const { width, height } of [
           name: "PAY-1004 Оплата по QR через СБП",
         }),
       ).toHaveAccessibleDescription(/у агента нет аккаунта/);
-      await fewer.click();
-      await expect
-        .soft(board(page).getByRole("listitem"), "«Свернуть» folds back to 8")
-        .toHaveCount(8, quick);
 
       await showTab(page, "Агенты");
       await expect(roster(page).getByRole("listitem")).toHaveCount(12);

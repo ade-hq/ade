@@ -2879,3 +2879,77 @@ fn same_maker_exception_refuses_available_account_and_records_active_limit() {
 
 #[path = "merge/tests.rs"]
 mod merge;
+
+#[test]
+fn board_placement_keeps_tied_cards_in_order_and_preserves_the_holder() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        seed_seated_role(&db, &project, "planner", "pm");
+        let mut created = Vec::new();
+        for (title, column) in [("First", "todo"), ("Second", "todo"), ("Moving", "backlog")] {
+            let reply = owner.request(
+                "task.create",
+                json!({"project_id":project, "title":title, "kind":"routine", "board":{"status":column}}),
+                Some(Uuid::now_v7()),
+            ).await;
+            created.push(result(&reply)["task"].clone());
+        }
+        let [first, second, moving] = created.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(first["board"]["position"], second["board"]["position"]);
+        assert!(moving["holder"].is_object());
+        let id = Uuid::now_v7();
+        let args = json!({
+            "task_id":moving["id"], "board":{"status":"todo"}, "board_before_id":second["id"]
+        });
+        let placed = owner.request("task.update", args.clone(), Some(id)).await;
+        let moved = &result(&placed)["task"];
+        assert_eq!(moved["holder"], moving["holder"]);
+        assert_eq!(moved["state"], moving["state"]);
+        assert_eq!(moved["step"], moving["step"]);
+        let replay = owner.request("task.update", args, Some(id)).await;
+        assert_eq!(result(&replay), result(&placed));
+
+        let comment = owner
+            .request(
+                "task.comment",
+                json!({"task_id":moving["id"],"body":"Ready to work"}),
+                Some(Uuid::now_v7()),
+            )
+            .await;
+        assert_eq!(result(&comment)["task"]["comment_count"], 1);
+        let listed = owner
+            .request(
+                "task.list",
+                json!({"project_id":project,"state":"all"}),
+                None,
+            )
+            .await;
+        let mut lane = result(&listed)["tasks"].as_array().unwrap().clone();
+        lane.sort_by_key(|task| task["board"]["position"].as_u64().unwrap());
+        assert_eq!(
+            lane.iter().map(|task| &task["id"]).collect::<Vec<_>>(),
+            [&first["id"], &moving["id"], &second["id"]],
+        );
+        assert_eq!(lane[1]["comment_count"], 1);
+
+        let invalid = owner.request(
+            "task.update",
+            json!({"task_id":first["id"],"board":{"status":"done"},"board_before_id":second["id"]}),
+            Some(Uuid::now_v7()),
+        ).await;
+        assert_eq!(
+            invalid["error"]["details"]["reason"],
+            "board_position_changed"
+        );
+        let confirmed = owner
+            .request("task.get", json!({"task":{"task_id":first["id"]}}), None)
+            .await;
+        assert_eq!(result(&confirmed)["task"]["board"]["status"], "todo");
+    });
+}

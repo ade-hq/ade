@@ -99,7 +99,7 @@ function overview(page: Page) {
 }
 
 function board(page: Page) {
-  return tasksPanel(page).getByRole("list", { name: "В работе", exact: true });
+  return tasksPanel(page).locator(".board-columns");
 }
 
 function view(page: Page, title: string) {
@@ -128,7 +128,7 @@ async function showTab(page: Page, name: string) {
   await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
-/** Opens a task from the board, unfolding the rest or the closed ones first. */
+/** Opens a task from its board column. */
 async function openTask(page: Page, key: string, title: string) {
   await showTab(page, "Задачи");
   const tasks = tasksPanel(page);
@@ -136,15 +136,6 @@ async function openTask(page: Page, key: string, title: string) {
     name: `${key} ${title}`,
     exact: true,
   });
-  if (!(await row.isVisible())) {
-    const all = tasks.getByRole("button", { name: /^Показать все/ });
-    if (await all.isVisible()) await all.click();
-  }
-  if (!(await row.isVisible())) {
-    const done = tasks.getByRole("button", { name: /^(Влиты|Закрыты) \d+$/ });
-    if ((await done.getAttribute("aria-expanded")) === "false")
-      await done.click();
-  }
   await row.click();
   await expect(viewTitle(page, title)).toBeFocused();
   return view(page, title);
@@ -226,15 +217,14 @@ for (const { width, height } of [
 
     test("the board and a task in each status", async ({ page }, info) => {
       await openPage(page, `${granit}&tab=tasks`);
-      await expect(board(page).getByRole("button").first()).toHaveText(
-        /^F-90 Ответы об ошибках/,
-      );
       await expect(
-        tasksPanel(page).getByRole("button", {
-          name: "Закрыты 4",
-          exact: true,
-        }),
-      ).toHaveAttribute("aria-expanded", "false");
+        board(page).getByRole("button", { name: /^F-90 Ответы об ошибках/ }),
+      ).toBeVisible();
+      await expect(
+        board(page)
+          .getByRole("list", { name: "Готово", exact: true })
+          .getByRole("listitem"),
+      ).toHaveCount(4);
       expect(await horizontalOverflow(page), "board").toEqual([]);
       await capture(page, info, "board", tabBar(page));
 
@@ -771,24 +761,17 @@ for (const { width, height } of [
         page,
         "/?data=worst&project=worst-shuju-tongbu-fuwu&tab=tasks",
       );
-      await expect(board(page).getByRole("listitem")).toHaveCount(8);
+      await expect(board(page).getByRole("listitem")).toHaveCount(300);
       await expect(
-        tasksPanel(page).getByRole("button", {
-          name: "Показать все (40)",
-          exact: true,
-        }),
-      ).toBeVisible();
-      await expect(
-        tasksPanel(page).getByRole("button", {
-          name: "Закрыты 260",
-          exact: true,
-        }),
-      ).toBeVisible();
+        board(page)
+          .getByRole("list", { name: "Готово", exact: true })
+          .getByRole("listitem"),
+      ).toHaveCount(260);
       // The board's first screen on a phone needs no sideways scroll.
       expect(await horizontalOverflow(page), "board").toEqual([]);
       await capture(page, info, "worst-board", tabBar(page));
 
-      const row = board(page).getByRole("button").first();
+      const row = board(page).getByRole("button", { name: /^SYNC-300 / });
       await expect(row).toHaveAccessibleName(/^SYNC-300 /);
       await row.click();
       const task = page.getByRole("article").getByRole("group").first();

@@ -2099,6 +2099,7 @@ export type Common_task_result = {
 
 export type Common_task_update_args = {
   board?: Common_TaskBoardPatch;
+  board_before_id?: Common_Uuid7 | null;
   parent_id?: Common_Uuid7 | null;
   task_id: Common_Uuid7;
   title?: string;
@@ -3639,6 +3640,7 @@ export type Common_TaskSummary = {
   step: Common_TaskStep;
   status: Common_TaskStatus;
   board?: Common_TaskBoard;
+  comment_count?: number;
   holder: {
     holder: Common_TaskHolder;
     assignment_id: Common_Uuid7;
@@ -3750,6 +3752,7 @@ export type Common_TaskBoardPatch = {
   assignees?: Common_TaskBoardAssignee[];
   labels?: Common_TaskBoardLabel[];
   sprint_id?: Common_Uuid7 | null;
+  pull_request_url?: Common_TaskPullRequestUrl | null;
 };
 
 export type Common_TaskKey = string;
@@ -4924,10 +4927,16 @@ export type Common_ControlLaunch = {
 export type Common_TaskBoardStatus =
   "backlog" | "todo" | "in_progress" | "done";
 
-export type Common_TaskBoardAssignee = {
-  kind: "person" | "role";
-  id: Common_Uuid7;
-};
+export type Common_TaskBoardAssignee =
+  | {
+      kind: "person";
+      id: Common_Uuid7;
+      name?: string;
+    }
+  | {
+      kind: "role";
+      id: Common_Uuid7;
+    };
 
 export type Common_TaskBoardLabel = string;
 
@@ -4945,6 +4954,7 @@ export type Common_TaskBoard = {
   labels: Common_TaskBoardLabel[];
   sprint_id: Common_Uuid7 | null;
   archived_at: Common_Timestamp | null;
+  pull_request_url?: Common_TaskPullRequestUrl;
 };
 
 export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
@@ -5129,6 +5139,8 @@ export type Common_TaskClose = {
   by: Common_TaskActor;
   at: Common_Timestamp;
 };
+
+export type Common_TaskPullRequestUrl = string;
 
 export type Common_TaskPrefix = string;
 

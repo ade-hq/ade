@@ -5,6 +5,7 @@
 // and the very control it was opened from, even after that tab moved on.
 import {
   Errored,
+  For,
   Loading,
   Match,
   Show,
@@ -23,9 +24,11 @@ import { AddRoleView } from "./RoleForm";
 import type { ProjectTab, TabIds } from "./ProjectTabs";
 import { Roster } from "./Roster";
 import type { TeamSession } from "./session";
-import { TaskBoard } from "./TaskBoard";
+import { NewBoardTask } from "./BoardTaskForm";
+import { TaskBoard, type BoardFilters } from "./TaskBoard";
 import { TaskDetail } from "./TaskDetail";
 import "./team.css";
+import "./board.css";
 
 const text = strings.team;
 
@@ -37,7 +40,11 @@ export type TeamTarget =
   { kind: "task"; id: string } | { kind: "agent"; id: string };
 
 type TeamView =
-  { kind: "board" } | { kind: "roster" } | { kind: "add" } | TeamTarget;
+  | { kind: "board" }
+  | { kind: "create" }
+  | { kind: "roster" }
+  | { kind: "add" }
+  | TeamTarget;
 
 /**
  * A view on a tab's stack. `opener` is the `data-opener` of the control in
@@ -69,7 +76,9 @@ const roots: Record<TeamTab, TeamView> = {
 };
 
 function tabOf(view: TeamView): TeamTab {
-  return view.kind === "board" || view.kind === "task" ? "tasks" : "agents";
+  return view.kind === "board" || view.kind === "create" || view.kind === "task"
+    ? "tasks"
+    : "agents";
 }
 
 function viewKey(view: TeamView): string {
@@ -86,10 +95,7 @@ interface TeamNav {
   open(from: TeamTab, view: TeamView, opener: string): void;
   /** Back from the view on top; `focus` names another control to land on. */
   back(tab: TeamTab, focus?: string): void;
-  mergedExpanded(): boolean;
-  toggleMerged(): void;
-  allOpen(): boolean;
-  toggleAllOpen(): void;
+  created(key: string): void;
 }
 
 /**
@@ -158,6 +164,12 @@ function TabArea(props: {
   open: boolean;
 }) {
   const view = createMemo(() => props.nav.top(props.tab).view);
+  const [filters, setFilters] = createSignal<BoardFilters>({
+    view: "board",
+    query: "",
+    assignee: "",
+    label: "",
+  });
   const taskId = createMemo(() => {
     const current = view();
     return current.kind === "task" ? current.id : null;
@@ -172,6 +184,8 @@ function TabArea(props: {
     switch (target.kind) {
       case "board":
         return text.back.board;
+      case "create":
+        return text.board.newTask;
       case "roster":
         return text.back.roster;
       case "task":
@@ -189,14 +203,15 @@ function TabArea(props: {
 
   return (
     <Switch>
-      <Match when={taskId()}>
+      <Match when={taskId()} keyed>
         {(id) => (
           <TaskDetail
             session={props.session}
-            taskId={id()}
+            taskId={id}
             backLabel={backLabel()}
             onBack={() => props.nav.back(props.tab)}
             onOpenAgent={openAgent}
+            onOpenTask={openTask}
           />
         )}
       </Match>
@@ -214,11 +229,22 @@ function TabArea(props: {
       <Match when={view().kind === "board"}>
         <TaskBoard
           session={props.session}
-          mergedExpanded={props.nav.mergedExpanded()}
-          onToggleMerged={() => props.nav.toggleMerged()}
-          allOpen={props.nav.allOpen()}
-          onToggleAllOpen={() => props.nav.toggleAllOpen()}
+          filters={filters()}
+          onFilter={(patch) =>
+            setFilters((previous) => ({ ...previous, ...patch }))
+          }
           onOpenTask={openTask}
+          onCreate={(opener) =>
+            props.nav.open("tasks", { kind: "create" }, opener)
+          }
+        />
+      </Match>
+      <Match when={view().kind === "create"}>
+        <NewBoardTask
+          session={props.session}
+          backLabel={backLabel()}
+          onBack={() => props.nav.back("tasks")}
+          onCreated={props.nav.created}
         />
       </Match>
       <Match when={view().kind === "add"}>
@@ -253,6 +279,7 @@ function TabArea(props: {
 /** The «Задачи» and «Агенты» tab panels; the project page owns the tab bar. */
 export function TeamPanels(props: {
   projectId: string;
+  single: boolean;
   /** The project's page is on screen. */
   active: boolean;
   team: ProjectTeam;
@@ -271,8 +298,6 @@ export function TeamPanels(props: {
     tasks: [{ view: roots.tasks, opener: null, from: null }],
     agents: [{ view: roots.agents, opener: null, from: null }],
   });
-  const [mergedExpanded, setMergedExpanded] = createSignal(false);
-  const [allOpen, setAllOpen] = createSignal(false);
   const panels: Partial<Record<TeamTab, HTMLElement>> = {};
 
   const top = (tab: TeamTab): Frame =>
@@ -342,10 +367,20 @@ export function TeamPanels(props: {
       if (returnTo !== tab) props.onTab(returnTo);
       onSettled(() => focusOpener(returnTo, opener ?? null));
     },
-    mergedExpanded,
-    toggleMerged: () => setMergedExpanded((open) => !open),
-    allOpen,
-    toggleAllOpen: () => setAllOpen((open) => !open),
+    created(id) {
+      setStacks((all) => {
+        if (all.tasks.at(-1)?.view.kind !== "create") return all;
+        return {
+          ...all,
+          tasks: [
+            ...all.tasks.slice(0, -2),
+            { view: roots.tasks, opener: `board:${id}`, from: null },
+            { view: { kind: "task", id }, opener: null, from: null },
+          ],
+        };
+      });
+      onSettled(() => focusTitle("tasks"));
+    },
   };
 
   /**
@@ -369,33 +404,35 @@ export function TeamPanels(props: {
 
   return (
     <>
-      {teamTabs.map((tab) => (
-        <div
-          role="tabpanel"
-          id={props.ids(tab).panel}
-          aria-labelledby={props.ids(tab).tab}
-          class="project-panel team-work"
-          hidden={props.selected !== tab}
-          ref={(element) => (panels[tab] = element)}
-        >
-          {tab === "agents" ? props.agentsLaunch : null}
-          {tab === "agents" && props.agentsLive ? (
-            props.agentsLive
-          ) : (
-            <TeamLoad team={props.team}>
-              {(session) => (
-                <TabArea
-                  tab={tab}
-                  session={session}
-                  nav={nav}
-                  projectId={props.projectId}
-                  open={props.active && props.selected === tab}
-                />
-              )}
-            </TeamLoad>
-          )}
-        </div>
-      ))}
+      <For each={props.single ? (["tasks"] as const) : teamTabs}>
+        {(tab) => (
+          <div
+            role="tabpanel"
+            id={props.ids(tab).panel}
+            aria-labelledby={props.ids(tab).tab}
+            class="project-panel team-work"
+            hidden={props.selected !== tab}
+            ref={(element) => (panels[tab] = element)}
+          >
+            {tab === "agents" ? props.agentsLaunch : null}
+            {tab === "agents" && props.agentsLive ? (
+              props.agentsLive
+            ) : (
+              <TeamLoad team={props.team}>
+                {(session) => (
+                  <TabArea
+                    tab={tab}
+                    session={session}
+                    nav={nav}
+                    projectId={props.projectId}
+                    open={props.active && props.selected === tab}
+                  />
+                )}
+              </TeamLoad>
+            )}
+          </div>
+        )}
+      </For>
     </>
   );
 }
