@@ -19,10 +19,10 @@ struct Disk {
 impl MachineLoadSource for Disk {
     fn read(&self, path: &Path) -> Result<MachineCounters, PlatformError> {
         if path.starts_with(&self.blocked) {
-            return Err(PlatformError::io(
-                "read fixture filesystem",
-                std::io::ErrorKind::PermissionDenied.into(),
-            ));
+            return Err(PlatformError::Io {
+                op: "read fixture filesystem",
+                source: std::io::ErrorKind::PermissionDenied.into(),
+            });
         }
         Ok(MachineCounters {
             cpu: CpuCounters { total: 0, idle: 0 },
