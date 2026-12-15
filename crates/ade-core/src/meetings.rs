@@ -15,7 +15,6 @@ use std::{
 };
 
 use ade_platform::Paths;
-use serde::{Deserialize, Serialize};
 use tokio::{
     runtime::Handle,
     sync::{Notify, watch},
@@ -23,9 +22,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::wire::meetings::{Import, Remove, RemoveTarget, Selection};
+use crate::wire::meetings::{
+    Failure, GetResult, Import, ListResult, Meeting, Remove, RemoveTarget, Segment, Selection,
+    Source, Speaker, Status,
+};
 use files::{read_json, remove_dir, remove_file, replace_json};
-use requests::{List, View};
 
 const MAX_MEETINGS: usize = 100;
 const MAX_TRACKS: usize = 8;
@@ -34,64 +35,6 @@ const PAGE: usize = 60;
 const JOB_LIMIT: Duration = Duration::from_secs(45 * 60);
 const RECORD: &str = "meeting.json";
 const TRANSCRIPT: &str = "transcript.json";
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum Status {
-    Importing,
-    Processing,
-    Failed,
-    Ready,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum Source {
-    Mixed,
-    ParticipantTracks,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum Failure {
-    InvalidAudio,
-    Storage,
-    Download,
-    Engine,
-    Timeout,
-    Cancelled,
-    Interrupted,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Speaker {
-    pub member_id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct Segment {
-    track: usize,
-    speaker: Option<Speaker>,
-    start_ms: u64,
-    end_ms: u64,
-    text: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct Meeting {
-    id: String,
-    title: String,
-    date: String,
-    source: Source,
-    track_count: usize,
-    status: Status,
-    keep_audio: bool,
-    audio_present: bool,
-    transcript_present: bool,
-    segment_count: usize,
-    failure: Option<Failure>,
-}
 
 struct Track {
     path: PathBuf,
@@ -227,10 +170,10 @@ impl Meetings {
         Ok(record)
     }
 
-    fn list(&self, project: &str, roster: Vec<Speaker>) -> Result<List, Refusal> {
+    fn list(&self, project: &str, roster: Vec<Speaker>) -> Result<ListResult, Refusal> {
         let state = self.state.lock().expect("meeting state poisoned");
         let cache = engine::cache(&*self.paths);
-        Ok(List {
+        Ok(ListResult {
             meetings: self.records(&self.project(project), &state)?,
             roster,
             supported: engine::artifact().is_some(),
@@ -239,24 +182,22 @@ impl Meetings {
         })
     }
 
-    fn view(&self, selection: &Selection) -> Result<View, Refusal> {
+    fn view(&self, selection: &Selection) -> Result<GetResult, Refusal> {
         let state = self.state.lock().expect("meeting state poisoned");
         let directory = self
             .project(&selection.project_id)
             .join(&selection.meeting_id);
         let meeting = self.record(&directory, &state)?;
+        let offset = selection.offset.unwrap_or_default();
         let segments = if meeting.transcript_present {
             let all: Vec<Segment> = read_json(&directory.join(TRANSCRIPT), 64 * 1024 * 1024)?;
-            all.into_iter()
-                .skip(selection.offset)
-                .take(PAGE)
-                .collect::<Vec<_>>()
+            all.into_iter().skip(offset).take(PAGE).collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        let next = selection.offset.saturating_add(segments.len());
+        let next = offset.saturating_add(segments.len());
         let next_offset = (next < meeting.segment_count).then_some(next);
-        Ok(View {
+        Ok(GetResult {
             meeting,
             segments,
             next_offset,

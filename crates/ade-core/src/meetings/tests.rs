@@ -178,7 +178,7 @@ async fn hosted_whisper_import_transcribes_a_public_domain_recording() {
     let selection = Selection {
         project_id: import.project_id.clone(),
         meeting_id: meeting.id,
-        offset: 0,
+        offset: None,
     };
     let view = tokio::time::timeout(Duration::from_secs(150), async {
         loop {

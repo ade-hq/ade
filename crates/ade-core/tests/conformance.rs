@@ -11,7 +11,7 @@ use ade_core::wire::{
     control,
     envelope::{Failure, Frame, Success},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
-    lan, projects, remote, session, tasks,
+    lan, meetings, projects, remote, session, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -352,6 +352,19 @@ fn response(example: &Example) -> Value {
         }
         "agents.schema.json#/$defs/role_remove_response" => {
             round_trip::<agents::RoleRemoveResponse>(example)
+        }
+        "meetings.schema.json#/$defs/list_response" => {
+            round_trip::<Success<meetings::ListResult>>(example)
+        }
+        "meetings.schema.json#/$defs/import_response" => {
+            round_trip::<Success<meetings::ImportResult>>(example)
+        }
+        "meetings.schema.json#/$defs/get_response" => {
+            round_trip::<Success<meetings::GetResult>>(example)
+        }
+        "meetings.schema.json#/$defs/cancel_response"
+        | "meetings.schema.json#/$defs/delete_response" => {
+            round_trip::<Success<ade_core::wire::requests::EmptyArgs>>(example)
         }
         "session.schema.json#/$defs/status_response" => {
             round_trip::<session::StatusResponse>(example)
@@ -708,8 +721,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 14);
-    assert_eq!(examples.len(), 24);
+    assert_eq!(schemas.len(), 15);
+    assert_eq!(examples.len(), 26);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));

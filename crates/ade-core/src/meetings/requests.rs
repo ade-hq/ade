@@ -1,33 +1,17 @@
-use serde::Serialize;
 use serde_json::json;
 
-use super::{Meeting, Refusal, Segment, Speaker};
+use super::Refusal;
 use crate::{
     ipc::{error, internal, object},
     supervisor::Service,
     wire::{
         JsonObject,
         common::{Error, ErrorCode},
+        meetings::{ImportResult, Speaker},
         projects::ProjectOrigin,
-        requests::Request,
+        requests::{EmptyArgs, Request},
     },
 };
-
-#[derive(Serialize)]
-pub(super) struct List {
-    pub(super) meetings: Vec<Meeting>,
-    pub(super) roster: Vec<Speaker>,
-    pub(super) supported: bool,
-    pub(super) importing: bool,
-    pub(super) download_bytes: u64,
-}
-
-#[derive(Serialize)]
-pub(super) struct View {
-    pub(super) meeting: Meeting,
-    pub(super) segments: Vec<Segment>,
-    pub(super) next_offset: Option<usize>,
-}
 
 impl Service {
     // The dispatcher permits only the local owner peer before calling this.
@@ -74,16 +58,18 @@ impl Service {
             }
             Request::MeetingImport(call) => {
                 let runtime = self.runtime_handle.get().ok_or_else(internal)?;
-                object(json!({"meeting": self.meetings.start(runtime, &call.args, &roster)?}))
+                object(ImportResult {
+                    meeting: self.meetings.start(runtime, &call.args, &roster)?,
+                })
             }
             Request::MeetingGet(call) => object(self.meetings.view(&call.args)?),
             Request::MeetingCancel(call) => {
                 self.meetings.cancel(&call.args)?;
-                object(json!({}))
+                object(EmptyArgs {})
             }
             Request::MeetingDelete(call) => {
                 self.meetings.delete(&call.args)?;
-                object(json!({}))
+                object(EmptyArgs {})
             }
             _ => return Err(internal()),
         })

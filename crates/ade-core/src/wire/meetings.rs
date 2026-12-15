@@ -1,4 +1,4 @@
-//! Requests for the desktop owner's local meeting imports.
+//! Requests and results for the desktop owner's local meeting imports.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,8 +32,8 @@ pub struct Import {
 pub struct Selection {
     pub project_id: String,
     pub meeting_id: String,
-    #[serde(default)]
-    pub offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -50,4 +50,83 @@ pub enum RemoveTarget {
     Audio,
     Transcript,
     Meeting,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Importing,
+    Processing,
+    Failed,
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Mixed,
+    ParticipantTracks,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Failure {
+    InvalidAudio,
+    Storage,
+    Download,
+    Engine,
+    Timeout,
+    Cancelled,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Speaker {
+    pub member_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Segment {
+    pub track: usize,
+    pub speaker: Option<Speaker>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Meeting {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub source: Source,
+    pub track_count: usize,
+    pub status: Status,
+    pub keep_audio: bool,
+    pub audio_present: bool,
+    pub transcript_present: bool,
+    pub segment_count: usize,
+    pub failure: Option<Failure>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ListResult {
+    pub meetings: Vec<Meeting>,
+    pub roster: Vec<Speaker>,
+    pub supported: bool,
+    pub importing: bool,
+    pub download_bytes: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ImportResult {
+    pub meeting: Meeting,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct GetResult {
+    pub meeting: Meeting,
+    pub segments: Vec<Segment>,
+    pub next_offset: Option<usize>,
 }
