@@ -82,8 +82,8 @@ function times<P extends SpendArgs["period"]>(period: P) {
 function groups<T>(
   items: readonly T[],
   key: (item: T) => string,
-): Map<string, T[]> {
-  const found = new Map<string, T[]>();
+): Map<string, [T, ...T[]]> {
+  const found = new Map<string, [T, ...T[]]>();
   for (const item of items) {
     const id = key(item);
     const group = found.get(id);
@@ -313,6 +313,7 @@ export function createDemoUsageSource(
     by,
     filter = {},
     limit = 1_000,
+    matrix,
   }: SpendArgs): SpendResult {
     const range = times(period);
     const calendar = isCalendarMonth(period);
@@ -368,6 +369,46 @@ export function createDemoUsageSource(
     const named = new Set(
       [...shown, ...unallocated].flatMap((item) => item.rate_ids),
     );
+    const matrixOf = (): NonNullable<SpendResult["matrix"]> => {
+      const accountKey = (entry: DemoEntry) =>
+        JSON.stringify(keyOf(entry, "account"));
+      const accountGroups = [...groups(entries, accountKey).values()];
+      const indices = new Map<string, number>();
+      const amount = (items: readonly DemoEntry[]) => {
+        const { counted_tokens, equivalent } = measure(items, hours, scale);
+        return { counted_tokens, equivalent };
+      };
+      const columns = accountGroups.map((items, index) => {
+        const [first] = items;
+        const key = keyOf(first, "account");
+        indices.set(accountKey(first), index);
+        const account =
+          key.kind === "account"
+            ? (ledger().accounts.find((item) => item.account_id === key.id)
+                ?.kind ??
+              ledger().removedAccounts.find((item) => item.id === key.id)?.kind)
+            : undefined;
+        return {
+          key,
+          ...(account ? { account_kind: account } : {}),
+          ...amount(items),
+        };
+      });
+      const partitions: DemoEntry[][] = rows
+        .slice(0, limit)
+        .map((item) => item.items);
+      if (hidden.length > 0)
+        partitions.push(hidden.flatMap((item) => item.items));
+      return {
+        columns,
+        rows: partitions.map((items) => ({
+          cells: [...groups(items, accountKey)].flatMap(([key, items]) => {
+            const column = indices.get(key);
+            return column === undefined ? [] : [{ column, ...amount(items) }];
+          }),
+        })),
+      };
+    };
     return {
       ...range,
       by,
@@ -380,6 +421,7 @@ export function createDemoUsageSource(
       rows: shown,
       unallocated,
       coverage: coverage(filter),
+      ...(matrix && by === "project" ? { matrix: matrixOf() } : {}),
       ...(calendar
         ? {
             month_coverage: {
@@ -391,6 +433,9 @@ export function createDemoUsageSource(
               last_recorded_hour: entries.length
                 ? new Date(until - HOUR).toISOString()
                 : null,
+              ...(start < Date.parse(range.as_of) - 90 * 24 * HOUR
+                ? { launch_history_partial: true }
+                : {}),
             },
           }
         : {}),

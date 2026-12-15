@@ -33,6 +33,7 @@ fn args(by: UsageDimension, period: UsagePeriod) -> UsageSpendArgs {
         by,
         filter: None,
         limit: None,
+        matrix: None,
     }
 }
 
@@ -1235,4 +1236,24 @@ fn project_account_matrix_keeps_unknown_accounts_and_period_totals() {
         .find(|cell| cell["column"] == unknown)
         .unwrap();
     assert_eq!(cell["counted_tokens"], 75);
+}
+
+#[test]
+fn calendar_month_marks_the_limits_of_launch_coverage() {
+    let fixture = Fixture::new();
+    let month = |value: &str| serde_json::from_value(serde_json::json!(value)).unwrap();
+    let run_month = |value| {
+        run(
+            &fixture,
+            &empty_table(),
+            &args(UsageDimension::Project, month(value)),
+        )
+        .month_coverage
+        .unwrap()
+    };
+    let old = run_month("2026-09");
+    assert!(old.retained_from.is_some());
+    assert_eq!(old.launch_history_partial, Some(true));
+    let recent = run_month("2026-12");
+    assert_eq!(recent.launch_history_partial, None);
 }

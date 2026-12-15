@@ -1,13 +1,12 @@
 // One limit window as a ring (ADE-206, the card the owner chose in ADE-201):
 // the window's name, a ring with the percent inside coloured by level, and
-// under the name either the time left to the reset after ADE's own reset
-// mark, or, for a window that is spent or has no percent, its words with the
-// reset beside them (ringLine). Behind a countdown the exact reset stays in
-// the tooltip and is what a screen reader reads.
+// under the name the reset countdown, projected exhaustion before reset,
+// or the status of a spent window or a window without a percent. The exact
+// reset stays in the tooltip and accessible text.
 import { Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Common_UsageForecast } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { Forecast } from "../usage/Forecast";
+import { RiskForecast } from "../usage/Forecast";
 import { ringLevel, ringLine, type Ring } from "./limit-rings";
 import { noValue } from "./parts";
 
@@ -116,7 +115,7 @@ export function LimitRing(
           }
         >
           {(forecast) => (
-            <Forecast forecast={forecast()} resetsAt={props.resetsAt} compact />
+            <RiskForecast forecast={forecast()} resetsAt={props.resetsAt} />
           )}
         </Show>
       </div>

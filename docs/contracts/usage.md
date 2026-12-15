@@ -355,13 +355,13 @@ Errors, beyond those any operation returns (core-ipc 4.1): `not_found` with `det
 
 ### 5.3 `usage.limits`
 
-Args: `project_id` (optional). Result: `as_of`, `fresh_ms` (`limit_fresh_ms` in force), `next_change_at` (2.7), and `accounts`: one `UsageLimitsAccount` per live account in the order of 2.4. Each carries `account_id`, `client`, `label`, `kind`, `is_default`, `sign_in` (the state of `Account.sign_in`), `place` (exactly when `project_id` was given), `reading` (2.2, 2.3), `ceiling` (2.5, omitted without one) and `projects` (2.4, 2.5).
+Args: `project_id` (optional). Result: `as_of`, `fresh_ms` (`limit_fresh_ms` in force), `next_change_at` (2.7), and `accounts`: one `UsageLimitsAccount` per live account in the order of 2.4. Each carries `account_id`, `client`, `label`, `kind`, `is_default`, `sign_in` (the state of `Account.sign_in`), `place` (exactly when `project_id` was given), `reading` (2.2, 2.3), `ceiling` (2.5, omitted without one) and `projects` (2.4, 2.5). New cores include `metered`, and a project with a saved spend cap includes `spend_cap` (10).
 
 Reads: `accounts`, `account_readings`, `claude_usage_probe_blocks`, `projects`, `project_accounts`, `project_account_settings`, `roles`, `role_accounts`, `terminals` and `generations` (the `bound` relation and the live-session test of `store/accounts.rs` `has_live_claude_account`), `usage_buckets` (the `used` relation, and the shares through `account_usage_weights`), and for `probe_not_eligible` the files the Claude idle probe checks for existence.
 
 ### 5.4 `usage.spend`
 
-Args: `period`, `by`, `filter` (optional), `limit` (optional, 1 to 1,000, default 1,000). Result: `as_of`, `period`, `from`, `to`, `by`, `total`, `rows`, `unallocated`, `coverage` and `rates` (3.1 to 3.6). A calendar month adds `month_coverage`. A future calendar month gives `invalid_argument` at `/args/period`.
+Args: `period`, `by`, `filter` (optional), `limit` (optional, 1 to 1,000, default 1,000). Result: `as_of`, `period`, `from`, `to`, `by`, `total`, `rows`, `unallocated`, `coverage` and `rates` (3.1 to 3.6). A calendar month adds `month_coverage`. A future calendar month gives `invalid_argument` at `/args/period`. The optional `matrix: true` flag adds the matrix to a project breakdown (10).
 
 Reads: `usage_buckets`, `projects`, `accounts` (removed included, for labels), `roles` (removed included), `generations` and `terminals` (coverage), and the rate table of 5.11.
 
@@ -1015,7 +1015,7 @@ At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); 
 
 Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все окна» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
-A window's detail shows a forecast verdict in plain language. A risk verdict names the local exhaustion and reset times. The smaller line gives the pace and sample duration, with a separate wording for a flat rate. A variable pace note is visible, as is the boundary reason for `not_enough_data` when the core supplies one. Other uncertainty and boundary notes are in the tooltip and accessible text. A window without a reported percent shows one line explaining that. The overview retains the reset countdown except for `runs_out_before_reset`, which uses the line for a risk label and includes the local exhaustion time when it falls today. Its tooltip and accessible text give the full forecast and reset.
+A window's detail shows a forecast verdict in plain language. A risk verdict names the local exhaustion and reset times. The smaller line gives the pace and sample duration, with a separate wording for a flat rate. A variable pace note is visible, as is the boundary reason for `not_enough_data` when the core supplies one. Other uncertainty and boundary notes are in the tooltip and accessible text. A window without a reported percent shows one line explaining that. The overview retains the reset countdown except for `runs_out_before_reset`, which uses the line to say when the window runs out in local time. Its tooltip and accessible text give the full forecast and reset.
 
 At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
@@ -1025,9 +1025,9 @@ The project overview's «Лимиты проекта» card (`LimitsCard`) reads
 
 «Расход» at 390 px, initial state:
 
-1. the period switch «24 ч | 7 д | 30 д | Месяц» and a dropdown styled like the period pills when «Месяц» is active. Month boundaries use UTC. The retention boundary and first and last recorded hours display in local time next to the breakdown switch;
+1. the period switch «24 ч | 7 д | 30 д | Месяц» and a dropdown styled like the period pills when «Месяц» is active. A note names the UTC month boundaries. The retention boundary and first and last recorded hours display in local time next to the breakdown switch;
 2. the total line, «68 тыс. токенов · не меньше $0,66 по ценам API» (the equivalent in the forms of 6.5), with «без чтения кэша» under it; a tap opens the four token kinds, the cache-read note and the footnote;
-3. the dimension switch «Проекты | Аккаунты | Модели | Роли» (no «Проекты» within a scope);
+3. the breakdown switch «Проекты | Аккаунты | Модели | Роли | Матрица | Виды задач» (no «Проекты» or «Матрица» within a scope);
 4. five rows, requested with `limit: 5`, and the `rest` row as «Остальные · N»; tapping it repeats the request with `limit: 1000` and shows every row in place;
 5. one line «Без привязки · N токенов» when unallocated rows exist, which opens them;
 6. one line «Не записано: N запусков» when a launch in scope has no usage, which opens the coverage lines of 3.6.
@@ -1172,15 +1172,16 @@ All on main as of 2026-12-12. No maker's page was read for this contract: its ve
 In Spend, the global Projects breakdown can switch to a matrix for the same
 period and filters. The matrix shows counted tokens and the API list-price
 equivalent. Projects have subtotals, accounts have column totals, and the
-period total includes every matching bucket. An unknown account gets its own
-column. A missing cell means no matching recorded bucket. Unpriced or partially
+period total includes every matching bucket. Usage without an account gets
+one column per client. A missing cell means no matching recorded bucket.
+Unpriced or partially
 priced cells keep the rules of 3.4. The matrix can sort projects by name, total
 or an account column, and group columns by client or put API accounts first.
 Historic account labels and removed markers follow 3.2.
 
 On a project breakdown, `usage.spend` accepts optional `matrix: true`. The
 result adds `matrix` with `columns` (account key, account kind when known, and
-totals), and `rows` keyed to the project and remainder rows in `rows`. Each
+totals), and `rows` in the same order as the project and remainder rows in the result. Each
 matrix row has only its recorded cells, addressed by zero-based column index.
 Totals and cells carry `counted_tokens` and `equivalent` from the same ledger
 read. Each amount is rounded from its own aggregate. An omitted request flag
@@ -1209,7 +1210,9 @@ missing, a passed reset after use, and changes on either side of the idle
 sequence still follow the normal boundary rules.
 
 Calendar month boundaries are UTC even when displayed observations use local
-time. The picker refreshes at the UTC month boundary and keeps the selected
-month. Launch rows have 90-day retention, so the missing-launch count can
-understate gaps for a calendar period that starts before that horizon. Spend
-marks that coverage as incomplete even when no missing launches are counted.
+time. The picker refreshes within a minute of a UTC month boundary while open and
+keeps the selected month. Launch rows have 90-day retention, so the
+missing-launch count can understate gaps for a calendar period that starts
+before that horizon. The core sets `month_coverage.launch_history_partial: true`
+for that period.
+Spend marks that coverage as incomplete even when no missing launches are counted.

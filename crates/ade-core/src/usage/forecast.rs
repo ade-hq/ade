@@ -58,14 +58,15 @@ fn boundary(
     };
     let (old, new) = (&older.windows[old], &newer.windows[new]);
     let old_reset = reset_at(old);
+    let (old_percent, new_percent) = (percent(old), percent(new));
+    let idle = old_percent == Some(0.0) && new_percent == Some(0.0) && !old.reached && !new.reached;
     let reset_changed = match (old_reset, reset_at(new)) {
-        (Some(old), Some(new)) => old.abs_diff(new) > RESET_TOLERANCE_MS,
+        (Some(old), Some(new)) => !idle && old.abs_diff(new) > RESET_TOLERANCE_MS,
         (old, new) => old != new,
     };
     if reset_changed && old_reset.is_some_and(|end| end <= new_at) {
         return Some(Boundary::Reset);
     }
-    let (old_percent, new_percent) = (percent(old), percent(new));
     if old_percent.is_some() != new_percent.is_some()
         || !(0..=MAX_GAP).contains(&new_at.saturating_sub(old_at))
     {

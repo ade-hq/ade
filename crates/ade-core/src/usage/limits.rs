@@ -438,7 +438,10 @@ pub(super) fn compute(
         let settings = store.project_accounts(&project.id)?;
         share_limits.insert(&project.id, settings.limit_share_percent);
         for (position, entry) in settings.allowed.iter().enumerate() {
-            allowed.insert((&project.id, entry.account_id.clone()), position);
+            allowed.insert(
+                (&project.id, entry.account_id.clone()),
+                (position, entry.spend_cap.clone()),
+            );
             if let Some(client) = entry.client {
                 preferred_clients.insert((project.id.as_str(), client));
             }
@@ -518,8 +521,9 @@ pub(super) fn compute(
         let mut allowed_position = 0;
         for project_row in &projects {
             let key = (project_row.id.clone(), account.id.clone());
+            let settings = allowed.get(&(project_row.id.as_str(), account.id.clone()));
             let held = [
-                allowed.contains_key(&(project_row.id.as_str(), account.id.clone())),
+                settings.is_some(),
                 bound.contains(&key),
                 saved.contains(&key),
                 used.contains_key(&key),
@@ -537,8 +541,7 @@ pub(super) fn compute(
             }
             if project == Some(project_row.id.as_str()) {
                 place = place_of(relations[0]);
-                if let Some(position) = allowed.get(&(project_row.id.as_str(), account.id.clone()))
-                {
+                if let Some((position, _)) = settings {
                     allowed_position = *position;
                 }
             }
@@ -554,6 +557,7 @@ pub(super) fn compute(
                 name: project_row.name.clone(),
                 relations,
                 share,
+                spend_cap: settings.and_then(|(_, cap)| cap.clone()),
             });
         }
         let entry = UsageLimitsAccount {
@@ -561,6 +565,7 @@ pub(super) fn compute(
             client: account.client,
             label: account.label.clone(),
             kind: account.kind,
+            metered: Some(account.is_metered()),
             is_default: account.is_default,
             sign_in: account.sign_in.state,
             place: project.map(|_| place),

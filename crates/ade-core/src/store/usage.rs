@@ -81,6 +81,7 @@ pub(crate) struct AccountName {
     pub(crate) id: String,
     pub(crate) label: String,
     pub(crate) client: AccountClient,
+    pub(crate) kind: crate::wire::accounts::AccountKind,
     pub(crate) removed: bool,
 }
 
@@ -361,13 +362,14 @@ impl Store {
     pub(crate) fn usage_account_names(&self) -> Result<Vec<AccountName>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT id, label, client, removed_at FROM accounts",
+            "SELECT id, label, client, kind, removed_at FROM accounts",
             [],
             |row| {
                 Ok(AccountName {
                     id: row.get("id")?,
                     label: row.get("label")?,
                     client: from_text(row, "client")?,
+                    kind: from_text(row, "kind")?,
                     removed: row.get::<_, Option<i64>>("removed_at")?.is_some(),
                 })
             },

@@ -1155,3 +1155,36 @@ fn forecasts_and_sampling_follow_moving_resets_on_an_unused_window() {
     );
     assert_eq!(result.boundary, None);
 }
+
+#[test]
+fn account_limits_show_saved_project_budgets_without_a_provider_reading() {
+    use crate::wire::accounts::{AccountProjectEntry, AccountSpendCap, SpendPeriod};
+
+    let fixture = Fixture::new();
+    fixture.project("p", 1, false);
+    fixture.account(AccountSpec {
+        kind: AccountKind::ApiKey,
+        ..AccountSpec::new("api", AccountClient::Codex, 1)
+    });
+    let cap = AccountSpendCap {
+        amount_minor: 2500,
+        currency: "USD".into(),
+        period: SpendPeriod::Week,
+    };
+    {
+        let handle = fixture.service.store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        let mut settings = store.project_accounts("p").unwrap();
+        settings.allowed.push(AccountProjectEntry {
+            account_id: "api".into(),
+            client: None,
+            spend_cap: Some(cap.clone()),
+        });
+        store.replace_project_accounts(&settings).unwrap();
+    }
+    let result = at(&fixture, Some("p"), AS_OF);
+    let api = find(&result, "api");
+    assert_eq!(api.metered, Some(true));
+    assert_eq!(api.projects[0].spend_cap.as_ref(), Some(&cap));
+    assert!(api.projects[0].share.is_none());
+}

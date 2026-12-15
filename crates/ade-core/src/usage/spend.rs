@@ -8,18 +8,21 @@ use chrono::{Months, NaiveDate};
 use super::{Fail, client_rank, rates::RateTable};
 use crate::wire::accounts::AccountClient;
 use crate::{
-    store::{AccountScope, LaunchRow, LedgerFilter, LedgerRow, Store, USAGE_LIFETIME},
+    store::{
+        AccountName, AccountScope, LaunchRow, LedgerFilter, LedgerRow, Store, TERMINAL_LIFETIME,
+        USAGE_LIFETIME,
+    },
     supervisor::timestamp,
     wire::{
         agents::AdapterTokens,
         usage::{
             UsageCharges, UsageChargesReason, UsageChargesState, UsageCoverage,
             UsageCoverageClient, UsageCurrency, UsageDimension, UsageEquivalent,
-            UsageEquivalentState, UsageIntake, UsageKind, UsageKindSource, UsageModelKind,
-            UsageModelMeasures, UsageModelRow, UsageModelsArgs, UsageModelsResult,
-            UsageMonthCoverage, UsageOutcomes, UsageOutcomesReason, UsageOutcomesState,
-            UsagePeriod, UsageSpendArgs, UsageSpendKey, UsageSpendResult, UsageSpendRow,
-            UsageSpendTotals,
+            UsageEquivalentState, UsageIntake, UsageKind, UsageKindSource, UsageMatrixAmount,
+            UsageMatrixCell, UsageMatrixColumn, UsageMatrixRow, UsageModelKind, UsageModelMeasures,
+            UsageModelRow, UsageModelsArgs, UsageModelsResult, UsageMonthCoverage, UsageOutcomes,
+            UsageOutcomesReason, UsageOutcomesState, UsagePeriod, UsageSpendArgs, UsageSpendKey,
+            UsageSpendMatrix, UsageSpendResult, UsageSpendRow, UsageSpendTotals,
         },
     },
 };
@@ -231,7 +234,7 @@ fn coverage(
 
 struct Names {
     projects: HashMap<String, (String, bool)>,
-    accounts: HashMap<String, (String, AccountClient, bool)>,
+    accounts: HashMap<String, AccountName>,
     roles: HashMap<String, (String, String, String, bool)>,
 }
 
@@ -245,7 +248,7 @@ fn names(store: &Store) -> Result<Names, Fail> {
         accounts: store
             .usage_account_names()?
             .into_iter()
-            .map(|account| (account.id, (account.label, account.client, account.removed)))
+            .map(|account| (account.id.clone(), account))
             .collect(),
         roles: store
             .usage_role_names()?
@@ -306,6 +309,16 @@ fn project_label(names: &Names, id: &str) -> (String, bool) {
         .unwrap_or_else(|| (id.to_owned(), true))
 }
 
+fn account_key(names: &Names, id: &str, fallback_client: AccountClient) -> UsageSpendKey {
+    let account = names.accounts.get(id);
+    UsageSpendKey::Account {
+        id: id.to_owned(),
+        label: account.map_or(id, |account| &account.label).to_owned(),
+        client: account.map_or(fallback_client, |account| account.client),
+        removed: account.is_none_or(|account| account.removed),
+    }
+}
+
 fn key_of(group: &Group, names: &Names) -> (UsageSpendKey, String, String) {
     match group {
         Group::Project(id) => {
@@ -321,19 +334,10 @@ fn key_of(group: &Group, names: &Names) -> (UsageSpendKey, String, String) {
             )
         }
         Group::Account(id) => {
-            let (label, client, removed) = names
-                .accounts
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| (id.clone(), AccountClient::ClaudeCode, true));
+            let label = names.accounts.get(id).map_or(id, |account| &account.label);
             (
-                UsageSpendKey::Account {
-                    id: id.clone(),
-                    label: label.clone(),
-                    client,
-                    removed,
-                },
-                label,
+                account_key(names, id, AccountClient::ClaudeCode),
+                label.clone(),
                 id.clone(),
             )
         }
@@ -378,6 +382,77 @@ fn spend_row(key: UsageSpendKey, acc: &Acc) -> UsageSpendRow {
         totals: acc.totals(),
         rate_ids: acc.rate_ids(),
         charges,
+    }
+}
+
+fn spend_matrix<'a>(
+    rows: &[UsageSpendRow],
+    ledger: impl Iterator<Item = &'a LedgerRow>,
+    names: &Names,
+    table: &RateTable,
+) -> UsageSpendMatrix {
+    let projects: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| match &row.key {
+            UsageSpendKey::Project { id, .. } => Some((id.as_str(), index)),
+            _ => None,
+        })
+        .collect();
+    let remainder = rows.len().saturating_sub(1);
+    let mut cells = vec![BTreeMap::<usize, Acc>::new(); rows.len()];
+    let mut indices = HashMap::new();
+    let mut columns = Vec::new();
+    for bucket in ledger {
+        let account = bucket.account_id.as_deref();
+        let column = *indices
+            .entry((account, account.is_none().then_some(bucket.client)))
+            .or_insert_with(|| {
+                let key = account.map_or(
+                    UsageSpendKey::NoAccount {
+                        client: bucket.client,
+                    },
+                    |id| account_key(names, id, bucket.client),
+                );
+                let kind = account
+                    .and_then(|id| names.accounts.get(id))
+                    .map(|account| account.kind);
+                let index = columns.len();
+                columns.push((key, kind, Acc::default()));
+                index
+            });
+        columns[column].2.add(bucket, table);
+        let row = projects
+            .get(bucket.project_id.as_str())
+            .copied()
+            .unwrap_or(remainder);
+        cells[row].entry(column).or_default().add(bucket, table);
+    }
+    let amount = |acc: Acc| UsageMatrixAmount {
+        counted_tokens: acc.counted(),
+        equivalent: acc.equivalent(),
+    };
+    UsageSpendMatrix {
+        columns: columns
+            .into_iter()
+            .map(|(key, account_kind, acc)| UsageMatrixColumn {
+                key,
+                account_kind,
+                amount: amount(acc),
+            })
+            .collect(),
+        rows: cells
+            .into_iter()
+            .map(|row| UsageMatrixRow {
+                cells: row
+                    .into_iter()
+                    .map(|(column, acc)| UsageMatrixCell {
+                        column,
+                        amount: amount(acc),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -522,6 +597,8 @@ pub(super) fn spend(
     for row in rows.iter().chain(&unallocated) {
         named.extend(row.rate_ids.iter().cloned());
     }
+    let matrix = (args.matrix == Some(true) && args.by == UsageDimension::Project)
+        .then(|| spend_matrix(&rows, ledger.iter().filter(in_scope), &names, table));
     Ok(UsageSpendResult {
         as_of: timestamp(as_of),
         period: args.period,
@@ -536,7 +613,9 @@ pub(super) fn spend(
             retained_from: (retained_from < to).then(|| timestamp(retained_from)),
             first_recorded_hour: total.hours.first().copied().map(timestamp),
             last_recorded_hour: total.hours.last().copied().map(timestamp),
+            launch_history_partial: (from < as_of - TERMINAL_LIFETIME).then_some(true),
         }),
+        matrix,
         rates: table.entries_for(&named),
     })
 }

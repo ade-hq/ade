@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 use super::{
-    accounts::{AccountClient, AccountKind, AccountLimitGate, LimitSource, SignInState},
+    accounts::{
+        AccountClient, AccountKind, AccountLimitGate, AccountSpendCap, LimitSource, SignInState,
+    },
     agents::AdapterTokens,
     common::{Timestamp, Uuid7},
     present_nullable,
@@ -237,6 +239,8 @@ pub struct UsageLimitsProject {
     pub relations: Vec<UsageRelation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<UsageLimitShare>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_cap: Option<AccountSpendCap>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +249,8 @@ pub struct UsageLimitsAccount {
     pub client: AccountClient,
     pub label: String,
     pub kind: AccountKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metered: Option<bool>,
     pub is_default: bool,
     pub sign_in: SignInState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +424,8 @@ pub struct UsageSpendArgs {
     pub filter: Option<UsageSpendFilter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,7 +441,42 @@ pub struct UsageSpendResult {
     pub coverage: UsageCoverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month_coverage: Option<UsageMonthCoverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<UsageSpendMatrix>,
     pub rates: Vec<UsageRate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageMatrixAmount {
+    pub counted_tokens: u64,
+    pub equivalent: UsageEquivalent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageMatrixColumn {
+    pub key: UsageSpendKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_kind: Option<AccountKind>,
+    #[serde(flatten)]
+    pub amount: UsageMatrixAmount,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageMatrixCell {
+    pub column: usize,
+    #[serde(flatten)]
+    pub amount: UsageMatrixAmount,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageMatrixRow {
+    pub cells: Vec<UsageMatrixCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSpendMatrix {
+    pub columns: Vec<UsageMatrixColumn>,
+    pub rows: Vec<UsageMatrixRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +484,8 @@ pub struct UsageMonthCoverage {
     pub retained_from: Option<Timestamp>,
     pub first_recorded_hour: Option<Timestamp>,
     pub last_recorded_hour: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_history_partial: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -14,7 +14,8 @@ import {
 } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import { Bar, usageTone } from "../overview/parts";
-import { strings } from "../strings";
+import { language, strings } from "../strings";
+import type { Common_AccountSpendCap } from "../ipc/wire.generated";
 import {
   Answer,
   CutName,
@@ -124,6 +125,22 @@ function StaleChip(props: { account: LimitsAccount }) {
   );
 }
 
+function budgetText(cap: Common_AccountSpendCap): string {
+  const format = new Intl.NumberFormat(language(), {
+    style: "currency",
+    currency: cap.currency,
+  });
+  const digits = format.resolvedOptions().maximumFractionDigits ?? 0;
+  const amount = BigInt(cap.amount_minor);
+  const scale = 10n ** BigInt(digits);
+  const minor = (amount % scale).toString().padStart(digits, "0");
+  const price = format
+    .formatToParts(amount / scale)
+    .map((part) => (part.type === "fraction" ? minor : part.value))
+    .join("");
+  return text.budget.cap(price, text.budget.period[cap.period]);
+}
+
 function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const [allProjects, setAllProjects] = createSignal(false);
   let projects: HTMLUListElement | undefined;
@@ -141,6 +158,10 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const busy = () => props.watch.reading(props.account.account_id);
   const bar = () => readBar(props.account);
   const qwen = () => windows()?.source === "qwen_console";
+  const metered = () =>
+    props.account.metered ?? props.account.kind !== "subscription";
+  const hasCap = () =>
+    props.account.projects.some((project) => project.spend_cap);
   return (
     <div class="usage-detail usage-account-detail">
       <p class="usage-detail-name" translate="no">
@@ -195,6 +216,23 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
           </p>
         )}
       </Show>
+      <Show when={metered()}>
+        <div class="usage-budget">
+          <dl>
+            <div>
+              <dt>{text.budget.balance}</dt>
+              <dd class="muted">{text.budget.unavailable}</dd>
+            </div>
+            <div>
+              <dt>{text.budget.cycle}</dt>
+              <dd class="muted">{text.budget.unavailable}</dd>
+            </div>
+          </dl>
+          <Show when={!hasCap()}>
+            <p class="muted">{text.budget.noCaps}</p>
+          </Show>
+        </div>
+      </Show>
       <Show when={props.account.projects.length > 0}>
         <div class="usage-projects">
           <h3>{text.columns.projects}</h3>
@@ -219,6 +257,9 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                       </span>
                     )}
                   </Show>
+                  <Show when={project.spend_cap}>
+                    {(cap) => <span data-spend-cap>{budgetText(cap())}</span>}
+                  </Show>
                 </li>
               )}
             </For>
@@ -234,6 +275,9 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
             />
           </Show>
         </div>
+      </Show>
+      <Show when={hasCap()}>
+        <p class="muted">{text.budget.informational}</p>
       </Show>
       <p class="muted usage-note">{text.note}</p>
       <Show when={props.watch.readFailed(props.account.account_id)}>

@@ -1,7 +1,14 @@
 // «Ресурсы»: «Расход», «Модели» and «Нагрузка» under one switch
 // (docs/contracts/usage.md 6.1, 6.3). The part, the scope, the period and the
 // dimension are in the address.
-import { Match, Show, Switch, useContext } from "solid-js";
+import {
+  Match,
+  Show,
+  Switch,
+  createSignal,
+  onCleanup,
+  useContext,
+} from "solid-js";
 import { MachineBreakdown } from "../overview/LoadBreakdown";
 import { MachineMeters } from "../overview/LoadCard";
 import { OverviewSourceContext } from "../overview/overview-source";
@@ -47,13 +54,22 @@ function SpendPeriods(props: {
   place: UsagePlace;
   onChange: (next: Partial<UsagePlace>) => void;
 }) {
-  const months = calendarMonths(Date.now());
+  const [months, setMonths] = createSignal(calendarMonths(Date.now()));
+  const refreshMonths = () => {
+    const next = calendarMonths(Date.now());
+    const current = months();
+    if (next[0] !== current[0] || next.at(-1) !== current.at(-1))
+      setMonths(next);
+    return next;
+  };
+  const timer = setInterval(refreshMonths, 60_000);
+  onCleanup(() => clearInterval(timer));
   const month = () => props.place.month;
   const offered = () => {
     const selected = month();
-    return selected && !months.includes(selected)
-      ? [...months, selected]
-      : months;
+    return selected && !months().includes(selected)
+      ? [...months(), selected]
+      : months();
   };
   return (
     <div class="usage-spend-periods">
@@ -66,7 +82,7 @@ function SpendPeriods(props: {
         value={month() ? "month" : props.place.period}
         onChange={(period) => {
           if (period === "month")
-            props.onChange({ month: month() ?? months[0] });
+            props.onChange({ month: month() ?? refreshMonths()[0] });
           else {
             const rolling = periods.find((id) => id === period);
             if (rolling) props.onChange({ period: rolling, month: undefined });
@@ -103,7 +119,13 @@ export function ResourcesView(props: {
   const split = () => dimensionsIn(props.place.scope, props.single);
   const by = () => {
     const { offered, initial } = split();
-    return offered.find((item) => item === props.place.by) ?? initial;
+    const selected = props.place.by;
+    if (
+      selected === "task-kind" ||
+      (selected === "matrix" && props.place.scope === null)
+    )
+      return selected;
+    return offered.find((item) => item === selected) ?? initial;
   };
   return (
     <div class="usage" data-usage={props.place.part}>

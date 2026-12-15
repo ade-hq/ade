@@ -55,7 +55,12 @@ export interface DemoLedger {
   accounts: readonly LimitsAccount[];
   projects: readonly { id: string; label: string; removed?: boolean }[];
   /** Accounts no longer in the list; their usage stays. */
-  removedAccounts: readonly { id: string; label: string; client: Client }[];
+  removedAccounts: readonly {
+    id: string;
+    label: string;
+    client: Client;
+    kind?: LimitsAccount["kind"];
+  }[];
   roles: readonly DemoRole[];
   entries: readonly DemoEntry[];
   launches: readonly DemoLaunches[];
@@ -154,10 +159,12 @@ interface AccountSpec {
   signIn?: LimitsAccount["sign_in"];
   reading: Reading;
   ceiling?: Common_UsageLimitShare;
+  metered?: boolean;
   projects?: readonly [
     project: string,
     relations: readonly Relation[],
     share?: Common_UsageLimitShare,
+    cap?: LimitsAccount["projects"][number]["spend_cap"],
   ][];
 }
 
@@ -171,15 +178,17 @@ function account(
     client: spec.client,
     label: spec.label,
     kind: "subscription",
+    metered: spec.metered ?? false,
     is_default: spec.isDefault ?? false,
     sign_in: spec.signIn ?? "signed_in",
     reading: spec.reading,
     ...(spec.ceiling ? { ceiling: spec.ceiling } : {}),
-    projects: (spec.projects ?? []).map(([key, relations, part]) => ({
+    projects: (spec.projects ?? []).map(([key, relations, part, cap]) => ({
       project_id: `${dataset}-${key}`,
       name: names.get(`${dataset}-${key}`) ?? key,
       relations: [...relations],
       share: part ?? share("unknown", null, { state: "none" }),
+      ...(cap ? { spend_cap: cap } : {}),
     })),
   };
 }
@@ -425,6 +434,7 @@ function demoLedger(): DemoLedger {
       label: "codex-1",
       client: "codex",
       isDefault: true,
+      metered: true,
       reading: read(
         "codex",
         "fresh",
@@ -442,6 +452,7 @@ function demoLedger(): DemoLedger {
           "lotos",
           ["allowed", "bound"],
           share("observed", 90, { percent: 52, window: "secondary" }),
+          { amount_minor: 2500, currency: "USD", period: "week" },
         ],
         ["granit", ["allowed"]],
       ],
@@ -617,7 +628,12 @@ function demoLedger(): DemoLedger {
     accounts: specs.map((spec) => account("demo", names, spec)),
     projects,
     removedAccounts: [
-      { id: on("claude-old"), label: "claude-old", client: claude },
+      {
+        id: on("claude-old"),
+        label: "claude-old",
+        client: claude,
+        kind: "api_key",
+      },
     ],
     roles: [
       role("lotos", "pm", "ПМ"),

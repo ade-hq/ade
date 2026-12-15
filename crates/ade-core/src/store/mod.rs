@@ -33,7 +33,7 @@ pub(crate) use claude::PreparedLaunch;
 pub use creations::{CreationRecord, Journal, Substep};
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
-pub(crate) use operations::USAGE_LIFETIME;
+pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub use restoration::restore;
 pub(crate) use usage::{
     AccountScope, ClosedUsageTask, LaunchRow, LedgerFilter, LedgerRow, TaskModelEvidence,

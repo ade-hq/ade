@@ -1774,6 +1774,7 @@ export type Common_usage_spend_args = {
   by: Common_UsageDimension;
   filter?: Common_UsageSpendFilter;
   limit?: number;
+  matrix?: boolean;
 };
 
 export type Common_usage_spend_result = {
@@ -1788,6 +1789,7 @@ export type Common_usage_spend_result = {
   coverage: Common_UsageCoverage;
   rates: Common_UsageRate[];
   month_coverage?: Common_UsageMonthCoverage;
+  matrix?: Common_UsageSpendMatrix;
 };
 
 export type Common_usage_models_args = {
@@ -3289,6 +3291,7 @@ export type Common_UsageLimitsAccount = {
   qwen_console_why?: Common_UsageNoneWhy;
   ceiling?: Common_UsageLimitShare;
   projects: Common_UsageLimitsProject[];
+  metered?: boolean;
 };
 
 export type Common_UsageSpendPeriod = Common_UsagePeriod | string;
@@ -3352,6 +3355,12 @@ export type Common_UsageMonthCoverage = {
   retained_from: Common_Timestamp | null;
   first_recorded_hour: Common_Timestamp | null;
   last_recorded_hour: Common_Timestamp | null;
+  launch_history_partial?: boolean;
+};
+
+export type Common_UsageSpendMatrix = {
+  columns: Common_UsageMatrixColumn[];
+  rows: Common_UsageMatrixRow[];
 };
 
 export type Common_UsagePeriod = "24h" | "7d" | "30d";
@@ -4700,6 +4709,7 @@ export type Common_UsageLimitsProject = {
   name: string;
   relations: ("allowed" | "bound" | "saved" | "used")[];
   share?: Common_UsageLimitShare;
+  spend_cap?: Common_AccountSpendCap;
 };
 
 export type Common_UsageEquivalent = {
@@ -4755,6 +4765,15 @@ export type Common_UsageCharges = {
 };
 
 export type Common_UsageRateId = string;
+
+export type Common_UsageMatrixColumn = {
+  key: Common_UsageSpendKey;
+  account_kind?: Common_AccountKind;
+} & Common_UsageMatrixAmount;
+
+export type Common_UsageMatrixRow = {
+  cells: Common_UsageMatrixCell[];
+};
 
 export type Common_UsageModelKind = {
   kind: Common_UsageKind;
@@ -5389,6 +5408,15 @@ export type Common_UsageLimitWindow = {
   state: "current" | "reset" | "ended";
   forecast?: Common_UsageForecast;
 };
+
+export type Common_UsageMatrixAmount = {
+  counted_tokens: number;
+  equivalent: Common_UsageEquivalent;
+};
+
+export type Common_UsageMatrixCell = {
+  column: number;
+} & Common_UsageMatrixAmount;
 
 export type Common_UsageKind = {
   source: "role_key";

@@ -2182,6 +2182,27 @@ for (const viewport of forecastSizes) {
         await expect(page.locator(".sections")).toBeVisible();
       await capture(page, info, "limits-forecast");
 
+      if (!(await accountRow(page, "codex-1").isVisible()))
+        await fold(page, "accounts").click();
+      await opener(accountRow(page, "codex-1")).click();
+      const detail = page.locator(".usage-account-detail");
+      await expect(
+        detail.getByText("Пропуск между замерами", { exact: true }),
+      ).toBeVisible();
+      await expect(detail.locator(".usage-budget")).toContainText(
+        "Баланс у провайдера",
+      );
+      await expect(detail.locator(".usage-budget")).toContainText(
+        "Расчётный период",
+      );
+      await expect(detail.locator("[data-spend-cap]")).toContainText(
+        /Бюджет.+25,00.+последние 7 дней/,
+      );
+      await expectWholeForecastWords(
+        detail.locator("[data-forecast], .usage-budget, [data-spend-cap]"),
+      );
+      await captureAt(detail, info, "limits-budget-boundary");
+
       await page.goto("/?project=demo-lotos");
       if (viewport.width >= 1024)
         await expect(page.locator("#projects")).toBeVisible();
@@ -2192,6 +2213,9 @@ for (const viewport of forecastSizes) {
       }
       const cardForecast = account.locator("[data-forecast]").first();
       await expect(cardForecast).toBeVisible();
+      await expect(cardForecast.locator('[aria-hidden="true"]')).toHaveText(
+        /^кончится /,
+      );
       await expect(account.locator(".ov-limit-reset")).toBeVisible();
       await expect(
         limits.locator('[data-account="demo-account-codex-1"] .ov-limit-reset'),
@@ -2223,8 +2247,35 @@ for (const viewport of forecastSizes) {
       await expect(month).toContainText(previousLabel);
       const coverage = page.locator(".usage-month-coverage");
       await expect(coverage).toContainText("Первая и последняя запись");
+      await expect(coverage).toContainText("Месяцы считаются по UTC");
       await expectWholeForecastWords(coverage);
       await capture(page, info, "spend-calendar-month");
+
+      const split = page.getByRole("group", { name: "Разбивка" });
+      await split.getByRole("button", { name: "Матрица", exact: true }).click();
+      const matrix = page.getByRole("region", { name: "Проекты × аккаунты" });
+      await expect(
+        matrix.getByRole("rowheader", { name: "Итого" }),
+      ).toBeVisible();
+      await expect(
+        matrix.getByRole("rowheader", { name: "Лотос" }),
+      ).toBeVisible();
+      await matrix.getByRole("button", { name: "Сначала API" }).click();
+      const apiColumn = matrix.getByRole("columnheader").nth(2);
+      await expect(apiColumn).toContainText("claude-old");
+      await apiColumn.getByRole("button").click();
+      await expect(apiColumn).toHaveAttribute("aria-sort", "descending");
+      await expectWholeForecastWords(matrix.locator("th, td, p"));
+      await capture(page, info, "spend-matrix");
+
+      await split
+        .getByRole("button", { name: "Виды задач", exact: true })
+        .click();
+      await expect(
+        page.getByText("Расход по видам задач недоступен"),
+      ).toBeVisible();
+      await expect(matrix).toHaveCount(0);
+      await capture(page, info, "spend-task-kinds");
     });
   });
 }

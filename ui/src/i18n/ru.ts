@@ -2895,7 +2895,33 @@ export const ru: typeof en = {
     calendarMonth: "Месяц",
     monthName: (month: string) =>
       utcMonth.format(new Date(`${month}-01T00:00:00Z`)),
+    matrix: {
+      option: "Матрица",
+      title: "Проекты × аккаунты",
+      project: "Проект",
+      total: "Итого",
+      taskKinds: "Виды задач",
+      taskEmpty: "Расход по видам задач недоступен",
+      taskHint:
+        "ADE хранит итог по назначению без дат, по которым можно отнести расход к выбранному периоду.",
+      unavailable:
+        "Эта версия ядра не возвращает разбивку по проектам и аккаунтам.",
+      accounts: "Столбцы аккаунтов",
+      previous: "Предыдущие аккаунты",
+      next: "Следующие аккаунты",
+      order: "Порядок аккаунтов",
+      client: "По клиентам",
+      api: "Сначала API",
+      emptyCell: "Нет записей",
+      more: "Показать ещё проекты",
+      scroll: "Таблица проектов и аккаунтов",
+      legend:
+        "Учтённые токены и суммы по ценам API. Нажмите заголовок столбца, чтобы отсортировать проекты.",
+    },
     monthCoverage: {
+      utc: "Месяцы считаются по UTC.",
+      launchHistory:
+        "История запусков хранится 90 дней. Более ранние пропуски могут не попасть в счётчик.",
       outsideRetention: "Данные за этот месяц уже вышли из срока хранения.",
       retainedFrom: (start: string) =>
         `Данные хранятся с ${localHour.format(new Date(start))}.`,
@@ -2920,14 +2946,25 @@ export const ru: typeof en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      budget: {
+        balance: "Баланс у провайдера",
+        cycle: "Расчётный период",
+        unavailable: "Недоступен",
+        noCaps: "Для этого аккаунта нет бюджетов по проектам.",
+        informational: "Указанные бюджеты не останавливают работу.",
+        cap: (amount: string, period: string) => `Бюджет ${amount} · ${period}`,
+        period: {
+          day: "последние 24 часа",
+          week: "последние 7 дней",
+          month: "последние 30 дней",
+        },
+      },
       forecast: {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
         not_enough_data: "Мало данных",
         riskShort: (time: string | null) =>
-          time && isToday(time)
-            ? `Риск · ${clock.format(new Date(time))}`
-            : "Риск",
+          time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
           `${rate === 0 ? "расход почти не растёт" : `темп ${burnRate.format(rate)} % в час`}, по замерам за ${numbers.format(minutes)} мин`,
         runsOutAt: (time: string, reset?: string | null) =>

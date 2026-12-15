@@ -16,6 +16,8 @@ export const periods = ["24h", "7d", "30d"] as const;
 export type Period = ModelsArgs["period"];
 export const dimensions = ["project", "account", "model", "role"] as const;
 export type Dimension = SpendArgs["by"];
+const breakdowns = [...dimensions, "matrix", "task-kind"] as const;
+export type SpendBreakdown = (typeof breakdowns)[number];
 
 export const defaultPeriod: Period = "7d";
 
@@ -26,7 +28,7 @@ export interface UsagePlace {
   period: Period;
   month?: string;
   /** Null when the address names none: the view has its own default. */
-  by: Dimension | null;
+  by: SpendBreakdown | null;
 }
 
 const params = { part: "view", scope: "scope", period: "period", by: "by" };
@@ -51,7 +53,7 @@ export function readUsagePlace(search: string): UsagePlace {
     scope: query.get(params.scope) || null,
     period: known(periods, period) ?? defaultPeriod,
     ...(period !== null && isCalendarMonth(period) ? { month: period } : {}),
-    by: known(dimensions, query.get(params.by)),
+    by: known(breakdowns, query.get(params.by)),
   };
 }
 

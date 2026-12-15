@@ -2897,7 +2897,33 @@ export const en = {
     calendarMonth: "Month",
     monthName: (month: string) =>
       utcMonth.format(new Date(`${month}-01T00:00:00Z`)),
+    matrix: {
+      option: "Matrix",
+      title: "Projects × accounts",
+      project: "Project",
+      total: "Total",
+      taskKinds: "Task kinds",
+      taskEmpty: "Usage by task kind is unavailable",
+      taskHint:
+        "ADE records assignment totals without the dates needed to put them in this period.",
+      unavailable:
+        "This core does not provide the project and account breakdown.",
+      accounts: "Account columns",
+      previous: "Previous accounts",
+      next: "Next accounts",
+      order: "Account order",
+      client: "By client",
+      api: "API accounts first",
+      emptyCell: "No recorded usage",
+      more: "Show more projects",
+      scroll: "Project and account table",
+      legend:
+        "Counted tokens and API list-price equivalents. Select a column title to sort projects.",
+    },
     monthCoverage: {
+      utc: "Months use UTC.",
+      launchHistory:
+        "Launch history covers 90 days. Older gaps may be missing from the count.",
       outsideRetention: "This month is outside the usage retention period.",
       retainedFrom: (start: string) =>
         `Usage retained from ${localHour.format(new Date(start))}.`,
@@ -2922,14 +2948,25 @@ export const en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      budget: {
+        balance: "Provider balance",
+        cycle: "Billing cycle",
+        unavailable: "Unavailable",
+        noCaps: "No project budgets set for this account.",
+        informational: "Displayed budgets do not stop work.",
+        cap: (amount: string, period: string) => `Budget ${amount} · ${period}`,
+        period: {
+          day: "rolling 24 hours",
+          week: "rolling 7 days",
+          month: "rolling 30 days",
+        },
+      },
       forecast: {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
         not_enough_data: "Not enough data",
         riskShort: (time: string | null) =>
-          time && isToday(time)
-            ? `Risk · ${clock.format(new Date(time))}`
-            : "At risk",
+          time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
           `${rate === 0 ? "usage barely rises" : `pace ${burnRate.format(rate)}% per hour`}, based on ${numbers.format(minutes)} min of readings`,
         runsOutAt: (time: string, reset?: string | null) =>

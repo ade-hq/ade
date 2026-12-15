@@ -6,6 +6,7 @@ import { For, Show, createSignal, useContext } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
 import { strings } from "../strings";
+import { SpendMatrix } from "./SpendMatrix";
 import {
   Answer,
   Brief,
@@ -22,7 +23,7 @@ import {
   createLanding,
   firstRows,
 } from "./parts";
-import type { Dimension } from "./address";
+import type { Dimension, SpendBreakdown } from "./address";
 import {
   clientName,
   detailOf,
@@ -510,6 +511,7 @@ function MonthCoverage(props: { result: SpendResult }) {
         };
         return (
           <div class="muted usage-month-coverage">
+            <span>{text.utc}</span>
             <Show
               when={retained()}
               fallback={<span>{text.outsideRetention}</span>}
@@ -523,6 +525,9 @@ function MonthCoverage(props: { result: SpendResult }) {
                 </>
               )}
             </Show>
+            <Show when={coverage().launch_history_partial}>
+              <span>{text.launchHistory}</span>
+            </Show>
           </div>
         );
       }}
@@ -533,13 +538,16 @@ function MonthCoverage(props: { result: SpendResult }) {
 export function SpendView(props: {
   scope: string | null;
   period: Period;
-  by: Dimension;
+  by: SpendBreakdown;
   /** The dimensions this scope can be split by. */
   offered: readonly Dimension[];
-  onBy: (by: Dimension) => void;
+  onBy: (by: SpendBreakdown) => void;
   wide: boolean;
 }) {
   const source = useContext(UsageSourceContext);
+  const matrixView = () => props.by === "matrix";
+  const taskView = () => props.by === "task-kind";
+  const listView = () => !matrixView() && !taskView();
   // Both belong to one question: another period or dimension starts with its
   // first rows and nothing open.
   const question = () => [props.scope ?? "", props.period, props.by].join();
@@ -554,12 +562,20 @@ export function SpendView(props: {
   };
   const all = () => longFor() === question();
   let list: HTMLUListElement | undefined;
-  const watch = source.watchSpend(() => ({
-    period: props.period,
-    by: props.by,
-    limit: props.wide || all() ? allRows : firstRows,
-    ...(props.scope === null ? {} : { filter: { project_id: props.scope } }),
-  }));
+  const watch = source.watchSpend(() => {
+    const selected = props.by;
+    return selected === "task-kind"
+      ? null
+      : {
+          period: props.period,
+          by: selected === "matrix" ? "project" : selected,
+          limit: props.wide || all() || matrixView() ? allRows : firstRows,
+          ...(matrixView() ? { matrix: true } : {}),
+          ...(props.scope === null
+            ? {}
+            : { filter: { project_id: props.scope } }),
+        };
+  });
   const land = createLanding(
     () => list,
     () => split(watch.result()?.rows ?? []).named.length,
@@ -568,7 +584,7 @@ export function SpendView(props: {
     setOpened(open() === id ? null : { question: question(), row: id });
   const spent = () => {
     const result = watch.problem() ? undefined : watch.result();
-    return result && hasRows(result) ? result : undefined;
+    return listView() && result && hasRows(result) ? result : undefined;
   };
   return (
     <>
@@ -576,88 +592,127 @@ export function SpendView(props: {
         when={spent()}
         fallback={
           // The switch below keeps its place while the answer is on its way.
-          <Show when={!watch.problem() && !watch.result()}>
+          <Show when={listView() && !watch.problem() && !watch.result()}>
             <div class="usage-total-wait" />
           </Show>
         }
       >
         {(result) => <Total result={result()} />}
       </Show>
-      {/* Outside the answer: another dimension may fit where one does not. */}
-      <Choice
+      <Choice<SpendBreakdown>
         label={strings.usage.byLabel}
-        options={props.offered.map((id) => ({
-          id,
-          label: strings.usage.by[id],
-        }))}
+        options={[
+          ...props.offered.map((id) => ({ id, label: strings.usage.by[id] })),
+          ...(props.scope === null
+            ? [{ id: "matrix" as const, label: strings.usage.matrix.option }]
+            : []),
+          { id: "task-kind", label: strings.usage.matrix.taskKinds },
+        ]}
         value={props.by}
         onChange={props.onBy}
       />
-      <Answer watch={watch} narrow>
-        {(result) => {
-          const parts = () => split(result().rows);
-          const rows = (shown: readonly SpendRow[]): RowsProps => ({
-            rows: shown,
-            rates: result().rates,
-            period: result().period,
-            scope: props.scope,
-            open: open(),
-            onToggle: toggle,
-          });
-          return (
+      <Show when={taskView()}>
+        <p class="section-empty">
+          <span class="section-empty-title">
+            {strings.usage.matrix.taskEmpty}
+          </span>
+          <span>{strings.usage.matrix.taskHint}</span>
+        </p>
+      </Show>
+      <Show when={matrixView()}>
+        <Answer watch={watch}>
+          {(result) => (
             <>
               <MonthCoverage result={result()} />
               <Show
-                when={hasRows(result())}
+                when={result().matrix}
                 fallback={
-                  <p class="section-empty">
-                    <span class="section-empty-title">{text.empty}</span>
-                    <span>{text.emptyText}</span>
-                  </p>
+                  <p class="muted">{strings.usage.matrix.unavailable}</p>
                 }
               >
+                {(matrix) => (
+                  <>
+                    <Show
+                      when={matrix().columns.length > 0}
+                      fallback={<p class="muted">{text.empty}</p>}
+                    >
+                      <SpendMatrix matrix={matrix()} result={result()} />
+                    </Show>
+                    <Coverage coverage={result().coverage} wide={props.wide} />
+                  </>
+                )}
+              </Show>
+            </>
+          )}
+        </Answer>
+      </Show>
+      <Show when={listView()}>
+        <Answer watch={watch} narrow>
+          {(result) => {
+            const parts = () => split(result().rows);
+            const rows = (shown: readonly SpendRow[]): RowsProps => ({
+              rows: shown,
+              rates: result().rates,
+              period: result().period,
+              scope: props.scope,
+              open: open(),
+              onToggle: toggle,
+            });
+            return (
+              <>
+                <MonthCoverage result={result()} />
                 <Show
-                  when={props.wide}
+                  when={hasRows(result())}
                   fallback={
-                    <div class="usage-list">
-                      <Legend text={text.legend} />
-                      <ul
-                        class="usage-rows"
-                        aria-label={text.listLabel}
-                        ref={(element) => (list = element)}
-                      >
-                        <SpendLines {...rows(parts().named)} />
-                      </ul>
-                      <Show when={parts().rest}>
-                        {(rest) => (
-                          <Rest
-                            count={rest().rows}
-                            closed={parts().full}
-                            onOpen={() => {
-                              setLongFor(question());
-                              land();
-                            }}
-                          />
-                        )}
-                      </Show>
-                    </div>
+                    <p class="section-empty">
+                      <span class="section-empty-title">{text.empty}</span>
+                      <span>{text.emptyText}</span>
+                    </p>
                   }
                 >
-                  <SpendTable
-                    {...rows(parts().named)}
-                    rest={parts().rest?.rows ?? null}
+                  <Show
+                    when={props.wide}
+                    fallback={
+                      <div class="usage-list">
+                        <Legend text={text.legend} />
+                        <ul
+                          class="usage-rows"
+                          aria-label={text.listLabel}
+                          ref={(element) => (list = element)}
+                        >
+                          <SpendLines {...rows(parts().named)} />
+                        </ul>
+                        <Show when={parts().rest}>
+                          {(rest) => (
+                            <Rest
+                              count={rest().rows}
+                              closed={parts().full}
+                              onOpen={() => {
+                                setLongFor(question());
+                                land();
+                              }}
+                            />
+                          )}
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <SpendTable
+                      {...rows(parts().named)}
+                      rest={parts().rest?.rows ?? null}
+                    />
+                  </Show>
+                  <Unallocated
+                    {...rows(result().unallocated)}
+                    wide={props.wide}
                   />
                 </Show>
-                <Unallocated
-                  {...rows(result().unallocated)}
-                  wide={props.wide}
-                />
-              </Show>
-              <Coverage coverage={result().coverage} wide={props.wide} />
-            </>
-          );
-        }}
-      </Answer>
+                <Coverage coverage={result().coverage} wide={props.wide} />
+              </>
+            );
+          }}
+        </Answer>
+      </Show>
     </>
   );
 }
