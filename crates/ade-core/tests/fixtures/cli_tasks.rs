@@ -214,6 +214,11 @@ fn solo_board_commands_use_the_project_journal_without_a_remote() {
     assert_eq!(events[0]["data"]["fields"], json!(["board.archived_at"]));
     assert_eq!(events[1]["by"], json!({"kind":"cli","session":"board-pm"}));
     assert_eq!(events[1]["data"]["comment"], "Draft saved locally.");
+
+    let cleared = read_json(&run(&["task", "update", key, "--assignees", "none"]).stdout);
+    assert_eq!(cleared["task"]["board"]["assignees"], json!([]));
+    let shown = read_json(&run(&["task", "show", key]).stdout);
+    assert_eq!(shown["task"]["board"]["assignees"], json!([]));
 }
 
 #[test]
