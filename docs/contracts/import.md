@@ -11,28 +11,23 @@ types describe the input profile, without sample account or role data.
 
 ## Inputs and version
 
-C1 supports a legacy profile with no version marker. The two files must match their respective shapes
-below, including types and the permitted optional fields. Refuse any explicit source version until ADE
-implements that version, and refuse an unrecognized structural variant. Check both files before
-preparing any changes. Invalid JSON, duplicate object keys, duplicate source IDs, invalid field types,
-missing required fields, and unknown keys produce a field-level refusal. Map keys such as project
-roots are data. Validate the shape of each map value.
+- Accept the unversioned profile below. Fields are optional unless the table requires them. Validate
+  each value as its stated JSON type, including optional fields when present and values in keyed maps.
+  Parse both files before producing a preview. Any explicit source version, unknown key, wrong JSON
+  type, missing required field, duplicate key or source ID, or malformed JSON refuses the pair. Report
+  the file kind, row and known field, and the expected type or other reason. Never coerce the value.
+  Realistic event: the router adds or changes a field in a schema update, or someone pastes a duplicate
+  into the live file while editing it.
+- Read the two selected regular files with the expected leaf names. Realistic event: a router backup
+  sits beside the live config and the owner picks the dated backup in the file picker.
+- Treat referenced paths as metadata. The importer opens no key files, auth stores, transcripts or
+  role read-list files. It runs no source command, client or sign-in check and queries no keyring or
+  network. Keep source JSON, credential references, free-form notes and arbitrary source values out of
+  errors, receipts, fixtures, logs and telemetry. Realistic event: the account file references an API
+  key and the role read list includes local team files. A generic registration or read-list resolver
+  would open those files or expose their contents in diagnostics.
 
-The core reads only the two files selected by the owner, with a fixed size bound of 1 MiB per file.
-The core checks the two expected leaf names and accepts regular files. A selected symlink must be
-selected at its real location. The importer validates referenced paths as metadata. It must never open
-key files, auth stores, transcripts, or any source named in a read list. It runs no source command,
-client, or sign-in check and queries no keyring or network. ADE has no runtime dependency on the
-router or its calling environment. Never copy a source JSON blob, credential reference, free-form
-notes, or arbitrary source string into logs, errors, receipts, fixtures, or telemetry. Errors identify
-the file kind, row number, known field name, and reason.
-
-Rows and named sections are JSON objects. The brackets in the tables mark arrays. Account IDs,
-paths, names, date strings, notes, selector values and command arguments are strings. Reserves,
-weights, percentages, prices, caps, counts and time intervals are numbers. On/off fields are
-booleans. The decisions field accepts a path or a disabled flag. The overflow field accepts a
-router mode string or the entry array below. Fields are optional unless a table or its parent
-row requires them. A null value is accepted for the documented pauses only.
+ADE has no runtime dependency on the router or its calling environment.
 
 ## Account registry and homes
 
@@ -46,50 +41,56 @@ that path. See `crates/ade-core/src/wire/accounts.rs:216`, `crates/ade-core/src/
 `crates/ade-core/src/accounts/mod.rs:449`, `crates/ade-core/src/accounts/mod.rs:754`,
 `crates/ade-core/src/accounts/mod.rs:976`, and `crates/ade-core/src/accounts/sign_in.rs:91`.
 
-| Source inside <code>accounts.json</code> | Target or fate |
-| --- | --- |
-| <code>accounts</code> | Required nonempty array of account rows. |
-| <code>accounts[].id</code> | Required unique source ID. Suggest it as the new ADE label and translate pin references through a source-ID-to-ADE-UUID map built for the import. A label alone never identifies an existing account. |
-| <code>accounts[].client</code> | Required discriminator. `claude` → `claude_code`, `codex` → `codex`, `qwen` → `qwen_code`, `agy` → `antigravity`. ADE's client enum has these four clients. `openai-api` is a router-only launch path and goes to a later metered-client card. A row with `api`, even for a supported client, is also deferred. C1 cannot turn it into a subscription. `crates/ade-core/src/wire/agents.rs:29` |
-| <code>accounts[].configDir</code>, <code>codexHome</code>, <code>qwenHome</code> | Client-specific path to the existing home. Require the corresponding path for a supported non-API Claude, Codex or Qwen row. Expand a leading home shorthand on this host and require an existing canonical directory. Antigravity has no source home field and uses ADE's fixed client home. |
-| <code>accounts[].plan</code>, <code>priceUsd</code> | Owner question for the ADE account kind and overage category. The plan label and price have no direct registry field and do not establish kind, grant, or budget. Drop those values from C1. `crates/ade-core/src/wire/accounts.rs:54`, `crates/ade-core/src/wire/accounts.rs:216` |
-| <code>accounts[].reservePct</code> | Owner question for a subscription ceiling, as described below. |
-| <code>accounts[].share</code>, <code>shareNote</code> | Routing weight and note. Defer weight to R4–R5 and drop the note. The owner may set an ADE project share separately. |
-| <code>accounts[].paused</code> | Configured account hold. An absent or null value sets nothing. A non-empty reason requires the owner's explicit choice to skip the account or apply a zero ceiling for a subscription. A zero ceiling persists until the owner changes it. Drop the reason text. |
-| <code>accounts[].owner</code>, <code>note</code> | Drop. These values confer no ADE ownership or access. |
-| <code>accounts[].googleAccount</code> | Drop the login label. The owner resolves ambiguous Antigravity rows against the single native account in a separate account-management step. |
-| <code>accounts[].groups[]</code> | Defer model-group preferences to R4–R5. |
-| <code>accounts[].keyFile</code>, <code>baseUrl</code>, <code>usageUrl</code>, <code>workersPerDay</code> | Qwen router launch, console and pacing configuration. Defer to the metered-client and R4–R5 cards. A key-backed Qwen row can map to an independently configured ADE account only if the owner confirms the replacement. Drop the key path, both URLs and the worker cap from C1. |
-| <code>accounts[].credits</code> with <code>finishOnly</code>, <code>perTaskMax</code>, <code>startKinds[]</code>, <code>weeklyMax</code>, <code>note</code> | Defer Codex credit and pacing policy to R4–R5. Drop the note. The preview requires the owner to review the missing limits before treating the registry row as a replacement. |
-| <code>accounts[].api</code> with <code>budgetUsd</code>, <code>cycleEnd</code>, <code>grantExpiresAt</code>, <code>grantOnly</code>, <code>reservePct</code>, <code>taskCapUsd</code> | Defer these monetary and grant rules to a metered-client card. ADE's project spend cap has a different unit and scope. `crates/ade-core/src/wire/accounts.rs:440` |
-| <code>accounts[].api</code> with <code>budgetNote</code>, <code>consoleNote</code>, <code>haltsResetNote</code>, <code>note</code>, <code>keyFile</code> | Drop notes and key reference. |
-| <code>accounts[].api</code> with <code>haltsResetAt</code>, <code>refusalsResetAt</code>, optional <code>paused</code> | Defer dated reset and configured pause rules with the API account. The pause accepts a reason, null or the disabled flag. |
-| <code>claudeSwitchAtPct</code> | Router switch threshold. Owner question for a Claude subscription ceiling. See below. |
-| <code>claudeReserve</code>, <code>claudeReserveStays[]</code> | Defer reserve and stay policy to R4–R5. |
-| <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Drop the executable and delivery override. Use ADE notification settings separately. |
-| <code>modelArm</code> with <code>control</code>, <code>enabled</code>, <code>start</code>, <code>variant</code> | Drop the experiment. |
-| <code>effortPair</code> with <code>arms[]</code>, <code>budgetUsd</code>, <code>client</code>, <code>enabled</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>pairs</code>, <code>start</code> | Drop the experiment. |
-| <code>projects</code> | Optional array of pin rows. See the next section. |
+| Source inside <code>accounts.json</code> | JSON type | Target or fate |
+| --- | --- | --- |
+| <code>accounts</code> | Array of objects | Required nonempty array of account rows. |
+| <code>accounts[].id</code> | String | Required unique source ID. Suggest it as the new ADE label and translate pin references through a source-ID-to-ADE-UUID map built for the import. A label alone never identifies an existing account. |
+| <code>accounts[].client</code> | String | Required discriminator. `claude` → `claude_code`, `codex` → `codex`, `qwen` → `qwen_code`, `agy` → `antigravity`. ADE's client enum has these four clients. `openai-api` is a router-only launch path and goes to a later metered-client card. A row with `api`, even for a supported client, is also deferred. C1 cannot turn it into a subscription. `crates/ade-core/src/wire/agents.rs:29` |
+| <code>accounts[].configDir</code>, <code>codexHome</code>, <code>qwenHome</code> | String each | Client-specific path to the existing home. Require the corresponding path for a supported non-API Claude, Codex or Qwen row. Expand a leading home shorthand on this host and require an existing canonical directory. Antigravity has no source home field and uses ADE's fixed client home. |
+| <code>accounts[].plan</code>, <code>priceUsd</code> | String, number | Owner question for the ADE account kind and overage category. The plan label and price have no direct registry field and do not establish kind, grant, or budget. Drop those values from C1. `crates/ade-core/src/wire/accounts.rs:54`, `crates/ade-core/src/wire/accounts.rs:216` |
+| <code>accounts[].reservePct</code> | Number | Owner question for a subscription ceiling, as described below. |
+| <code>accounts[].share</code>, <code>shareNote</code> | Number, string | Routing weight and note. Defer weight to R4–R5 and drop the note. The owner may set an ADE project share separately. |
+| <code>accounts[].paused</code> | String or null | Configured account hold. An absent or null value sets nothing. A non-empty reason requires the owner's explicit choice to skip the account or apply a zero ceiling for a subscription. A zero ceiling persists until the owner changes it. Drop the reason text. |
+| <code>accounts[].owner</code>, <code>note</code> | String each | Drop. These values confer no ADE ownership or access. |
+| <code>accounts[].googleAccount</code> | String | Drop the login label. The owner resolves ambiguous Antigravity rows against the single native account in a separate account-management step. |
+| <code>accounts[].groups[]</code> | Array of strings | Defer model-group preferences to R4–R5. |
+| <code>accounts[].keyFile</code>, <code>baseUrl</code>, <code>usageUrl</code>, <code>workersPerDay</code> | String for each path or URL, positive integer for the worker count | Qwen router launch, console and pacing configuration. Defer to the metered-client and R4–R5 cards. A key-backed Qwen row can map to an independently configured ADE account only if the owner confirms the replacement. Drop the key path, both URLs and the worker cap from C1. |
+| <code>accounts[].credits</code> with <code>finishOnly</code>, <code>perTaskMax</code>, <code>startKinds[]</code>, <code>weeklyMax</code>, <code>note</code> | Object. Boolean: <code>finishOnly</code>. Number: <code>perTaskMax</code>, <code>weeklyMax</code>. Array of strings: <code>startKinds</code>. String: <code>note</code>. | Defer Codex credit and pacing policy to R4–R5. Drop the note. The preview requires the owner to review the missing limits before treating the registry row as a replacement. |
+| <code>accounts[].api</code> with <code>budgetUsd</code>, <code>cycleEnd</code>, <code>grantExpiresAt</code>, <code>grantOnly</code>, <code>reservePct</code>, <code>taskCapUsd</code> | Object. Number: <code>budgetUsd</code>, <code>reservePct</code>, <code>taskCapUsd</code>. String: <code>cycleEnd</code>, <code>grantExpiresAt</code>. Boolean: <code>grantOnly</code>. | Defer these monetary and grant rules to a metered-client card. ADE's project spend cap has a different unit and scope. `crates/ade-core/src/wire/accounts.rs:440` |
+| <code>accounts[].api</code> with <code>budgetNote</code>, <code>consoleNote</code>, <code>haltsResetNote</code>, <code>note</code>, <code>keyFile</code> | Members of the API object. String each. | Drop notes and key reference. |
+| <code>accounts[].api</code> with <code>haltsResetAt</code>, <code>refusalsResetAt</code>, optional <code>paused</code> | Members of the API object. String for both dates. String, null or false for the pause. | Defer dated reset and configured pause rules with the API account. The pause accepts a reason, null or the disabled flag. |
+| <code>claudeSwitchAtPct</code> | Number | Router switch threshold. Owner question for a Claude subscription ceiling. See below. |
+| <code>claudeReserve</code>, <code>claudeReserveStays[]</code> | Boolean for <code>claudeReserve</code>. Array of strings for <code>claudeReserveStays</code>. | Defer reserve and stay policy to R4–R5. |
+| <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Array of strings for <code>alertCommand</code>. Object with string <code>info</code> for <code>alertRoutes</code>. | Drop the executable and delivery override. Use ADE notification settings separately. |
+| <code>modelArm</code> with <code>control</code>, <code>enabled</code>, <code>start</code>, <code>variant</code> | Object. String: <code>control</code>, <code>start</code>, <code>variant</code>. Boolean: <code>enabled</code>. | Drop the experiment. |
+| <code>effortPair</code> with <code>arms[]</code>, <code>budgetUsd</code>, <code>client</code>, <code>enabled</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>pairs</code>, <code>start</code> | Object. String: <code>client</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>start</code>. Number: <code>budgetUsd</code>, <code>pairs</code>. Boolean: <code>enabled</code>. Array of strings: <code>arms</code>. | Drop the experiment. |
+| <code>projects</code> | Array of objects | Optional array of pin rows. See the next section. |
 
 A live match on client plus canonical home reuses its UUID. A home claimed by another client, several
 source rows claiming the same destination, a missing home, or a removed ADE row requires a choice in
 preview. The owner can skip a row or resolve it through existing account management and preview again.
-C1 never resurrects a removed account. For a new account, show the adopted home, account kind, overage
-choice and any new client default in preview. Sign-in verification is a separate native account
-action. Preserve existing defaults. Ordinary account registration makes the first account for a client
-its default. If a batch adds several first-client candidates, the owner chooses the default.
+C1 never resurrects a removed account. Realistic event: the source still points at an old account
+folder after the owner removed that account in ADE, or several source rows point to the same
+Antigravity home. For a new account, show the adopted home, account kind, overage choice and any new
+client default in preview. Sign-in verification is a separate native account action. Preserve existing
+defaults. Ordinary account registration makes the first account for a client its default. If a batch
+adds several first-client candidates, the owner chooses the default.
 `crates/ade-core/src/accounts/mod.rs:348`, `crates/ade-core/src/accounts/mod.rs:417`
+
+Show the adopted folder on each account row and say that it must remain available after cutover.
+Registration uses the existing folder in place. Realistic event: the owner removes the old manager's
+data folder after switching and an adopted account then loses its home.
 
 ## Project pins, shares, ceilings and holds
 
-| Source inside <code>accounts.json</code> | Target or fate |
-| --- | --- |
-| <code>projects[].root</code> | An absolute project root matches a live ADE project by canonical project identity. Missing, changed, unregistered and ambiguous roots block the row. Add the project separately and preview again. The rootless catch-all pin has no ADE project. Skip it and list it in preview. `crates/ade-core/src/store/schema.sql:1` |
-| <code>projects[].name</code> | Required pin label. Use for preview only. Two different names resolving to the same project are a conflict. |
-| <code>projects[].accounts[]</code> | Required nonempty ordered source-ID list. Resolve to the candidate project's ordered `allowed` entries. If a row refers to a skipped or unresolved account, block the pin until the owner explicitly confirms a reduced nonempty list or skips the pin. Preserve existing spend caps for retained entries and the saved automatic-move and share settings unless the preview explicitly changes them. `crates/ade-core/src/wire/accounts.rs:447`, `crates/ade-core/src/accounts/mod.rs:230`, `crates/ade-core/src/store/accounts.rs:401` |
-| <code>projects[].grantRouting</code> with <code>research</code>, <code>helper</code>, <code>review</code>, each with <code>prefer[]</code> and <code>exclude[]</code> | Defer grant routing to R4–R5. |
-| <code>projects[].overflow</code> (optional), including list entries <code>account</code>, <code>window</code>, <code>maxPercent</code> | Defer overflow to R4–R5. It does not authorize automatic moves or another account in C1. |
-| <code>projects[].paused</code> | Null or absent means no source pause. A reason blocks the pin and its dependent role rows until the owner skips them or lifts the source pause and previews the files again. Drop the reason text. An ADE project share of zero cannot represent a whole-project pause. `crates/ade-core/src/accounts/gate.rs:355`, `crates/ade-core/src/accounts/gate.rs:373` |
+| Source inside <code>accounts.json</code> | JSON type | Target or fate |
+| --- | --- | --- |
+| <code>projects[].root</code> | String | An absolute project root matches a live ADE project by canonical project identity. Missing, changed, unregistered and ambiguous roots block the row. Add the project separately and preview again. The rootless catch-all pin has no ADE project. Skip it and list it in preview. `crates/ade-core/src/store/schema.sql:1` |
+| <code>projects[].name</code> | String | Required pin label. Use for preview only. Two different names resolving to the same project are a conflict. |
+| <code>projects[].accounts[]</code> | Array of strings | Required nonempty ordered source-ID list. Resolve to the candidate project's ordered `allowed` entries. A skipped or unresolved account requires the owner to confirm a reduced nonempty list or skip the pin. Preview all affected pins together so the owner can select and confirm reduced lists in one batch, with each selected pin's original and reduced order visible. Preserve existing spend caps for retained entries and the saved automatic-move and share settings unless the preview explicitly changes them. `crates/ade-core/src/wire/accounts.rs:447`, `crates/ade-core/src/accounts/mod.rs:230`, `crates/ade-core/src/store/accounts.rs:401` |
+| <code>projects[].grantRouting</code> with <code>research</code>, <code>helper</code>, <code>review</code>, each with <code>prefer[]</code> and <code>exclude[]</code> | Object. Each named rule is an object containing arrays of strings. | Defer grant routing to R4–R5. |
+| <code>projects[].overflow</code> (optional), including list entries <code>account</code>, <code>window</code>, <code>maxPercent</code> | String mode or array of objects. String: <code>account</code>, <code>window</code>. Number: <code>maxPercent</code>. | Defer overflow to R4–R5. It does not authorize automatic moves or another account in C1. |
+| <code>projects[].paused</code> | String or null | Null or absent means no source pause. A reason blocks the pin and its dependent role rows until the owner skips them or lifts the source pause and previews the files again. Drop the reason text. An ADE project share of zero cannot represent a whole-project pause. `crates/ade-core/src/accounts/gate.rs:355`, `crates/ade-core/src/accounts/gate.rs:373` |
 
 [Accounts §3.4](accounts.md#34-role-and-project-settings) and
 [§4.4](accounts.md#44-ceilings-and-project-shares-ade-75) define the ADE target policies. A pin
@@ -97,6 +98,9 @@ imports a preference list. ADE resolves explicit selection, then the saved role 
 first matching client in the project's list, then the client default if the preceding rules name
 no account. The preview explains this order before the owner replaces an existing list.
 `crates/ade-core/src/accounts/mod.rs:926`, `crates/ade-core/src/store/accounts.rs:279`
+
+Realistic event: a pin still lists an API account that C1 defers. Dropping that entry without the
+owner's decision can change the project's preferred account or leave it using the client default.
 
 - **Ceiling.** For a subscription with a finite <code>reservePct</code> in 0–100, suggest
   <code>floor(100 - reservePct)</code> when reserve is positive. A Claude switch threshold in 0–100 can be
@@ -130,65 +134,85 @@ the role's preference for that client. See [Control §4.1](control.md#41-fields-
 `crates/ade-core/src/wire/agents.rs:175`, `crates/ade-core/src/store/schema-v4.sql:1`,
 `crates/ade-core/src/store/creations.rs:254`, and `crates/ade-core/src/store/accounts.rs:237`.
 
-| Source inside <code>compact.json</code> | Target or fate |
-| --- | --- |
-| <code>sessions</code> | Required list of standing role rows. |
-| <code>sessions[].role</code> | Required role name. Propose a valid ADE key and use the name as the display title. Colliding or invalid keys require an owner choice. Show the proposed native control set using the owner-key rule and require confirmation. New roles are owner-started in the control record, with no keep override or launch receipt. Existing control sets and bindings are preserved. `crates/ade-core/src/wire/control.rs:133`, `crates/ade-core/src/wire/control.rs:204`, `crates/ade-core/src/store/creations.rs:254` |
-| <code>sessions[].project</code> | If set, resolve through a single <code>projects[].root</code> and the same canonical live ADE project match as pins. A missing field needs an explicit project selection. |
-| <code>sessions[].sessionId</code> | Required unique full vendor session ID. Store as a pending resume candidate tied to the role, chosen client, and account in new core-only import metadata. The current native session field carries a binding and verification status, and native Resume requires a verified binding and a transcript in the selected home. C1 leaves the active session and history alone. Adoption of that candidate belongs to R6 or a separate owner-confirmed resume card, including same-ID proof and one active holder. `crates/ade-core/src/wire/agents.rs:123`, `crates/ade-core/src/pty/lifecycle/roles.rs:1842` |
-| <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Save the ordered absolute paths in core-only import metadata for R6 and R7. Paths are inert until a later native recovery or compaction action applies its own read approvals and limits. Drop descriptions in `note`. |
-| <code>sessions[].language</code> | Save a role language preference in import metadata. The role record has no language field. Apply the preference when a later role-context card adds native language handling. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
-| <code>sessions[].effort</code> | Suggest the native saved role effort after client/model validation. If the owner has yet to choose a model that supports it, defer the source effort with a warning and leave the native setting alone. `crates/ade-core/src/wire/agents.rs:175` |
-| <code>sessions[].minTokens</code>, <code>autocompactWindow</code>, top-level <code>minTokens</code>, <code>cacheAgeFromMin</code>, <code>cacheAgeToMin</code> | Defer thresholds and timing to R7. Import starts no compaction. |
-| <code>projects</code>, <code>projects[].root</code> | Optional project lookup list. Each root used in a session must resolve to one row. Other project rows never create ADE projects. |
-| <code>projects[].rules[]</code> with <code>path</code> and <code>headings[]</code>, and <code>projects[].decisions</code> | Defer context-source rules and the optional decisions file (or disabled flag) to R6/R7. C1 stores only role-level read paths. |
-| <code>projects[].idleWithRoom</code> with <code>backlog.command[]</code>, <code>backlog.timeoutSec</code>, <code>lead.role</code>, <code>pm.role</code> | Defer the wake policy and role references to R6. Drop the command and its timeout. |
-| <code>projects[].watchers[]</code> with <code>argv[]</code>, <code>name</code>, <code>stoppedMin</code> | Defer watcher policy to R6. Drop the executable arguments. |
-| <code>duty</code> with <code>effort</code>, <code>kind</code>, <code>raiseStopped</code>, <code>waitBusyMin</code> | Defer duty policy to R6. |
-| <code>duty</code> with <code>workspace</code>, <code>rolesWorkspaces</code> (root-to-selector map), <code>notes[]</code> | Drop workspace selectors and notes. The native project and role record provide placement. `crates/ade-core/src/wire/agents.rs:175` |
-| <code>hungChild</code> with <code>quietMin</code>, <code>waitQuietMin</code>, <code>waits[]</code> | Defer detection policy to R6. Drop command fragments. |
-| <code>fanoutGuard.mode</code> | Defer client fan-out behavior to the native routing/control policy card. C1 grants no capabilities. |
+| Source inside <code>compact.json</code> | JSON type | Target or fate |
+| --- | --- | --- |
+| <code>sessions</code> | Array of objects | Required list of standing role rows. |
+| <code>sessions[].role</code> | String | Required display title. Propose the key and control set by the classification below. New role control records use owner as starter, with no keep override or launch receipt. `crates/ade-core/src/wire/control.rs:204`, `crates/ade-core/src/store/creations.rs:254` |
+| <code>sessions[].project</code> | String | If set, resolve through a single <code>projects[].root</code> and the same canonical live ADE project match as pins. A missing field needs an explicit project selection. |
+| <code>sessions[].sessionId</code> | String | Required unique full vendor session ID. Store as a pending resume candidate tied to the role, chosen client, and account in new core-only import metadata. The current native session field carries a binding and verification status, and native Resume requires a verified binding and a transcript in the selected home. C1 leaves the active session and history alone. Adoption of that candidate belongs to R6 or a separate owner-confirmed resume card, including same-ID proof and one active holder. `crates/ade-core/src/wire/agents.rs:123`, `crates/ade-core/src/pty/lifecycle/roles.rs:1842` |
+| <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Array of strings or objects. Object members <code>path</code> and <code>note</code> are strings. | Save the ordered absolute paths in core-only import metadata for R6 and R7. Paths are inert until a later native recovery or compaction action applies its own read approvals and limits. Drop descriptions in `note`. |
+| <code>sessions[].language</code> | String | Save a role language preference in import metadata. The role record has no language field. Apply the preference when a later role-context card adds native language handling. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>sessions[].effort</code> | String | Suggest the native saved role effort after client/model validation. If the owner has yet to choose a model that supports it, defer the source effort with a warning and leave the native setting alone. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>sessions[].minTokens</code>, <code>autocompactWindow</code>, top-level <code>minTokens</code>, <code>cacheAgeFromMin</code>, <code>cacheAgeToMin</code> | Number each | Defer thresholds and timing to R7. Import starts no compaction. |
+| <code>projects</code>, <code>projects[].root</code> | Array of objects for <code>projects</code>, string for <code>root</code>. | Optional project lookup list. Each root used in a session must resolve to one row. Other project rows never create ADE projects. |
+| <code>projects[].rules[]</code> with <code>path</code> and <code>headings[]</code>, and <code>projects[].decisions</code> | Array of objects for <code>rules</code>. String for <code>path</code>, array of strings for <code>headings</code>. String or false for <code>decisions</code>. | Defer context-source rules and the optional decisions file (or disabled flag) to R6/R7. C1 stores only role-level read paths. |
+| <code>projects[].idleWithRoom</code> with <code>backlog.command[]</code>, <code>backlog.timeoutSec</code>, <code>lead.role</code>, <code>pm.role</code> | Object. Objects <code>backlog</code>, <code>lead</code>, and <code>pm</code>. Array of strings: <code>command</code>. Number: <code>timeoutSec</code>. String: both <code>role</code> members. | Defer the wake policy and role references to R6. Drop the command and its timeout. |
+| <code>projects[].watchers[]</code> with <code>argv[]</code>, <code>name</code>, <code>stoppedMin</code> | Array of objects. String: <code>name</code>. Array of strings: <code>argv</code>. Number: <code>stoppedMin</code>. | Defer watcher policy to R6. Drop the executable arguments. |
+| <code>duty</code> with <code>effort</code>, <code>kind</code>, <code>raiseStopped</code>, <code>waitBusyMin</code> | Object. String: <code>effort</code>, <code>kind</code>. Boolean: <code>raiseStopped</code>. Number: <code>waitBusyMin</code>. | Defer duty policy to R6. |
+| <code>duty</code> with <code>workspace</code>, <code>rolesWorkspaces</code> (root-to-selector map), <code>notes[]</code> | Members of the duty object. String: <code>workspace</code>. Map of string keys to string values: <code>rolesWorkspaces</code>. Array of strings: <code>notes</code>. | Drop workspace selectors and notes. The native project and role record provide placement. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>hungChild</code> with <code>quietMin</code>, <code>waitQuietMin</code>, <code>waits[]</code> | Object. Number: <code>quietMin</code>, <code>waitQuietMin</code>. Array of strings: <code>waits</code>. | Defer detection policy to R6. Drop command fragments. |
+| <code>fanoutGuard</code> with <code>mode</code> | Object with string <code>mode</code>. | Defer client fan-out behavior to the native routing/control policy card. C1 grants no capabilities. |
 
-Match existing roles by the resolved project and approved key. Preview a same-client match as reuse. A
-client mismatch, an occupied role or a different native binding or pending session on the match is a
-conflict. Resolve it outside C1, select another valid key, or skip it. Matching imported settings
-return an unchanged row even if the role has since started. Subsequent changes to a running role
-always require separate native control operations.
+Propose the PM seat when the title contains `PM` as a whole word and the lead seat when it contains
+`lead` as a whole word, case-insensitively. The owner confirms the classification in the preview or
+corrects it there. An ambiguous title or more than one candidate for either seat requires the owner
+to resolve the conflict before those rows can apply. A confirmed PM uses key `pm` and set `pm`. A
+confirmed lead uses key `lead` and set `lead`. Other standing roles use a valid project-unique slug
+with the reserved keys `pm`, `lead` and `agent` excluded, and receive set `worker`. Invalid or
+colliding slugs require an explicit edit. The native owner-key rule determines the set during
+insertion. Realistic event: a project-qualified PM or lead title becomes a longer slug and lands in
+the worker set, losing its grants. `crates/ade-core/src/wire/control.rs:133`,
+`crates/ade-core/src/store/creations.rs:254`
+
+Match existing roles by the resolved project and approved key. Preview a same-client, same-set match
+as reuse. A client or set mismatch, an occupied role or a different native binding or pending session
+on the match is a conflict. Resolve it outside C1 or skip it. For an ordinary standing role the owner
+can also choose a different valid key. Matching imported settings return an unchanged row even if the
+role has since started. Realistic event: the project already has a PM added through ADE and that role
+is running or bound to a different session.
 
 ## Preview, confirmation and retries
 
-1. **Preview.** Read both selected files, match existing records and build a plan in memory, including
-   the selected project scope. Show a row for every account, pin and standing role, with its proposed
-   changes, dependency conflicts, owner choices, and deferred policies. Display only the metadata
-   needed by the local owner and mask candidate session IDs. Existing rows are kept by default when
-   their settings differ. Comparing destinations and checking the two file shapes requires no change
-   to the core store, operation journal, sources, or home directories. Cancel or expiry discards the
-   plan.
-2. **Confirm.** Grant preview and confirmation only to the local desktop owner. Bind the confirmation
-   to that owner session, the two input snapshots, the displayed choices, and the inspected
-   destination rows and path identities. Refuse expired, changed, or conflicting plans and ask for a
-   new preview. At commit time validate again under the store write lock. Apply only the approved rows
-   and their resolved dependencies in one transaction, including the role import metadata and the
-   operation receipt. Publish native updates after commit. A failed apply leaves no partial account,
-   pin, role, or confirmation receipt. A concurrent apply must observe either the committed receipt or
-   stale destination state.
-3. **Repeat.** Replaying a successful confirmation returns its receipt. A new preview of the same
-   inputs and decisions compares the current native values before proposing updates. Canonical account
-   identity, project identity, and the project/key pair reuse the same UUIDs. Equal settings and
-   import metadata produce zero writes, including timestamp and receipt writes for an all-unchanged
-   plan. If native settings changed, preview the differences again and keep those settings unless the
-   owner chooses to replace them.
+1. **Local owner.** Restrict preview and confirm to the local desktop owner. Realistic event: an
+   agent or paired device with ordinary Settings access invokes an import that changes account
+   defaults and privileged team roles.
+2. **Preview.** Read both files, match existing records and build the plan in memory for the selected
+   projects. Show each account, pin and standing role, including the full candidate session ID for its
+   owner, proposed changes, dependency conflicts and deferred policies. Existing settings are kept by
+   default. Preview and cancellation make zero writes to the core store, journal, sources or homes.
+   Realistic event: the owner opens the preview to see how many pins would change and cancels.
+3. **Source recheck.** Bind confirmation to the current owner's preview, its displayed decisions,
+   and snapshots of both selected input files. Re-read the inputs at confirmation and require a new
+   preview if either changed. Realistic event: the router rewrites one of its configs while the
+   preview is open.
+4. **Destination recheck.** Revalidate the inspected ADE rows under the store write lock before
+   applying the displayed plan. A changed row or new conflict requires a new preview.
+   Realistic event: the owner edits the same account or project settings from a second window or
+   the phone while the preview is open.
+5. **Atomic apply.** Apply the approved rows and dependencies as one store transaction, including
+   import metadata and the successful receipt. Publish native updates after commit. Any failure
+   leaves the affected rows and receipt as they were. Realistic event: the app closes after inserting
+   account rows and before writing the pins and roles that use them.
+6. **Retry and repeat.** Replaying the same confirmation returns the committed receipt. A separate
+   confirmation of a now-stale plan requires a new preview. Realistic event: the owner double-clicks
+   Confirm or confirms in two windows. A fresh preview reuses the same canonical account and project
+   identities and the same project/key pair. If the proposed records and import metadata are equal to
+   the saved values, confirmation writes nothing, including timestamps and an additional receipt.
+   Realistic event: the owner opens the import a second time to check whether the first attempt saved.
 
 ## Implementation acceptance
 
 - Import one synthetic fixture pair using the source profiles above. Show the matched and
   proposed accounts, ordered pins, explicit quota choices, and stopped role records. Verify
   that session candidates, language and ordered read paths survive a core restart.
-- Cover a legacy pair with absent optional settings and refuse a changed schema version,
-  duplicate keys and identities, malformed nested fields, unsupported paid resources, and
-  conflicts on existing settings. Check that field errors contain no input values.
+- Cover a legacy pair with absent optional settings. Refuse changed versions, unknown types, duplicate
+  keys and IDs, and malformed nested fields. Verify the paid results are deferred and active native
+  settings are protected. Check that field errors contain no input values.
 - Check both paths for pins and roles that refer to a skipped or held account. A reduced pin
   and a different role account must be visible owner choices before confirmation.
+- Use project-qualified titles with the role word in different positions. Assert that owner-confirmed
+  PM and lead rows persist their reserved keys and sets and other standing roles get the worker set.
+  Cover a duplicate candidate for a seat and an existing role with a different set.
 - Check no writes before the owner confirms, cancellation, refusal from a non-owner
   connection, source and destination drift, rollback on a mid-apply failure, parallel
   confirmations, and replay and repeat on an identical import. Compare rows and timestamps.
@@ -197,12 +221,16 @@ always require separate native control operations.
 
 ## Implementation card
 
-Estimate 1,900–2,500 changed lines including tests and wire schemas, across one core card and one
-Settings card. Exact layout can follow the conventions at implementation time.
+Estimate 1,900–2,500 changed lines including tests and wire schemas across two core cards and one
+Settings card. The first core card publishes the wire contract before Settings starts. It specifies
+the feature and operation names, argument and result shapes, authorization, stable error reasons,
+and metadata fields and lifetime in [Core IPC](core-ipc.md). The commit card owns the durable metadata
+schema.
 
 | Work | Files | Size |
 | --- | --- | --- |
-| Core parsing, plan, validation and commit | New module under `crates/ade-core/src/accounts/` for the two input schemas and the plan. Shared account validation in `crates/ade-core/src/accounts/mod.rs`. Store changes in `crates/ade-core/src/store/accounts.rs` and a new store migration for role import metadata, with migration registration in `crates/ade-core/src/store/database.rs`. Reuse the waiting-role insert rules in `crates/ade-core/src/store/creations.rs`. | 900–1,150 |
-| Owner-only wire | `crates/ade-core/src/wire/accounts.rs`, `crates/ade-core/src/wire/mod.rs`, `crates/ade-core/src/ipc/dispatch.rs` and account schema/examples in `contracts/core-ipc/` for preview, confirm and sanitized outcomes. | 250–350 |
-| Settings | `ui/src/accounts/AccountsSettings.tsx`, a new import dialog in `ui/src/accounts/`, the typed IPC bindings in `ui/src/ipc/`, and strings in `ui/src/i18n/en.ts` and `ui/src/i18n/ru.ts`. | 350–450 |
-| Coverage | New core import integration cases under `crates/ade-core/tests/` and a Settings flow in `ui/e2e/`. Authorize these paths in the implementation cards. | 400–550 |
+| Core 1. Input profiles, preview and wire | `docs/contracts/core-ipc.md`, `crates/ade-core/src/wire/accounts.rs`, `crates/ade-core/src/wire/requests.rs`, `crates/ade-core/src/ipc/dispatch.rs`, account schema and examples in `contracts/core-ipc/`, a new module under `crates/ade-core/src/accounts/` for parsing and planning, `crates/ade-core/tests/conformance.rs`, and preview integration cases under `crates/ade-core/tests/`. | 850–1,100 |
+| Core 2. Confirm and commit | The import module and dispatch, shared account validation in `crates/ade-core/src/accounts/mod.rs`, transaction helpers in `crates/ade-core/src/store/accounts.rs` and `crates/ade-core/src/store/creations.rs`, a new role-import metadata migration and `crates/ade-core/src/store/database.rs`, and confirm and retry integration cases under `crates/ade-core/tests/`. | 550–750 |
+| Settings | `ui/src/accounts/AccountsSettings.tsx`, a new import dialog in `ui/src/accounts/`, the typed IPC bindings in `ui/src/ipc/`, strings in `ui/src/i18n/en.ts` and `ui/src/i18n/ru.ts`, and the Settings flow in `ui/e2e/`. | 500–650 |
+
+The implementation cards must name their protected conformance, integration and e2e test paths.
