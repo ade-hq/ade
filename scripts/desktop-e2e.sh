@@ -170,6 +170,21 @@ case "$*" in
       *' branch=team/ci-overview '*) cat "$HOME/recording/current.json" ;;
       *) exit 1 ;;
     esac ;;
+  'api --hostname github.com --method GET '*repos/example-org/ade-display-pass/*)
+    [ "${GH_TOKEN:-}" = replay ] || exit 1
+    for arg do case "$arg" in repos/example-org/ade-display-pass/*) endpoint=$arg; break ;; esac; done
+    case "$endpoint" in
+      */commits/*/check-runs\?*)
+        head=${endpoint#*/commits/}
+        head=${head%%/*}
+        file="$HOME/recording/display-pass/$head.json"
+        if [ -f "$file" ]; then cat "$file"; else printf '[{"check_runs":[]}]\n'; fi ;;
+      */actions/jobs/*|*/actions/runs/*)
+        kind=${endpoint%/*}
+        file="$HOME/recording/display-pass/${kind##*/}-${endpoint##*/}.json"
+        [ -f "$file" ] && cat "$file" ;;
+      *) exit 1 ;;
+    esac ;;
   *) exit 1 ;;
 esac
 SH
@@ -199,11 +214,22 @@ cat >"$home/bin/claude" <<EOF
 # ADE-114: a marker in the account's folder makes it answer signed out (the core reads exit 1 with
 # the folder it was given); without the marker it says nothing, as before.
 [ "\$1 \$2" = "auth status" ] && {
+  if [ -e "\$CLAUDE_CONFIG_DIR/.ade-display-pass-account" ]; then
+    printf '{"authMethod":"claude.ai","configDirectory":"%s"}\n' "\$CLAUDE_CONFIG_DIR"
+    exit 0
+  fi
   [ -e "\$CLAUDE_CONFIG_DIR/ade-e2e-signed-out" ] || exit 0
   printf '{"authMethod":"none","configDirectory":"%s"}\n' "\$CLAUDE_CONFIG_DIR"
   exit 1
 }
-for arg do case "\$arg" in --session-id|--resume) exec "$(command -v node)" "$repo/ui/e2e-phone/fake-claude.mjs" "\$@";; esac; done
+for arg do case "\$arg" in --session-id|--resume)
+  if [ -f "\$PWD/.git/display-pass-replay.json" ]; then
+    export ADE_REPLAY_SCENARIO="\$PWD/.git/display-pass-replay.json"
+    exec "$target/debug/ade-replay" "\$@"
+  fi
+  exec "$(command -v node)" "$repo/ui/e2e-phone/fake-claude.mjs" "\$@"
+  ;;
+esac; done
 EOF
 cat >>"$home/bin/claude" <<'EOF'
 printf 'ADE18-CLAUDE-%s-%s\n' "${PWD##*/}" "$ADE_GENERATION"
@@ -1313,5 +1339,9 @@ EOF
 if ((status == 0)) && ! start_at_login; then
   echo "FAIL: start at login fixture did not complete" >&2
   status=1
+fi
+if [[ ${GITHUB_ACTIONS:-} == true ]] && ((status == 0)); then
+  source "$repo/ui/e2e/desktop/display-pass.sh"
+  display_pass || status=1
 fi
 exit "$status"

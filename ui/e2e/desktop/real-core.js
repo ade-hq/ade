@@ -3495,7 +3495,21 @@
     ) {
       await enableTerminalScreenReader();
     }
-    if (globalThis.ADE_E2E_AUTOSTART) {
+    if (globalThis.ADE_E2E_DISPLAY_PASS) {
+      await globalThis.ADE_E2E_DISPLAY_PASS({
+        all,
+        call,
+        open,
+        openProject,
+        openSettings,
+        openTaskRow,
+        projectPanel,
+        shown,
+        taskPart,
+        text,
+        until,
+      });
+    } else if (globalThis.ADE_E2E_AUTOSTART) {
       await startAtLogin(globalThis.ADE_E2E_AUTOSTART);
       await captureSettingsSections();
     } else if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
@@ -3524,9 +3538,12 @@
       failures += 1;
       await log(`fail scenario: ${error?.message ?? error}`);
     }
-    await shot(
-      `failed-${globalThis.ADE_E2E_LAN ? "lan-" : ""}${window.innerWidth}`,
-    );
+    const prefix = globalThis.ADE_E2E_DISPLAY_PASS
+      ? `${expectedLanguage}-`
+      : globalThis.ADE_E2E_LAN
+        ? "lan-"
+        : "";
+    await shot(`failed-${prefix}${window.innerWidth}`);
   }
   await call("e2e_finish", { failures });
 })();
