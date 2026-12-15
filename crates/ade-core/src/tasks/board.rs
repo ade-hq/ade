@@ -9,7 +9,7 @@ use crate::{
     },
     supervisor::timestamp,
     wire::tasks::{
-        TaskActor, TaskBoard, TaskBoardAssignee, TaskBoardPatch, TaskBoardStatus, TaskEventData,
+        TaskBoard, TaskBoardAssignee, TaskBoardPatch, TaskBoardStatus, TaskEventData,
         TaskEventKind, TaskRef, TaskUpdateArgs,
     },
 };
