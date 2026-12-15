@@ -636,7 +636,7 @@ A standing role of another area that hands out work gets the set `lead` from the
 
 Text of a mail message follows 2.4: `ade mail send --text-file <file|->`. Short values such as `--why`, `--note` and `--summary` may be arguments.
 
-Not covered: the task journal, mail and receipts (ADE-139); the native choice of account and model (router cards R4 and R5), which will call `agent.start` like any other caller; typed compaction and automatic recovery after a limit or a reboot (R6, R7), which add operations to the set `duty`; launching clients with full access (S12-fa, ADE-123), which waits for the owner. Until that last one lands, ADE launches each client with the permissions its own configuration gives it.
+The task journal, mail and receipts are in [the tasks contract](tasks.md). [The role recovery contract](recovery.md) owns unattended resume and the outside duty lease (R6). Native account and model selection (R4 and R5), typed compaction (R7), and launches with full access (S12-fa, ADE-123) have their own cards. ADE launches each client with the permissions its configuration gives it until S12-fa lands.
 
 ## 12. Cards
 
