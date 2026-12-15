@@ -1324,3 +1324,44 @@ fn calendar_month_marks_the_limits_of_launch_coverage() {
     let recent = run_month("2026-12");
     assert_eq!(recent.launch_history_partial, None);
 }
+
+#[test]
+fn calendar_month_uses_local_midnight_at_plus_seven() {
+    let fixture = Fixture::new();
+    let parse = |date| chrono::DateTime::parse_from_rfc3339(date).unwrap();
+    let zone = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
+    let local_now = parse("2026-12-02T05:00:00Z").with_timezone(&zone);
+    for (hour, session, input) in [
+        ("2026-10-31T17:00:00Z", "november", 17),
+        ("2026-11-30T18:00:00Z", "december", 18),
+    ] {
+        put(
+            &fixture,
+            ("p1", "dev", None),
+            ("model", session, parse(hour).timestamp_millis()),
+            [input, 0, 0, 0],
+        );
+    }
+    let table = empty_table();
+    let usage = |value: &str| {
+        let month = serde_json::from_value(serde_json::json!(value)).unwrap();
+        fixture
+            .with(|store| {
+                spend(
+                    store,
+                    &table,
+                    &args(UsageDimension::Project, month),
+                    local_now.timestamp_millis(),
+                )
+            })
+            .unwrap_or_else(|_| panic!("calendar spend failed"))
+    };
+    let december = usage("2026-12");
+    assert_eq!(december.total.counted_tokens, 18, "December at +07");
+    let november = usage("2026-11");
+    assert_eq!(november.total.counted_tokens, 17, "November at +07");
+    assert_eq!(
+        november.month_coverage.unwrap().first_recorded_hour,
+        Some(timestamp(parse("2026-10-31T17:00:00Z").timestamp_millis()))
+    );
+}
