@@ -1002,6 +1002,20 @@ fn forecast_with_flat_rate_lasts_until_reset() {
 }
 
 #[test]
+fn forecast_continues_through_small_reset_time_jitter() {
+    let reset = AS_OF + HOUR;
+    let forecast = forecast_at(&[
+        (AS_OF - 30 * MINUTE, 70.0, reset),
+        (AS_OF - 15 * MINUTE, 70.0, reset + 650),
+        (AS_OF, 70.0, reset - 350),
+    ]);
+    assert_eq!(forecast["verdict"], "lasts_until_reset");
+    assert_eq!(forecast["rate_pp_per_hour"].as_f64(), Some(0.0));
+    assert_eq!(forecast["sample_span_ms"], 30 * MINUTE);
+    assert!(forecast.get("boundary").is_none());
+}
+
+#[test]
 fn forecast_with_fast_burn_runs_out_before_reset() {
     let reset = AS_OF + HOUR;
     let forecast = forecast_at(&[
