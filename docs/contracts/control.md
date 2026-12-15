@@ -476,7 +476,7 @@ Event: on 2026-12-16 at 05:2x +07, the owner reported that an agent's message wa
 
 Roles, duty sessions and other callers with the mail grants use `mail.send` (tasks 3, 7.3). The core stores the message before any notification. A client may wake through a qualified native inbox or a dedicated structured turn protocol (adapters 6.6). Otherwise the message stays queued until an authorized inbox read or wait. A caller outside ADE uses the existing project session and mail grants. The legacy `terminal.send` wire name stays reserved and unsupported, with no CLI command or approval flow.
 
-A new generation's explicit launch brief travels through the vendor launch interface (6.4). A message to a running role uses mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
+A new generation's explicit launch brief travels through the vendor launch interface (6.4). This includes dispatch to a returned worker, after its previous generation has ended (tasks 2.2). A message to a running role uses mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
 
 ### 7.3 `terminal.wait`
 
