@@ -4,7 +4,10 @@
 import { createMemo, createSignal } from "solid-js";
 import { demoModelOutcomes } from "./demo-model-outcomes";
 import { isCalendarMonth, retainedUsageHour } from "../usage/address";
-import type { Common_AccountClient } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_UsageTaskKindTotal,
+} from "../ipc/wire.generated";
 import type {
   LimitsAccount,
   LimitsResult,
@@ -95,6 +98,30 @@ function groups<T>(
 
 function codePoints(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function taskKindTotals(
+  ledger: DemoLedger,
+  projectId: string | undefined,
+): Common_UsageTaskKindTotal[] {
+  // These are cumulative task journal figures, separate from the hourly demo.
+  const perProject: readonly Common_UsageTaskKindTotal[] = [
+    { kind: "critical", tasks: 2, counted_tokens: 153_510 },
+    { kind: "design", tasks: 5, counted_tokens: 406_240 },
+    { kind: "implementation", tasks: 12, counted_tokens: 2_931_476 },
+    { kind: "research", tasks: 3, counted_tokens: 726_300 },
+    { kind: "routine", tasks: 4, counted_tokens: 51_840 },
+  ];
+  const projects = ledger.projects.filter(
+    ({ id }) => projectId === undefined || id === projectId,
+  ).length;
+  return projects === 0
+    ? []
+    : perProject.map(({ kind, tasks, counted_tokens }) => ({
+        kind,
+        tasks: tasks * projects,
+        counted_tokens: counted_tokens * projects,
+      }));
 }
 
 export function createDemoUsageSource(
@@ -314,6 +341,7 @@ export function createDemoUsageSource(
     filter = {},
     limit = 1_000,
     matrix,
+    task_kinds,
   }: SpendArgs): SpendResult {
     const range = times(period);
     const calendar = isCalendarMonth(period);
@@ -422,6 +450,9 @@ export function createDemoUsageSource(
       unallocated,
       coverage: coverage(filter),
       ...(matrix && by === "project" ? { matrix: matrixOf() } : {}),
+      ...(task_kinds
+        ? { task_kinds: taskKindTotals(ledger(), filter.project_id) }
+        : {}),
       ...(calendar
         ? {
             month_coverage: {

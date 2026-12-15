@@ -1775,6 +1775,7 @@ export type Common_usage_spend_args = {
   filter?: Common_UsageSpendFilter;
   limit?: number;
   matrix?: boolean;
+  task_kinds?: boolean;
 };
 
 export type Common_usage_spend_result = {
@@ -1790,6 +1791,7 @@ export type Common_usage_spend_result = {
   rates: Common_UsageRate[];
   month_coverage?: Common_UsageMonthCoverage;
   matrix?: Common_UsageSpendMatrix;
+  task_kinds?: Common_UsageTaskKindTotal[];
 };
 
 export type Common_usage_models_args = {
@@ -3361,6 +3363,12 @@ export type Common_UsageMonthCoverage = {
 export type Common_UsageSpendMatrix = {
   columns: Common_UsageMatrixColumn[];
   rows: Common_UsageMatrixRow[];
+};
+
+export type Common_UsageTaskKindTotal = {
+  kind: Common_TaskKind;
+  tasks: number;
+  counted_tokens: number;
 };
 
 export type Common_UsagePeriod = "24h" | "7d" | "30d";

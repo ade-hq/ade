@@ -2902,10 +2902,6 @@ export const en = {
       title: "Projects × accounts",
       project: "Project",
       total: "Total",
-      taskKinds: "Task kinds",
-      taskEmpty: "Usage by task kind is unavailable",
-      taskHint:
-        "ADE records assignment totals without the dates needed to put them in this period.",
       unavailable:
         "This core does not provide the project and account breakdown.",
       accounts: "Account columns",
@@ -2913,15 +2909,26 @@ export const en = {
       next: "Next accounts",
       order: "Account order",
       client: "By client",
-      api: "API accounts first",
+      api: "Sort with API accounts first",
       emptyCell: "No recorded usage",
       more: "Show more projects",
       scroll: "Project and account table",
+      scrollHint: "Scroll the table right to see the remaining accounts.",
       legend:
         "Counted tokens and API list-price equivalents. Select a column title to sort projects.",
     },
+    taskKindSpend: {
+      title: "Task kinds",
+      allTime: "All time",
+      kind: "Task kind",
+      tasks: "Tasks",
+      empty: "No usage recorded for tasks.",
+      unavailable: "This core does not provide usage by task kind.",
+      priceHint:
+        "API list-price totals are unavailable because adehq stores task totals without request dates.",
+    },
     monthCoverage: {
-      utc: "Months use UTC.",
+      utc: "Months use UTC because adehq stores usage in whole UTC hours.",
       launchHistory:
         "Launch history covers 90 days. Older gaps may be missing from the count.",
       outsideRetention: "This month is outside the usage retention period.",
@@ -2951,7 +2958,7 @@ export const en = {
       budget: {
         balance: "Provider balance",
         cycle: "Billing cycle",
-        unavailable: "Unavailable",
+        unavailable: "unavailable (the provider does not report it)",
         noCaps: "No project budgets set for this account.",
         informational: "Displayed budgets do not stop work.",
         cap: (amount: string, period: string) => `Budget ${amount} · ${period}`,
@@ -3034,7 +3041,7 @@ export const en = {
         claude_statusline: "Claude Code status line",
         claude_usage_command: "Claude Code /usage command",
         claude_usage_control: "Claude Code usage control",
-        codex_app_server: "Codex app-server",
+        codex_app_server: "Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "Qwen Code quota error",
         qwen_console: "Qwen console",
@@ -3044,7 +3051,7 @@ export const en = {
         claude_statusline: "the Claude Code status line",
         claude_usage_command: "the Claude Code /usage command",
         claude_usage_control: "the Claude Code usage control request",
-        codex_app_server: "the Codex app-server",
+        codex_app_server: "Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "the Qwen Code quota error",
         qwen_console: "the Qwen console",

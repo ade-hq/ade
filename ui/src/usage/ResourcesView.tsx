@@ -148,7 +148,7 @@ export function ResourcesView(props: {
           value={props.place.part}
           onChange={(part) => props.onChange({ part })}
         />
-        <Show when={props.place.part === "spend"}>
+        <Show when={props.place.part === "spend" && by() !== "task-kind"}>
           <SpendPeriods place={props.place} onChange={props.onChange} />
         </Show>
         <Show when={props.place.part === "models"}>

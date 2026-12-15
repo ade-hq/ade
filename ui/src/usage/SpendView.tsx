@@ -535,6 +535,56 @@ function MonthCoverage(props: { result: SpendResult }) {
   );
 }
 
+function TaskKindSpend(props: { result: SpendResult }) {
+  const labels = strings.usage.taskKindSpend;
+  const kinds = strings.usage.modelOutcomes.kinds;
+  const rows = () => props.result.task_kinds;
+  return (
+    <>
+      <p class="usage-group">{labels.allTime}</p>
+      <Show
+        when={rows()?.length}
+        fallback={
+          <p class="section-empty">
+            {rows() ? labels.empty : labels.unavailable}
+          </p>
+        }
+      >
+        <table
+          class="usage-table usage-task-kind-table"
+          aria-label={labels.title}
+        >
+          <thead>
+            <tr>
+              <th scope="col">{labels.kind}</th>
+              <th scope="col" class="usage-number">
+                {labels.tasks}
+              </th>
+              <th scope="col" class="usage-number">
+                {text.columns.tokens}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={rows()}>
+              {(row) => (
+                <tr>
+                  <th scope="row">{kinds[row.kind]}</th>
+                  <td class="usage-number">{strings.number(row.tasks)}</td>
+                  <td class="usage-number">
+                    {text.amount(row.counted_tokens)}
+                  </td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+        <p class="muted">{labels.priceHint}</p>
+      </Show>
+    </>
+  );
+}
+
 export function SpendView(props: {
   scope: string | null;
   period: Period;
@@ -564,17 +614,24 @@ export function SpendView(props: {
   let list: HTMLUListElement | undefined;
   const watch = source.watchSpend(() => {
     const selected = props.by;
-    return selected === "task-kind"
-      ? null
-      : {
-          period: props.period,
-          by: selected === "matrix" ? "project" : selected,
-          limit: props.wide || all() || matrixView() ? allRows : firstRows,
-          ...(matrixView() ? { matrix: true } : {}),
-          ...(props.scope === null
-            ? {}
-            : { filter: { project_id: props.scope } }),
-        };
+    const scope =
+      props.scope === null ? {} : { filter: { project_id: props.scope } };
+    if (selected === "task-kind") {
+      return {
+        period: "24h",
+        by: "project",
+        limit: 1,
+        task_kinds: true,
+        ...scope,
+      };
+    }
+    return {
+      period: props.period,
+      by: selected === "matrix" ? "project" : selected,
+      limit: props.wide || all() || matrixView() ? allRows : firstRows,
+      ...(matrixView() ? { matrix: true } : {}),
+      ...scope,
+    };
   });
   const land = createLanding(
     () => list,
@@ -608,7 +665,7 @@ export function SpendView(props: {
                 ? [{ id, label: strings.usage.matrix.option }]
                 : [];
             if (id === "task-kind")
-              return [{ id, label: strings.usage.matrix.taskKinds }];
+              return [{ id, label: strings.usage.taskKindSpend.title }];
             return props.offered.includes(id)
               ? [{ id, label: strings.usage.by[id] }]
               : [];
@@ -618,12 +675,9 @@ export function SpendView(props: {
         onChange={props.onBy}
       />
       <Show when={taskView()}>
-        <p class="section-empty">
-          <span class="section-empty-title">
-            {strings.usage.matrix.taskEmpty}
-          </span>
-          <span>{strings.usage.matrix.taskHint}</span>
-        </p>
+        <Answer watch={watch}>
+          {(result) => <TaskKindSpend result={result()} />}
+        </Answer>
       </Show>
       <Show when={matrixView()}>
         <Answer watch={watch}>

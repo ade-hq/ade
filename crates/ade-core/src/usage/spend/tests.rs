@@ -34,6 +34,7 @@ fn args(by: UsageDimension, period: UsagePeriod) -> UsageSpendArgs {
         filter: None,
         limit: None,
         matrix: None,
+        task_kinds: None,
     }
 }
 

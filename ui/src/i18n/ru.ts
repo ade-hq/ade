@@ -2900,10 +2900,6 @@ export const ru: typeof en = {
       title: "Проекты × аккаунты",
       project: "Проект",
       total: "Итого",
-      taskKinds: "Виды задач",
-      taskEmpty: "Расход по видам задач недоступен",
-      taskHint:
-        "ADE хранит итог по назначению без дат, по которым можно отнести расход к выбранному периоду.",
       unavailable:
         "Эта версия ядра не возвращает разбивку по проектам и аккаунтам.",
       accounts: "Столбцы аккаунтов",
@@ -2911,15 +2907,27 @@ export const ru: typeof en = {
       next: "Следующие аккаунты",
       order: "Порядок аккаунтов",
       client: "По клиентам",
-      api: "Сначала API",
+      api: "Сортировать: API-аккаунты первыми",
       emptyCell: "Нет записей",
       more: "Показать ещё проекты",
       scroll: "Таблица проектов и аккаунтов",
+      scrollHint:
+        "Прокрутите таблицу вправо, чтобы увидеть остальные аккаунты.",
       legend:
         "Учтённые токены и суммы по ценам API. Нажмите заголовок столбца, чтобы отсортировать проекты.",
     },
+    taskKindSpend: {
+      title: "Виды задач",
+      allTime: "Всё время",
+      kind: "Вид задачи",
+      tasks: "Задачи",
+      empty: "Нет записей о расходе по задачам.",
+      unavailable: "Эта версия ядра не возвращает расход по видам задач.",
+      priceHint:
+        "Суммы по ценам API недоступны: adehq хранит итоги по задачам без дат запросов.",
+    },
     monthCoverage: {
-      utc: "Месяцы считаются по UTC.",
+      utc: "Месяцы считаются по UTC, потому что adehq хранит расход по часам UTC.",
       launchHistory:
         "История запусков хранится 90 дней. Более ранние пропуски могут не попасть в счётчик.",
       outsideRetention: "Данные за этот месяц уже вышли из срока хранения.",
@@ -2949,7 +2957,7 @@ export const ru: typeof en = {
       budget: {
         balance: "Баланс у провайдера",
         cycle: "Расчётный период",
-        unavailable: "Недоступен",
+        unavailable: "недоступен (провайдер не сообщает)",
         noCaps: "Для этого аккаунта нет бюджетов по проектам.",
         informational: "Указанные бюджеты не останавливают работу.",
         cap: (amount: string, period: string) => `Бюджет ${amount} · ${period}`,
@@ -3031,7 +3039,7 @@ export const ru: typeof en = {
         claude_statusline: "строка состояния Claude Code",
         claude_usage_command: "команда /usage Claude Code",
         claude_usage_control: "запрос лимитов Claude Code",
-        codex_app_server: "app-server Codex",
+        codex_app_server: "Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "ошибка квоты Qwen Code",
         qwen_console: "консоль Qwen",
@@ -3041,7 +3049,7 @@ export const ru: typeof en = {
         claude_statusline: "строку состояния Claude Code",
         claude_usage_command: "команду /usage Claude Code",
         claude_usage_control: "запрос лимитов Claude Code",
-        codex_app_server: "app-server Codex",
+        codex_app_server: "Codex",
         agy_usage: "agy usage",
         qwen_quota_error: "ошибку квоты Qwen Code",
         qwen_console: "консоль Qwen",

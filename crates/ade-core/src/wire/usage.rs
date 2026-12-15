@@ -426,6 +426,8 @@ pub struct UsageSpendArgs {
     pub limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_kinds: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,7 +445,16 @@ pub struct UsageSpendResult {
     pub month_coverage: Option<UsageMonthCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<UsageSpendMatrix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_kinds: Option<Vec<UsageTaskKindTotal>>,
     pub rates: Vec<UsageRate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageTaskKindTotal {
+    pub kind: TaskKind,
+    pub tasks: u64,
+    pub counted_tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

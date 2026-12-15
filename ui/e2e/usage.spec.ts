@@ -422,7 +422,7 @@ const readings: {
   { label: "codex-2", row: /сброс /, bars: "some" },
   {
     label: "codex-3",
-    row: /Проверка .+ через app-server Codex: пригодных окон нет/,
+    row: /Проверка .+ через Codex: пригодных окон нет/,
     detail: [
       "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон",
     ],
@@ -2195,6 +2195,9 @@ for (const viewport of forecastSizes) {
       await expect(detail.locator(".usage-budget")).toContainText(
         "Расчётный период",
       );
+      await expect(
+        detail.getByText("недоступен (провайдер не сообщает)", { exact: true }),
+      ).toHaveCount(2);
       await expect(detail.locator("[data-spend-cap]")).toContainText(
         /Бюджет.+25,00.+последние 7 дней/,
       );
@@ -2260,12 +2263,29 @@ for (const viewport of forecastSizes) {
       await expect(
         matrix.getByRole("rowheader", { name: "Лотос" }),
       ).toBeVisible();
-      await matrix.getByRole("button", { name: "Сначала API" }).click();
+      await matrix
+        .getByRole("button", { name: "Сортировать: API-аккаунты первыми" })
+        .click();
       const apiColumn = matrix.getByRole("columnheader").nth(2);
       await expect(apiColumn).toContainText("claude-old");
       await apiColumn.getByRole("button").click();
       await expect(apiColumn).toHaveAttribute("aria-sort", "descending");
+      await expect(apiColumn.getByRole("button")).not.toHaveAttribute(
+        "aria-pressed",
+      );
       const scrolling = matrix.locator(".usage-matrix-scroll");
+      if (
+        await scrolling.evaluate(
+          (element) => element.scrollWidth > element.clientWidth,
+        )
+      ) {
+        await expect(
+          matrix.getByText(
+            "Прокрутите таблицу вправо, чтобы увидеть остальные аккаунты.",
+          ),
+        ).toBeVisible();
+      }
+      await expect(matrix.getByText(/^≥/u)).toHaveCount(0);
       const firstProject = matrix.locator(".usage-matrix-project").first();
       await expect(firstProject).toHaveText("Старый сайт");
       const wholeProjectName = () =>
@@ -2296,10 +2316,20 @@ for (const viewport of forecastSizes) {
       await split
         .getByRole("button", { name: "Виды задач", exact: true })
         .click();
+      await expect(page.getByText("Всё время", { exact: true })).toBeVisible();
+      const taskKinds = page.getByRole("table", { name: "Виды задач" });
       await expect(
-        page.getByText("Расход по видам задач недоступен"),
+        taskKinds.getByRole("rowheader", { name: "Разработка" }),
       ).toBeVisible();
+      await expect(
+        taskKinds.getByRole("rowheader", { name: "Исследования" }),
+      ).toBeVisible();
+      await expect(taskKinds.getByRole("cell").first()).toHaveText(
+        /[1-9][0-9]*/,
+      );
+      await expect(page.getByRole("group", { name: "Период" })).toHaveCount(0);
       await expect(matrix).toHaveCount(0);
+      await expectWholeForecastWords(taskKinds.locator("th, td"));
       await capture(page, info, "spend-task-kinds");
     });
   });

@@ -616,6 +616,9 @@ pub(super) fn spend(
             launch_history_partial: (from < as_of - TERMINAL_LIFETIME).then_some(true),
         }),
         matrix,
+        task_kinds: (args.task_kinds == Some(true))
+            .then(|| store.task_kind_usage(filter_args.project_id.as_deref()))
+            .transpose()?,
         rates: table.entries_for(&named),
     })
 }

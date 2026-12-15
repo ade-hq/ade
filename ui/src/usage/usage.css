@@ -577,6 +577,10 @@
   text-align: end;
 }
 
+.usage-task-kind-table th[scope="col"]:first-child {
+  inline-size: 44%;
+}
+
 .usage-limits-table thead th:nth-child(1) {
   inline-size: 21%;
 }
@@ -763,7 +767,7 @@
   cursor: pointer;
 }
 
-.usage-matrix-sort[aria-pressed="true"] {
+.usage-matrix-table th[aria-sort] .usage-matrix-sort {
   color: var(--text);
   text-decoration: underline;
   text-underline-offset: 0.2em;

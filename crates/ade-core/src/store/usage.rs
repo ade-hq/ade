@@ -10,7 +10,10 @@ use super::{
 };
 use crate::{
     supervisor::timestamp,
-    wire::agents::{AccountClient, AdapterTokens, UsageArgs, UsageBucket, UsageKey, UsageResult},
+    wire::{
+        agents::{AccountClient, AdapterTokens, UsageArgs, UsageBucket, UsageKey, UsageResult},
+        usage::UsageTaskKindTotal,
+    },
 };
 
 /// What one commit of usage buckets changed (usage.md 5.6).
@@ -580,6 +583,33 @@ const CLOSED_USAGE_TASKS: &str = "
       AND (?3 IS NULL OR project_id = ?3)";
 
 impl Store {
+    pub(crate) fn task_kind_usage(
+        &self,
+        project: Option<&str>,
+    ) -> Result<Vec<UsageTaskKindTotal>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT t.kind, COUNT(DISTINCT t.id) AS tasks,
+                    CAST(MIN(9007199254740991, TOTAL(u.input_tokens)
+                        + TOTAL(u.cache_write_tokens) + TOTAL(u.output_tokens)) AS INTEGER)
+                        AS counted_tokens
+             FROM tasks t
+             JOIN task_assignments a ON a.task_id = t.id
+             JOIN task_usage u ON u.assignment_id = a.id
+             WHERE (?1 IS NULL OR t.project_id = ?1)
+             GROUP BY t.kind
+             ORDER BY t.kind",
+            [project],
+            |row| {
+                Ok(UsageTaskKindTotal {
+                    kind: from_text(row, "kind")?,
+                    tasks: unsigned(row.get("tasks")?)?,
+                    counted_tokens: unsigned(row.get("counted_tokens")?)?,
+                })
+            },
+        )
+    }
+
     pub(crate) fn closed_usage_tasks(
         &self,
         from: Millis,

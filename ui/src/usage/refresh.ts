@@ -156,7 +156,11 @@ export function createLimitsRule(): EventRule<LimitsResult> {
   };
 }
 
-export function createLedgerRule(): EventRule<{ from: string; to: string }> {
+export function createLedgerRule(): EventRule<{
+  from: string;
+  to: string;
+  task_kinds?: readonly unknown[];
+}> {
   const seen = new Set<string>();
   const mark = (terminal: Terminal) =>
     `${terminal.id}:${String(terminal.generation)}`;
@@ -180,6 +184,7 @@ export function createLedgerRule(): EventRule<{ from: string; to: string }> {
         case "usage.changed":
           return (
             result === undefined ||
+            result.task_kinds !== undefined ||
             (Date.parse(event.data.first_hour) < Date.parse(result.to) &&
               Date.parse(event.data.last_hour) >= Date.parse(result.from))
           );

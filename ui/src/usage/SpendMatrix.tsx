@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createSignal, onCleanup } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import type { Common_UsageMatrixAmount } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -20,7 +20,13 @@ function Amount(props: { value: Common_UsageMatrixAmount | undefined }) {
       {(value) => (
         <>
           <span>{strings.usage.spend.amount(value().counted_tokens)}</span>
-          <span class="muted">{priceShort(value(), true)}</span>
+          <span class="muted">
+            {value().equivalent.state === "partial"
+              ? strings.usage.spend.cell.pricedFrom(
+                  strings.moneyShort(value().equivalent.amount_micros),
+                )
+              : priceShort(value(), true)}
+          </span>
         </>
       )}
     </Show>
@@ -35,6 +41,12 @@ export function SpendMatrix(props: {
   const [sort, setSort] = createSignal("total");
   const [page, setPage] = createSignal(0);
   const [shown, setShown] = createSignal(projectBatch);
+  const [overflow, setOverflow] = createSignal(false);
+  let scroll: HTMLDivElement | undefined;
+  const observer = new ResizeObserver(() => {
+    if (scroll) setOverflow(scroll.scrollWidth > scroll.clientWidth);
+  });
+  onCleanup(() => observer.disconnect());
   const columns = () =>
     props.matrix.columns
       .map((column, index) => ({ column, index }))
@@ -90,12 +102,7 @@ export function SpendMatrix(props: {
     return rest ? [...sorted, rest] : sorted;
   };
   const sortButton = (id: string, label: string) => (
-    <button
-      type="button"
-      class="usage-matrix-sort"
-      aria-pressed={sort() === id ? "true" : "false"}
-      onClick={() => setSort(id)}
-    >
+    <button type="button" class="usage-matrix-sort" onClick={() => setSort(id)}>
       {label}
     </button>
   );
@@ -136,13 +143,23 @@ export function SpendMatrix(props: {
         </Show>
       </div>
       <p class="muted">{text.legend}</p>
+      <Show when={overflow()}>
+        <p class="muted">{text.scrollHint}</p>
+      </Show>
       <div
         class="usage-matrix-scroll"
         role="region"
         aria-label={text.scroll}
         tabindex="0"
+        ref={(element) => {
+          scroll = element;
+          observer.observe(element);
+        }}
       >
-        <table class="usage-table usage-matrix-table">
+        <table
+          class="usage-table usage-matrix-table"
+          ref={(element) => observer.observe(element)}
+        >
           <thead>
             <tr>
               <th
