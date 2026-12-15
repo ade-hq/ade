@@ -126,7 +126,9 @@ impl Manager {
                 return Err(invalid_argument("/args/account_id", "client_mismatch"));
             }
             match src.binding.client {
-                AccountClient::Codex => return Err(unsupported("client_not_yet")),
+                AccountClient::Codex | AccountClient::OpenCode2 => {
+                    return Err(unsupported("client_not_yet"));
+                }
                 AccountClient::Antigravity => return Err(unsupported("single_account")),
                 _ => {}
             }

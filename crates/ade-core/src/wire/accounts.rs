@@ -98,7 +98,8 @@ wire_enum!(LimitSource {
     CodexAppServer,
     AgyUsage,
     QwenQuotaError,
-    QwenConsole
+    QwenConsole,
+    OpenCode2Console
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,6 +378,10 @@ pub struct AccountClientInfo {
     pub program: Option<String>,
     pub version: Option<String>,
     pub home_variable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_variables: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_available: Option<bool>,
     pub default_home: String,
     pub multi_account: bool,
     pub checked_at: Timestamp,
@@ -523,11 +528,12 @@ wire_enum!(ClientIconId {
     Antigravity,
     GeminiCli,
     CopilotCli,
-    Cursor
+    Cursor,
+    OpenCode2
 });
 
 impl ClientIconId {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::QwenCode,
@@ -535,6 +541,7 @@ impl ClientIconId {
         Self::GeminiCli,
         Self::CopilotCli,
         Self::Cursor,
+        Self::OpenCode2,
     ];
 
     /// The file stem in the icon folder, the same word as on the wire.
@@ -547,6 +554,7 @@ impl ClientIconId {
             Self::GeminiCli => "gemini_cli",
             Self::CopilotCli => "copilot_cli",
             Self::Cursor => "cursor",
+            Self::OpenCode2 => "open_code2",
         }
     }
 }

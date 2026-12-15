@@ -79,14 +79,25 @@ impl LaunchAccount {
             ))
         };
         let platform = &service.platform;
-        let program = platform
-            .shells
-            .resolve_program(OsStr::new(client.executable), env)
-            .map_err(|_| client_not_installed(args.client))?;
-        let client_version = client
-            .launch_version_probe
-            .then(|| detect_version(platform, &program, cwd, env))
-            .flatten();
+        let (program, client_version) = if args.client == AccountClient::OpenCode2 {
+            let home = home
+                .as_deref()
+                .ok_or_else(|| client_not_installed(args.client))?;
+            crate::agents::opencode::prepare_home(platform, home).map_err(|_| internal())?;
+            let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
+            let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
+            (program, Some(version))
+        } else {
+            let program = platform
+                .shells
+                .resolve_program(OsStr::new(client.executable), env)
+                .map_err(|_| client_not_installed(args.client))?;
+            let version = client
+                .launch_version_probe
+                .then(|| detect_version(platform, &program, cwd, env))
+                .flatten();
+            (program, version)
+        };
         Ok(Self {
             account_id: resolution.binding.account_id,
             resolved_by: resolution.binding.resolved_by,
@@ -95,6 +106,25 @@ impl LaunchAccount {
             kind: account.kind,
             client_version,
         })
+    }
+
+    pub(crate) fn qualified_opencode(
+        platform: &Platform,
+        cwd: &Path,
+        scoped: &Environment,
+    ) -> Result<(PathBuf, String), Error<ErrorCode>> {
+        [AccountClient::OpenCode2.program(), "opencode"]
+            .into_iter()
+            .find_map(|name| {
+                let program = platform
+                    .shells
+                    .resolve_program(OsStr::new(name), scoped)
+                    .ok()?;
+                let version = detect_version(platform, &program, cwd, scoped)
+                    .filter(|version| crate::agents::opencode::pinned(version))?;
+                Some((program, version))
+            })
+            .ok_or_else(|| client_not_installed(AccountClient::OpenCode2))
     }
 }
 
@@ -105,7 +135,8 @@ fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {
             AccountClient::ClaudeCode => "Claude Code was not found",
             AccountClient::QwenCode => "Qwen Code was not found",
             AccountClient::Antigravity => "Antigravity CLI was not found",
-            _ => "Codex was not found",
+            AccountClient::OpenCode2 => "OpenCode 2 was not found",
+            AccountClient::Codex => "Codex was not found",
         },
         false,
         json!({"client": client}),
@@ -420,6 +451,10 @@ impl LaunchPlan {
         let file = match self.generation.binding.client {
             AccountClient::QwenCode => crate::agents::qwen::SETTINGS_FILE,
             AccountClient::Antigravity => crate::agents::antigravity::SETTINGS_FILE,
+            AccountClient::OpenCode2 => {
+                crate::agents::opencode::write_tool_plugin(platform, dir)?;
+                crate::agents::opencode::SETTINGS
+            }
             _ => SETTINGS_FILE,
         };
         for (path, content) in &self.files {

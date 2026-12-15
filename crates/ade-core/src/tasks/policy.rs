@@ -217,6 +217,7 @@ fn defaults(
             AccountClient::Codex => TaskVendor::Openai,
             AccountClient::QwenCode => TaskVendor::Alibaba,
             AccountClient::Antigravity => TaskVendor::Google,
+            AccountClient::OpenCode2 => TaskVendor::Unknown,
         })
         .collect();
     TaskPolicy {

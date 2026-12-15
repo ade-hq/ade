@@ -25,6 +25,22 @@
       }
     },
     {
+      "name": "client detection home variables must be an array",
+      "ref": "accounts.schema.json#/$defs/detect_response",
+      "message": {
+        "t": "res", "id": 1, "ev": 1, "ok": true,
+        "result": {
+          "clients": [{
+            "client": "open_code2", "installed": false, "program": null, "version": null,
+            "home_variable": null, "home_variables": "XDG_CONFIG_HOME", "launch_available": false,
+            "default_home": "/fixture/.config/opencode", "multi_account": true,
+            "checked_at": "2026-01-01T00:00:00.000Z"
+          }],
+          "candidates": []
+        }
+      }
+    },
+    {
       "name": "invalid account detect response",
       "ref": "accounts.schema.json#/$defs/detect_response",
       "message": {

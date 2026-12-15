@@ -95,6 +95,7 @@ struct Session {
 }
 
 struct Running {
+    opencode: Mutex<Option<crate::agents::opencode::monitor::Monitor>>,
     /// A Codex role's tab: its N, recorded by the launch-time poll of homes.md 3.3.
     codex_role: bool,
     codex_native: std::sync::OnceLock<crate::homes::codex_process::Recorded>,
@@ -208,6 +209,9 @@ impl Manager {
         report: &ReportArgs,
         peer: Option<crate::homes::codex_process::ProcessStamp>,
     ) -> ReportOutcome {
+        if report.source == crate::wire::agents::AdapterReportSource::OpenCode2Server {
+            return ReportOutcome::HookNotInstalled;
+        }
         let id = &report.terminal_id;
         let Some(store) = service.store_handle() else {
             return ReportOutcome::StoreUnavailable;
@@ -448,6 +452,23 @@ impl Manager {
             ClaudeReport::DisplayOnly
         } else {
             ClaudeReport::Rejected
+        })
+    }
+
+    pub(crate) fn opencode_endpoint(
+        &self,
+        store: &Store,
+        account: &str,
+    ) -> Option<crate::agents::opencode::server::Endpoint> {
+        let sessions = self.sessions.lock().expect("PTY sessions poisoned");
+        sessions.values().find_map(|session| {
+            let process = session.running()?;
+            let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+            let monitor = monitor.as_ref()?;
+            let binding = store
+                .claude_account(&session.id, process.generation)
+                .ok()??;
+            (binding.account_id == account).then(|| monitor.endpoint.clone())
         })
     }
 

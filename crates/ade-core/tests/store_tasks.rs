@@ -64,7 +64,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(17));
+    assert_eq!(status.schema_version, Some(18));
     let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
     let after = Connection::open(&database).unwrap();
     for (table, query, expected) in records {
@@ -100,6 +100,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(14), Value::Integer(15)],
             vec![Value::Integer(15), Value::Integer(16)],
             vec![Value::Integer(16), Value::Integer(17)],
+            vec![Value::Integer(17), Value::Integer(18)],
         ]
     );
 }
@@ -140,7 +141,7 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(17));
+    assert_eq!(status.schema_version, Some(18));
     let current = Connection::open(db).unwrap();
     let backup_name: String = current
         .query_row(
@@ -150,6 +151,13 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
         )
         .unwrap();
     let backup_path = paths.dirs().state.join("backups").join(&backup_name);
+    let intermediate: String = current
+        .query_row(
+            "SELECT path FROM backups WHERE from_version = 16",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     let latest = status.last_backup.unwrap();
     let backup =
         Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -167,9 +175,14 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
                 Value::Integer(16)
             ],
             vec![
-                Value::Text(latest_name.into()),
+                Value::Text(intermediate),
                 Value::Integer(16),
                 Value::Integer(17)
+            ],
+            vec![
+                Value::Text(latest_name.into()),
+                Value::Integer(17),
+                Value::Integer(18)
             ],
         ]
     );
@@ -402,7 +415,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(17));
+    assert_eq!(status.schema_version, Some(18));
     let after = Connection::open(database).unwrap();
     let v11_backup: String = after
         .query_row(
@@ -430,6 +443,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
             vec![Value::Integer(14), Value::Integer(15)],
             vec![Value::Integer(15), Value::Integer(16)],
             vec![Value::Integer(16), Value::Integer(17)],
+            vec![Value::Integer(17), Value::Integer(18)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

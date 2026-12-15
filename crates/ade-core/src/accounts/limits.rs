@@ -106,6 +106,36 @@ impl Policy {
 }
 
 impl Service {
+    fn read_opencode_limits(&self, initial: &AccountRecord) -> Result<ReadLimitsResult> {
+        let id = &initial.account.id;
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let endpoint = {
+            let store = handle.lock().expect("store poisoned");
+            self.pty.opencode_endpoint(&store, id)
+        };
+        let reading = endpoint.and_then(|endpoint| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            let data = runtime.block_on(endpoint.quota()).ok()?;
+            crate::agents::opencode::quota::read(data, now())
+        });
+        let at = now();
+        let mut store = handle.lock().expect("store poisoned");
+        let mut row = get(&store, id)?;
+        if row.account.updated_at == initial.account.updated_at
+            && row.file_id == initial.file_id
+            && let Some(reading) = reading
+            && store
+                .save_account_limits(&mut row, Some(reading), at)
+                .map_err(store_error)?
+        {
+            self.publish_account(row.clone(), false);
+        }
+        Ok(self.limit_result(id, row.account.limits, at))
+    }
+
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let lock = self.accounts.limits.probe_lock(id);
@@ -165,6 +195,9 @@ impl Service {
             (row, source)
         };
 
+        if source == LimitSource::OpenCode2Console {
+            return self.read_opencode_limits(&row);
+        }
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).

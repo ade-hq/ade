@@ -1955,7 +1955,7 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(17));
+    assert_eq!(status.schema_version, Some(18));
     let connection = Connection::open(database).unwrap();
     let v12_backup: String = connection
         .query_row(

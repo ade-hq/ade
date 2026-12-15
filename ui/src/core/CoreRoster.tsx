@@ -60,6 +60,7 @@ export function rosterTone(terminal: Common_Terminal): Tone {
 export function rosterModel(
   roleInfo: Pick<Common_AdapterRole, "client" | "model">,
 ) {
+  if (roleInfo.client === "open_code2") return roleInfo.model ?? role.default;
   return clientModel({
     client: teamClient[roleInfo.client],
     model: roleInfo.model ?? role.default,

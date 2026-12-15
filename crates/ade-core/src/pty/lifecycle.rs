@@ -528,6 +528,7 @@ impl Manager {
         if !signing_in {
             cli_environment(&service.platform.paths.dirs().data, &mut spec.env);
         }
+        let mut opencode = None;
         let child = role
             .as_mut()
             .map_or(Ok(()), |plan| {
@@ -568,6 +569,22 @@ impl Manager {
                 Ok(())
             })
             .and_then(|()| {
+                if let Some(plan) = role.as_ref().filter(|plan| {
+                    plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
+                }) {
+                    let attached =
+                        crate::agents::opencode::server::attach(&service.platform, &mut spec, plan)
+                            .and_then(crate::agents::opencode::monitor::Monitor::start)
+                            .map_err(|_| {
+                                error(
+                                    ErrorCode::SpawnFailed,
+                                    "OpenCode 2 private server could not start",
+                                    false,
+                                    json!({"platform_code": "opencode_server"}),
+                                )
+                            })?;
+                    opencode = Some(attached);
+                }
                 let spawn = |spec: &LaunchSpec| {
                     service
                         .platform
@@ -691,6 +708,7 @@ impl Manager {
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
         let process = Arc::new(Running {
+            opencode: Mutex::new(opencode),
             codex_role: codex_account.is_some(),
             codex_native: std::sync::OnceLock::new(),
             generation: row.generation,
@@ -1059,6 +1077,14 @@ impl Manager {
             self.pump(service, session, &mut streams);
             session.ring.head()
         };
+        if let Some(monitor) = process
+            .opencode
+            .lock()
+            .expect("OpenCode monitor poisoned")
+            .as_ref()
+        {
+            monitor.reconcile_at_exit();
+        }
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -1077,10 +1103,23 @@ impl Manager {
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
             }
-            if store
-                .sync_claude_usage(&row.id, &mut adapter, true)
-                .is_err()
+            let usage = match process
+                .opencode
+                .lock()
+                .expect("OpenCode monitor poisoned")
+                .as_ref()
             {
+                Some(monitor) => monitor.apply(&mut adapter, |records| {
+                    store.write_opencode_usage(
+                        &row.id,
+                        process.generation,
+                        &monitor.session,
+                        records,
+                    )
+                }),
+                None => store.sync_claude_usage(&row.id, &mut adapter, true),
+            };
+            if usage.is_err() {
                 service.trace("adapter.usage.drain_failed");
                 if !adapter
                     .binding
@@ -1464,9 +1503,27 @@ fn update_adapter(
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }
-    store
-        .sync_claude_usage(&session.id, &mut adapter, false)
-        .map_err(store_failure)?;
+    if let Some(monitor) = process
+        .opencode
+        .lock()
+        .expect("OpenCode monitor poisoned")
+        .as_ref()
+    {
+        monitor
+            .apply(&mut adapter, |records| {
+                store.write_opencode_usage(
+                    &session.id,
+                    process.generation,
+                    &monitor.session,
+                    records,
+                )
+            })
+            .map_err(store_failure)?;
+    } else {
+        store
+            .sync_claude_usage(&session.id, &mut adapter, false)
+            .map_err(store_failure)?;
+    }
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
@@ -1903,9 +1960,9 @@ fn launch_spec(
     sign_in: Option<&AccountBinding>,
 ) -> Result<(Shell, LaunchSpec)> {
     let shells = service.platform.shells.as_ref();
-    let env = terminal_environment(service)?;
+    let mut env = terminal_environment(service)?;
     let (program, args) = if let Some(binding) = sign_in {
-        let (program, args) = service.account_login_command(binding, &env)?;
+        let (program, args) = service.account_login_command(binding, &mut env)?;
         (program, args.iter().copied().map(Into::into).collect())
     } else if let Some(shell) = shell
         && let Some(program) = shell.program

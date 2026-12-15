@@ -98,6 +98,7 @@ fn loaded(
                 &["QWEN.md", "AGENTS.md", ".qwen/QWEN.local.md"],
             );
         }
+        AccountClient::OpenCode2 => explicit(&mut paths, root, &["AGENTS.md"]),
         AccountClient::Antigravity => {
             for names in [
                 ["AGENTS.md", "GEMINI.md"],

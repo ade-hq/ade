@@ -18,6 +18,7 @@ pub(crate) mod codex_binding;
 pub(crate) mod folder_trust;
 pub mod mcp;
 pub mod memory;
+pub(crate) mod opencode;
 pub(crate) mod qwen;
 
 use ade_platform::{PlatformConfig, Stage, hook_shell_command};

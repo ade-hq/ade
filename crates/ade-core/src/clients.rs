@@ -11,7 +11,7 @@ use crate::{
     agents::{
         antigravity,
         claude::{LaunchPlan, LaunchRequest},
-        codex, qwen,
+        codex, opencode, qwen,
     },
     wire::{
         accounts::LimitSource,
@@ -26,6 +26,7 @@ pub enum ClientFamily {
     Codex,
     QwenCode,
     Antigravity,
+    OpenCode,
 }
 
 /// The core's adapter revision for a client. It is independent of the installed CLI version.
@@ -35,12 +36,17 @@ pub enum ClientAdapter {
     CodexV1,
     QwenCodeV1,
     AntigravityV1,
+    OpenCode2V1,
 }
 
 impl ClientAdapter {
     pub const fn version(self) -> i64 {
         match self {
-            Self::ClaudeCodeV1 | Self::CodexV1 | Self::QwenCodeV1 | Self::AntigravityV1 => 1,
+            Self::ClaudeCodeV1
+            | Self::CodexV1
+            | Self::QwenCodeV1
+            | Self::AntigravityV1
+            | Self::OpenCode2V1 => 1,
         }
     }
 
@@ -55,6 +61,7 @@ impl ClientAdapter {
             Self::CodexV1 => codex::launch(request, env, at),
             Self::QwenCodeV1 => qwen::launch(request, env, at),
             Self::AntigravityV1 => antigravity::launch(request, env, at),
+            Self::OpenCode2V1 => opencode::launch(request, env, at),
         }
     }
 }
@@ -97,6 +104,84 @@ pub(crate) enum WindowsInstall {
     LocalAppData(&'static [&'static str]),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct XdgRoot {
+    pub variable: &'static str,
+    pub account_child: &'static str,
+    pub owner_default: &'static str,
+}
+
+pub(crate) const OPENCODE_ROOTS: [XdgRoot; 4] = [
+    XdgRoot {
+        variable: "XDG_CONFIG_HOME",
+        account_child: "config",
+        owner_default: ".config",
+    },
+    XdgRoot {
+        variable: "XDG_DATA_HOME",
+        account_child: "data",
+        owner_default: ".local/share",
+    },
+    XdgRoot {
+        variable: "XDG_CACHE_HOME",
+        account_child: "cache",
+        owner_default: ".cache",
+    },
+    XdgRoot {
+        variable: "XDG_STATE_HOME",
+        account_child: "state",
+        owner_default: ".local/state",
+    },
+];
+
+pub(crate) enum HomeLayout {
+    Fixed,
+    Vendor(&'static str),
+    Xdg(&'static [XdgRoot]),
+}
+
+impl HomeLayout {
+    pub(crate) fn variables(&self) -> Vec<&'static str> {
+        match self {
+            Self::Fixed => Vec::new(),
+            Self::Vendor(name) => vec![name],
+            Self::Xdg(roots) => roots.iter().map(|root| root.variable).collect(),
+        }
+    }
+
+    pub(crate) fn multi_account(&self) -> bool {
+        !matches!(self, Self::Fixed)
+    }
+
+    pub(crate) fn owner_paths(
+        &self,
+        env: Option<&Environment>,
+        home: &Path,
+        default: &str,
+    ) -> Vec<PathBuf> {
+        let absolute = |variable: &str| {
+            env.and_then(|env| env.get(std::ffi::OsStr::new(variable)))
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        match self {
+            Self::Fixed => vec![home.join(default)],
+            Self::Vendor(variable) => [Some(home.join(default)), absolute(variable)]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Self::Xdg(roots) => roots
+                .iter()
+                .map(|root| {
+                    absolute(root.variable)
+                        .unwrap_or_else(|| home.join(root.owner_default))
+                        .join("opencode")
+                })
+                .collect(),
+        }
+    }
+}
+
 pub struct ClientDefinition {
     pub id: AccountClient,
     pub family: ClientFamily,
@@ -107,7 +192,8 @@ pub struct ClientDefinition {
     pub(crate) launch_version_probe: bool,
     pub storage_name: &'static str,
     pub default_home: &'static str,
-    pub home_variable: Option<&'static str>,
+    pub(crate) home_layout: HomeLayout,
+    pub launch_available: bool,
     pub rulesync_target: &'static str,
     pub report_sources: &'static [AdapterReportSource],
     pub capabilities: ClientCapabilities,
@@ -127,11 +213,16 @@ impl ClientDefinition {
             }
             ClientAdapter::QwenCodeV1 => qwen::runtime_dir(env, cwd, owner_home, account_home),
             ClientAdapter::AntigravityV1 => antigravity::agy_home(owner_home),
+            ClientAdapter::OpenCode2V1 => self
+                .home_layout
+                .owner_paths(Some(env), owner_home, self.default_home)
+                .remove(0),
         }
     }
 }
 
 impl AccountClient {
+    /// Clients offered through the product launch and install paths.
     pub const ALL: [Self; 4] = [
         Self::ClaudeCode,
         Self::Codex,
@@ -139,12 +230,18 @@ impl AccountClient {
         Self::Antigravity,
     ];
 
+    pub const REGISTERED: [Self; 5] = {
+        let [claude, codex, qwen, antigravity] = Self::ALL;
+        [claude, codex, qwen, antigravity, Self::OpenCode2]
+    };
+
     pub const fn definition(self) -> &'static ClientDefinition {
         match self {
             Self::ClaudeCode => &CLAUDE_CODE,
             Self::Codex => &CODEX,
             Self::QwenCode => &QWEN_CODE,
             Self::Antigravity => &ANTIGRAVITY,
+            Self::OpenCode2 => &OPENCODE_2,
         }
     }
 
@@ -152,8 +249,14 @@ impl AccountClient {
         self,
         adapter_version: i64,
     ) -> Option<&'static ClientDefinition> {
-        let definition = self.definition();
-        (definition.adapter.version() == adapter_version).then_some(definition)
+        match (self, adapter_version) {
+            (Self::ClaudeCode, 1) => Some(&CLAUDE_CODE),
+            (Self::Codex, 1) => Some(&CODEX),
+            (Self::QwenCode, 1) => Some(&QWEN_CODE),
+            (Self::Antigravity, 1) => Some(&ANTIGRAVITY),
+            (Self::OpenCode2, 1) => Some(&OPENCODE_2),
+            _ => None,
+        }
     }
 
     pub(crate) fn program(self) -> &'static str {
@@ -161,15 +264,21 @@ impl AccountClient {
     }
 
     pub(crate) fn home_variable(self) -> Option<&'static str> {
-        self.definition().home_variable
+        match self.definition().home_layout {
+            HomeLayout::Vendor(name) => Some(name),
+            HomeLayout::Fixed | HomeLayout::Xdg(_) => None,
+        }
+    }
+
+    pub(crate) fn owner_paths(self, env: Option<&Environment>, home: &Path) -> Vec<PathBuf> {
+        let definition = self.definition();
+        definition
+            .home_layout
+            .owner_paths(env, home, definition.default_home)
     }
 
     pub(crate) fn storage_name(self) -> &'static str {
         self.definition().storage_name
-    }
-
-    pub(crate) fn default_home(self, owner_home: &Path) -> PathBuf {
-        owner_home.join(self.definition().default_home)
     }
 
     pub fn rulesync_target(self) -> &'static str {
@@ -198,7 +307,8 @@ const CLAUDE_CODE: ClientDefinition = ClientDefinition {
     launch_version_probe: true,
     storage_name: "claude_code",
     default_home: ".claude",
-    home_variable: Some("CLAUDE_CONFIG_DIR"),
+    home_layout: HomeLayout::Vendor("CLAUDE_CONFIG_DIR"),
+    launch_available: true,
     rulesync_target: "claudecode",
     report_sources: &[
         AdapterReportSource::ClaudeHook,
@@ -230,7 +340,8 @@ const CODEX: ClientDefinition = ClientDefinition {
     launch_version_probe: false,
     storage_name: "codex",
     default_home: ".codex",
-    home_variable: Some("CODEX_HOME"),
+    home_layout: HomeLayout::Vendor("CODEX_HOME"),
+    launch_available: true,
     rulesync_target: "codexcli",
     report_sources: &[
         AdapterReportSource::CodexNotify,
@@ -256,7 +367,8 @@ const QWEN_CODE: ClientDefinition = ClientDefinition {
     launch_version_probe: true,
     storage_name: "qwen_code",
     default_home: ".qwen",
-    home_variable: Some("QWEN_HOME"),
+    home_layout: HomeLayout::Vendor("QWEN_HOME"),
+    launch_available: true,
     rulesync_target: "qwencode",
     report_sources: &[AdapterReportSource::QwenHook],
     capabilities: ClientCapabilities {
@@ -279,12 +391,37 @@ const ANTIGRAVITY: ClientDefinition = ClientDefinition {
     launch_version_probe: true,
     storage_name: "antigravity",
     default_home: ".gemini/antigravity-cli",
-    home_variable: None,
+    home_layout: HomeLayout::Fixed,
+    launch_available: true,
     rulesync_target: "antigravity-cli",
     report_sources: &[AdapterReportSource::AntigravityHook],
     capabilities: ClientCapabilities {
         limit_probe: Some(LimitSource::AgyUsage),
         effort_options: &["none", "low", "medium", "high", "xhigh", "max"],
+        sandbox_replay: false,
+    },
+};
+
+const OPENCODE_2: ClientDefinition = ClientDefinition {
+    id: AccountClient::OpenCode2,
+    family: ClientFamily::OpenCode,
+    adapter: ClientAdapter::OpenCode2V1,
+    description: ClientDescription::new(
+        "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
+        "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
+    ),
+    executable: "opencode2",
+    windows_install: WindowsInstall::LocalAppData(&["opencode", "bin", "opencode2.exe"]),
+    launch_version_probe: true,
+    storage_name: "open_code2",
+    default_home: ".config/opencode",
+    home_layout: HomeLayout::Xdg(&OPENCODE_ROOTS),
+    launch_available: false,
+    rulesync_target: "opencode",
+    report_sources: &[AdapterReportSource::OpenCode2Server],
+    capabilities: ClientCapabilities {
+        limit_probe: Some(LimitSource::OpenCode2Console),
+        effort_options: &[],
         sandbox_replay: false,
     },
 };
@@ -299,11 +436,17 @@ mod tests {
     fn registry_agrees_with_persisted_ids_and_report_ownership() {
         let mut clients = HashSet::new();
         let mut reports = HashSet::new();
-        for client in AccountClient::ALL {
+        for client in AccountClient::REGISTERED {
             let definition = client.definition();
             assert!(clients.insert(definition.id));
             assert_eq!(definition.id, client);
             assert_eq!(serde_json::json!(client), definition.storage_name);
+            assert_eq!(
+                client
+                    .stored_definition(definition.adapter.version())
+                    .map(|row| row.id),
+                Some(client)
+            );
             assert!(!definition.description.en().trim().is_empty());
             assert!(!definition.description.ru().trim().is_empty());
             for source in definition.report_sources {

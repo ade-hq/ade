@@ -27,7 +27,7 @@ use ade_memory::{
 };
 use ade_platform::{Interaction, Paths, SecretKey, SecretStore};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{
     claude::LaunchPlan,
@@ -215,6 +215,10 @@ pub fn launch_set(
                     && effective_on(server, switches)
             }
             AccountClient::Antigravity => false,
+            AccountClient::OpenCode2 => match server.place {
+                Place::PerProject => effective_on(server, switches),
+                Place::Everywhere => server.on,
+            },
         })
         .cloned()
         .collect();
@@ -223,7 +227,8 @@ pub fn launch_set(
         .iter()
         .filter(free)
         .filter(|server| {
-            client != AccountClient::Antigravity
+            client.definition().launch_available
+                && client != AccountClient::Antigravity
                 && home == HomeKind::WrittenByAde
                 && server.place == Place::Everywhere
                 && server.on
@@ -286,6 +291,25 @@ fn qwen_entry(server: &McpServer) -> Value {
     }
 }
 
+fn opencode_entry(server: &McpServer, owner: &Map<String, Value>) -> Value {
+    match &server.transport {
+        Transport::Stdio { command, args } => {
+            let command: Vec<_> = std::iter::once(command).chain(args).collect();
+            let mut environment = owner.clone();
+            environment.extend(
+                server
+                    .env
+                    .iter()
+                    .map(|(key, value)| (key.clone(), json!(value))),
+            );
+            json!({"type": "local", "command": command, "environment": environment})
+        }
+        Transport::Url { url } => {
+            json!({"type": "remote", "url": url, "headers": server.headers})
+        }
+    }
+}
+
 /// `ADE_MCP_ON` of a Codex launch: the committed revision of the catalogue, then the names on.
 /// Codex passes the wrapper only the variables its entry names, so the revision rides in this one.
 pub fn on_value(revision: &str, names: &[&str]) -> String {
@@ -340,6 +364,27 @@ impl LaunchPlan {
                             .set(ON_VARIABLE, on_value(revision, &set.names()));
                         self.note_env_name(ON_VARIABLE);
                         attached.extend(&set.servers);
+                    }
+                }
+                AccountClient::OpenCode2 => {
+                    let environment = super::opencode::original_tool_env(&self.spec.env);
+                    if let Some(settings) = &mut self.settings {
+                        let servers = settings
+                            .as_object_mut()
+                            .expect("OpenCode settings are an object")
+                            .entry("mcp")
+                            .or_insert_with(|| Value::Object(Map::new()))
+                            .as_object_mut()
+                            .expect("ADE writes an MCP object");
+                        for server in &set.servers {
+                            if !servers.contains_key(&server.name) {
+                                servers.insert(
+                                    server.name.clone(),
+                                    opencode_entry(server, &environment),
+                                );
+                                attached.push(server);
+                            }
+                        }
                     }
                 }
                 AccountClient::Antigravity => {}

@@ -222,6 +222,7 @@ struct Recipe {
 fn recipe(client: AccountClient, os: InstallPlatform) -> Recipe {
     let windows = os == InstallPlatform::Windows;
     match (client, windows) {
+        (AccountClient::OpenCode2, _) => unreachable!("disabled clients have no installer"),
         (AccountClient::ClaudeCode, false) => Recipe {
             url: "https://claude.ai/install.sh",
             shell: "bash",
@@ -276,6 +277,10 @@ pub(super) fn offered() -> bool {
     InstallPlatform::current() == InstallPlatform::Linux
 }
 
+pub(super) fn has_recipe(client: AccountClient) -> bool {
+    client != AccountClient::OpenCode2
+}
+
 /// The shell's name from `SHELL`, for the profile file the vendor's script picks.
 fn shell_name(shell: &str) -> &str {
     shell.rsplit(['/', '\\']).next().unwrap_or_default()
@@ -295,7 +300,7 @@ fn profile_files(
     let shell = shell_name(shell);
     let macos = os == InstallPlatform::Macos;
     match client {
-        AccountClient::ClaudeCode => vec![],
+        AccountClient::ClaudeCode | AccountClient::OpenCode2 => vec![],
         AccountClient::Codex => vec![match (macos, shell) {
             (true, "zsh") => "~/.zprofile",
             (true, "bash") => "~/.bash_profile",
@@ -355,6 +360,7 @@ pub(super) fn plan(
     let macos = os == InstallPlatform::Macos;
     let (files, profile_edit, other_hosts, notes): (Vec<&str>, _, Vec<&str>, Vec<InstallNote>) =
         match (client, windows) {
+            (AccountClient::OpenCode2, _) => unreachable!("disabled clients have no installer"),
             (AccountClient::ClaudeCode, false) => (
                 vec![
                     "~/.local/bin/claude",
@@ -661,6 +667,15 @@ impl Service {
         args: &InstallArgs,
     ) -> Result<JsonObject> {
         let client = args.client;
+        super::require_launch_available(client, "account.install")?;
+        if !has_recipe(client) {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "This client has no managed installer",
+                false,
+                json!({"what": "account.install", "reason": "client"}),
+            ));
+        }
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         if let Some(result) = receipt.check(&*store)? {

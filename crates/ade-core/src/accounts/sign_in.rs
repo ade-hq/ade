@@ -241,6 +241,7 @@ impl Service {
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
             AccountClient::Antigravity => Some(agy_probe(self, row, at).0),
+            AccountClient::OpenCode2 => None,
         }
         .unwrap_or_else(|| AccountSignIn {
             checked_at: Some(timestamp(at)),
@@ -353,6 +354,7 @@ impl Service {
 
     pub(crate) fn sign_in_account(&self, store: &Store, id: &str) -> Result<AccountRecord> {
         let row = get(store, id)?;
+        super::require_launch_available(row.account.client, "account.sign_in")?;
         if row.account.kind != AccountKind::Subscription
             || matches!(
                 row.account.sign_in.method.as_deref(),
@@ -378,9 +380,20 @@ impl Service {
     pub(crate) fn account_login_command(
         &self,
         binding: &crate::wire::accounts::AccountBinding,
-        env: &Environment,
+        env: &mut Environment,
     ) -> Result<(PathBuf, &'static [&'static str])> {
         let args = login_args(binding.client).ok_or_else(internal)?;
+        if binding.client == AccountClient::OpenCode2 {
+            let store = self.store_handle().ok_or_else(internal)?;
+            let account =
+                self.sign_in_account(&store.lock().expect("store poisoned"), &binding.account_id)?;
+            let home = account.canonical.as_path();
+            crate::agents::opencode::prepare_home(&self.platform, home).map_err(|_| internal())?;
+            *env = crate::agents::opencode::isolated_environment(std::mem::take(env), home);
+            let (program, _) =
+                crate::claude::LaunchAccount::qualified_opencode(&self.platform, home, env)?;
+            return Ok((program, args));
+        }
         let program = detection::program(&self.platform, binding.client, env)
             .ok_or_else(|| unusable(&binding.account_id, "client_not_installed"))?;
         Ok((program, args))
@@ -393,6 +406,7 @@ fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
         AccountClient::Codex => Some(&["login"]),
         // The owner types `/auth` in the tab (accounts.md 1.8).
         AccountClient::QwenCode => Some(&[]),
+        AccountClient::OpenCode2 => Some(&["--standalone", "auth", "login"]),
         AccountClient::Antigravity => None,
     }
 }

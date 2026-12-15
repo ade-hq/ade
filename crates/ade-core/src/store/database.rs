@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 17;
+pub(super) const SCHEMA_VERSION: u64 = 18;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -282,6 +282,8 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v15(&transaction)?;
     install_v16(&transaction)?;
     install_v17(&transaction)?;
+    install_v18(&transaction)?;
+    check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
     Ok(connection)
@@ -338,7 +340,7 @@ fn migrate(
 
     status.last_backup = Some(final_path.to_string_lossy().into_owned());
     enable_wal(connection)?;
-    let rebuild = version == 3;
+    let rebuild = matches!(version, 3 | 17);
     if rebuild {
         connection.pragma_update(None, "foreign_keys", false)?;
     }
@@ -375,6 +377,7 @@ fn migrate_transaction(
         14 => install_v15(&transaction)?,
         15 => install_v16(&transaction)?,
         16 => install_v17(&transaction)?,
+        17 => install_v18(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -391,15 +394,19 @@ fn migrate_transaction(
             at
         ],
     )?;
-    let mut check = transaction.prepare("PRAGMA foreign_key_check")?;
+    check_foreign_keys(&transaction)?;
+    transaction.pragma_update(None, "user_version", (version + 1) as i64)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn check_foreign_keys(connection: &Connection) -> Result<(), StoreError> {
+    let mut check = connection.prepare("PRAGMA foreign_key_check")?;
     if check.query([])?.next()?.is_some() {
         return Err(StoreError::InvalidData(
             "migration failed the foreign key check",
         ));
     }
-    drop(check);
-    transaction.pragma_update(None, "user_version", (version + 1) as i64)?;
-    transaction.commit()?;
     Ok(())
 }
 
@@ -518,6 +525,11 @@ fn install_v16(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v17(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v17.sql"))?;
+    Ok(())
+}
+
+fn install_v18(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v18.sql"))?;
     Ok(())
 }
 
@@ -676,6 +688,188 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn version_18_rebuild_preserves_accounts_roles_and_account_cleanup() {
+        use crate::{
+            store::Change,
+            wire::accounts::{AccountClient, AccountKind, AccountSignIn},
+        };
+        use rusqlite::types::Value;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let state = &paths.dirs().state;
+        paths.ensure_private_dir(state).unwrap();
+        let db = state.join(DATABASE);
+        paths.create_private_file(&db).unwrap();
+        let rows = |connection: &Connection, table: &str| -> Vec<Vec<Value>> {
+            let mut query = connection
+                .prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))
+                .unwrap();
+            let columns = query.column_count();
+            query
+                .query_map([], |row| {
+                    (0..columns).map(|column| row.get(column)).collect()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let objects = |connection: &Connection| -> Vec<Vec<Value>> {
+            let mut query = connection
+                .prepare(
+                    "SELECT name, type, sql FROM sqlite_schema WHERE name IN
+                 ('accounts_live_home','accounts_one_default','roles_live_key',
+                  'terminals_role','control_account_changed') ORDER BY name",
+                )
+                .unwrap();
+            query
+                .query_map([], |row| Ok(vec![row.get(0)?, row.get(1)?, row.get(2)?]))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let tables = [
+            "accounts",
+            "roles",
+            "terminals",
+            "role_accounts",
+            "terminal_accounts",
+            "project_accounts",
+            "control_overage",
+        ];
+        let legacy = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        super::task_store_fixture::legacy_schema(&legacy, 16);
+        install_v17(&legacy).unwrap();
+        legacy.pragma_update(None, "user_version", 17).unwrap();
+        legacy.execute_batch(
+            "INSERT INTO projects (id,key,name,path,canonical_path,common_dir,common_dir_file_id,
+               file_id,default_branch,state,added_at,updated_at)
+             VALUES ('p','project','Project','/project','/project','/project/.git','11:2',
+               '11:1','main','ok',1,1);",
+        ).unwrap();
+        let sign_in = serde_json::to_string(&AccountSignIn::default()).unwrap();
+        for (id, path, default) in [
+            ("a", "/accounts/a", true),
+            ("b", "/accounts/b", false),
+            ("c", "/accounts/c", false),
+        ] {
+            legacy
+                .execute(
+                    "INSERT INTO accounts VALUES
+                 (?1,'codex',?1,'subscription','possible',?2,?2,'11:3','ade','created',?3,
+                  'ade',10,?4,11,12,NULL,83,1)",
+                    params![id, path, default, sign_in],
+                )
+                .unwrap();
+        }
+        legacy.execute_batch(
+            "INSERT INTO roles VALUES ('r','p','worker','Worker','codex','model','high',NULL,
+               NULL,'[]','never_started',9,10,11,NULL,'First prompt','{}','worker',
+               '{\"kind\":\"owner\"}','{}');
+             INSERT INTO terminals
+               (id,project_id,cwd,cwd_canonical,shell_program,shell_args,env_names,cols,rows,
+                state,generation,position,created_at,updated_at,role_id)
+               VALUES ('t','p','/project','/project','/bin/sh','[]','[]',80,24,'starting',1,0,1,1,'r');
+             INSERT INTO role_accounts VALUES ('r','codex','a');
+             INSERT INTO terminal_accounts VALUES ('t','codex','a','role');
+             INSERT INTO project_accounts VALUES ('p','a',1,NULL);
+             INSERT INTO control_overage VALUES ('p','a','possible',1),('p','b','possible',1),
+                ('p','c','unknown',1);"
+        ).unwrap();
+        let original = tables.map(|table| rows(&legacy, table));
+        let normalize = |value: &Value| match value {
+            Value::Text(text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+            other => format!("{other:?}"),
+        };
+        let schema_before: Vec<_> = objects(&legacy).iter().flatten().map(normalize).collect();
+        drop(legacy);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(paths, &guard).unwrap();
+        assert_eq!(store.status().unwrap().schema_version, Some(18));
+        let backup = PathBuf::from(store.status().unwrap().last_backup.unwrap());
+        assert!(matches!(
+            verify_backup(&backup, Some(17)).unwrap(),
+            Verdict::Valid
+        ));
+        assert_eq!(tables.map(|table| rows(&store.connection, table)), original);
+        assert_eq!(
+            schema_before,
+            objects(&store.connection)
+                .iter()
+                .flatten()
+                .map(normalize)
+                .collect::<Vec<_>>()
+        );
+        check_foreign_keys(&store.connection).unwrap();
+        assert_eq!(
+            store
+                .connection
+                .pragma_query_value(None, "foreign_keys", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let mut removed = store.account("a").unwrap().unwrap();
+        removed.removed_at = Some(20);
+        store.apply(&[Change::PutAccount(&removed)]).unwrap();
+        let mut changed = store.account("b").unwrap().unwrap();
+        changed.account.kind = AccountKind::ApiKey;
+        changed.account.limit_ceiling_percent = None;
+        store.apply(&[Change::PutAccount(&changed)]).unwrap();
+        assert_eq!(
+            rows(&store.connection, "control_overage"),
+            vec![vec![
+                Value::Text("p".into()),
+                Value::Text("c".into()),
+                Value::Text("unknown".into()),
+                Value::Integer(1)
+            ]]
+        );
+        for sql in [
+            "UPDATE accounts SET kind = 'invalid' WHERE id = 'c'",
+            "UPDATE accounts SET limit_ceiling_percent = 101 WHERE id = 'c'",
+            "UPDATE accounts SET adapter_version = 0 WHERE id = 'c'",
+            "UPDATE roles SET seat = 'invalid' WHERE id = 'r'",
+        ] {
+            assert!(store.connection.execute(sql, []).is_err());
+        }
+        store
+            .connection
+            .execute(
+                "UPDATE accounts SET client = 'open_code2' WHERE id = 'c'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.account("c").unwrap().unwrap().account.client,
+            AccountClient::OpenCode2
+        );
+        store
+            .connection
+            .execute(
+                "UPDATE accounts SET client = 'unknown_client' WHERE id = 'c'",
+                [],
+            )
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE roles SET client = 'unknown_client' WHERE id = 'r'",
+                [],
+            )
+            .unwrap();
+        assert!(store.account("c").is_err());
+        assert!(store.role("r").is_err());
+        drop(store);
+        let reread = Store::open(paths, &guard).unwrap();
+        assert_eq!(
+            reread.status().unwrap().last_backup.as_deref(),
+            backup.to_str()
+        );
+        check_foreign_keys(&reread.connection).unwrap();
+    }
 
     #[test]
     fn migrated_v15_tasks_list_and_journal_decode_through_the_store() {
@@ -870,14 +1064,26 @@ mod tests {
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
         let status = store.status().unwrap();
-        assert_eq!(status.schema_version, Some(17));
+        assert_eq!(status.schema_version, Some(18));
         assert!(!status.last_backup_missing);
         let backup_path = PathBuf::from(status.last_backup.unwrap());
         assert!(matches!(
-            verify_backup(&backup_path, Some(16)).unwrap(),
+            verify_backup(&backup_path, Some(17)).unwrap(),
             Verdict::Valid
         ));
-        let backup = connect(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let legacy_backup: String = store
+            .connection
+            .query_row(
+                "SELECT path FROM backups WHERE from_version = 16 AND to_version = 17",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let backup = connect(
+            &backup_path.with_file_name(legacy_backup),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
         let original_board: String = backup
             .query_row("SELECT board FROM tasks WHERE id = ?1", [OPEN], |row| {
                 row.get(0)
@@ -1105,7 +1311,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(shell, None);
-        assert_eq!(store.status().unwrap().schema_version, Some(17));
+        assert_eq!(store.status().unwrap().schema_version, Some(18));
     }
 
     #[test]

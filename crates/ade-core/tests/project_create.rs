@@ -641,7 +641,7 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = ade_core::store::Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(17));
+    assert_eq!(status.schema_version, Some(18));
     let after = Connection::open(&database).unwrap();
     let backup_name: String = after
         .query_row(
@@ -675,6 +675,18 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
             .extended_code,
         rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
     );
+    let backups = |connection: &Connection| {
+        connection
+            .query_row("SELECT COUNT(*) FROM backups", [], |row| {
+                row.get::<_, u32>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(backups(&after), 4);
+    drop(store);
+    let reopened = ade_core::store::Store::open(paths, &guard).unwrap();
+    assert_eq!(reopened.status().unwrap().last_backup, status.last_backup);
+    assert_eq!(backups(&after), 4);
 }
 
 #[test]

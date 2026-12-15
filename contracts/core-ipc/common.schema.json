@@ -2337,7 +2337,7 @@
     },
     "AdapterReportSource": {
       "description": "Which forwarder sent a report (adapters.md 3).",
-      "enum": ["claude_hook", "claude_statusline", "codex_notify", "codex_hook", "qwen_hook", "antigravity_hook"]
+      "enum": ["claude_hook", "claude_statusline", "codex_notify", "codex_hook", "qwen_hook", "antigravity_hook", "open_code2_server"]
     },
     "AdapterUsageKey": {
       "description": "The order and identity of a usage bucket (adapters.md 8). session_id and model are empty strings when unknown.",
@@ -3148,11 +3148,11 @@
     },
     "AccountClient": {
       "description": "S10 accounts feature, docs/contracts/accounts.md. A client ADE starts: Claude Code, Codex, Qwen Code, Antigravity CLI (1.2).",
-      "enum": ["claude_code", "codex", "qwen_code", "antigravity"]
+      "enum": ["claude_code", "codex", "qwen_code", "antigravity", "open_code2"]
     },
     "ClientIconId": {
       "description": "ADE-23e: a client whose icon ADE shows. The four of AccountClient, then Gemini CLI, GitHub Copilot CLI and Cursor, which ADE starts not yet but whose owners may already keep icons (core-ipc 14).",
-      "enum": ["claude_code", "codex", "qwen_code", "antigravity", "gemini_cli", "copilot_cli", "cursor"]
+      "enum": ["claude_code", "codex", "qwen_code", "antigravity", "gemini_cli", "copilot_cli", "cursor", "open_code2"]
     },
     "ClientIcon": {
       "description": "ADE-23e: the owner's own copy of a client's icon, read at start from <data>/client-icons/<client>.svg or .png (core-ipc 14). The UI shows it through an img element in place of the mark it ships.",
@@ -3296,6 +3296,8 @@
         "program": { "oneOf": [{ "$ref": "#/$defs/DisplayPath" }, { "type": "null" }] },
         "version": { "type": ["string", "null"], "maxLength": 64 },
         "home_variable": { "description": "CLAUDE_CONFIG_DIR, CODEX_HOME, QWEN_HOME; null for Antigravity, which documents none.", "type": ["string", "null"], "maxLength": 64 },
+        "home_variables": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 }, "uniqueItems": true },
+        "launch_available": { "type": "boolean" },
         "default_home": { "$ref": "#/$defs/DisplayPath" },
         "multi_account": { "description": "False when the client documents no way to keep two sign-ins apart (Antigravity).", "type": "boolean" },
         "checked_at": { "$ref": "#/$defs/Timestamp" },
@@ -4676,7 +4678,7 @@
       "required": ["creation_id"],
       "properties": { "creation_id": { "$ref": "#/$defs/Uuid7" } }
     },
-    "AccountLimitSource": {"enum":["claude_statusline","claude_usage_command","claude_usage_control","codex_app_server","agy_usage","qwen_quota_error","qwen_console"]},
+    "AccountLimitSource": {"enum":["claude_statusline","claude_usage_command","claude_usage_control","codex_app_server","agy_usage","qwen_quota_error","qwen_console","open_code2_console"]},
     "UsageTopic": {"description":"Event topic the usage feature adds (usage.md 5.6).","const":"usage"},
     "UsagePeriod": {"description":"24, 168 or 720 whole UTC bucket hours ending with the current one (usage.md 3.1).","enum":["24h","7d","30d"]},
     "UsageDimension": {"enum":["project","account","model","role"]},

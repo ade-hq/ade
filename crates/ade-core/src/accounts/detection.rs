@@ -32,6 +32,9 @@ pub(super) fn program(
     client: AccountClient,
     env: &Environment,
 ) -> Option<PathBuf> {
+    if !client.definition().launch_available {
+        return None;
+    }
     platform
         .shells
         .resolve_program(OsStr::new(client.program()), env)
@@ -78,10 +81,34 @@ pub(super) fn detect(
     let home = platform.paths.home();
     let legacy_global = global_rulesync(home, env);
     let mut candidates = Vec::new();
-    let clients = AccountClient::ALL
+    let clients = AccountClient::REGISTERED
         .into_iter()
         .map(|client| {
-            let default = client.default_home(home);
+            let definition = client.definition();
+            let mut owner_paths = client.owner_paths(Some(env), home).into_iter();
+            let default = owner_paths.next().expect("every client has an owner path");
+            if !definition.launch_available {
+                return AccountClientInfo {
+                    client,
+                    installed: false,
+                    program: None,
+                    version: None,
+                    home_variable: None,
+                    home_variables: Some(
+                        definition
+                            .home_layout
+                            .variables()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                    ),
+                    launch_available: Some(false),
+                    default_home: default.to_string_lossy().into_owned(),
+                    multi_account: definition.home_layout.multi_account(),
+                    checked_at: checked_at.clone(),
+                    install: None,
+                };
+            }
             let canonical = platform.paths.canonicalize(&default).ok();
             candidates.push(candidate(
                 platform,
@@ -90,22 +117,18 @@ pub(super) fn detect(
                 &default,
                 FoundBy::ClientDefault,
             ));
-            if let Some(value) = client
-                .home_variable()
-                .and_then(|name| env.get(OsStr::new(name)))
-            {
-                let path = Path::new(value);
+            for path in owner_paths {
                 // An override is a single absolute directory. A duplicate alias of the
                 // default is already represented by the first candidate.
                 if path.is_absolute()
                     && path != default
-                    && (canonical.is_none() || platform.paths.canonicalize(path).ok() != canonical)
+                    && (canonical.is_none() || platform.paths.canonicalize(&path).ok() != canonical)
                 {
                     candidates.push(candidate(
                         platform,
                         accounts,
                         client,
-                        path,
+                        &path,
                         FoundBy::Environment,
                     ));
                 }
@@ -114,6 +137,7 @@ pub(super) fn detect(
             let missing = program.is_none();
             let version = program
                 .as_deref()
+                .filter(|_| client != AccountClient::OpenCode2)
                 .and_then(|program| read_version(client, program));
             AccountClientInfo {
                 client,
@@ -121,10 +145,15 @@ pub(super) fn detect(
                 program: program.map(|path| path.to_string_lossy().into_owned()),
                 version,
                 home_variable: client.home_variable().map(str::to_owned),
+                home_variables: None,
+                launch_available: None,
                 default_home: default.to_string_lossy().into_owned(),
-                multi_account: client.home_variable().is_some(),
+                multi_account: definition.home_layout.multi_account(),
                 checked_at: checked_at.clone(),
-                install: (missing && super::install::offered()).then(|| {
+                install: (missing
+                    && super::install::offered()
+                    && super::install::has_recipe(client))
+                .then(|| {
                     let shell = env
                         .get(OsStr::new("SHELL"))
                         .map(|shell| shell.to_string_lossy().into_owned())

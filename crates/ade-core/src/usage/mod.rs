@@ -66,6 +66,7 @@ pub(crate) fn client_rank(client: AccountClient) -> u8 {
         AccountClient::Codex => 1,
         AccountClient::QwenCode => 2,
         AccountClient::Antigravity => 3,
+        AccountClient::OpenCode2 => 4,
     }
 }
 

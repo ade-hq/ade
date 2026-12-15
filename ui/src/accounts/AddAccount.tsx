@@ -102,7 +102,7 @@ export function createAddAccount(props: {
           client={props.client}
           homes={found()}
           home={props.home}
-          homeVariable={facts.homeVariable}
+          homeVariables={facts.homeVariables.map(({ name }) => name)}
           disabled={props.single && props.accounts.length > 0}
           onAdd={(path, generator, signedIn) =>
             open({ kind: "register", path, generator, signedIn })

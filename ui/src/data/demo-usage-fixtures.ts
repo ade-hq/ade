@@ -14,7 +14,7 @@ import { demoData, type DemoDataset } from "./demo-fixtures";
 
 type Reading = LimitsAccount["reading"];
 type Relation = LimitsAccount["projects"][number]["relations"][number];
-type Client = Common_AccountClient;
+type Client = Exclude<Common_AccountClient, "open_code2">;
 
 export interface DemoRole {
   id: string;

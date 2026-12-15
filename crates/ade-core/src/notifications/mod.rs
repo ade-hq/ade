@@ -317,6 +317,7 @@ impl Notifications {
                                 crate::wire::agents::AccountClient::QwenCode => "Qwen Code",
                                 crate::wire::agents::AccountClient::Antigravity =>
                                     "Antigravity CLI",
+                                crate::wire::agents::AccountClient::OpenCode2 => "OpenCode 2",
                             }
                         ),
                     ),

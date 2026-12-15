@@ -30,7 +30,8 @@ wire_enum!(AccountClient {
     ClaudeCode,
     Codex,
     QwenCode,
-    Antigravity
+    Antigravity,
+    OpenCode2
 });
 wire_enum!(AdapterAgentMode { Single, Team });
 wire_enum!(AdapterSessionMode { New, Resume });
@@ -103,7 +104,8 @@ wire_enum!(AdapterReportSource {
     CodexNotify,
     CodexHook,
     QwenHook,
-    AntigravityHook
+    AntigravityHook,
+    OpenCode2Server
 });
 wire_enum!(StopOutcome {
     Graceful,
@@ -113,7 +115,7 @@ wire_enum!(StopOutcome {
 
 impl AdapterReportSource {
     pub(crate) fn client(self) -> AccountClient {
-        AccountClient::ALL
+        AccountClient::REGISTERED
             .into_iter()
             .find(|client| client.definition().report_sources.contains(&self))
             .expect("every report source belongs to a registered client")

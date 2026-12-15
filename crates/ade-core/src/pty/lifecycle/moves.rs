@@ -463,6 +463,7 @@ impl Manager {
             match role.client {
                 AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::QwenCode => {}
                 AccountClient::Antigravity => return Err(unsupported("single_account")),
+                AccountClient::OpenCode2 => return Err(unsupported("client_not_yet")),
             }
             if project.origin == ProjectOrigin::Sandbox {
                 return Err(unsupported("no_resume"));

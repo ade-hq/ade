@@ -761,6 +761,7 @@ export const en = {
       codex: "OpenAI",
       qwen_code: "Alibaba Cloud",
       antigravity: "Google",
+      open_code2: "OpenCode",
     } satisfies Record<Common_AccountClient, string>,
     errors: {
       handingOver: "A handover is running: wait for it to end.",
@@ -3232,6 +3233,7 @@ export const en = {
         agy_usage: "agy usage",
         qwen_quota_error: "Qwen Code quota error",
         qwen_console: "Qwen console",
+        open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       /** The sources after "through". */
       through: {
@@ -3242,6 +3244,7 @@ export const en = {
         agy_usage: "agy usage",
         qwen_quota_error: "the Qwen Code quota error",
         qwen_console: "the Qwen console",
+        open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Read ${at(time)}`,
       empty: (time: string, source: string) =>
@@ -3757,7 +3760,11 @@ export const en = {
     detect: "Look again",
     detecting: "Looking for clients and their folders…",
     detectFailed: "Could not check the clients and their folders.",
+    openCode2Description:
+      "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
+    openCode2Pending: "Account setup is pending qualification.",
     clients: {
+      open_code2: "OpenCode 2",
       claude_code: "Claude Code",
       codex: "Codex",
       qwen_code: "Qwen Code",

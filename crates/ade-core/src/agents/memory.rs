@@ -100,7 +100,7 @@ pub(super) fn owner_names(plan: &LaunchPlan, home: &HomeFacts<'_>) -> Vec<String
                 .map_or_else(|| home.owner_home.join(".codex"), Path::to_path_buf)
                 .join("config.toml"),
         ),
-        AccountClient::Antigravity => Vec::new(),
+        AccountClient::Antigravity | AccountClient::OpenCode2 => Vec::new(),
     }
 }
 
@@ -203,7 +203,7 @@ impl LaunchPlan {
                 }
                 Ok(MemoryAttach::Attached)
             }
-            AccountClient::Antigravity => Ok(MemoryAttach::NotYet),
+            AccountClient::Antigravity | AccountClient::OpenCode2 => Ok(MemoryAttach::NotYet),
         }
     }
 }

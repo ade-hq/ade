@@ -28,8 +28,8 @@ const claudeCredentialVariables = [
 ] as const;
 
 export interface ClientFacts {
-  /** The variable that points the client at another home; none for Antigravity. */
-  homeVariable: string | null;
+  /** Environment assignments relative to the account root, in display order. */
+  homeVariables: readonly { name: string; path: string }[];
   /** The command that starts the vendor's own subscription sign-in (1.8). */
   signIn: string;
   /** The vendor's key setup as a command, where the vendor documents one (1.7). */
@@ -41,7 +41,7 @@ export interface ClientFacts {
 
 export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
   claude_code: {
-    homeVariable: "CLAUDE_CONFIG_DIR",
+    homeVariables: [{ name: "CLAUDE_CONFIG_DIR", path: "" }],
     // Never `--console` (accounts.md 1.8).
     signIn: "claude auth login",
     keyCommand: null,
@@ -49,25 +49,37 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     auth: "https://code.claude.com/docs/en/authentication",
   },
   codex: {
-    homeVariable: "CODEX_HOME",
+    homeVariables: [{ name: "CODEX_HOME", path: "" }],
     signIn: "codex login",
     keyCommand: "codex login --with-api-key",
     install: "https://learn.chatgpt.com/docs/codex/cli",
     auth: "https://learn.chatgpt.com/docs/auth",
   },
   qwen_code: {
-    homeVariable: "QWEN_HOME",
+    homeVariables: [{ name: "QWEN_HOME", path: "" }],
     signIn: "qwen",
     keyCommand: "qwen",
     install: "https://github.com/QwenLM/qwen-code",
     auth: "https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/auth.md",
   },
   antigravity: {
-    homeVariable: null,
+    homeVariables: [],
     signIn: "agy",
     keyCommand: null,
     install: "https://antigravity.google/docs/install",
     auth: "https://antigravity.google/docs/install",
+  },
+  open_code2: {
+    homeVariables: [
+      { name: "XDG_CONFIG_HOME", path: "config" },
+      { name: "XDG_DATA_HOME", path: "data" },
+      { name: "XDG_CACHE_HOME", path: "cache" },
+      { name: "XDG_STATE_HOME", path: "state" },
+    ],
+    signIn: "opencode --standalone auth login",
+    keyCommand: null,
+    install: "https://opencode.ai/docs/",
+    auth: "https://opencode.ai/docs/console/",
   },
 };
 
@@ -86,19 +98,21 @@ function quote(word: string): string {
  * line in bash, zsh and fish alike.
  */
 export function inHome(account: Common_Account, command: string): string {
-  const variable = clientFacts[account.client].homeVariable;
-  if (!variable) return command;
+  const variables = clientFacts[account.client].homeVariables;
+  if (variables.length === 0) return command;
   const removed: string[] =
     account.client === "claude_code" && account.kind === "subscription"
       ? [...claudeCredentialVariables]
       : [];
   const words = ["env"];
-  if (account.home.location === "client_default") removed.unshift(variable);
+  const defaultHome = account.home.location === "client_default";
+  if (defaultHome) removed.unshift(...variables.map(({ name }) => name));
   for (const name of removed) words.push("-u", name);
-  if (account.home.location !== "client_default")
-    words.push(
-      `${variable}=${quote(account.home.canonical_path ?? account.home.path)}`,
-    );
+  if (!defaultHome) {
+    const root = account.home.canonical_path ?? account.home.path;
+    for (const { name, path } of variables)
+      words.push(`${name}=${quote(path ? `${root}/${path}` : root)}`);
+  }
   return `${words.join(" ")} ${command}`;
 }
 

@@ -50,6 +50,10 @@ impl Service {
                     models.extend(codex_models(&home.join(catalogue), row.account.kind));
                     config.get("model")?.as_str().and_then(model_id)
                 }
+                AccountClient::OpenCode2 => {
+                    let settings = json(&home.join("config/opencode/opencode.json"), true)?;
+                    model_id(settings["model"].as_str()?)
+                }
                 AccountClient::QwenCode => {
                     let settings = json(&home.join("settings.json"), true)?;
                     let auth = if row.account.kind == AccountKind::Subscription {

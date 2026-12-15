@@ -408,6 +408,7 @@ impl Service {
         env: &Environment,
         binding: &AccountBinding,
     ) -> Result<AccountRecord> {
+        super::require_launch_available(binding.client, "terminal.account")?;
         let row = get(store, &binding.account_id)?;
         if row.account.client != binding.client {
             return Err(invalid("/args/accounts", "client_mismatch"));

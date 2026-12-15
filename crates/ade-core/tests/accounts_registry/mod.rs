@@ -490,6 +490,38 @@ fn refusal(frame: Value, code: &str) -> Value {
     frame["error"]["details"].clone()
 }
 
+#[test]
+fn disabled_opencode_refuses_account_admission_and_leaves_plain_terminal_xdg_alone() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("opencode-qualified-later");
+    for result in [
+        fx.write("account.register", register_args("open_code2", &home)),
+        fx.read("account.resolve", json!({"client":"open_code2"})),
+        fx.write("account.install", json!({"client":"open_code2"})),
+    ] {
+        assert_eq!(
+            refusal(result, "unsupported")["reason"],
+            "qualification_pending"
+        );
+    }
+    assert!(fx.launches.lock().unwrap().is_empty());
+    ok(fx.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"path","path":home},
+        "env":[{"name":"XDG_STATE_HOME","value":"/ordinary-shell-state"}]}),
+    ));
+    let launches = fx.launches.lock().unwrap();
+    let env = &launches.last().unwrap().env;
+    assert_eq!(
+        env.get(OsStr::new("XDG_CONFIG_HOME")),
+        Some(fx.home.join("fixture-config").as_os_str())
+    );
+    assert_eq!(
+        env.get(OsStr::new("XDG_STATE_HOME")),
+        Some(OsStr::new("/ordinary-shell-state"))
+    );
+}
+
 fn account_id(account: &Value) -> &str {
     account["id"].as_str().unwrap()
 }
@@ -551,7 +583,7 @@ fn detects_only_documented_fixture_homes_and_leaves_their_tree_unchanged() {
     let result = ok(fx.read("account.detect", json!({})));
     assert_eq!(tree_hash(&fx.home), before);
     let clients = result["clients"].as_array().unwrap();
-    assert_eq!(clients.len(), 4);
+    assert_eq!(clients.len(), 5);
     let expected_versions = [
         ("claude_code", "2.1.340"),
         ("codex", "0.175.0"),
@@ -565,6 +597,22 @@ fn detects_only_documented_fixture_homes_and_leaves_their_tree_unchanged() {
         assert!(Path::new(row["program"].as_str().unwrap()).is_absolute());
         assert_eq!(row["multi_account"], client != "antigravity");
     }
+    let opencode = &clients[4];
+    assert_eq!(opencode["client"], "open_code2");
+    assert_eq!(opencode["launch_available"], false);
+    assert_eq!(opencode["installed"], false);
+    assert_eq!(opencode["multi_account"], true);
+    assert!(opencode["program"].is_null() && opencode["version"].is_null());
+    assert!(opencode["home_variable"].is_null());
+    assert_eq!(
+        opencode["home_variables"],
+        json!([
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME"
+        ])
+    );
     let mut updates = std::collections::BTreeMap::new();
     for _ in expected_versions {
         let event = fx.core.read(&mut *version_events);

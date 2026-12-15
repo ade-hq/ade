@@ -1,0 +1,560 @@
+//! Reconcile the volatile event feed with the owned server's session history.
+
+use std::{
+    collections::BTreeMap,
+    io,
+    path::Path,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+use serde_json::Value;
+
+use crate::{
+    agents::claude::{Generation, UsageRecord},
+    supervisor::{now, timestamp},
+    wire::agents::{AdapterBoundBy, AdapterNote, AdapterState, AdapterTokens, AdapterVerification},
+};
+
+use super::server::{Attached, Endpoint, Lease};
+
+const MAX_EVENT_BYTES: usize = 256 * 1024;
+const MAX_MESSAGE_PAGES: usize = 40;
+const MAX_RECORDS: usize = 2_000;
+const RECONCILE_EVERY: Duration = Duration::from_secs(4);
+const CONNECT_BOUND: Duration = Duration::from_secs(8);
+const DRAIN_BOUND: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy)]
+enum Turn {
+    Started,
+    Succeeded,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    state: Option<AdapterState>,
+    confirmed: bool,
+    finished: Option<(Turn, i64)>,
+    incomplete: bool,
+    records: BTreeMap<String, UsageRecord>,
+    steps: BTreeMap<String, AdapterTokens>,
+}
+
+pub(crate) struct Monitor {
+    pub session: String,
+    snapshot: Arc<Mutex<Snapshot>>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    drain: tokio::sync::mpsc::UnboundedSender<mpsc::SyncSender<()>>,
+    _lease: Lease,
+    pub endpoint: Endpoint,
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+impl Monitor {
+    pub(crate) fn start(attached: Attached) -> io::Result<Self> {
+        let Attached {
+            lease,
+            endpoint,
+            session,
+        } = attached;
+        let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        let (ready, startup) = mpsc::sync_channel(1);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (drain, drainage) = tokio::sync::mpsc::unbounded_channel();
+        let endpoint_task = endpoint.clone();
+        let session_task = session.clone();
+        let snapshot_task = Arc::clone(&snapshot);
+        let started_at = now();
+        let monitor = Self {
+            session,
+            snapshot,
+            stop: Some(stop),
+            drain,
+            _lease: lease,
+            endpoint,
+        };
+        std::thread::Builder::new()
+            .name("opencode-server-events".into())
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                runtime.block_on(async move {
+                tokio::select! {
+                    _ = stopped => {}
+                    _ = follow(endpoint_task, session_task, snapshot_task, started_at, ready, drainage) => {}
+                }
+            });
+            })?;
+        startup
+            .recv_timeout(CONNECT_BOUND)
+            .map_err(|_| io::Error::other("OpenCode 2 event subscription was not ready"))?;
+        Ok(monitor)
+    }
+
+    pub(crate) fn reconcile_at_exit(&self) {
+        let (result, receive) = mpsc::sync_channel(1);
+        if self.drain.send(result).is_err() || receive.recv_timeout(DRAIN_BOUND).is_err() {
+            self.snapshot
+                .lock()
+                .expect("OpenCode reports poisoned")
+                .incomplete = true;
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        generation: &mut Generation,
+        mut write: impl FnMut(&[UsageRecord]) -> Result<(), crate::store::StoreError>,
+    ) -> Result<(), crate::store::StoreError> {
+        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        if !snapshot.records.is_empty() {
+            let records = std::mem::take(&mut snapshot.records);
+            let batch: Vec<_> = records.into_values().collect();
+            if let Err(error) = write(&batch) {
+                snapshot
+                    .records
+                    .extend(batch.into_iter().map(|record| (record.id.clone(), record)));
+                return Err(error);
+            }
+        }
+        if snapshot.confirmed
+            && generation.binding.session.verification == AdapterVerification::Pending
+        {
+            let binding = &mut generation.binding.session;
+            binding.id = Some(self.session.clone());
+            binding.bound_by = Some(AdapterBoundBy::Launch);
+            binding.verification = AdapterVerification::Verified;
+            binding.resumable = true;
+            binding.bound_at = Some(Some(timestamp(now())));
+        }
+        if let Some(state) = snapshot
+            .state
+            .filter(|state| *state != generation.binding.state)
+        {
+            generation.binding.state = state;
+            generation.binding.state_since = timestamp(now());
+            if state != AdapterState::WaitingInput {
+                generation.binding.idle_confirmed_at = None;
+            }
+        }
+        if let Some((turn, at)) = snapshot.finished.take() {
+            generation.last_stop = Some(at);
+            generation.binding.idle_confirmed_at = Some(timestamp(at));
+            generation.binding.last_error = match turn {
+                Turn::Failed => Some("OpenCode execution failed".into()),
+                Turn::Interrupted => Some("OpenCode execution interrupted".into()),
+                _ => None,
+            };
+        }
+        generation.usage_incomplete = snapshot.incomplete || !snapshot.steps.is_empty();
+        let notes = &mut generation.binding.notes;
+        if generation.usage_incomplete {
+            if !notes.contains(&AdapterNote::UsageUnreadable) {
+                notes.push(AdapterNote::UsageUnreadable);
+            }
+        } else {
+            notes.retain(|note| *note != AdapterNote::UsageUnreadable);
+        }
+        Ok(())
+    }
+}
+
+async fn follow(
+    endpoint: Endpoint,
+    id: String,
+    snapshot: Arc<Mutex<Snapshot>>,
+    boundary: i64,
+    ready: mpsc::SyncSender<()>,
+    mut drain: tokio::sync::mpsc::UnboundedReceiver<mpsc::SyncSender<()>>,
+) {
+    let mut ready = Some(ready);
+    loop {
+        if let Ok((mut stream, mut pending)) =
+            tokio::time::timeout(CONNECT_BOUND, connect(&endpoint))
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        {
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
+            }
+            for_each_event(&mut pending, |event| {
+                receive_event(&endpoint, &id, &snapshot, boundary, &event);
+            });
+            reconcile(&endpoint, &id, &snapshot, boundary).await;
+            let mut reconcile_at = tokio::time::Instant::now() + RECONCILE_EVERY;
+            loop {
+                tokio::select! {
+                    chunk = stream.chunk() => {
+                        let Ok(Some(chunk)) = chunk else { break };
+                        if pending.len().saturating_add(chunk.len()) > MAX_EVENT_BYTES {
+                            break;
+                        }
+                        pending.extend_from_slice(&chunk);
+                        for_each_event(&mut pending, |event| {
+                            receive_event(&endpoint, &id, &snapshot, boundary, &event);
+                        });
+                    }
+                    () = tokio::time::sleep_until(reconcile_at) => {
+                        reconcile(&endpoint, &id, &snapshot, boundary).await;
+                        reconcile_at = tokio::time::Instant::now() + RECONCILE_EVERY;
+                    }
+                    Some(done) = drain.recv() => {
+                        reconcile(&endpoint, &id, &snapshot, boundary).await;
+                        let _ = done.send(());
+                        reconcile_at = tokio::time::Instant::now() + RECONCILE_EVERY;
+                    }
+                }
+            }
+        }
+        {
+            let mut state = snapshot.lock().expect("OpenCode reports poisoned");
+            state.state = Some(AdapterState::Unknown);
+            state.incomplete = true;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
+async fn connect(endpoint: &Endpoint) -> io::Result<(reqwest::Response, Vec<u8>)> {
+    let mut stream = endpoint.events().await?;
+    let mut buffer = Vec::new();
+    loop {
+        let chunk = stream
+            .chunk()
+            .await
+            .map_err(io::Error::other)?
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        if buffer.len().saturating_add(chunk.len()) > MAX_EVENT_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        buffer.extend_from_slice(&chunk);
+        if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line = &buffer[..newline];
+            let Some(data) = line.strip_prefix(b"data:") else {
+                buffer.drain(..=newline);
+                continue;
+            };
+            let event: Value = serde_json::from_slice(data).map_err(io::Error::other)?;
+            if event["type"] != "server.connected" {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            buffer.drain(..=newline);
+            return Ok((stream, buffer));
+        }
+    }
+}
+
+fn for_each_event(buffer: &mut Vec<u8>, mut consume: impl FnMut(Value)) {
+    let mut offset = 0;
+    while let Some(newline) = buffer[offset..].iter().position(|byte| *byte == b'\n') {
+        let line = &buffer[offset..offset + newline];
+        if let Some(data) = line.strip_prefix(b"data:")
+            && let Ok(event) = serde_json::from_slice(data)
+        {
+            consume(event);
+        }
+        offset += newline + 1;
+    }
+    buffer.drain(..offset);
+}
+
+fn receive_event(
+    endpoint: &Endpoint,
+    id: &str,
+    snapshot: &Mutex<Snapshot>,
+    boundary: i64,
+    event: &Value,
+) {
+    let data = &event["data"];
+    if data["sessionID"].as_str() != Some(id)
+        || !event["location"]["directory"]
+            .as_str()
+            .is_some_and(|path| endpoint.matches_location(Path::new(path)))
+    {
+        return;
+    }
+    let Some(at) = event["created"].as_i64().filter(|at| *at >= boundary) else {
+        return;
+    };
+    let mut state = snapshot.lock().expect("OpenCode reports poisoned");
+    let turn = match event["type"].as_str() {
+        Some("session.execution.started") => Turn::Started,
+        Some("session.execution.succeeded") => Turn::Succeeded,
+        Some("session.execution.failed") => Turn::Failed,
+        Some("session.execution.interrupted") => Turn::Interrupted,
+        Some("session.step.ended" | "session.step.failed") => {
+            if let (Some(id), Some(usage)) = (
+                message_id(&data["assistantMessageID"]),
+                tokens(&data["tokens"]),
+            ) && state.steps.len() < MAX_RECORDS
+            {
+                state.steps.insert(id.to_owned(), usage);
+            } else {
+                state.incomplete = true;
+            }
+            return;
+        }
+        _ => return,
+    };
+    state.confirmed = true;
+    state.state = Some(match turn {
+        Turn::Started => {
+            state.finished = None;
+            AdapterState::Running
+        }
+        _ => {
+            state.finished = Some((turn, at));
+            AdapterState::WaitingInput
+        }
+    });
+}
+
+async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, boundary: i64) {
+    if !endpoint.owns_session(id).await {
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.state = Some(AdapterState::Unknown);
+        snapshot.incomplete = true;
+        return;
+    }
+    let steps = snapshot
+        .lock()
+        .expect("OpenCode reports poisoned")
+        .steps
+        .clone();
+    let (result, active, permissions) = tokio::join!(
+        messages(endpoint, id, boundary, &steps),
+        endpoint.active(),
+        endpoint.permissions(id),
+    );
+    let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+    if let (Ok(active), Ok(permissions)) = (active, permissions)
+        && let (Some(active), Some(permissions)) =
+            (active["data"].as_object(), permissions["data"].as_array())
+    {
+        snapshot.state = Some(if !permissions.is_empty() {
+            AdapterState::WaitingApproval
+        } else if active.contains_key(id) {
+            AdapterState::Running
+        } else {
+            AdapterState::WaitingInput
+        });
+    } else {
+        snapshot.state = Some(AdapterState::Unknown);
+    }
+    if let Ok((records, complete)) = result {
+        snapshot.confirmed |= !records.is_empty();
+        snapshot.incomplete |= !complete;
+        for record in records {
+            if snapshot.records.len() >= MAX_RECORDS {
+                snapshot.incomplete = true;
+                break;
+            }
+            snapshot.steps.remove(&record.id);
+            snapshot.records.insert(record.id.clone(), record);
+        }
+    } else {
+        snapshot.incomplete = true;
+    }
+}
+
+async fn messages(
+    endpoint: &Endpoint,
+    id: &str,
+    boundary: i64,
+    steps: &BTreeMap<String, AdapterTokens>,
+) -> io::Result<(Vec<UsageRecord>, bool)> {
+    let mut records = Vec::new();
+    let mut cursor = None;
+    let mut complete = true;
+    for _ in 0..MAX_MESSAGE_PAGES {
+        let result = endpoint.messages(id, cursor.as_deref()).await?;
+        let entries = result["data"]
+            .as_array()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut past_boundary = false;
+        for message in entries {
+            let Some(created) = message["time"]["created"].as_i64() else {
+                complete = false;
+                continue;
+            };
+            if created < boundary {
+                past_boundary = true;
+                continue;
+            }
+            if let Some(record) = response_record(message, steps) {
+                records.push(record);
+            } else if message.get("finish").is_some() || message.get("error").is_some() {
+                complete = false;
+            }
+        }
+        let next = result["cursor"]["next"].as_str().map(str::to_owned);
+        if past_boundary || next.is_none() {
+            return Ok((records, complete));
+        }
+        if cursor == next {
+            break;
+        }
+        cursor = next;
+    }
+    Ok((records, false))
+}
+
+fn tokens(value: &Value) -> Option<AdapterTokens> {
+    let reasoning = value["reasoning"].as_u64()?;
+    Some(AdapterTokens {
+        input_tokens: value["input"].as_u64()?,
+        cache_read_tokens: value["cache"]["read"].as_u64()?,
+        cache_write_tokens: value["cache"]["write"].as_u64()?,
+        output_tokens: value["output"].as_u64()?.checked_add(reasoning)?,
+        reasoning_tokens: Some(reasoning),
+    })
+}
+
+fn message_id(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|id| id.starts_with("msg_") && id.len() <= 200)
+}
+
+fn response_record(
+    message: &Value,
+    steps: &BTreeMap<String, AdapterTokens>,
+) -> Option<UsageRecord> {
+    if message["type"].as_str()? != "assistant" {
+        return None;
+    }
+    let id = message_id(&message["id"])?;
+    let at = message["time"]["completed"]
+        .as_i64()
+        .or_else(|| message["time"]["created"].as_i64())?;
+    let provider = message["model"]["providerID"].as_str()?;
+    let model = message["model"]["id"].as_str()?;
+    let model = format!("{provider}/{model}");
+    if model.len() > 200 || model.chars().any(char::is_control) {
+        return None;
+    }
+    Some(UsageRecord {
+        id: id.into(),
+        model,
+        hour: at.div_euclid(3_600_000) * 3_600_000,
+        at,
+        tokens: tokens(&message["tokens"]).or_else(|| steps.get(id).cloned())?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn event_connection_requires_the_pinned_ready_frame_and_bounds_pending_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let working_dir = root.path().canonicalize().unwrap();
+        let ready = b"data: {\"type\":\"server.connected\",\"data\":{}}\n\n".to_vec();
+        for (body, accepted) in [
+            (ready, true),
+            (b"data: {\"type\":\"unrelated\"}\n\n".to_vec(), false),
+            (vec![b'x'; MAX_EVENT_BYTES + 1], false),
+        ] {
+            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let endpoint = Endpoint::fixture(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                working_dir.clone(),
+            );
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(stream);
+                let mut line = String::new();
+                assert!(request.read_line(&mut line).await.unwrap() > 0);
+                assert_eq!(line.trim_end(), "GET /api/event HTTP/1.1");
+                while line != "\r\n" {
+                    line.clear();
+                    assert!(request.read_line(&mut line).await.unwrap() > 0);
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let stream = request.get_mut();
+                stream.write_all(response.as_bytes()).await.unwrap();
+                let _ = stream.write_all(&body).await;
+            });
+            let result = tokio::time::timeout(CONNECT_BOUND, connect(&endpoint))
+                .await
+                .unwrap();
+            assert_eq!(result.is_ok(), accepted);
+            drop(result);
+            tokio::time::timeout(CONNECT_BOUND, server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn ended_and_failed_steps_count_visible_and_reasoning_under_the_same_response_id() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/opencode/v2/usage.json"
+        ))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", cwd.clone());
+        let snapshot = Mutex::new(Snapshot::default());
+        for step in fixture["steps"].as_array().unwrap() {
+            let mut event = step.clone();
+            event["location"] = json!({"directory": cwd});
+            receive_event(&endpoint, "ses_neighbor", &snapshot, 1000, &event);
+            receive_event(&endpoint, "ses_fixture", &snapshot, 1008, &event);
+        }
+        assert!(snapshot.lock().unwrap().steps.is_empty());
+        for step in fixture["steps"].as_array().unwrap() {
+            let mut event = step.clone();
+            event["location"] = json!({"directory": cwd});
+            receive_event(&endpoint, "ses_fixture", &snapshot, 1000, &event);
+            receive_event(&endpoint, "ses_fixture", &snapshot, 1000, &event);
+        }
+        let snapshot = snapshot.into_inner().unwrap();
+        assert_eq!(snapshot.steps.len(), 2);
+        assert!(snapshot.incomplete);
+        for message in &fixture["messages"].as_array().unwrap()[..2] {
+            let record = response_record(message, &snapshot.steps).unwrap();
+            assert_eq!(record.tokens.output_tokens, 19);
+            assert_eq!(record.tokens.reasoning_tokens, Some(7));
+            let mut replay = message.clone();
+            replay["tokens"] = fixture["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|step| step["data"]["assistantMessageID"] == message["id"])
+                .unwrap()["data"]["tokens"]
+                .clone();
+            let duplicate = response_record(&replay, &BTreeMap::new()).unwrap();
+            assert_eq!(duplicate.id, record.id);
+            assert_eq!(duplicate.tokens, record.tokens);
+        }
+        assert!(response_record(&fixture["messages"][2], &snapshot.steps).is_none());
+    }
+}

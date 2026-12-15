@@ -34,6 +34,7 @@ const neutralLetters: Record<ClientIconId, string> = {
   gemini_cli: "G",
   copilot_cli: "P",
   cursor: "U",
+  open_code2: "O",
 };
 
 export type MarkSource =

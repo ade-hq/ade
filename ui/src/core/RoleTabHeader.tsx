@@ -74,6 +74,7 @@ const clients = {
   codex: "Codex",
   qwen_code: "Qwen Code",
   antigravity: "Antigravity CLI",
+  open_code2: "OpenCode 2",
 };
 
 export function RoleTabHeader(props: {

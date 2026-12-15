@@ -77,7 +77,7 @@ function FoundHome(props: {
   actions: AccountActions;
   candidate: Common_AccountHomeCandidate;
   home: string | null;
-  homeVariable: string | null;
+  homeVariables: readonly string[];
   disabled: boolean;
   onAdd: (
     path: string,
@@ -97,7 +97,7 @@ function FoundHome(props: {
       ? text.found.client_default
       : candidate.found_by === "scan"
         ? text.found.scan
-        : text.found.environment(props.homeVariable ?? "");
+        : text.found.environment(props.homeVariables.join(", "));
   const description = () =>
     [
       foundBy(),
@@ -200,7 +200,7 @@ export function FoundHomes(props: {
   homes: readonly Common_AccountHomeCandidate[];
   /** The user's home, shown as ~ in the paths; null shows them whole. */
   home: string | null;
-  homeVariable: string | null;
+  homeVariables: readonly string[];
   disabled: boolean;
   onAdd: (
     path: string,
@@ -232,7 +232,7 @@ export function FoundHomes(props: {
               actions={props.actions}
               candidate={candidate()}
               home={props.home}
-              homeVariable={props.homeVariable}
+              homeVariables={props.homeVariables}
               disabled={props.disabled}
               onAdd={props.onAdd}
             />

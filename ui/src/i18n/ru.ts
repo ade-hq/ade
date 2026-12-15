@@ -752,6 +752,7 @@ export const ru: typeof en = {
       codex: "OpenAI",
       qwen_code: "Alibaba Cloud",
       antigravity: "Google",
+      open_code2: "OpenCode",
     } satisfies Record<Common_AccountClient, string>,
     errors: {
       handingOver: "Идёт передача агента: дождитесь её конца.",
@@ -3243,6 +3244,7 @@ export const ru: typeof en = {
         agy_usage: "agy usage",
         qwen_quota_error: "ошибка квоты Qwen Code",
         qwen_console: "консоль Qwen",
+        open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       /** The sources in the accusative, after «через». */
       through: {
@@ -3253,6 +3255,7 @@ export const ru: typeof en = {
         agy_usage: "agy usage",
         qwen_quota_error: "ошибку квоты Qwen Code",
         qwen_console: "консоль Qwen",
+        open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Прочитано ${moment(time)}`,
       empty: (time: string, source: string) =>
@@ -3772,7 +3775,11 @@ export const ru: typeof en = {
     detect: "Найти снова",
     detecting: "Ищем клиентов и их папки…",
     detectFailed: "Не удалось проверить клиентов и их папки.",
+    openCode2Description:
+      "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
+    openCode2Pending: "Настройка аккаунтов станет доступна после проверки.",
     clients: {
+      open_code2: "OpenCode 2",
       claude_code: "Claude Code",
       codex: "Codex",
       qwen_code: "Qwen Code",

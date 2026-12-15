@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -170,16 +170,9 @@ impl Service {
             let dir = fs
                 .canonicalize(Path::new(source))
                 .map_err(|_| invalid("/args/source", "rulesync_source_not_found"))?;
-            let default_homes = AccountClient::ALL.into_iter().flat_map(|client| {
-                let override_home = client
-                    .home_variable()
-                    .and_then(|name| env.as_ref()?.get(OsStr::new(name)))
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute());
-                [Some(client.default_home(user_home)), override_home]
-                    .into_iter()
-                    .flatten()
-            });
+            let default_homes = AccountClient::REGISTERED
+                .into_iter()
+                .flat_map(|client| client.owner_paths(env.as_ref(), user_home));
             if homes.iter().any(|home| dir.starts_with(&home.root))
                 || default_homes
                     .filter_map(|home| fs.canonicalize(&home).ok())

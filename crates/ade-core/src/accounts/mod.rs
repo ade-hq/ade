@@ -178,15 +178,12 @@ impl Service {
                 .canonicalize(path)
                 .is_ok_and(|other| &other == canonical)
         };
-        if same(&client.default_home(paths.home())) {
-            return true;
-        }
-        let from_variable = client.home_variable().and_then(|name| {
-            let env = self.platform.shells.base_environment(false).ok()?;
-            let value = env.env.get(std::ffi::OsStr::new(name))?.to_owned();
-            Some(PathBuf::from(value))
-        });
-        if from_variable.is_some_and(|path| path.is_absolute() && same(&path)) {
+        let base = self.platform.shells.base_environment(false).ok();
+        if client
+            .owner_paths(base.as_ref().map(|base| &base.env), paths.home())
+            .iter()
+            .any(|path| same(path))
+        {
             return true;
         }
         self.accounts
@@ -287,6 +284,7 @@ impl Service {
         args: &ResolveArgs,
         gated: bool,
     ) -> Result<ResolveResult> {
+        require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let account = {
             let store = store.lock().expect("store poisoned");
@@ -319,7 +317,9 @@ impl Service {
             .shells
             .base_environment(false)
             .map_err(|cause| platform_error(&cause, "account.resolve"))?;
-        if detection::program(&self.platform, args.client, &env.env).is_none() {
+        if args.client != AccountClient::OpenCode2
+            && detection::program(&self.platform, args.client, &env.env).is_none()
+        {
             return Err(unusable(&account.account.id, "client_not_installed"));
         }
         // The owner's ceiling and the project's share come after the rule that
@@ -335,6 +335,7 @@ impl Service {
         receipt: &Receipt,
         args: &RegisterArgs,
     ) -> Result<JsonObject> {
+        require_launch_available(args.client, "account.register")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         if let Some(result) = receipt.check(&*store)? {
@@ -453,6 +454,7 @@ impl Service {
         receipt: &Receipt,
         args: &CreateArgs,
     ) -> Result<JsonObject> {
+        require_launch_available(args.client, "account.create")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         if let Some(result) = receipt.check(&*store)? {
@@ -777,9 +779,18 @@ impl Service {
         let file_id = paths
             .file_id(resolved)
             .map_err(|cause| path_error(cause, path, op))?;
-        let default = paths.canonicalize(&client.default_home(paths.home())).ok();
+        let base = matches!(
+            client.definition().home_layout,
+            crate::clients::HomeLayout::Xdg(_)
+        )
+        .then(|| self.platform.shells.base_environment(false).ok())
+        .flatten();
+        let default = client
+            .owner_paths(base.as_ref().map(|base| &base.env), paths.home())
+            .into_iter()
+            .any(|path| paths.canonicalize(&path).ok().as_ref() == Some(&canonical));
         let root = paths.canonicalize(&self.accounts_dir()).ok();
-        let location = if default.as_ref() == Some(&canonical) {
+        let location = if default {
             HomeLocation::ClientDefault
         } else if root.is_some_and(|root| root != canonical && paths.is_within(&root, &canonical)) {
             HomeLocation::Ade
@@ -1092,6 +1103,18 @@ fn invalid(pointer: &str, reason: &str) -> Error<ErrorCode> {
         false,
         json!({"pointer": pointer, "reason": reason}),
     )
+}
+
+pub(crate) fn require_launch_available(client: AccountClient, operation: &str) -> Result<()> {
+    if client.definition().launch_available {
+        return Ok(());
+    }
+    Err(error(
+        ErrorCode::Unsupported,
+        "This client is pending qualification",
+        false,
+        json!({"what": operation, "reason": "qualification_pending"}),
+    ))
 }
 
 fn platform_error(cause: &PlatformError, op: &str) -> Error<ErrorCode> {

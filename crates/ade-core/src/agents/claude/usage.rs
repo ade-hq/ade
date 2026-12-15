@@ -343,6 +343,7 @@ impl Transcript {
             }
             AccountClient::QwenCode => crate::agents::qwen::decode(line, model, at),
             AccountClient::Antigravity => crate::agents::antigravity::decode(line, model, at),
+            AccountClient::OpenCode2 => Ok(None),
         })
     }
 

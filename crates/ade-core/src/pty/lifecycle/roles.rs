@@ -254,6 +254,7 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        crate::accounts::require_launch_available(args.client, "agent.start")?;
         if let Some(task) = &args.task {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -591,7 +592,11 @@ impl Manager {
                     return Err(invalid("/args/client"));
                 }
                 check_lease(&store, &role, &row, binding, true)?;
-                if let Some(source) = resume_source(&store, &row, binding)? {
+                let source = resume_source(&store, &row, binding)?;
+                if binding.client == AccountClient::OpenCode2 && source.is_none() {
+                    return Err(not_resumable("missing_account"));
+                }
+                if let Some(source) = source {
                     if let Some(target) = args.account_id.as_deref().filter(|id| *id != source) {
                         let from = super::moves::RelaunchSource {
                             binding: binding.clone(),
@@ -618,6 +623,9 @@ impl Manager {
                         },
                     )?;
                     if target != source {
+                        if binding.client == AccountClient::OpenCode2 {
+                            return Err(not_resumable("account_mismatch"));
+                        }
                         let account = store
                             .account(&target)
                             .map_err(store_failure)?
@@ -1565,6 +1573,7 @@ pub(super) fn plan_role(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
 ) -> Result<RoleLaunch> {
+    crate::accounts::require_launch_available(role.client, "agent.start")?;
     let client = role.client.definition();
     if project.origin == ProjectOrigin::Sandbox && !client.capabilities.sandbox_replay {
         return Err(error(
@@ -1628,7 +1637,10 @@ pub(super) fn plan_role(
         (account, None)
     };
     let owner_home = service.platform.paths.home();
-    if let Some(session) = options.resume {
+    if let Some(session) = options
+        .resume
+        .filter(|_| role.client != AccountClient::OpenCode2)
+    {
         let home = resume_home(role.client, &env, cwd, owner_home, account.home.as_deref());
         check_transcript(&home, session)?;
     }
@@ -1873,6 +1885,14 @@ pub(super) fn check_current_resume(
     let binding = verified_binding(&role)?;
     if binding.id != expected.id || binding.client != expected.client {
         return Err(not_resumable("unverified"));
+    }
+    if binding.client == AccountClient::OpenCode2 {
+        let row = role_terminal(store, &role)?;
+        let account = resume_source(store, &row, binding)?;
+        if account.as_deref() != plan.recorded["account_id"].as_str() {
+            return Err(not_resumable("account_mismatch"));
+        }
+        return Ok(());
     }
     check_transcript(&plan.generation.home, binding)
 }

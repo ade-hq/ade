@@ -1,0 +1,5 @@
+{
+  "workspace": {"id":"wrk_fixture","name":"Fixture Console"},
+  "go": {"rolling":{"percent":25,"limited":false,"resetsAt":3600000},"weekly":{"percent":100,"limited":true,"resetsAt":604800000}},
+  "budgets": [{"id":"workspace-fixture","limit":100,"spent":42,"shared":true,"resetsAt":2592000000}]
+}

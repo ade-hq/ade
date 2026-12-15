@@ -33,6 +33,7 @@ const clientNames = {
   codex: "Codex",
   qwen_code: "Qwen Code",
   antigravity: "Antigravity CLI",
+  open_code2: "OpenCode 2",
 };
 
 export function restoreResetTime(at: string | null | undefined): string | null {

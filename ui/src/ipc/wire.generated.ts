@@ -3078,7 +3078,7 @@ export type Common_AdapterCwd =
     };
 
 export type Common_AccountClient =
-  "claude_code" | "codex" | "qwen_code" | "antigravity";
+  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
 
 export type Common_AdapterModel = string;
 
@@ -3345,6 +3345,8 @@ export type Common_AccountClientInfo = {
   program: Common_DisplayPath | null;
   version: string | null;
   home_variable: string | null;
+  home_variables?: string[];
+  launch_available?: boolean;
   default_home: Common_DisplayPath;
   multi_account: boolean;
   checked_at: Common_Timestamp;
@@ -4241,7 +4243,8 @@ export type Common_AdapterReportSource =
   | "codex_notify"
   | "codex_hook"
   | "qwen_hook"
-  | "antigravity_hook";
+  | "antigravity_hook"
+  | "open_code2_server";
 
 export type Common_AdapterTopic = "roles";
 
@@ -4880,7 +4883,8 @@ export type Common_ClientIconId =
   | "antigravity"
   | "gemini_cli"
   | "copilot_cli"
-  | "cursor";
+  | "cursor"
+  | "open_code2";
 
 export type Common_AccountLimitSource =
   | "claude_statusline"
@@ -4889,7 +4893,8 @@ export type Common_AccountLimitSource =
   | "codex_app_server"
   | "agy_usage"
   | "qwen_quota_error"
-  | "qwen_console";
+  | "qwen_console"
+  | "open_code2_console";
 
 export type Common_AccountLimitWindow = {
   name: string;

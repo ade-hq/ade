@@ -20,7 +20,7 @@ pub(crate) fn vendor(client: AccountClient, model: Option<&str>) -> TaskVendor {
             AccountClient::ClaudeCode => TaskVendor::Anthropic,
             AccountClient::Codex => TaskVendor::Openai,
             AccountClient::Antigravity => TaskVendor::Google,
-            AccountClient::QwenCode => TaskVendor::Unknown,
+            AccountClient::QwenCode | AccountClient::OpenCode2 => TaskVendor::Unknown,
         };
     };
     let name = model

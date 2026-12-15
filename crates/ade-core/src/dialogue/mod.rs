@@ -89,13 +89,14 @@ impl ReadOptions {
     }
 }
 
-fn source(client: AccountClient) -> &'static dyn Source {
-    match client {
+fn source(client: AccountClient) -> Option<&'static dyn Source> {
+    Some(match client {
         AccountClient::ClaudeCode => &claude::Claude,
         AccountClient::Codex => &codex::Codex,
         AccountClient::QwenCode => &qwen::Qwen,
         AccountClient::Antigravity => &antigravity::Antigravity,
-    }
+        AccountClient::OpenCode2 => return None,
+    })
 }
 
 pub enum ReadError {
@@ -115,6 +116,9 @@ pub(crate) fn locate(
     generation: &Generation,
 ) -> (AccountClient, Result<PathBuf, DialogueUnavailable>) {
     let client = generation.binding.client;
+    let Some(source) = source(client) else {
+        return (client, Err(DialogueUnavailable::UnsupportedClient));
+    };
     let session = &generation.binding.session;
     let located = match session.verification {
         AdapterVerification::Pending => Err(DialogueUnavailable::SessionPending),
@@ -122,7 +126,7 @@ pub(crate) fn locate(
         AdapterVerification::Verified if session.id.is_none() => {
             Err(DialogueUnavailable::SessionPending)
         }
-        AdapterVerification::Verified => match source(client).locate(generation) {
+        AdapterVerification::Verified => match source.locate(generation) {
             Located::Found(path) => Ok(path),
             Located::Unavailable(reason) => Err(reason),
         },
@@ -171,7 +175,7 @@ pub(crate) fn read_with(
         }
         Err(reason) => return Ok(DialogueReadResult::unavailable(client, reason)),
     };
-    let source = source(client);
+    let source = source(client).expect("only a supported client has a dialogue file");
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 200) as usize;
     let page = match args.after {
         Some(after) => page::after_with(&path, source, after, limit, options),

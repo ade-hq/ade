@@ -14,7 +14,7 @@ use super::{
     entities::{sqlite_integer, unsigned},
 };
 use crate::{
-    claude::{Confirmation, Generation, LaunchPlan, Transcript},
+    claude::{Confirmation, Generation, LaunchPlan, Transcript, UsageRecord},
     supervisor::now,
     wire::{
         accounts::AccountBinding,
@@ -297,6 +297,10 @@ impl Store {
         drain: bool,
     ) -> Result<(), StoreError> {
         let client = state.binding.client;
+        if client == AccountClient::OpenCode2 {
+            set_unreadable(state, false);
+            return Ok(());
+        }
         if state.binding.session.verification != AdapterVerification::Verified {
             if drain && client == AccountClient::Codex && !state.usage_ends.is_empty() {
                 let unreadable = self.drain_observed_usage(terminal, state, true)?;
@@ -582,41 +586,26 @@ impl Store {
                     AccountClient::Codex => ("codex", "session_file"),
                     AccountClient::QwenCode => ("qwen_code", "session_file"),
                     AccountClient::Antigravity => ("antigravity", "session_file"),
+                    AccountClient::OpenCode2 => {
+                        return Err(StoreError::InvalidData(
+                            "OpenCode usage requires the server adapter",
+                        ));
+                    }
                 };
                 for record in batch.records {
-                    let inserted = tx.execute(
-                        "INSERT INTO usage_records (client, session_id, record_id, counted_at)
-                         VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
-                        params![client, transcript.session_id, record.id, at],
-                    )?;
-                    if inserted != 0 {
-                        super::tasks::observe_vendor(
-                            &tx,
-                            terminal,
-                            generation,
-                            state.binding.client,
-                            &record.model,
-                        )?;
+                    if count_response(
+                        &tx,
+                        terminal,
+                        generation,
+                        state.binding.client,
+                        client,
+                        &transcript.session_id,
+                        &transcript.session_id,
+                        source,
+                        &record,
+                        at,
+                    )? {
                         changed_hours.push(record.hour);
-                        let tokens = &record.tokens;
-                        tx.execute(
-                            "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
-                              role_id, client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source,
-                              reasoning_tokens)
-                             SELECT ?1, ?2, ?3, ?4, ?5, t.project_id, t.role_id, ?6,
-                              json_extract(g.launch, '$.account_id'), ?7, ?8, ?9, ?10, ?11, ?12
-                             FROM terminals t JOIN generations g ON g.terminal_id = t.id AND g.n = ?2 WHERE t.id = ?1
-                             ON CONFLICT DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens,
-                              cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-                              cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
-                              output_tokens = output_tokens + excluded.output_tokens,
-                              reasoning_tokens = CASE WHEN excluded.reasoning_tokens IS NULL THEN reasoning_tokens
-                                ELSE coalesce(reasoning_tokens, 0) + excluded.reasoning_tokens END",
-                            params![terminal, sqlite_integer(generation)?, transcript.session_id, record.model, record.hour, client,
-                                sqlite_integer(tokens.input_tokens)?, sqlite_integer(tokens.cache_read_tokens)?, sqlite_integer(tokens.cache_write_tokens)?, sqlite_integer(tokens.output_tokens)?, source,
-                                tokens.reasoning_tokens.map(sqlite_integer).transpose()?],
-                        )?;
-                        super::usage::count_task_usage(&tx, terminal, generation, client, &record)?;
                     }
                 }
                 if changed_hours.is_empty() {
@@ -643,6 +632,49 @@ impl Store {
             }
         }
         Ok(cursor > end)
+    }
+
+    pub(crate) fn write_opencode_usage(
+        &mut self,
+        terminal: &str,
+        generation: u64,
+        session: &str,
+        records: &[UsageRecord],
+    ) -> Result<(), StoreError> {
+        let client = AccountClient::OpenCode2;
+        if self.role_generation_client(terminal, generation)?.flatten() != Some(client) {
+            return Ok(());
+        }
+        let Some(account) = self
+            .claude_account(terminal, generation)?
+            .filter(|binding| binding.client == client)
+        else {
+            return Ok(());
+        };
+        // Vendor ids can recur in imported account databases. Keep the ledger
+        // deduplication scope per account even when two accounts use the same id.
+        let ledger_session = format!("{}:{session}", account.account_id);
+        let mut changed_hours = Vec::new();
+        let tx = self.connection.transaction()?;
+        for record in records {
+            if count_response(
+                &tx,
+                terminal,
+                generation,
+                client,
+                client.slug(),
+                session,
+                &ledger_session,
+                "session_file",
+                record,
+                now(),
+            )? {
+                changed_hours.push(record.hour);
+            }
+        }
+        tx.commit()?;
+        self.notify_usage_commit(terminal, generation, &changed_hours);
+        Ok(())
     }
 
     /// Tell the usage sink that buckets of the generation's project changed (usage.md 5.6).
@@ -706,12 +738,63 @@ impl Store {
         for file in crate::agents::antigravity::generated_files() {
             let _ = std::fs::remove_file(dir.join(file));
         }
+        for file in crate::agents::opencode::generated_files() {
+            let _ = std::fs::remove_file(dir.join(file));
+        }
+        let _ = std::fs::remove_dir(dir.join(crate::agents::opencode::TOOL_PLUGIN_DIR));
         for folder in crate::agents::antigravity::generated_dirs() {
             let _ = std::fs::remove_dir(dir.join(folder));
         }
         let _ = std::fs::remove_dir(dir);
         let _ = std::fs::remove_dir(parent);
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "One canonical record is counted in the caller's transaction"
+)]
+fn count_response(
+    tx: &rusqlite::Transaction<'_>,
+    terminal: &str,
+    generation: u64,
+    account_client: AccountClient,
+    client: &str,
+    session: &str,
+    ledger_session: &str,
+    source: &str,
+    record: &UsageRecord,
+    at: i64,
+) -> Result<bool, StoreError> {
+    let inserted = tx.execute(
+        "INSERT INTO usage_records (client, session_id, record_id, counted_at)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+        params![client, ledger_session, record.id, at],
+    )?;
+    if inserted != 0 {
+        super::tasks::observe_vendor(tx, terminal, generation, account_client, &record.model)?;
+
+        let tokens = &record.tokens;
+        tx.execute(
+            "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
+              role_id, client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source,
+              reasoning_tokens)
+             SELECT ?1, ?2, ?3, ?4, ?5, t.project_id, t.role_id, ?6,
+              json_extract(g.launch, '$.account_id'), ?7, ?8, ?9, ?10, ?11, ?12
+             FROM terminals t JOIN generations g ON g.terminal_id = t.id AND g.n = ?2 WHERE t.id = ?1
+             ON CONFLICT DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens,
+              cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+              cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+              output_tokens = output_tokens + excluded.output_tokens,
+              reasoning_tokens = CASE WHEN excluded.reasoning_tokens IS NULL THEN reasoning_tokens
+                ELSE coalesce(reasoning_tokens, 0) + excluded.reasoning_tokens END",
+            params![terminal, sqlite_integer(generation)?, session, record.model, record.hour, client,
+                sqlite_integer(tokens.input_tokens)?, sqlite_integer(tokens.cache_read_tokens)?, sqlite_integer(tokens.cache_write_tokens)?, sqlite_integer(tokens.output_tokens)?, source,
+                tokens.reasoning_tokens.map(sqlite_integer).transpose()?],
+        )?;
+        super::usage::count_task_usage(tx, terminal, generation, client, record)?;
+    }
+    Ok(inserted != 0)
 }
 
 fn has_unobserved_usage(state: &Generation) -> bool {
@@ -916,6 +999,120 @@ mod tests {
             _guard: guard,
             store,
         }
+    }
+
+    #[test]
+    fn opencode_history_replay_counts_each_response_once_per_account() {
+        use crate::wire::agents::AdapterTokens;
+
+        let mut fixture = fixture();
+        let launch = |account: &str| {
+            serde_json::json!({
+                "client": "open_code2",
+                "account_id": account,
+                "resolved_by": "explicit",
+                "adapter_version": 1,
+            })
+            .to_string()
+        };
+        let records = ["msg_done", "msg_failed"].map(|id| UsageRecord {
+            id: id.into(),
+            model: "opencode/example".into(),
+            hour: 0,
+            at: 1000,
+            tokens: AdapterTokens {
+                input_tokens: 20,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                output_tokens: 19,
+                reasoning_tokens: Some(7),
+            },
+        });
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE generations SET launch = ?1 WHERE terminal_id = ?2 AND n = 1",
+                params![launch("account-one"), TERMINAL],
+            )
+            .unwrap();
+        for _ in 0..2 {
+            fixture
+                .store
+                .write_opencode_usage(TERMINAL, 1, "ses_shared", &records)
+                .unwrap();
+        }
+        let usage = fixture
+            .store
+            .generation_usage(TERMINAL, Some(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(usage.output_tokens, 38);
+        assert_eq!(usage.reasoning_tokens, Some(14));
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                core_instance, started_at, launch) VALUES (?1, 2, 'running', 'boot', 'session',
+                '/', 'core', 2000, ?2)",
+                params![TERMINAL, launch("account-one")],
+            )
+            .unwrap();
+        let late = UsageRecord {
+            id: "msg_late".into(),
+            model: records[0].model.clone(),
+            hour: 0,
+            at: 1001,
+            tokens: records[0].tokens.clone(),
+        };
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE terminals SET generation = 2 WHERE id = ?1",
+                [TERMINAL],
+            )
+            .unwrap();
+        fixture
+            .store
+            .write_opencode_usage(TERMINAL, 1, "ses_shared", &[late])
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .generation_usage(TERMINAL, Some(1))
+                .unwrap()
+                .as_ref(),
+            Some(&usage)
+        );
+        fixture
+            .store
+            .write_opencode_usage(TERMINAL, 2, "ses_shared", &records)
+            .unwrap();
+        assert!(
+            fixture
+                .store
+                .generation_usage(TERMINAL, Some(2))
+                .unwrap()
+                .is_none()
+        );
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE generations SET launch = ?1 WHERE terminal_id = ?2 AND n = 2",
+                params![launch("account-two"), TERMINAL],
+            )
+            .unwrap();
+        fixture
+            .store
+            .write_opencode_usage(TERMINAL, 2, "ses_shared", &records)
+            .unwrap();
+        assert_eq!(
+            fixture.store.generation_usage(TERMINAL, Some(2)).unwrap(),
+            Some(usage)
+        );
     }
 
     fn generation() -> Generation {

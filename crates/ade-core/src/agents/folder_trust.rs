@@ -38,6 +38,7 @@ pub(crate) fn prepare(
         AccountClient::Codex => trust_codex(spec, paths.home(), project),
         AccountClient::QwenCode => trust_qwen(plan, spec, paths.home(), generation_dir),
         AccountClient::Antigravity => trust_antigravity(plan, paths.home(), &spec.cwd),
+        AccountClient::OpenCode2 => Ok(()),
     }
 }
 
