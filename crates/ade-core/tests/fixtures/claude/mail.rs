@@ -236,6 +236,32 @@ impl Tab {
 }
 
 #[test]
+fn terminal_focus_preserves_confirmed_rest() {
+    let mut tab = Tab::start();
+    tab.report("Stop", json!({}));
+    tab.report("idle_prompt", json!({}));
+    assert!(tab.at_rest(0));
+    for focus in ["\x1b[I", "\x1b[O"] {
+        tab.type_keys(focus);
+        assert!(tab.at_rest(0), "a focus report cleared confirmed rest");
+    }
+}
+
+#[test]
+fn terminal_send_refuses_a_running_turn_without_typing() {
+    let mut tab = Tab::start();
+    let terminal = &tab.launch["terminal"];
+    let reply = tab.fixture.write(
+        "terminal.send",
+        json!({"terminal_id":terminal["id"],"expect_generation":terminal["generation"],"text":TEXT}),
+    );
+    assert_eq!(reply["error"]["code"], "not_idle", "{reply}");
+    assert_eq!(reply["error"]["details"]["reason"], "working", "{reply}");
+    tab.nothing_is_typed();
+    assert!(tab.received.lock().unwrap().is_empty());
+}
+
+#[test]
 fn one_nudge_covers_five_messages_and_only_its_own_prompt_proves_it() {
     let mut tab = Tab::start();
     for _ in 0..5 {
