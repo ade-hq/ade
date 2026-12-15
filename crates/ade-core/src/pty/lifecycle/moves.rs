@@ -530,7 +530,7 @@ impl Manager {
                     shared_session(service, &id)?;
                 }
                 _ => {
-                    let target_home = service.account_home(&target).ok_or_else(internal)?;
+                    let target_home = service.account_home(target).ok_or_else(internal)?;
                     carry::route(&adapter.home, &target_home, &id).map_err(carry_failure)?;
                 }
             }
@@ -1361,13 +1361,10 @@ impl Run {
         } else {
             None
         };
-        let billing = match env.as_ref() {
-            Some(env) => Some(BillingCheck {
-                env,
-                codex_openai_thread: self.codex_target_uses_openai(),
-            }),
-            None => None,
-        };
+        let billing = env.as_ref().map(|env| BillingCheck {
+            env,
+            codex_openai_thread: self.codex_target_uses_openai(),
+        });
         self.service
             .admit_move_target(&TargetRequest {
                 role_key: &self.record.role_key,
