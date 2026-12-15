@@ -445,6 +445,12 @@ async function open(page: Page, project: Common_Project, locale = "en") {
 }
 
 async function capture(page: Page, info: TestInfo, name: string) {
+  await page.evaluate(() => {
+    window.scrollTo({ left: 0, top: 0, behavior: "instant" });
+    document
+      .querySelector(".project-body")
+      ?.scrollTo({ left: 0, top: 0, behavior: "instant" });
+  });
   expect(
     await page.evaluate(() => {
       const problems: string[] = [];
@@ -571,7 +577,7 @@ test("moves with the keyboard and keeps the execution state on the card", async 
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page, teamProject);
   const card = page.locator('[data-board-card="PAY-1"]');
-  const move = card.locator("summary");
+  const move = card.getByRole("button", { name: "Move PAY-1", exact: true });
   await card.getByRole("button", { name: /^PAY-1 / }).focus();
   await page.keyboard.press("Tab");
   await expect(move).toBeFocused();
@@ -587,7 +593,7 @@ test("moves with the keyboard and keeps the execution state on the card", async 
     "data-board-card",
     "PAY-1",
   );
-  await expect(card).toContainText("in progress");
+  await expect(card).toContainText("agent working");
   await expect(move).toBeFocused();
 
   await card.dragTo(toDo.locator('[data-board-card="PAY-3"]'));
@@ -595,9 +601,11 @@ test("moves with the keyboard and keeps the execution state on the card", async 
     "data-board-card",
     "PAY-1",
   );
+  await page.getByRole("combobox", { name: "Labels", exact: true }).click();
   await page
-    .getByRole("combobox", { name: "Labels", exact: true })
-    .selectOption("Payments");
+    .getByRole("listbox", { name: "Labels", exact: true })
+    .getByRole("option", { name: "Payments", exact: true })
+    .click();
   await expect(page.locator("[data-board-card]")).toHaveCount(1);
   await page.getByRole("button", { name: "Work by assignee" }).click();
   await expect(page.getByRole("list", { name: "Maya Chen" })).toContainText(

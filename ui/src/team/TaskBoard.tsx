@@ -7,6 +7,8 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
+import { Dropdown } from "../shell/Dropdown";
+import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import {
   assigneeKey,
@@ -44,14 +46,6 @@ export function AssigneeAvatars(props: {
   const visible = () => props.assignees.slice(0, 3);
   const names = () =>
     props.assignees.map((person) => assigneeName(props.session, person));
-  const initials = (name: string) =>
-    name
-      .trim()
-      .split(/\s+/u)
-      .slice(0, 2)
-      .map((part) => [...part][0])
-      .join("")
-      .toLocaleUpperCase(strings.locale);
   return (
     <Show when={props.assignees.length}>
       <span
@@ -62,17 +56,7 @@ export function AssigneeAvatars(props: {
       >
         <For each={visible()}>
           {(person) => (
-            <span
-              class="board-avatar"
-              aria-hidden="true"
-              title={assigneeName(props.session, person)}
-            >
-              {person.kind === "role" ? (
-                <AgentsIcon />
-              ) : (
-                initials(assigneeName(props.session, person))
-              )}
-            </span>
+            <AssigneeAvatar session={props.session} person={person} />
           )}
         </For>
         <Show when={props.assignees.length > 3}>
@@ -82,6 +66,26 @@ export function AssigneeAvatars(props: {
         </Show>
       </span>
     </Show>
+  );
+}
+
+export function AssigneeAvatar(props: {
+  session: TeamSession;
+  person: Assignee;
+}) {
+  const name = () => assigneeName(props.session, props.person);
+  const initials = () =>
+    name()
+      .trim()
+      .split(/\s+/u)
+      .slice(0, 2)
+      .map((part) => [...part][0])
+      .join("")
+      .toLocaleUpperCase(strings.locale);
+  return (
+    <span class="board-avatar" aria-hidden="true" title={name()}>
+      {props.person.kind === "role" ? <AgentsIcon /> : initials()}
+    </span>
   );
 }
 
@@ -107,7 +111,9 @@ function TaskCard(props: {
   const status = () =>
     props.task.status === "closed" && props.task.outcome
       ? outcomeLabel(props.task.outcome, props.task.close?.supersededBy ?? null)
-      : strings.team.taskStatus[props.task.status];
+      : props.task.status === "working"
+        ? text.agentWorking
+        : strings.team.taskStatus[props.task.status];
   const pr = () => safePullRequest(props.task.board?.pull_request_url);
   const problem = () => holderProblem(props.session, props.task);
   const done = () =>
@@ -117,16 +123,14 @@ function TaskCard(props: {
   const canMoveLater = () =>
     index() >= 0 && index() < (props.lane?.length ?? 0) - 1;
   const round = () => props.task.rounds?.used ?? props.task.review?.round ?? 0;
-  let menu: HTMLDetailsElement | undefined;
-  const move = (status: BoardStatus, before: string | null) => {
-    if (menu) menu.open = false;
+  const move = (status: BoardStatus, before: string | null) =>
     props.onMove(props.task, { status, before });
-  };
 
   return (
     <li
       class="board-card"
       data-board-card={props.task.id}
+      data-status={props.task.status}
       draggable={props.canMove && !props.busy ? "true" : "false"}
       onDragStart={(event) => {
         if (!props.canMove || props.busy || !event.dataTransfer) {
@@ -139,21 +143,71 @@ function TaskCard(props: {
       }}
       onDragEnd={() => props.onDrag(null)}
     >
-      <button
-        type="button"
-        class="board-card-title"
-        data-opener={props.opener}
-        aria-labelledby={titleId}
-        aria-describedby={detailsId}
-        onClick={() => props.onOpen(props.task.id, props.opener)}
-      >
-        <span id={titleId} class="board-card-name">
-          <span class="task-id" translate="no">
-            {props.task.id}
-          </span>{" "}
-          <span>{props.task.title}</span>
-        </span>
-      </button>
+      <div class="board-card-head">
+        <button
+          type="button"
+          class="board-card-title"
+          data-opener={props.opener}
+          aria-labelledby={titleId}
+          aria-describedby={detailsId}
+          title={`${props.task.id} ${props.task.title}`}
+          onClick={() => props.onOpen(props.task.id, props.opener)}
+        >
+          <span id={titleId} class="board-card-name">
+            <span class="task-id" translate="no">
+              {props.task.id}
+            </span>{" "}
+            <span>{props.task.title}</span>
+          </span>
+        </button>
+        <Show when={props.canMove}>
+          <MoreMenu
+            class="board-move"
+            label={text.moveTask(props.task.id)}
+            toggleRef={(button) => (button.dataset.boardMove = props.task.id)}
+          >
+            <For
+              each={columns.filter(
+                (column) => column !== boardStatus(props.task),
+              )}
+            >
+              {(column) => (
+                <button
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => move(column, null)}
+                >
+                  {text.columns[column]}
+                </button>
+              )}
+            </For>
+            <button
+              type="button"
+              disabled={props.busy || index() <= 0}
+              onClick={() =>
+                move(
+                  boardStatus(props.task),
+                  props.lane?.[index() - 1]?.recordId ?? null,
+                )
+              }
+            >
+              {text.moveEarlier}
+            </button>
+            <button
+              type="button"
+              disabled={props.busy || !canMoveLater()}
+              onClick={() =>
+                move(
+                  boardStatus(props.task),
+                  props.lane?.[index() + 2]?.recordId ?? null,
+                )
+              }
+            >
+              {text.moveLater}
+            </button>
+          </MoreMenu>
+        </Show>
+      </div>
       <div class="board-card-state" id={detailsId}>
         <Show
           when={
@@ -223,87 +277,27 @@ function TaskCard(props: {
         </div>
       </Show>
       <Show
-        when={
-          props.task.commentCount !== undefined || props.childrenTasks.length
-        }
+        when={(props.task.commentCount ?? 0) > 0 || props.childrenTasks.length}
       >
         <div class="board-meta board-metrics">
           <Show when={props.childrenTasks.length}>
             {text.subtasksCount(done(), props.childrenTasks.length)}
           </Show>
-          <Show when={props.task.commentCount !== undefined}>
-            <span>{text.commentsCount(props.task.commentCount ?? 0)}</span>
+          <Show when={props.task.commentCount || undefined}>
+            {(count) => <span>{text.commentsCount(count())}</span>}
           </Show>
         </div>
       </Show>
-      <Show when={props.task.board?.assignees.length || props.canMove}>
-        <div class="board-card-footer">
-          <AssigneeAvatars
-            session={props.session}
-            assignees={props.task.board?.assignees ?? []}
-          />
-          <Show when={props.canMove}>
-            <details class="board-move" ref={(element) => (menu = element)}>
-              <summary
-                class="quiet"
-                aria-label={text.moveTask(props.task.id)}
-                data-board-move={props.task.id}
-              >
-                {text.move}
-              </summary>
-              <div class="board-move-actions">
-                <For
-                  each={columns.filter(
-                    (column) => column !== boardStatus(props.task),
-                  )}
-                >
-                  {(column) => (
-                    <button
-                      type="button"
-                      class="quiet"
-                      disabled={props.busy}
-                      onClick={() => move(column, null)}
-                    >
-                      {text.columns[column]}
-                    </button>
-                  )}
-                </For>
-                <button
-                  type="button"
-                  class="quiet"
-                  disabled={props.busy || index() <= 0}
-                  onClick={() =>
-                    move(
-                      boardStatus(props.task),
-                      props.lane?.[index() - 1]?.recordId ?? null,
-                    )
-                  }
-                >
-                  {text.moveEarlier}
-                </button>
-                <button
-                  type="button"
-                  class="quiet"
-                  disabled={props.busy || !canMoveLater()}
-                  onClick={() =>
-                    move(
-                      boardStatus(props.task),
-                      props.lane?.[index() + 2]?.recordId ?? null,
-                    )
-                  }
-                >
-                  {text.moveLater}
-                </button>
-              </div>
-            </details>
-          </Show>
-        </div>
-      </Show>
+      <AssigneeAvatars
+        session={props.session}
+        assignees={props.task.board?.assignees ?? []}
+      />
     </li>
   );
 }
 
 export function TaskBoard(props: {
+  single: boolean;
   session: TeamSession;
   filters: BoardFilters;
   onFilter: (patch: Partial<BoardFilters>) => void;
@@ -424,32 +418,39 @@ export function TaskBoard(props: {
       setError(boardError(error));
     } finally {
       setBusy(false);
-      if (restoreFocus && mounted)
+      if (restoreFocus && mounted) {
         onSettled(() => {
-          const control = root?.querySelector<HTMLElement>(
-            `[data-board-move="${CSS.escape(task.id)}"]`,
-          );
-          (
-            control ?? root?.querySelector<HTMLElement>("[data-view-title]")
-          )?.focus();
+          requestAnimationFrame(() => {
+            const control = root?.querySelector<HTMLElement>(
+              `[data-board-move="${CSS.escape(task.id)}"]`,
+            );
+            (
+              control ?? root?.querySelector<HTMLElement>("[data-view-title]")
+            )?.focus();
+          });
         });
+      }
     }
   };
   const cards = (
-    items: readonly Task[],
+    items: () => readonly Task[],
     group: string,
-    lane?: readonly Task[],
+    lane?: () => readonly Task[],
   ) => (
-    <For each={items}>
+    <For each={items()}>
       {(task) => (
         <TaskCard
           session={props.session}
           task={task}
-          opener={group ? `board:${task.id}:${group}` : `board:${task.id}`}
+          opener={
+            group && group !== "archive"
+              ? `board:${task.id}:${group}`
+              : `board:${task.id}`
+          }
           childrenTasks={children().get(task.recordId ?? "") ?? []}
           canMove={Boolean(lane && writable() && task.recordId)}
           busy={busy()}
-          lane={lane}
+          lane={lane?.()}
           onDrag={onDrag}
           onMove={(task, target) => void move(task, target, true)}
           onOpen={props.onOpenTask}
@@ -466,7 +467,25 @@ export function TaskBoard(props: {
       ref={(element) => (root = element)}
     >
       <div class="team-section-head board-heading">
-        <h3 id={titleId} tabindex="-1" data-view-title>
+        <h3
+          id={titleId}
+          tabindex="-1"
+          data-view-title
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Tab" ||
+              event.shiftKey ||
+              props.filters.view !== "board"
+            )
+              return;
+            const card = root?.querySelector<HTMLElement>(
+              '[data-column="in_progress"] .board-card-title',
+            );
+            if (!card) return;
+            event.preventDefault();
+            card.focus();
+          }}
+        >
           {strings.team.tasks.title}
         </h3>
         <span class="count">{strings.number(shown().length)}</span>
@@ -485,7 +504,7 @@ export function TaskBoard(props: {
         when={hasTasks()}
         fallback={
           <div class="region-empty board-empty">
-            <p>{text.empty}</p>
+            <p>{props.single ? text.empty : strings.team.tasks.empty}</p>
             <Show when={props.session.board}>
               <button
                 type="button"
@@ -527,37 +546,28 @@ export function TaskBoard(props: {
                 props.onFilter({ query: event.currentTarget.value })
               }
             />
-            <select
-              class="role-input"
-              aria-label={text.assignees}
+            <Dropdown
+              label={text.assignees}
               value={props.filters.assignee}
-              onChange={(event) =>
-                props.onFilter({ assignee: event.currentTarget.value })
-              }
-            >
-              <option value="">{text.allAssignees}</option>
-              <option value={noAssignee}>{text.unassigned}</option>
-              <For each={assignees()}>
-                {(person) => (
-                  <option value={assigneeKey(person)}>
-                    {assigneeName(props.session, person)}
-                  </option>
-                )}
-              </For>
-            </select>
-            <select
-              class="role-input"
-              aria-label={text.labels}
+              onChange={(assignee) => props.onFilter({ assignee })}
+              options={[
+                { value: "", label: text.allAssignees },
+                { value: noAssignee, label: text.unassigned },
+                ...assignees().map((person) => ({
+                  value: assigneeKey(person),
+                  label: assigneeName(props.session, person),
+                })),
+              ]}
+            />
+            <Dropdown
+              label={text.labels}
               value={props.filters.label}
-              onChange={(event) =>
-                props.onFilter({ label: event.currentTarget.value })
-              }
-            >
-              <option value="">{text.allLabels}</option>
-              <For each={labels()}>
-                {(label) => <option value={label}>{label}</option>}
-              </For>
-            </select>
+              onChange={(label) => props.onFilter({ label })}
+              options={[
+                { value: "", label: text.allLabels },
+                ...labels().map((label) => ({ value: label, label })),
+              ]}
+            />
           </div>
         </div>
         <Show when={error()}>
@@ -629,7 +639,7 @@ export function TaskBoard(props: {
                       </span>
                     </header>
                     <ol class="board-cards" aria-labelledby={heading}>
-                      {cards(items(), "", lanes()[column])}
+                      {cards(items, "", () => lanes()[column])}
                     </ol>
                     <Show when={!items().length}>
                       <p class="board-column-empty muted">{text.emptyColumn}</p>
@@ -647,7 +657,7 @@ export function TaskBoard(props: {
                 <section class="board-column">
                   <h4>{group.label}</h4>
                   <ol class="board-cards" aria-label={group.label}>
-                    {cards(group.tasks, key)}
+                    {cards(() => group.tasks, key)}
                   </ol>
                 </section>
               )}
@@ -656,7 +666,7 @@ export function TaskBoard(props: {
         </Show>
         <Show when={props.filters.view === "archived"}>
           <ol class="board-cards board-groups" aria-label={text.archived}>
-            {cards(visible(), "archive")}
+            {cards(visible, "archive")}
           </ol>
         </Show>
       </Show>

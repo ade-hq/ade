@@ -153,7 +153,7 @@ test("the project shows its one agent and nothing of a team", async ({
     "true",
   );
   await expect(page.getByRole("tab", { name: "Worktree" })).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Задачи" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Задачи" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Агенты" })).toHaveCount(0);
   for (const block of ["pm", "waiting", "limits"])
     await expect(page.locator(`.ov [data-block="${block}"]`)).toHaveCount(0);

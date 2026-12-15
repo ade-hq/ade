@@ -1357,6 +1357,7 @@ export const ru: typeof en = {
       round: (round: number) => `круг ревью ${numbers.format(round)}`,
     },
     board: {
+      agentWorking: "агент работает",
       columns: {
         backlog: "Бэклог",
         todo: "К выполнению",
@@ -1407,11 +1408,10 @@ export const ru: typeof en = {
       offline: "Связь потеряна. Попробуйте после подключения.",
       denied: "У вас нет прав на это изменение.",
       moved: "Задача перемещена.",
-      move: "Переместить",
       moveEarlier: "Выше",
       moveLater: "Ниже",
       pr: "Запрос на слияние",
-      prLink: "Ссылка на запрос на слияние",
+      prLink: "Ссылка на pull request",
       ci: "Проверки",
       checks: {
         none: "Без проверок",

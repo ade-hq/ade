@@ -13,12 +13,13 @@ import {
   boardError,
   boardOrder,
   boardStatus,
+  pullRequestLabel,
   safePullRequest,
 } from "./board";
 import { BoardTaskForm } from "./BoardTaskForm";
 import { Badge, RichText } from "./parts";
 import type { TeamSession } from "./session";
-import { AssigneeAvatars } from "./TaskBoard";
+import { AssigneeAvatar } from "./TaskBoard";
 import { partyOf } from "./task-wire";
 import { isClosed, type Task } from "./team-source";
 
@@ -259,14 +260,16 @@ export function BoardTaskDetails(props: {
                       when={props.task.board?.assignees.length}
                       fallback={<span class="muted">{text.unassigned}</span>}
                     >
-                      <AssigneeAvatars
-                        session={props.session}
-                        assignees={props.task.board?.assignees ?? []}
-                      />
                       <ul class="board-name-list">
                         <For each={props.task.board?.assignees ?? []}>
                           {(person) => (
-                            <li>{assigneeName(props.session, person)}</li>
+                            <li>
+                              <AssigneeAvatar
+                                session={props.session}
+                                person={person}
+                              />
+                              <span>{assigneeName(props.session, person)}</span>
+                            </li>
                           )}
                         </For>
                       </ul>
@@ -305,7 +308,7 @@ export function BoardTaskDetails(props: {
                           target="_blank"
                           rel="noreferrer"
                         >
-                          {text.pr}
+                          {pullRequestLabel(link())}
                         </a>
                       </dd>
                     </div>

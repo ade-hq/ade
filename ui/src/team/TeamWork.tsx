@@ -157,6 +157,7 @@ function TeamLoad(props: {
 /** What one tab shows: its root list, or the task or agent on top. */
 function TabArea(props: {
   tab: TeamTab;
+  single: boolean;
   session: TeamSession;
   nav: TeamNav;
   projectId: string;
@@ -228,6 +229,7 @@ function TabArea(props: {
       </Match>
       <Match when={view().kind === "board"}>
         <TaskBoard
+          single={props.single}
           session={props.session}
           filters={filters()}
           onFilter={(patch) =>
@@ -365,7 +367,13 @@ export function TeamPanels(props: {
         return next;
       });
       if (returnTo !== tab) props.onTab(returnTo);
-      onSettled(() => focusOpener(returnTo, opener ?? null));
+      onSettled(() => {
+        const returned = top(returnTo);
+        requestAnimationFrame(() => {
+          if (props.selected === returnTo && top(returnTo) === returned)
+            focusOpener(returnTo, opener ?? null);
+        });
+      });
     },
     created(id) {
       setStacks((all) => {
@@ -422,6 +430,7 @@ export function TeamPanels(props: {
                 {(session) => (
                   <TabArea
                     tab={tab}
+                    single={props.single ?? false}
                     session={session}
                     nav={nav}
                     projectId={props.projectId}
