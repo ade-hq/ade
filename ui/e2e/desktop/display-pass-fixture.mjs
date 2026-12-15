@@ -551,8 +551,9 @@ await save(join(companion.code.path, ".git", "display-pass-replay.json"), {
       text: "Press Tab to focus Reset, then press Enter. Focus stays on Reset.",
       usage,
     },
-    { kind: "idle" },
     { kind: "limit", reset_after_secs: 3600 },
+    // The StopFailure hook clears any previous idle confirmation.
+    { kind: "idle" },
     ...waiting("output", "Keyboard verification ready."),
   ],
 });
@@ -624,17 +625,31 @@ const dialogue = await owner("agent.start", {
 const companionTerminals = async () =>
   (await owner("terminal.list", { project_id: companionResult.project.id }))
     .terminals;
+const initialDialogue = async () =>
+  (await companionTerminals()).find((tab) => tab.id === dialogue.terminal.id);
 const readyToMove = await until(
   "the companion role's resumable turn",
-  async () =>
-    (await companionTerminals()).find(
-      (tab) =>
-        tab.id === dialogue.terminal.id &&
-        tab.agent?.state === "at_limit" &&
-        tab.agent.session.resumable &&
-        tab.agent?.idle_confirmed_at,
-    ),
-);
+  async () => {
+    const tab = await initialDialogue();
+    return (
+      tab?.agent?.limit?.kind === "usage_limit" &&
+      tab.agent.state === "at_limit" &&
+      tab.agent.session.resumable &&
+      tab.agent.idle_confirmed_at &&
+      tab
+    );
+  },
+).catch(async (error) => {
+  const tab = await initialDialogue();
+  console.error("Companion replay state", {
+    terminal: tab?.state,
+    agent: tab?.agent?.state,
+    limit: tab?.agent?.limit?.kind,
+    resumable: tab?.agent?.session.resumable,
+    idle: Boolean(tab?.agent?.idle_confirmed_at),
+  });
+  throw error;
+});
 const {
   move: { move_id },
 } = await owner("account.move", {
@@ -665,7 +680,7 @@ const remainingLimit = await owner("agent.start", {
   account_id: accounts[2].id,
   cwd: { kind: "project" },
 });
-const safeApprovalName = "Sandbox sprint verification";
+const safeApprovalName = "sandbox-sprint-verification";
 const approval = spawn(
   binary,
   [
