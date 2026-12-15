@@ -95,6 +95,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(11), Value::Integer(12)],
             vec![Value::Integer(12), Value::Integer(13)],
             vec![Value::Integer(13), Value::Integer(14)],
+            vec![Value::Integer(14), Value::Integer(15)],
         ]
     );
 }
@@ -286,7 +287,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     for (table, query, expected) in snapshots {
         assert_eq!(rows(&backup, &query), expected, "{table} in the v11 backup");
         if table != "backups" {
-            assert_eq!(rows(&after, &query), expected, "{table} after v14");
+            assert_eq!(rows(&after, &query), expected, "{table} after v15");
         }
     }
     assert_eq!(
@@ -298,6 +299,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
             vec![Value::Integer(11), Value::Integer(12)],
             vec![Value::Integer(12), Value::Integer(13)],
             vec![Value::Integer(13), Value::Integer(14)],
+            vec![Value::Integer(14), Value::Integer(15)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

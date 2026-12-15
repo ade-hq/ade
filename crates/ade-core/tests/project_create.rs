@@ -641,9 +641,17 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = ade_core::store::Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(u64::from(PREVIOUS + 1)));
+    assert_eq!(status.schema_version, Some(15));
+    let after = Connection::open(&database).unwrap();
+    let backup_name: String = after
+        .query_row(
+            "SELECT path FROM backups WHERE from_version = ?1 AND to_version = ?2",
+            rusqlite::params![PREVIOUS, PREVIOUS + 1],
+            |row| row.get(0),
+        )
+        .unwrap();
     let backup = Connection::open_with_flags(
-        status.last_backup.unwrap(),
+        paths.dirs().state.join("backups").join(backup_name),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
@@ -653,7 +661,6 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     assert_eq!(backup_version, PREVIOUS);
     assert_eq!(read_creations(&backup), expected);
 
-    let after = Connection::open(&database).unwrap();
     assert_eq!(read_creations(&after), expected);
     assert_eq!(after.execute(set_clone_kind, []).unwrap(), 1);
     assert_eq!(
