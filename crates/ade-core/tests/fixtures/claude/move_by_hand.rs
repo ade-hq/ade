@@ -594,10 +594,10 @@ fn a_verified_claude_limit_prompt_moves_automatically() {
     let first = fixture.start();
     fixture.verify(&first, "startup");
     fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
-    ok(fixture.write(
+    ok(fixture.read(
         "account.project.set",
         json!({
-            "project_id":fixture.project,"auto_move":true,"allowed":[{"account_id":target}],
+            "project_id":fixture.project,"auto_move":true,"allowed":[{"account_id":target,"spend_cap":null}],
         }),
     ));
     fixture.mv_at_limit(&first);

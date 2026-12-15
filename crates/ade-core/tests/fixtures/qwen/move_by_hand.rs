@@ -223,11 +223,11 @@ fn at_limit_with_settings(source_adopted: bool, target_adopted: bool, auto_move:
         id,
     };
     if auto_move {
-        ok(setup.fixture.write(
+        ok(setup.fixture.read(
             "account.project.set",
             json!({
                 "project_id":setup.fixture.project,"auto_move":true,
-                "allowed":[{"account_id":setup.target}],
+                "allowed":[{"account_id":setup.target,"spend_cap":null}],
             }),
         ));
     }
@@ -331,26 +331,28 @@ impl Setup {
 }
 
 #[test]
-fn a_verified_qwen_limit_prompt_moves_automatically() {
+fn a_verified_qwen_limit_prompt_skips_a_target_without_cli_quota() {
     let mut setup = at_limit_with_settings(false, false, true);
-    let id = poll("automatic Qwen move", || {
+    let skipped = poll("automatic Qwen move blocked", || {
         setup
             .fixture
             .db()
-            .query_row(
-                "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
+            .query_row("SELECT skipped FROM account_move_blocks", [], |row| {
+                row.get::<_, String>(0)
+            })
             .ok()
-            .map(Value::from)
     });
-    let moved = setup.fixture.qw_wait(&id, "verifying");
-    assert_eq!(moved["evidence"]["signal"], "qwen_quota_exhausted");
-    assert_eq!(moved["to_account_id"], setup.target);
-    let record = setup.record();
-    setup.resumed(setup.generation() + 1, &record);
-    assert_eq!(setup.fixture.qw_wait(&id, "done")["outcome"], "moved");
+    assert_eq!(
+        serde_json::from_str::<Value>(&skipped).unwrap(),
+        json!([{"account_id":setup.target,"reason":"reading_unknown"}]),
+    );
+    assert_eq!(setup.fixture.qw_tab(&setup.tab())["generation"], 1);
+    assert_eq!(
+        setup
+            .fixture
+            .qw_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
 }
 
 #[test]
