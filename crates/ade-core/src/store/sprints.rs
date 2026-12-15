@@ -19,16 +19,16 @@ impl Store {
     }
 
     pub fn sprint_list(&self, args: &SprintListArgs) -> Result<SprintListResult, StoreError> {
-        let limit = args.limit.unwrap_or(100).clamp(1, 100) as usize;
+        let limit = args.limit.unwrap_or(100).clamp(1, 100);
         // List the planning fields without loading every completed sprint's task snapshot.
         let mut sprints = read_many(
             &self.connection,
             "SELECT json_remove(record, '$.outcome') AS record FROM sprints
              WHERE project_id = ?1 AND (?2 IS NULL OR id < ?2) ORDER BY id DESC LIMIT ?3",
-            params![args.project_id, args.before, limit + 1],
+            params![args.project_id, args.before, (limit + 1) as i64],
             |row| from_json::<Sprint>(row, "record"),
         )?;
-        let next_before = if sprints.len() > limit {
+        let next_before = if sprints.len() as u64 > limit {
             sprints.pop();
             sprints.last().map(|sprint| sprint.id.clone())
         } else {
