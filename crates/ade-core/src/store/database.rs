@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(
             backup
                 .query_row("SELECT count(*) FROM task_events", [], |row| row
-                    .get::<_, u64>(0))
+                    .get::<_, i64>(0))
                 .unwrap(),
             4
         );
