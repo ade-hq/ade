@@ -2821,7 +2821,7 @@ export const en = {
     connected: "Connected",
     error: "Couldn’t connect to Ollama",
     connect: "Connect",
-    disconnect: "Disconnect",
+    disconnect: "Stop using in adehq",
     refresh: "Check again",
     installed: "Installed models",
     empty: "No local models installed. Choose one from the catalogue below.",
@@ -2829,10 +2829,10 @@ export const en = {
     catalogueInstalled: "Installed",
     download: "Download",
     context: "Context",
-    toolsYes: "Tools declared",
-    toolsNo: "Tools not declared",
-    toolsUnverified: "Unverified in adehq",
-    toolsVerified: "Verified in adehq",
+    toolsNo: "Doesn’t support tools",
+    toolsUnverified:
+      "Can call tools (reported by the author, unverified by us)",
+    toolsVerified: "Can call tools (verified in adehq)",
     store: "Ollama model folder",
     storeHint:
       "Enter the full folder path on the computer running Ollama. Use the service’s OLLAMA_MODELS setting if it has one. The standard Linux installer uses /usr/share/ollama/.ollama/models.",

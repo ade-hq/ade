@@ -2819,7 +2819,7 @@ export const ru: typeof en = {
     connected: "Подключено",
     error: "Не удалось подключиться к Ollama",
     connect: "Подключить",
-    disconnect: "Отключить",
+    disconnect: "Не использовать в adehq",
     refresh: "Проверить снова",
     installed: "Установленные модели",
     empty: "Локальных моделей пока нет. Выберите модель из каталога ниже.",
@@ -2827,10 +2827,10 @@ export const ru: typeof en = {
     catalogueInstalled: "Установлена",
     download: "Скачать",
     context: "Контекст",
-    toolsYes: "Инструменты заявлены",
-    toolsNo: "Инструменты не заявлены",
-    toolsUnverified: "Не проверено в adehq",
-    toolsVerified: "Проверено в adehq",
+    toolsNo: "Инструменты не умеет",
+    toolsUnverified:
+      "Умеет вызывать инструменты (по словам автора, мы не проверяли)",
+    toolsVerified: "Умеет вызывать инструменты (проверено в adehq)",
     store: "Папка моделей Ollama",
     storeHint:
       "Укажите полный путь на компьютере с Ollama. Если у службы задана переменная OLLAMA_MODELS, возьмите путь из неё. Стандартный установщик Linux использует /usr/share/ollama/.ollama/models.",

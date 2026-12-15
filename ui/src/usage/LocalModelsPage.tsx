@@ -16,8 +16,8 @@ import type {
   Local_models_problem as Problem,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { resourceParts, type UsagePlace } from "./address";
-import { Choice } from "./parts";
+import type { UsagePlace } from "./address";
+import { ResourceChoice } from "./parts";
 import "./local-models.css";
 
 const text = strings.localModels;
@@ -236,12 +236,7 @@ export function LocalModelsPage(props: {
         </h2>
       </div>
       <div class="usage-controls">
-        <Choice
-          label={strings.usage.partsLabel}
-          options={resourceParts.map((id) => ({
-            id,
-            label: strings.usage.parts[id],
-          }))}
+        <ResourceChoice
           value="local-models"
           onChange={(part) => props.onChange({ part })}
         />
@@ -485,11 +480,11 @@ export function LocalModelsPage(props: {
                       </span>
                     </p>
                     <p class="muted">
-                      {model.tools_declared ? text.toolsYes : text.toolsNo}
-                      {" · "}
-                      {model.tools_verified
-                        ? text.toolsVerified
-                        : text.toolsUnverified}
+                      <Show when={model.tools_declared} fallback={text.toolsNo}>
+                        {model.tools_verified
+                          ? text.toolsVerified
+                          : text.toolsUnverified}
+                      </Show>
                     </p>
                   </div>
                   <Show
@@ -498,13 +493,15 @@ export function LocalModelsPage(props: {
                       <span class="muted">{text.catalogueInstalled}</span>
                     }
                   >
-                    <button
-                      type="button"
-                      disabled={!connected() || disabled()}
-                      onClick={() => download(model.tag)}
-                    >
-                      {text.download}
-                    </button>
+                    <Show when={connected()}>
+                      <button
+                        type="button"
+                        disabled={disabled()}
+                        onClick={() => download(model.tag)}
+                      >
+                        {text.download}
+                      </button>
+                    </Show>
                   </Show>
                 </li>
               )}

@@ -12,11 +12,10 @@ import {
   calendarMonths,
   dimensionsIn,
   periods,
-  resourceParts,
   type UsagePlace,
 } from "./address";
 import { ModelsView } from "./ModelsView";
-import { Choice, ScopeBar, createTableWidth } from "./parts";
+import { Choice, ResourceChoice, ScopeBar, createTableWidth } from "./parts";
 import { SpendView } from "./SpendView";
 
 const text = strings.usage;
@@ -123,9 +122,7 @@ export function ResourcesView(props: {
         </Show>
       </div>
       <div class="usage-controls">
-        <Choice
-          label={text.partsLabel}
-          options={resourceParts.map((id) => ({ id, label: text.parts[id] }))}
+        <ResourceChoice
           value={props.place.part}
           onChange={(part) => props.onChange({ part })}
         />

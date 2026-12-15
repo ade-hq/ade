@@ -251,6 +251,14 @@ for (const viewport of sizes) {
       .click();
     const pageBody = page.locator('[data-usage="local-models"]');
     await expect(pageBody.getByText("Ollama не запущена")).toBeVisible();
+    if (viewport.width === 390) {
+      const parts = pageBody.getByRole("group", { name: "Что показать" });
+      await expect(parts).toHaveCSS("flex-wrap", "nowrap");
+      await expect(parts).toHaveCSS("overflow-x", "auto");
+    }
+    await expect(
+      pageBody.getByRole("button", { name: "Скачать", exact: true }),
+    ).toHaveCount(0);
     if (viewport.width >= 1200)
       await expect(page.locator(".sections")).toBeVisible();
     await capture(page, info, "unavailable");
@@ -263,6 +271,9 @@ for (const viewport of sizes) {
       name: "Установленные модели",
     });
     await expect(installed.getByText("smollm2:135m")).toBeVisible();
+    await expect(
+      pageBody.getByRole("button", { name: "Не использовать в adehq" }),
+    ).toBeVisible();
     await capture(page, info, "connected");
 
     await pageBody

@@ -8,13 +8,14 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Bar, usageTone } from "../overview/parts";
 import { ChevronDown } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
-import { usageHref, type ResourcePart } from "./address";
+import { resourceParts, usageHref, type ResourcePart } from "./address";
 import { Forecast } from "./Forecast";
 import {
   coverageTexts,
@@ -52,15 +53,37 @@ export function createTableWidth(): () => boolean {
   return wide;
 }
 
-/** A choice of one of a few values, all in view. */
+/** A choice of one of a few values. */
 export function Choice<T extends string>(props: {
   label: string;
   options: readonly { id: T; label: string }[];
   value: T;
   onChange: (id: T) => void;
+  scroll?: boolean;
 }) {
+  let row: HTMLDivElement | undefined;
+  if (props.scroll) {
+    onSettled(() => {
+      if (row && row.scrollWidth > row.clientWidth) {
+        row
+          .querySelector('[aria-pressed="true"]')
+          ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+  }
   return (
-    <div class="segmented usage-choice" role="group" aria-label={props.label}>
+    <div
+      class={
+        props.scroll
+          ? "segmented usage-choice usage-resource-choice"
+          : "segmented usage-choice"
+      }
+      role="group"
+      aria-label={props.label}
+      ref={(element) => {
+        row = element;
+      }}
+    >
       <For each={props.options}>
         {(option) => (
           <button
@@ -73,6 +96,21 @@ export function Choice<T extends string>(props: {
         )}
       </For>
     </div>
+  );
+}
+
+export function ResourceChoice(props: {
+  value: ResourcePart;
+  onChange: (part: ResourcePart) => void;
+}) {
+  return (
+    <Choice
+      label={text.partsLabel}
+      options={resourceParts.map((id) => ({ id, label: text.parts[id] }))}
+      value={props.value}
+      onChange={props.onChange}
+      scroll
+    />
   );
 }
 
