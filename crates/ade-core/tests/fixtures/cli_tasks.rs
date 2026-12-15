@@ -71,6 +71,152 @@ fn open_session(root: &Root, owner: &mut Owner, project: &Value, name: &str, set
 }
 
 #[test]
+fn solo_board_commands_use_the_project_journal_without_a_remote() {
+    if !delegated("task_commands::solo_board_commands_use_the_project_journal_without_a_remote") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (repo, project_id) = project(&root, &mut owner, "alpha");
+    assert!(
+        result(Command::new("git").current_dir(repo).arg("remote"), 0)
+            .stdout
+            .is_empty()
+    );
+    owner.call(
+        "project.set_agent_mode",
+        json!({"project_id":project_id,"mode":"single"}),
+        None,
+    );
+    open_session(&root, &mut owner, &project_id, "board-pm", "pm");
+    let run = |args: &[&str]| result(session(&root, "board-pm", args).arg("--json"), 0);
+    let fault =
+        |args: &[&str]| cli_error(&result(session(&root, "board-pm", args).arg("--json"), 1));
+
+    let person = format!("person:{}", Uuid::now_v7());
+    let another = format!("person:{}", Uuid::now_v7());
+    let assignees = format!("{person},{another}");
+    let missing_role = format!("role:{}", Uuid::now_v7());
+    let create = [
+        "task",
+        "create",
+        "--kind",
+        "routine",
+        "--title",
+        "Write a draft",
+        "--assignees",
+    ];
+    let mut invalid = create.to_vec();
+    invalid.push(&missing_role);
+    let error = fault(&invalid);
+    assert_eq!(error["code"], "invalid_argument");
+    assert_eq!(error["details"]["pointer"], "/args/board/assignees");
+
+    let mut create = create.to_vec();
+    create.push(&assignees);
+    let created = read_json(&run(&create).stdout);
+    let id = &created["task"]["id"];
+    let key = created["task"]["key"].as_str().unwrap();
+    assert_eq!(key, "ALPHA-1");
+    assert_eq!(
+        created["task"]["board"]["assignees"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(created["task"]["board"]["status"], "backlog");
+    assert!(created["task"]["holder"].is_null());
+
+    let error = fault(&["task", "update", key, "--parent", key]);
+    assert_eq!(error["code"], "invalid_argument");
+    assert_eq!(error["details"]["pointer"], "/args/parent_id");
+    let sprint = Uuid::now_v7().to_string();
+    let edited = read_json(
+        &run(&[
+            "task",
+            "update",
+            key,
+            "--title",
+            "Draft revised",
+            "--board-status",
+            "done",
+            "--position",
+            "20",
+            "--labels",
+            r#"["writing"]"#,
+            "--sprint",
+            &sprint,
+        ])
+        .stdout,
+    );
+    assert_eq!(edited["task"]["board"]["status"], "done");
+    assert_eq!(edited["task"]["board"]["position"], 20);
+    assert_eq!(edited["task"]["state"], "open");
+
+    let body = root.temp.path().join("comment.txt");
+    fs::write(&body, "  \n").unwrap();
+    let comment = ["task", "comment", key, "--body", body.to_str().unwrap()];
+    let error = fault(&comment);
+    assert_eq!(error["code"], "invalid_argument");
+    assert_eq!(error["details"]["pointer"], "/args/body");
+    fs::write(&body, "Draft saved locally.").unwrap();
+    let mut comment = comment.to_vec();
+    let comment_id = Uuid::now_v7().to_string();
+    comment.extend(["--op-id", &comment_id]);
+    assert_eq!(
+        read_json(&run(&comment).stdout),
+        read_json(&run(&comment).stdout)
+    );
+
+    let filtered = read_json(
+        &run(&[
+            "task",
+            "list",
+            "--board-status",
+            "done",
+            "--label",
+            "writing",
+            "--assignee",
+            &person,
+            "--sprint",
+            &sprint,
+            "--active",
+        ])
+        .stdout,
+    );
+    assert_eq!(filtered["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(&filtered["tasks"][0]["id"], id);
+    let excluded = read_json(&run(&["task", "list", "--label", "different"]).stdout);
+    assert_eq!(excluded["tasks"], json!([]));
+
+    let archived = read_json(&run(&["task", "archive", key]).stdout);
+    assert!(archived["task"]["board"]["archived_at"].is_string());
+    assert_eq!(archived["task"]["state"], "open");
+    let error = fault(&["task", "archive", key]);
+    assert_eq!(error["code"], "conflict");
+    assert_eq!(error["details"]["reason"], "already_archived");
+    let active = read_json(&run(&["task", "list", "--active"]).stdout);
+    assert_eq!(active["tasks"], json!([]));
+    let archived = read_json(&run(&["task", "list", "--archived"]).stdout);
+    assert_eq!(&archived["tasks"][0]["id"], id);
+
+    let history = owner.call("task.events", json!({"task_id":id}), None);
+    let events = history["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["updated", "updated", "updated", "created"]
+    );
+    assert_eq!(events[0]["data"]["fields"], json!(["board.archived_at"]));
+    assert_eq!(events[1]["by"], json!({"kind":"cli","session":"board-pm"}));
+    assert_eq!(events[1]["data"]["comment"], "Draft saved locally.");
+}
+
+#[test]
 fn task_and_mail_commands_use_the_real_journal() {
     if !delegated("task_commands::task_and_mail_commands_use_the_real_journal") {
         return;

@@ -207,17 +207,31 @@ impl Store {
         };
         let (role, session) = holder_columns(args.holder.as_ref());
         let limit = args.limit.unwrap_or(PAGE_LIMIT);
+        let board = args.board.as_ref().map(to_json).transpose()?;
         let mut tasks = read_many(
             &self.connection,
             &format!(
                 "SELECT t.id, t.project_id, t.key, t.title, t.kind, t.state, t.last_step,
                         t.parent_id, t.worktree_id, t.branch, t.head, t.report_id, t.stacked_on,
-                        t.created_at, t.updated_at, json_extract(t.close, '$.outcome') AS outcome,
+                        t.created_at, t.updated_at, t.board, json_extract(t.close, '$.outcome') AS outcome,
                         {HOLDER_COLUMNS}
                  FROM tasks t {HOLDER_JOIN}
                  WHERE t.project_id = ?1 AND (?2 IS NULL OR t.state = ?2)
                    AND (?3 IS NULL OR t.parent_id = ?3) AND (?4 IS NULL OR t.id < ?4)
                    AND (?5 IS NULL OR a.role_id = ?5) AND (?6 IS NULL OR a.session = ?6)
+                   AND (json_extract(?8, '$.status') IS NULL
+                        OR json_extract(t.board, '$.status') = json_extract(?8, '$.status'))
+                   AND (json_extract(?8, '$.sprint_id') IS NULL
+                        OR json_extract(t.board, '$.sprint_id') = json_extract(?8, '$.sprint_id'))
+                   AND (json_extract(?8, '$.archived') IS NULL
+                        OR (json_extract(t.board, '$.archived_at') IS NOT NULL) = json_extract(?8, '$.archived'))
+                   AND (json_extract(?8, '$.label') IS NULL OR EXISTS (
+                        SELECT 1 FROM json_each(t.board, '$.labels')
+                        WHERE value = json_extract(?8, '$.label')))
+                   AND (json_extract(?8, '$.assignee') IS NULL OR EXISTS (
+                        SELECT 1 FROM json_each(t.board, '$.assignees')
+                        WHERE json_extract(value, '$.kind') = json_extract(?8, '$.assignee.kind')
+                          AND json_extract(value, '$.id') = json_extract(?8, '$.assignee.id')))
                  ORDER BY t.id DESC LIMIT ?7"
             ),
             params![
@@ -227,7 +241,8 @@ impl Store {
                 args.before,
                 role,
                 session,
-                integer(limit.saturating_add(1))?
+                integer(limit.saturating_add(1))?,
+                board,
             ],
             |row| summary(row, super::entities::optional_text(row, "outcome")?),
         )?;
@@ -477,13 +492,14 @@ pub(super) fn insert(
     let summary = &task.summary;
     connection.execute(
         "INSERT INTO tasks (id, project_id, key, title, kind, body, words, parent_id, stacked_on,
-                           max_review_rounds, state, last_step, created_by, created_at, opened_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11, ?12, ?13, ?13, ?13)",
+                           max_review_rounds, state, last_step, created_by, created_at, opened_at, updated_at, board)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11, ?12, ?13, ?13, ?13, ?14)",
         params![
             summary.id, summary.project_id, summary.key, summary.title, enum_text(summary.kind)?,
             task.body, to_json(&task.words)?, summary.parent_id, summary.stacked_on,
             task.max_review_rounds.map(integer).transpose()?,
             enum_text(summary.step)?, to_json(&task.created_by)?, entry.at,
+            to_json(summary.board.as_ref().ok_or(StoreError::InvalidData("missing task board"))?)?,
         ],
     )?;
     connection.execute(
@@ -623,6 +639,7 @@ fn summary(
         key: row.get("key")?,
         title: row.get("title")?,
         kind: from_text(row, "kind")?,
+        board: Some(from_json(row, "board")?),
         state,
         step,
         status: if state == TaskState::Closed {

@@ -62,7 +62,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(15));
+    assert_eq!(status.schema_version, Some(16));
     let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
     let after = Connection::open(&database).unwrap();
     for (table, query, expected) in records {
@@ -96,6 +96,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(12), Value::Integer(13)],
             vec![Value::Integer(13), Value::Integer(14)],
             vec![Value::Integer(14), Value::Integer(15)],
+            vec![Value::Integer(15), Value::Integer(16)],
         ]
     );
 }
@@ -110,6 +111,78 @@ fn rows(connection: &Connection, query: &str) -> Vec<Vec<Value>> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+}
+
+#[test]
+fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let paths = platform.paths.as_ref();
+    paths.ensure_private_dir(&paths.dirs().state).unwrap();
+    let db = paths.dirs().state.join("ade.sqlite3");
+    let legacy = Connection::open(&db).unwrap();
+    task_store::legacy_schema(&legacy, 15);
+    legacy
+        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
+        .unwrap();
+    legacy.execute_batch(
+        r#"INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,parent_id,created_by,
+                            created_at,opened_at,updated_at,closed_at)
+         VALUES ('parent','p','SHOP-1','Ongoing','implementation','open','worker',NULL,'{}',1,1,2,NULL),
+                ('child','p','SHOP-2','Finished','routine','closed','pm','parent','{}',1,1,3,3);
+         INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
+         VALUES ('claimed','parent','worker','work',1,'{}',2);
+         INSERT INTO task_events (n,task_id,project_id,kind,by_actor,at,data)
+         VALUES (7,'parent','p','created','{}',1,'{}'),
+                (8,'parent','p','dispatched','{}',2,'{"assignment_id":"claimed"}'),
+                (9,'child','p','created','{}',1,'{}'),
+                (11,'child','p','closed','{}',3,'{}');"#,
+    ).unwrap();
+    let query = "SELECT * FROM tasks ORDER BY id";
+    let tasks = rows(&legacy, query);
+    let unchanged = [
+        "SELECT * FROM task_events ORDER BY n",
+        "SELECT * FROM task_assignments ORDER BY id",
+        "SELECT * FROM projects ORDER BY id",
+        "SELECT * FROM sqlite_sequence ORDER BY name",
+    ]
+    .map(|query| (query, rows(&legacy, query)));
+    drop(legacy);
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let store = Store::open(paths, &guard).unwrap();
+    let status = store.status().unwrap();
+    assert_eq!(status.schema_version, Some(16));
+    let backup = Connection::open(status.last_backup.unwrap()).unwrap();
+    let current = Connection::open(db).unwrap();
+    assert_eq!(
+        rows(&backup, "PRAGMA user_version"),
+        vec![vec![Value::Integer(15)]]
+    );
+    assert_eq!(
+        rows(&backup, "PRAGMA integrity_check"),
+        vec![vec![Value::Text("ok".into())]]
+    );
+    assert_eq!(rows(&backup, query), tasks);
+    for (query, old) in unchanged {
+        assert_eq!(rows(&current, query), old, "{query} after migration");
+        assert_eq!(rows(&backup, query), old, "{query} in backup");
+    }
+    let mut migrated = rows(&current, query);
+    for (task, status) in migrated.iter_mut().zip(["done", "backlog"]) {
+        let Value::Text(board) = task.pop().unwrap() else {
+            panic!("missing board JSON")
+        };
+        let board: serde_json::Value = serde_json::from_str(&board).unwrap();
+        assert_eq!(
+            board,
+            serde_json::json!({
+                "status":status,"position":0,"assignees":[],"labels":[],"sprint_id":null,"archived_at":null
+            })
+        );
+    }
+    assert_eq!(migrated, tasks);
+    assert!(rows(&current, "PRAGMA foreign_key_check").is_empty());
 }
 
 #[test]
@@ -274,7 +347,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(15));
+    assert_eq!(status.schema_version, Some(16));
     let after = Connection::open(database).unwrap();
     let v11_backup: String = after
         .query_row(
@@ -287,7 +360,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     for (table, query, expected) in snapshots {
         assert_eq!(rows(&backup, &query), expected, "{table} in the v11 backup");
         if table != "backups" {
-            assert_eq!(rows(&after, &query), expected, "{table} after v15");
+            assert_eq!(rows(&after, &query), expected, "{table} after v16");
         }
     }
     assert_eq!(
@@ -300,6 +373,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
             vec![Value::Integer(12), Value::Integer(13)],
             vec![Value::Integer(13), Value::Integer(14)],
             vec![Value::Integer(14), Value::Integer(15)],
+            vec![Value::Integer(15), Value::Integer(16)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

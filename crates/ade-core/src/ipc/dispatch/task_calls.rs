@@ -7,7 +7,7 @@ use crate::{
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
     supervisor::now,
     tasks::{
-        self, TaskFault, chain, close,
+        self, TaskFault, board, chain, close,
         independence::{Authors, Pool},
         mail, policy, record, returns, reviews,
     },
@@ -189,6 +189,10 @@ impl Service {
             }
             Request::TaskPolicyGet(request) => Some(request.args.project_id.as_str()),
             Request::TaskUpdate(request) if request.args.head.is_none() => {
+                tasks::require_planner(caller, op)?;
+                None
+            }
+            Request::TaskComment(_) | Request::TaskArchive(_) => {
                 tasks::require_planner(caller, op)?;
                 None
             }
@@ -377,6 +381,36 @@ impl Service {
                     .map(|entry| Change::UpdateTask(&task, entry));
                 self.complete_task(&mut store, receipt, &result, change.as_slice())
             }
+            Request::TaskComment(_) | Request::TaskArchive(_) => {
+                let receipt = receipt.ok_or_else(internal)?;
+                let (task_id, comment) = match request {
+                    Request::TaskComment(request) => {
+                        (&request.args.task_id, Some(&request.args.body))
+                    }
+                    Request::TaskArchive(request) => (&request.args.task_id, None),
+                    _ => unreachable!(),
+                };
+                let mut task = record::find(
+                    &store,
+                    caller,
+                    op,
+                    &TaskRef::Id {
+                        task_id: task_id.clone(),
+                    },
+                )?;
+                let at = now();
+                let entry = match comment {
+                    Some(body) => board::comment(caller, &mut task, body, at)?,
+                    None => board::archive(caller, &mut task, at)?,
+                };
+                let result = record::result(&task, None);
+                self.complete_task(
+                    &mut store,
+                    receipt,
+                    &result,
+                    &[Change::UpdateTask(&task, &entry)],
+                )
+            }
             _ => Err(tasks::unsupported()),
         }
     }
@@ -553,6 +587,11 @@ impl Service {
                 _ => return Err(internal()),
             };
             let mut task = chain::find(&store, caller, op, task_id)?;
+            if matches!(request, Request::TaskUpdate(_))
+                && tasks::is_solo(&store, &task.summary.project_id)?
+            {
+                return Err(tasks::team_required());
+            }
             let mut ready_checkout = None;
             let mut subject = None;
             let ready_return = match request {

@@ -1,5 +1,6 @@
 //! Authorization and persistence for the task journal (tasks.md 7.3).
 
+pub(crate) mod board;
 pub(crate) mod chain;
 pub(crate) mod ci_receipts;
 pub(crate) mod clock_claims;
@@ -102,15 +103,35 @@ pub(crate) fn project(
         .map_err(|_| internal())?
         .filter(|project| project.removed_at.is_none())
         .ok_or_else(|| missing(caller, op, "project", id))?;
-    if store.agent_mode(id).map_err(|_| internal())? == Some(AdapterAgentMode::Single) {
-        return Err(error(
-            ErrorCode::Conflict,
-            "Tasks require a team project",
-            false,
-            json!({"reason": "single_agent_project"}),
-        ));
+    if is_solo(store, id)?
+        && (matches!(caller, Caller::Role { .. })
+            || !matches!(
+                op,
+                "task.list"
+                    | "task.get"
+                    | "task.events"
+                    | "task.create"
+                    | "task.update"
+                    | "task.comment"
+                    | "task.archive"
+            ))
+    {
+        return Err(team_required());
     }
     Ok(project)
+}
+
+pub(crate) fn is_solo(store: &Store, project: &str) -> Result<bool, TaskFault> {
+    Ok(store.agent_mode(project).map_err(|_| internal())? == Some(AdapterAgentMode::Single))
+}
+
+pub(crate) fn team_required() -> TaskFault {
+    error(
+        ErrorCode::Conflict,
+        "This task operation requires a team project",
+        false,
+        json!({"reason": "single_agent_project"}),
+    )
 }
 
 pub(crate) fn require_planner(caller: &Caller, op: &str) -> Result<(), TaskFault> {

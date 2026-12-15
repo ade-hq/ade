@@ -28,11 +28,16 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
   task list [--mine] [--closed] | show [KEY] | events [KEY] | report ID
+    Board filters: [--board-status STATUS] [--assignee person:UUID|role:UUID]
+      [--label LABEL] [--sprint UUID] [--active|--archived]
   task create --title TITLE --kind KIND [--body FILE] [--words TEXT --said-at TIME --source SOURCE]
     [--parent KEY] [--stacked-on KEY] [--key KEY]
   task update [KEY] [--title TITLE] [--kind KIND] [--body FILE] [--head COMMIT]
     [--words TEXT --said-at TIME --source SOURCE] [--worktree WORKTREE]
-    [--stacked-on KEY|none] [--max-rounds N]
+    [--parent KEY|none] [--stacked-on KEY|none] [--max-rounds N]
+  task comment KEY --body FILE | archive KEY
+    Board fields for create/update: [--board-status STATUS] [--position N]
+      [--assignees LIST] [--labels JSON_ARRAY] [--sprint UUID|none]
   task dispatch [KEY] --to ROLE|session:NAME --for lead|work|review [--note TEXT]
     [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY]
   task return [KEY] --ready|--blocked|--declined --summary TEXT [--head COMMIT] [--report FILE]

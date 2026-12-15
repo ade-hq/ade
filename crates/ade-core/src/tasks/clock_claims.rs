@@ -230,6 +230,7 @@ fn typed_fields(request: &Request) -> Vec<(&'static str, &str)> {
     let mut fields = Vec::new();
     match request {
         Request::MailSend(call) => fields.push(("/args/text", call.args.text.as_str())),
+        Request::TaskComment(call) => fields.push(("/args/body", call.args.body.as_str())),
         Request::TaskReturn(call) => fields.push(("/args/summary", &call.args.summary)),
         Request::TaskDispatch(call) => {
             if let Some(note) = &call.args.note {
