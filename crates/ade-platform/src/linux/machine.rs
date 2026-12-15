@@ -264,10 +264,14 @@ fn parse_proc(stat: &str, meminfo: &str, load: &str) -> Option<(CpuCounters, u64
 }
 
 pub(crate) fn covering_mount(path: &Path) -> Option<PathBuf> {
+    let table = fs::read("/proc/self/mountinfo").ok()?;
+    covering_mount_in(&table, path)
+}
+
+fn covering_mount_in(table: &[u8], path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return None;
     }
-    let table = fs::read("/proc/self/mountinfo").ok()?;
     table
         .split(|&byte| byte == b'\n')
         .filter_map(|line| line.split(|&byte| byte == b' ').nth(4))
@@ -324,6 +328,28 @@ mod tests {
     use crate::ProcessIdentity;
     use std::cell::Cell;
     use std::path::PathBuf;
+
+    #[test]
+    fn mount_lookup_uses_the_deepest_matching_component_and_decodes_escapes() {
+        let table = br"30 22 8:1 / / rw - ext4 /dev/root rw
+37 30 8:2 / /mnt/model\040store rw - ext4 /dev/models rw
+38 37 8:3 / /mnt/model\040store/blobs\134cache rw - ext4 /dev/blobs rw
+39 30 8:4 / /mnt/model\040stores rw - ext4 /dev/unrelated rw";
+        for (path, mount) in [
+            ("/mnt/model store/manifests", "/mnt/model store"),
+            (
+                r"/mnt/model store/blobs\cache/sha256-123",
+                r"/mnt/model store/blobs\cache",
+            ),
+            ("/mnt/model storehouse/blob", "/"),
+        ] {
+            assert_eq!(
+                covering_mount_in(table, Path::new(path)).as_deref(),
+                Some(Path::new(mount))
+            );
+        }
+        assert_eq!(covering_mount_in(table, Path::new("/mnt/../var")), None);
+    }
 
     #[test]
     fn proc_counters_use_available_memory_and_cpu_deltas() {

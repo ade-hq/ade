@@ -85,6 +85,38 @@ fn fixture_registry(ollama: Ollama) -> Registry {
     registry
 }
 
+#[tokio::test]
+async fn unreadable_daemon_path_cannot_measure_an_unrelated_host_mount() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let work = Work {
+        kind: JobKind::Pull,
+        tag: CATALOGUE[1].tag.clone(),
+        catalogue: Some(&CATALOGUE[1]),
+        model_store: None,
+        prompt: String::new(),
+    };
+    let (ollama, server) = fake(vec![reply(
+        "POST /api/show HTTP/1.1",
+        r#"{"modelfile":"FROM /root/.ollama/models/blobs/sha256-123\n"}"#,
+    )])
+    .await;
+    let disk = Arc::new(Disk {
+        blocked: PathBuf::from("/root"),
+    });
+    let models = vec![InstalledModel {
+        tag: CATALOGUE[0].tag.clone(),
+        digest: "fixture".into(),
+        bytes: AVAILABLE,
+    }];
+    assert!(matches!(
+        work.disk_available(&ollama, &models, disk).await,
+        Err(Problem::StoreUnknown)
+    ));
+    server.await.unwrap();
+}
+
 fn version() -> Exchange {
     reply("GET /api/version HTTP/1.1", r#"{"version":"0.18.0"}"#)
 }

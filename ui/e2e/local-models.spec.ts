@@ -67,6 +67,7 @@ function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
     problem: null,
   };
   let checks = 0;
+  let cancelRefused = false;
   function modelAction(args: Args<"local_models.action">): View {
     switch (args.action) {
       case "refresh":
@@ -101,7 +102,7 @@ function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
   window.addEventListener("ade-fixture-pull-error", () => {
     if (local.job) {
       local.job.state = "failed";
-      local.job.problem = { code: "runtime" };
+      local.job.problem = { code: "store_unreadable", path: "/srv/ollama" };
     }
   });
 
@@ -140,7 +141,11 @@ function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
     }),
     "events.unsubscribe": () => ({ sub: 1 }),
     "terminal.list": () => ({ terminals: [] }),
-    "local_models.get": () => local,
+    "local_models.get": () => {
+      if (cancelRefused && local.job?.state === "running")
+        local.job.completed_bytes = 242_000_000;
+      return local;
+    },
     "local_models.action": modelAction,
   };
 
@@ -186,8 +191,12 @@ function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
               });
             } else if (frame.t === "req") {
               const handler = handlers[frame.op];
+              const refused =
+                frame.op === "local_models.action" &&
+                frame.args.action === "cancel";
+              if (refused) cancelRefused = true;
               send(
-                handler
+                handler && !refused
                   ? {
                       t: "res",
                       id: frame.id,
@@ -201,8 +210,10 @@ function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
                       ok: false,
                       ev: 1,
                       error: {
-                        code: "unsupported",
-                        message: "Unsupported in this fixture",
+                        code: refused ? "conflict" : "unsupported",
+                        message: refused
+                          ? "Cancel rejected in fixture"
+                          : "Unsupported in this fixture",
                         retryable: false,
                         admitted: false,
                         details: {},
@@ -285,12 +296,24 @@ for (const viewport of sizes) {
     );
     await capture(page, info, "pulling");
 
+    if (viewport.width === 390) {
+      await pageBody
+        .getByRole("button", { name: "Отмена", exact: true })
+        .click();
+      await expect(pageBody.getByRole("progressbar")).toHaveAttribute(
+        "value",
+        "242000000",
+      );
+      await expect(pageBody.locator(".core-error")).toBeVisible();
+    }
+
     await page.evaluate(() =>
       dispatchEvent(new Event("ade-fixture-pull-error")),
     );
     await expect(
       pageBody.getByRole("button", { name: "Повторить загрузку" }),
     ).toBeVisible();
+    await expect(pageBody.getByLabel("Папка моделей Ollama")).toBeVisible();
     await capture(page, info, "error");
   });
 }

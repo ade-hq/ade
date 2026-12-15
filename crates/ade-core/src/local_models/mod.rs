@@ -1,5 +1,6 @@
 //! Core registry of external local model runtimes. ADE opens no listener and owns no daemon.
 
+mod fit;
 mod ollama;
 #[cfg(test)]
 mod tests;
