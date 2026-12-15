@@ -575,7 +575,11 @@ impl Manager {
                 return Err(unsupported("not_at_limit"));
             }
             if role.client == AccountClient::Codex {
-                service.read_account_limits(&source.account_id)?;
+                let trace_unverified =
+                    |_: &Failure| service.trace("account.auto_move_source_reading_unverified");
+                service
+                    .read_account_limits(&source.account_id)
+                    .inspect_err(trace_unverified)?;
                 let at = now();
                 let reading = store
                     .lock()
@@ -584,7 +588,8 @@ impl Manager {
                     .map_err(store_failure)?
                     .and_then(|record| record.account.limits);
                 codex_limit_reset(reading.as_ref(), at, service.accounts.limits.fresh_ms)
-                    .map_err(unsupported)?;
+                    .map_err(unsupported)
+                    .inspect_err(trace_unverified)?;
             }
             let env = billing_environment(service, role.client)?;
             let billing = BillingCheck {
@@ -1242,31 +1247,14 @@ impl Run {
             },
         )
         .map_err(Exit::Failed)?;
-        let codex_openai_thread = target.is_some() && self.codex_target_uses_openai();
-        if let Some(target) = &target
-            && self.record.client == AccountClient::Codex
-            && codex_openai_thread
-            && let Some(home) = service.account_home(target)
-            && !billing_route::prepare_codex(
-                &service,
-                &home,
-                &launch.plan.spec.cwd,
-                &mut launch.plan.spec.env,
-            )
-            && self.automatic.is_some()
-        {
-            return Err(Exit::Failed(skipped(
-                account,
-                MoveSkipReason::BillingRouteUnknown,
-            )));
-        }
         if let Some(target) = target.as_ref().filter(|_| self.automatic.is_some()) {
             let plan = &mut launch.plan;
-            let billing = BillingCheck {
-                env: &plan.spec.env,
-                codex_openai_thread,
-            };
-            if !service.move_billing_verified(target, &plan.spec.cwd, billing) {
+            if !service.prepare_move_billing(
+                target,
+                &plan.spec.cwd,
+                &mut plan.spec.env,
+                self.codex_target_uses_openai(),
+            ) {
                 return Err(Exit::Failed(skipped(
                     account,
                     MoveSkipReason::BillingRouteUnknown,
@@ -1283,18 +1271,14 @@ impl Run {
                 {
                     args.splice(0..0, provider.map(serde_json::Value::from));
                 }
+                plan.recorded["env_names"] = json!(
+                    plan.spec
+                        .env
+                        .names()
+                        .map(|name| name.to_string_lossy())
+                        .collect::<Vec<_>>()
+                );
             }
-        }
-        if codex_openai_thread {
-            launch.plan.recorded["env_names"] = json!(
-                launch
-                    .plan
-                    .spec
-                    .env
-                    .names()
-                    .map(|name| name.to_string_lossy())
-                    .collect::<Vec<_>>()
-            );
         }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;
