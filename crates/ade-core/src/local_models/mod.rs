@@ -11,7 +11,10 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use ade_platform::{HostOs, MachineLoadSource, PlatformError, covering_mount, host_os};
+use ade_platform::{
+    HostOs, InferenceMemory, MachineLoadSource, PlatformError, covering_mount, host_os,
+    inference_memory,
+};
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot};
 use uuid::Uuid;
@@ -54,6 +57,7 @@ impl Default for Registry {
                 },
                 version: None,
                 models: Vec::new(),
+                memory: InferenceMemory::default(),
                 job: None,
                 cancel: None,
                 problem: None,
@@ -67,6 +71,7 @@ struct State {
     runtime: RuntimeState,
     version: Option<String>,
     models: Vec<InstalledModel>,
+    memory: InferenceMemory,
     job: Option<Job>,
     cancel: Option<oneshot::Sender<()>>,
     problem: Option<Problem>,
@@ -116,12 +121,23 @@ impl Registry {
 
     pub(crate) fn view(&self) -> View {
         let state = self.lock();
+        let InferenceMemory {
+            ram_available_bytes,
+            vram_available_bytes,
+        } = state.memory;
+        let available = ram_available_bytes.max(vram_available_bytes);
+        let mut catalogue = CATALOGUE.clone();
+        for model in &mut catalogue {
+            model.fit = fit::estimate(model.memory_bytes, available);
+        }
         View {
             runtime: Runtime::Ollama,
             state: state.runtime,
             version: state.version.clone(),
             models: state.models.clone(),
-            catalogue: CATALOGUE.clone(),
+            ram_available_bytes,
+            vram_available_bytes,
+            catalogue,
             job: state.job.clone(),
             problem: state.problem.clone(),
         }
@@ -150,8 +166,11 @@ impl Registry {
             Action::Refresh if self.lock().running() => {}
             _ if self.lock().running() => return Err(busy()),
             Action::Refresh | Action::Connect => {
-                let probe = runtime.block_on(self.ollama.probe());
-                self.lock().detected(probe, *action == Action::Connect);
+                let (probe, memory) = runtime
+                    .block_on(async { tokio::join!(self.ollama.probe(), inference_memory()) });
+                let mut state = self.lock();
+                state.memory = memory;
+                state.detected(probe, *action == Action::Connect);
             }
             Action::Disconnect => {
                 let mut state = self.lock();
@@ -314,7 +333,15 @@ impl Work {
         models: &[InstalledModel],
         disk: Arc<dyn MachineLoadSource>,
     ) -> Result<u64, Problem> {
-        // A local model's Modelfile names the daemon's actual weight blob, including custom mounts.
+        // An explicit host folder takes precedence over paths in the daemon's namespace.
+        if let Some(store) = self.model_store.clone() {
+            return tokio::task::spawn_blocking(move || {
+                let path = store_disk_path(&store).ok_or(Problem::StoreUnknown)?;
+                disk_space(&*disk, &path)
+            })
+            .await
+            .unwrap_or(Err(Problem::StoreUnknown));
+        }
         let weight = match models.first() {
             Some(model) => ollama
                 .show(&model.tag)
@@ -323,24 +350,14 @@ impl Work {
                 .and_then(|info| info.weight_path()),
             None => None,
         };
-        // The tags API for an empty external service has no model directory. The owner supplies
-        // the daemon's host path in this case. Never assume that it shares ADE's HOME or filesystem.
-        let store = self.model_store.clone();
         tokio::task::spawn_blocking(move || {
-            let weight_space = weight
-                .as_deref()
-                .map_or(Err(Problem::StoreUnknown), |path| disk_space(&*disk, path));
-            if weight_space.is_ok() {
-                return weight_space;
-            }
-            let store_space = store
-                .as_deref()
-                .and_then(store_disk_path)
-                .map_or(Err(Problem::StoreUnknown), |path| disk_space(&*disk, &path));
-            match store_space {
-                Err(Problem::StoreUnknown) => weight_space,
-                checked => checked,
-            }
+            let path = weight
+                .filter(|path| path.is_file())
+                .and_then(|path| fs::canonicalize(path.parent()?).ok())
+                .ok_or(Problem::StoreUnknown)?;
+            disk.read(&path)
+                .map(|reading| reading.disk_available_bytes)
+                .map_err(|_| Problem::StoreUnknown)
         })
         .await
         .unwrap_or(Err(Problem::StoreUnknown))
@@ -382,7 +399,7 @@ fn disk_space(disk: &dyn MachineLoadSource, path: &Path) -> Result<u64, Problem>
             if matches!(&error, PlatformError::PermissionDenied { .. })
                 || matches!(&error, PlatformError::Io { source, .. } if source.kind() == io::ErrorKind::PermissionDenied) =>
         {
-            covering_mount(path)
+            resolved_mount(path)
                 .and_then(|mount| disk.read(&mount).ok())
                 .ok_or_else(|| Problem::StoreUnreadable {
                     path: path.to_string_lossy().into_owned(),
@@ -391,6 +408,20 @@ fn disk_space(disk: &dyn MachineLoadSource, path: &Path) -> Result<u64, Problem>
         Err(_) => return Err(Problem::StoreUnknown),
     };
     Ok(reading.disk_available_bytes)
+}
+
+fn resolved_mount(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        if let Ok(known) = fs::canonicalize(ancestor) {
+            let suffix = path.strip_prefix(ancestor).ok()?;
+            return covering_mount(&known.join(suffix));
+        }
+        if fs::symlink_metadata(ancestor).is_ok_and(|entry| entry.is_symlink()) {
+            // The link is visible, but the filesystem containing its target is unknown.
+            return None;
+        }
+    }
+    None
 }
 
 fn problem(fault: Fault) -> Problem {

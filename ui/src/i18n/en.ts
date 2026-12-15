@@ -2829,13 +2829,26 @@ export const en = {
     catalogueInstalled: "Installed",
     download: "Download",
     context: "Context",
+    gib: (value: string) => `${value} GiB`,
+    memoryUnknown: "unknown",
+    availableRam: (value: string) => `Available RAM · ${value}`,
+    availableVram: (value: string) => `Available GPU memory · ${value}`,
+    memoryHint:
+      "Estimates use a 4,096-token context and compare RAM and GPU memory separately.",
+    memoryNeed: (value: string) => `About ${value} RAM or GPU memory`,
+    fit: {
+      unknown: "Fit unknown",
+      fits: "Fits",
+      tight: "Tight fit",
+      insufficient: "Not enough memory",
+    },
     toolsNo: "Doesn’t support tools",
     toolsUnverified:
       "Can call tools (reported by the author, unverified by us)",
     toolsVerified: "Can call tools (verified in adehq)",
     store: "Ollama model folder",
     storeHint:
-      "Enter the full folder path on the computer running Ollama. Use the service’s OLLAMA_MODELS setting if it has one. The standard Linux installer uses /usr/share/ollama/.ollama/models.",
+      "Enter the full host path to Ollama’s model folder. For a container, use the host path of its mounted volume. The standard Linux installer uses /usr/share/ollama/.ollama/models.",
     try: "Try",
     prompt: "Prompt",
     send: "Send prompt",

@@ -1829,6 +1829,8 @@ export type Local_models_view = {
   catalogue: Local_models_catalogue_model[];
   job: Local_models_job | null;
   problem: Local_models_problem | null;
+  ram_available_bytes: number | null;
+  vram_available_bytes: number | null;
 };
 
 export type Local_models_action =
@@ -3410,6 +3412,8 @@ export type Local_models_catalogue_model = {
   tools_declared: boolean;
   tools_verified: boolean;
   manifest_digest: string;
+  memory_bytes: number;
+  fit: "unknown" | "fits" | "tight" | "insufficient";
 };
 
 export type Local_models_job = {

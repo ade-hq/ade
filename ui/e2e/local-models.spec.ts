@@ -13,7 +13,7 @@ const catalogue = JSON.parse(
     ),
     "utf8",
   ),
-) as View["catalogue"];
+) as Omit<View["catalogue"][number], "fit">[];
 
 const sizes = [
   { width: 390, height: 844 },
@@ -22,7 +22,7 @@ const sizes = [
   { width: 1440, height: 900 },
 ] as const;
 
-function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
+function bridge(setup: FixtureBuild & { catalogue: typeof catalogue }) {
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
   const started = "2026-12-15T02:00:00.000Z";
   const limits = {
@@ -62,7 +62,17 @@ function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
     state: "unchecked",
     version: null,
     models: [],
-    catalogue: setup.catalogue,
+    ram_available_bytes: 6 * 1024 ** 3,
+    vram_available_bytes: 5 * 1024 ** 3,
+    catalogue: setup.catalogue.map((model) => ({
+      ...model,
+      fit:
+        model.tag === "qwen3:8b"
+          ? "insufficient"
+          : model.tag === "qwen2.5-coder:7b"
+            ? "tight"
+            : "fits",
+    })),
     job: null,
     problem: null,
   };
@@ -285,11 +295,33 @@ for (const viewport of sizes) {
     await expect(
       pageBody.getByRole("button", { name: "Не использовать в adehq" }),
     ).toBeVisible();
+    const modelList = pageBody.getByRole("region", { name: "Каталог моделей" });
+    const row = (tag: string) =>
+      modelList.getByRole("listitem").filter({
+        has: page.getByRole("link", { name: tag, exact: true }),
+      });
+    const download = (tag: string) =>
+      row(tag).getByRole("button", { name: "Скачать", exact: true });
+    await expect(modelList.getByText("Свободно ОЗУ · 6 ГиБ")).toBeVisible();
+    await expect(
+      modelList.getByText("Свободно видеопамяти · 5 ГиБ"),
+    ).toBeVisible();
+    await expect(row("qwen3:4b").getByText("Подойдёт")).toBeVisible();
+    await expect(row("qwen2.5-coder:7b").getByText("Впритык")).toBeVisible();
+    await expect(row("qwen3:8b").getByText("Не хватит памяти")).toBeVisible();
+    await expect(download("qwen3:8b")).toBeEnabled();
     await capture(page, info, "connected");
+    await row("qwen3:8b").evaluate((item) =>
+      item.scrollIntoView({ block: "end" }),
+    );
+    await shot(page, {
+      path: info.outputPath(
+        `${info.project.name}-${viewport.width}-local-models-hardware-fit.png`,
+      ),
+      animations: "disabled",
+    });
 
-    await pageBody
-      .getByRole("button", { name: "Скачать", exact: true })
-      .click();
+    await download("qwen3:0.6b").click();
     await expect(pageBody.getByRole("progressbar")).toHaveAttribute(
       "value",
       "241000000",

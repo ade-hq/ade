@@ -23,6 +23,14 @@ import "./local-models.css";
 const text = strings.localModels;
 type Action = Args<"local_models.action">;
 type View = Result<"local_models.get">;
+const memoryNumber = new Intl.NumberFormat(strings.locale, {
+  maximumFractionDigits: 1,
+});
+
+function memorySize(bytes: number | null | undefined): string {
+  if (bytes == null) return text.memoryUnknown;
+  return text.gib(memoryNumber.format(bytes / 1024 ** 3));
+}
 
 function size(bytes: number): string {
   const [value, unit] =
@@ -134,7 +142,8 @@ export function LocalModelsPage(props: {
   const core = useCore();
   const [view, setView] = createSignal<View>();
   const [pending, setPending] = createSignal(false);
-  const [failure, setFailure] = createSignal<{ cause: unknown }>();
+  const [actionFailure, setActionFailure] = createSignal<{ cause: unknown }>();
+  const [pollFailure, setPollFailure] = createSignal<{ cause: unknown }>();
   const [store, setStore] = createSignal("");
   const [selected, select] = createSignal<string>();
   const [prompt, setPrompt] = createSignal("");
@@ -154,7 +163,10 @@ export function LocalModelsPage(props: {
   };
   const showStore = () =>
     connected() &&
-    (view()?.models.length === 0 || job()?.problem?.code === "store_unknown");
+    (view()?.models.length === 0 ||
+      store() !== "" ||
+      job()?.problem?.code === "store_unknown" ||
+      job()?.problem?.code === "store_unreadable");
 
   let revision = 0;
   onCleanup(() => revision++);
@@ -163,12 +175,13 @@ export function LocalModelsPage(props: {
     if (!core || pending()) return;
     const current = ++revision;
     setPending(true);
-    setFailure(undefined);
+    setActionFailure(undefined);
+    setPollFailure(undefined);
     try {
       const result = await core.localModelsAction(action);
       if (current === revision) setView(result);
     } catch (cause) {
-      if (current === revision) setFailure({ cause });
+      if (current === revision) setActionFailure({ cause });
     } finally {
       if (current === revision) setPending(false);
     }
@@ -182,6 +195,8 @@ export function LocalModelsPage(props: {
         revision++;
         setPending(false);
         setView(undefined);
+        setActionFailure(undefined);
+        setPollFailure(undefined);
       }
     },
   );
@@ -196,11 +211,11 @@ export function LocalModelsPage(props: {
         const result = await core.localModels();
         if (!disposed && current === revision && !pending()) {
           setView(result);
-          setFailure(undefined);
+          setPollFailure(undefined);
         }
       } catch (cause) {
         if (!disposed && current === revision && !pending())
-          setFailure({ cause });
+          setPollFailure({ cause });
       } finally {
         if (!disposed) timer = setTimeout(() => void poll(), 400);
       }
@@ -313,7 +328,7 @@ export function LocalModelsPage(props: {
         <Show when={view()?.problem}>
           {(problem) => <p role="alert">{problemText(problem())}</p>}
         </Show>
-        <Show when={failure()}>
+        <Show when={actionFailure() ?? pollFailure()}>
           {(problem) => <ErrorMessage error={problem().cause} />}
         </Show>
       </section>
@@ -440,6 +455,15 @@ export function LocalModelsPage(props: {
           aria-labelledby="local-models-catalogue"
         >
           <h3 id="local-models-catalogue">{text.catalogue}</h3>
+          <p class="local-models-metadata muted">
+            <span>
+              {text.availableRam(memorySize(view()?.ram_available_bytes))}
+            </span>
+            <span>
+              {text.availableVram(memorySize(view()?.vram_available_bytes))}
+            </span>
+          </p>
+          <p class="muted">{text.memoryHint}</p>
           <Show when={showStore()}>
             <div class="local-models-store">
               <label for="local-models-store">{text.store}</label>
@@ -485,6 +509,14 @@ export function LocalModelsPage(props: {
                           ? text.toolsVerified
                           : text.toolsUnverified}
                       </Show>
+                    </p>
+                    <p class="local-models-metadata">
+                      <strong data-memory-fit={model.fit}>
+                        {text.fit[model.fit]}
+                      </strong>
+                      <span class="muted">
+                        {text.memoryNeed(memorySize(model.memory_bytes))}
+                      </span>
                     </p>
                   </div>
                   <Show

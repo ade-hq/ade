@@ -230,6 +230,30 @@
               "type": "null"
             }
           ]
+        },
+        "ram_available_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vram_available_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -239,7 +263,9 @@
         "models",
         "catalogue",
         "job",
-        "problem"
+        "problem",
+        "ram_available_bytes",
+        "vram_available_bytes"
       ],
       "additionalProperties": false
     },
@@ -302,6 +328,19 @@
         },
         "manifest_digest": {
           "type": "string"
+        },
+        "memory_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "fit": {
+          "enum": [
+            "unknown",
+            "fits",
+            "tight",
+            "insufficient"
+          ]
         }
       },
       "required": [
@@ -313,7 +352,9 @@
         "context_tokens",
         "tools_declared",
         "tools_verified",
-        "manifest_digest"
+        "manifest_digest",
+        "memory_bytes",
+        "fit"
       ],
       "additionalProperties": false
     },

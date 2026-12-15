@@ -55,9 +55,22 @@ pub struct CatalogueModel {
     pub source: String,
     pub download_bytes: u64,
     pub context_tokens: u32,
+    pub memory_bytes: u64,
+    #[serde(default)]
+    pub fit: MemoryFit,
     pub tools_declared: bool,
     pub tools_verified: bool,
     pub manifest_digest: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryFit {
+    #[default]
+    Unknown,
+    Fits,
+    Tight,
+    Insufficient,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -112,6 +125,8 @@ pub struct View {
     pub state: RuntimeState,
     pub version: Option<String>,
     pub models: Vec<InstalledModel>,
+    pub ram_available_bytes: Option<u64>,
+    pub vram_available_bytes: Option<u64>,
     pub catalogue: Vec<CatalogueModel>,
     pub job: Option<Job>,
     pub problem: Option<Problem>,

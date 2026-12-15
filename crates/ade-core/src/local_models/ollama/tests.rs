@@ -199,11 +199,13 @@ async fn pull_with_progress_and_no_terminal_success_fails() {
 
 #[tokio::test]
 async fn try_reads_one_local_reply_and_delete_uses_the_runtime() {
+    let show = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        r##"{"modelfile":"# A generated model\nFROM C:/srv/ollama/blobs/sha256-123\n"}"##
+    } else {
+        r##"{"modelfile":"# A generated model\nFROM /srv/ollama/blobs/sha256-123\n"}"##
+    };
     let (ollama, server) = fake(vec![
-        reply(
-            "POST /api/show HTTP/1.1",
-            r##"{"modelfile":"# A generated model\nFROM /srv/ollama/blobs/sha256-123\n"}"##,
-        ),
+        reply("POST /api/show HTTP/1.1", show),
         reply(
             "POST /api/generate HTTP/1.1",
             concat!(

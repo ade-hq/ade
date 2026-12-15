@@ -6,7 +6,7 @@ use std::{
 
 use ade_platform::{
     BootId, CpuCounters, MachineCounters, PlatformError, ProcessSample, ProcessTicks, RecordedTree,
-    fixture_fs::{deny_reading, set_file_mode},
+    fixture_fs::{deny_reading, link_directory, set_file_mode},
 };
 
 use super::*;
@@ -85,6 +85,31 @@ fn fixture_registry(ollama: Ollama) -> Registry {
     registry
 }
 
+#[test]
+fn catalogue_compares_single_memory_pools_and_keeps_unknown_readings() {
+    use crate::wire::local_models::MemoryFit;
+
+    let registry = Registry::default();
+    let fit = || {
+        registry
+            .view()
+            .catalogue
+            .into_iter()
+            .find(|model| model.tag == "qwen3:4b")
+            .unwrap()
+            .fit
+    };
+    const GIB: u64 = 1024 * 1024 * 1024;
+    assert_eq!(fit(), MemoryFit::Unknown);
+    registry.lock().memory = InferenceMemory {
+        ram_available_bytes: Some(3 * GIB),
+        vram_available_bytes: Some(3 * GIB),
+    };
+    assert_eq!(fit(), MemoryFit::Insufficient);
+    registry.lock().memory.vram_available_bytes = Some(5 * GIB);
+    assert_eq!(fit(), MemoryFit::Fits);
+}
+
 #[tokio::test]
 async fn unreadable_daemon_path_cannot_measure_an_unrelated_host_mount() {
     if host_os() != HostOs::Linux {
@@ -115,6 +140,27 @@ async fn unreadable_daemon_path_cannot_measure_an_unrelated_host_mount() {
         Err(Problem::StoreUnknown)
     ));
     server.await.unwrap();
+}
+
+#[test]
+fn unreadable_symlink_target_does_not_fall_back_to_the_links_mount() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let private = temp.path().join("private");
+    let target = private.join("models");
+    let link = temp.path().join("model-store");
+    fs::create_dir_all(target.join("blobs")).unwrap();
+    link_directory(&target, &link).unwrap();
+    assert_eq!(
+        resolved_mount(&link.join("blobs")),
+        covering_mount(&target.join("blobs"))
+    );
+    assert!(deny_reading(&private).unwrap());
+    let mount = resolved_mount(&link.join("blobs"));
+    set_file_mode(&private, 0o700).unwrap();
+    assert_eq!(mount, None);
 }
 
 fn version() -> Exchange {

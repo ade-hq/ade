@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::portable::names::DESKTOP_EXE;
 use crate::{
-    BootId, Containment, CpuCounters, MachineCounters, MachineLoadSource, PlatformError,
-    ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
+    BootId, Containment, CpuCounters, InferenceMemory, MachineCounters, MachineLoadSource,
+    PlatformError, ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
 };
 
 use super::{
@@ -241,16 +241,8 @@ fn parse_proc(stat: &str, meminfo: &str, load: &str) -> Option<(CpuCounters, u64
     let idle = ticks[3].checked_add(ticks[4])?;
     let cpu = CpuCounters { total, idle };
 
-    let memory = |field| {
-        let mut values = meminfo
-            .lines()
-            .find_map(|line| line.strip_prefix(field))?
-            .split_whitespace();
-        let kib = values.next()?.parse::<u64>().ok()?;
-        (values.next()? == "kB").then_some(kib)?.checked_mul(1024)
-    };
-    let ram_total = memory("MemTotal:")?;
-    let ram_used = ram_total.checked_sub(memory("MemAvailable:")?)?;
+    let ram_total = memory_bytes(meminfo, "MemTotal:")?;
+    let ram_used = ram_total.checked_sub(memory_bytes(meminfo, "MemAvailable:")?)?;
     let (whole, fraction) = load.split_whitespace().next()?.split_once('.')?;
     if fraction.len() != 2 {
         return None;
@@ -261,6 +253,66 @@ fn parse_proc(stat: &str, meminfo: &str, load: &str) -> Option<(CpuCounters, u64
         .checked_mul(100)?
         .checked_add(fraction.parse().ok()?)?;
     Some((cpu, ram_used, ram_total, load))
+}
+
+fn memory_bytes(meminfo: &str, field: &str) -> Option<u64> {
+    let mut values = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix(field))?
+        .split_whitespace();
+    let kib = values.next()?.parse::<u64>().ok()?;
+    (values.next()? == "kB").then_some(kib)?.checked_mul(1024)
+}
+
+pub(crate) async fn inference_memory() -> InferenceMemory {
+    let ram_available_bytes = proc_file("/proc/meminfo")
+        .ok()
+        .and_then(|contents| memory_bytes(&contents, "MemAvailable:"));
+    let amd = fs::read_dir("/sys/class/drm").ok().and_then(|entries| {
+        entries
+            .flatten()
+            .filter_map(|entry| amdgpu_available(&entry.path().join("device")))
+            .max()
+    });
+    let nvidia = nvidia_available().await;
+    InferenceMemory {
+        ram_available_bytes,
+        vram_available_bytes: amd.max(nvidia),
+    }
+}
+
+fn amdgpu_available(device: &Path) -> Option<u64> {
+    let read = |field| {
+        fs::read_to_string(device.join(field))
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
+    let total = read("mem_info_vram_total")?;
+    let used = read("mem_info_vram_used")?;
+    (total > 0).then_some(total.saturating_sub(used))
+}
+
+async fn nvidia_available() -> Option<u64> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::process::Command::new("/usr/bin/nvidia-smi")
+            .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&output.stdout)
+        .ok()?
+        .lines()
+        .filter_map(|line| line.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024))
+        .max()
 }
 
 pub(crate) fn covering_mount(path: &Path) -> Option<PathBuf> {

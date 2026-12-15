@@ -35,8 +35,17 @@
   white-space: nowrap;
 }
 
-.local-models [data-connected] {
+.local-models [data-connected],
+.local-models [data-memory-fit="fits"] {
   color: var(--ok);
+}
+
+.local-models [data-memory-fit="tight"] {
+  color: var(--warn);
+}
+
+.local-models [data-memory-fit="insufficient"] {
+  color: var(--danger);
 }
 
 .local-models-list ul {
@@ -50,6 +59,11 @@
   min-inline-size: 0;
   padding-block: var(--space-2);
   border-block-start: 1px solid var(--border);
+}
+
+.local-models-list > p,
+.local-models-list li p {
+  overflow-wrap: normal;
 }
 
 .local-models-store,

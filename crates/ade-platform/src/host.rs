@@ -38,6 +38,24 @@ pub fn covering_mount(path: &Path) -> Option<PathBuf> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct InferenceMemory {
+    pub ram_available_bytes: Option<u64>,
+    pub vram_available_bytes: Option<u64>,
+}
+
+/// Available host RAM and the largest free VRAM reading from one GPU.
+pub async fn inference_memory() -> InferenceMemory {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::inference_memory().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        InferenceMemory::default()
+    }
+}
+
 /// A regular file (a link is followed) the user can run: on Linux and macOS one with an execute
 /// bit, on Windows any regular file, since the extension decides there.
 pub fn is_runnable_file(path: &Path) -> bool {

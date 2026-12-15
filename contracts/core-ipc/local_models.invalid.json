@@ -40,7 +40,9 @@
           "models": [],
           "catalogue": [],
           "job": null,
-          "problem": null
+          "problem": null,
+          "ram_available_bytes": null,
+          "vram_available_bytes": null
         }
       }
     },
@@ -68,7 +70,9 @@
             "reply": "",
             "problem": null
           },
-          "problem": null
+          "problem": null,
+          "ram_available_bytes": 6442450944,
+          "vram_available_bytes": null
         }
       }
     },
@@ -97,7 +101,9 @@
         "models": [],
         "catalogue": [],
         "job": null,
-        "problem": null
+        "problem": null,
+        "ram_available_bytes": null,
+        "vram_available_bytes": null
       }
     },
     {
@@ -121,7 +127,9 @@
         "context_tokens": 8192,
         "tools_declared": false,
         "tools_verified": "false",
-        "manifest_digest": "9077fe9d2ae1a4a41a868836b56b8163731a8fe16621397028c2c76f838c6907"
+        "manifest_digest": "9077fe9d2ae1a4a41a868836b56b8163731a8fe16621397028c2c76f838c6907",
+        "memory_bytes": 1073741824,
+        "fit": "unknown"
       }
     },
     {

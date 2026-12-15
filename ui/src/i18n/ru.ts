@@ -2827,13 +2827,26 @@ export const ru: typeof en = {
     catalogueInstalled: "Установлена",
     download: "Скачать",
     context: "Контекст",
+    gib: (value: string) => `${value} ГиБ`,
+    memoryUnknown: "неизвестно",
+    availableRam: (value: string) => `Свободно ОЗУ · ${value}`,
+    availableVram: (value: string) => `Свободно видеопамяти · ${value}`,
+    memoryHint:
+      "Оценка для контекста в 4 096 токенов. ОЗУ и видеопамять учитываются по отдельности.",
+    memoryNeed: (value: string) => `Около ${value} ОЗУ или видеопамяти`,
+    fit: {
+      unknown: "Совместимость неизвестна",
+      fits: "Подойдёт",
+      tight: "Впритык",
+      insufficient: "Не хватит памяти",
+    },
     toolsNo: "Инструменты не умеет",
     toolsUnverified:
       "Умеет вызывать инструменты (по словам автора, мы не проверяли)",
     toolsVerified: "Умеет вызывать инструменты (проверено в adehq)",
     store: "Папка моделей Ollama",
     storeHint:
-      "Укажите полный путь на компьютере с Ollama. Если у службы задана переменная OLLAMA_MODELS, возьмите путь из неё. Стандартный установщик Linux использует /usr/share/ollama/.ollama/models.",
+      "Укажите полный путь к папке моделей на компьютере с Ollama. Если Ollama в контейнере, укажите путь к тому на хосте. Стандартный установщик Linux использует /usr/share/ollama/.ollama/models.",
     try: "Попробовать",
     prompt: "Запрос",
     send: "Отправить запрос",
