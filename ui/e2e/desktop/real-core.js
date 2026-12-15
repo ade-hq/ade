@@ -650,6 +650,11 @@
         }
       },
     );
+    await check(`${key} is in the In progress column`, async () => {
+      await until(`${key} in In progress`, () =>
+        taskRow(key)?.closest('[data-column="in_progress"]'),
+      );
+    });
     await shot(`tasks-${width}-board`);
     await check(`the path of ${key} names each holder`, async () => {
       await openTaskRow(key, title);
@@ -807,16 +812,13 @@
     await shot(`tasks-${width}-merged`);
     await check(`${key} is among the merged tasks`, async () => {
       await press("Все задачи", taskView());
-      const group = await until("the merged group", () =>
-        all("button[aria-expanded]").find(
-          (item) => shown(item) && text(item).startsWith("Влиты"),
-        ),
-      );
-      if (group.getAttribute("aria-expanded") === "false") group.click();
-      await until(
-        `${key} merged`,
-        () => taskRow(key)?.dataset.status === "merged",
-      );
+      await until(`${key} merged in Done`, () => {
+        const card = taskRow(key);
+        return (
+          card?.dataset.status === "merged" &&
+          card.closest('[data-column="done"]')
+        );
+      });
     });
   }
 
@@ -940,7 +942,7 @@
         )
       ).click();
       const tabs = all('[role="tab"]').filter(shown).map(text);
-      if (tabs.includes("Задачи") || tabs.includes("Агенты"))
+      if (!tabs.includes("Задачи") || tabs.includes("Агенты"))
         throw new Error(`team tabs in single-agent mode: ${tabs.join(", ")}`);
       if (document.querySelector('.ov [data-block="pm"]'))
         throw new Error("the PM block is shown in single-agent mode");

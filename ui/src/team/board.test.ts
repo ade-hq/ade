@@ -1,5 +1,10 @@
 import { expect, test } from "vitest";
-import { boardDraft, boardEditPatch } from "./board";
+import {
+  boardDraft,
+  boardEditPatch,
+  pullRequestLabel,
+  safePullRequest,
+} from "./board";
 import type { Task } from "./team-source";
 
 test("a title edit preserves fields changed by another device", () => {
@@ -49,4 +54,20 @@ test("a title edit preserves fields changed by another device", () => {
   expect(boardEditPatch(original, { ...original, pullRequest: "" })).toEqual({
     board: { pull_request_url: null },
   });
+});
+
+test("pull request links use HTTPS without credentials and have concise labels", () => {
+  for (const link of [
+    "http://example.com/pull/18",
+    "javascript:alert(1)",
+    "https://user@example.com/pull/18",
+  ]) {
+    expect(safePullRequest(link)).toBeNull();
+  }
+  const canonical = "https://example.com/pull/18";
+  expect(safePullRequest("  HTTPS://EXAMPLE.COM/pull/18  ")).toBe(canonical);
+  expect(pullRequestLabel(canonical)).toBe("#18");
+  expect(pullRequestLabel("https://example.com/review/latest")).toBe(
+    "example.com",
+  );
 });

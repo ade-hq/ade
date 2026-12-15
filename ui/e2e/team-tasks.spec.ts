@@ -761,16 +761,30 @@ for (const { width, height } of [
         page,
         "/?data=worst&project=worst-shuju-tongbu-fuwu&tab=tasks",
       );
-      await expect(board(page).getByRole("listitem")).toHaveCount(300);
       await expect(
-        board(page)
-          .getByRole("list", { name: "Готово", exact: true })
-          .getByRole("listitem"),
-      ).toHaveCount(260);
+        tasksPanel(page).locator(".board-heading .count"),
+      ).toHaveText("300");
+      const done = board(page).locator('[data-column="done"]');
+      await expect(done.locator(".count")).toHaveText("260");
+      const doneCards = done
+        .getByRole("list", { name: "Готово", exact: true })
+        .getByRole("listitem");
+      await expect(doneCards).toHaveCount(50);
+      await expect(board(page).locator("[data-board-card]")).toHaveCount(90);
       // The board's first screen on a phone needs no sideways scroll.
       expect(await horizontalOverflow(page), "board").toEqual([]);
       await capture(page, info, "worst-board", tabBar(page));
 
+      await done
+        .getByRole("button", { name: "Показать ещё", exact: true })
+        .click();
+      await expect(doneCards).toHaveCount(100);
+      await expect(done.locator(".count")).toHaveText("260");
+      await tasksPanel(page).getByRole("searchbox").fill("SYNC-300");
+      await expect(board(page).locator("[data-board-card]")).toHaveCount(1);
+      await expect(
+        tasksPanel(page).locator(".board-heading .count"),
+      ).toHaveText("300");
       const row = board(page).getByRole("button", { name: /^SYNC-300 / });
       await expect(row).toHaveAccessibleName(/^SYNC-300 /);
       await row.click();

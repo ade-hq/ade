@@ -264,12 +264,13 @@ impl Store {
         &self,
         project: &str,
         status: TaskBoardStatus,
-        except: &str,
+        except: Option<&str>,
     ) -> Result<Vec<(String, u32)>, StoreError> {
         read_many(
             &self.connection,
             "SELECT id, json_extract(board, '$.position') AS position FROM tasks
-             WHERE project_id = ?1 AND json_extract(board, '$.status') = ?2 AND id != ?3
+             WHERE project_id = ?1 AND json_extract(board, '$.status') = ?2
+                 AND (?3 IS NULL OR id != ?3)
                  AND json_extract(board, '$.archived_at') IS NULL
              ORDER BY position, id",
             params![project, enum_text(status)?, except],
@@ -535,7 +536,7 @@ pub(super) fn insert(
         )?;
         journal::attach_active_generation(connection, &assignment.assignment_id, role, entry.at)?;
     }
-    let n = append_event(connection, summary, entry)?;
+    let n = append_event(connection, &summary.id, &summary.project_id, entry)?;
     if let Some(assignment) = &summary.holder
         && let TaskActor::Owner = entry.by
     {
@@ -578,21 +579,27 @@ pub(super) fn update(
     entry: &TaskJournalEntry,
 ) -> Result<(), StoreError> {
     journal::write_record(connection, task)?;
-    append_event(connection, &task.summary, entry)?;
+    append_event(
+        connection,
+        &task.summary.id,
+        &task.summary.project_id,
+        entry,
+    )?;
     Ok(())
 }
 
 fn append_event(
     connection: &Connection,
-    summary: &TaskSummary,
+    task_id: &str,
+    project_id: &str,
     entry: &TaskJournalEntry,
 ) -> Result<u64, StoreError> {
     let n = connection.query_row(
         "INSERT INTO task_events (task_id, project_id, kind, by_actor, at, data)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING n",
         params![
-            summary.id,
-            summary.project_id,
+            task_id,
+            project_id,
             enum_text(entry.kind)?,
             to_json(&entry.by)?,
             entry.at,

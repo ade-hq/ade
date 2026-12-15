@@ -5,17 +5,51 @@ use crate::{
     ipc::{Caller, internal},
     store::{
         Millis, Store,
-        tasks::{TaskJournalEntry, TaskRecord},
+        tasks::{TaskJournalEntry, TaskMutation, TaskRecord},
     },
     supervisor::timestamp,
     wire::tasks::{
-        TaskBoard, TaskBoardAssignee, TaskBoardPatch, TaskEventData, TaskEventKind, TaskRef,
-        TaskUpdateArgs,
+        TaskActor, TaskBoard, TaskBoardAssignee, TaskBoardPatch, TaskBoardStatus, TaskEventData,
+        TaskEventKind, TaskRef, TaskUpdateArgs,
     },
 };
 
 const MAX_POSITION: u32 = 2_147_483_647;
 const POSITION_STEP: u32 = 1024;
+
+#[derive(Clone, Copy)]
+pub(super) enum ExecutionMove {
+    WorkStarted,
+    Closed,
+    Reopened,
+}
+
+impl ExecutionMove {
+    fn destination(self) -> TaskBoardStatus {
+        match self {
+            Self::WorkStarted | Self::Reopened => TaskBoardStatus::InProgress,
+            Self::Closed => TaskBoardStatus::Done,
+        }
+    }
+
+    fn moves(self, board: &TaskBoard) -> bool {
+        use TaskBoardStatus::{Backlog, Done, Todo};
+        board.archived_at.is_none()
+            && match self {
+                Self::WorkStarted => matches!(board.status, Backlog | Todo),
+                Self::Closed => board.status != Done,
+                Self::Reopened => board.status == Done,
+            }
+    }
+
+    fn event_matches(self, kind: TaskEventKind) -> bool {
+        match self {
+            Self::WorkStarted => kind == TaskEventKind::Dispatched,
+            Self::Closed => matches!(kind, TaskEventKind::Closed | TaskEventKind::Merged),
+            Self::Reopened => kind == TaskEventKind::Reopened,
+        }
+    }
+}
 
 pub(super) fn apply(
     store: &Store,
@@ -76,17 +110,22 @@ pub(super) fn apply(
         board.sprint_id.clone_from(sprint);
     }
     if let Some(link) = &patch.pull_request_url {
-        if let Some(link) = link
-            && !url::Url::parse(link).is_ok_and(|url| {
-                url.scheme() == "https"
-                    && url.has_host()
-                    && url.username().is_empty()
-                    && url.password().is_none()
+        board.pull_request_url = link
+            .as_deref()
+            .map(|link| {
+                url::Url::parse(link)
+                    .ok()
+                    .filter(|url| {
+                        url.scheme() == "https"
+                            && url.has_host()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.as_str().len() <= 2048
+                    })
+                    .map(|url| url.to_string())
+                    .ok_or_else(|| invalid("/args/board/pull_request_url", "Use an HTTPS link"))
             })
-        {
-            return Err(invalid("/args/board/pull_request_url", "Use an HTTPS link"));
-        }
-        board.pull_request_url.clone_from(link);
+            .transpose()?;
     }
     Ok(())
 }
@@ -140,7 +179,7 @@ pub(crate) fn place(
     }
     let id = &task.summary.id;
     let lane = store
-        .task_board_positions(&task.summary.project_id, status, id)
+        .task_board_positions(&task.summary.project_id, status, Some(id))
         .map_err(|_| internal())?;
     let index = match before {
         None => lane.len(),
@@ -149,32 +188,10 @@ pub(crate) fn place(
             .position(|(id, _)| id == before)
             .ok_or_else(|| conflict("board_position_changed"))?,
     };
-    let low = index.checked_sub(1).map_or(-1, |i| i64::from(lane[i].1));
-    let high = lane
-        .get(index)
-        .map_or(i64::from(MAX_POSITION) + 1, |(_, rank)| i64::from(*rank));
-    if high - low > 1 {
-        let rank = if index == lane.len() {
-            (low + i64::from(POSITION_STEP)).min(high - 1)
-        } else {
-            low + (high - low) / 2
-        };
-        patch.position = Some(u32::try_from(rank).map_err(|_| internal())?);
-        return Ok(Vec::new());
-    }
-    let slots = u32::try_from(lane.len() + 1).map_err(|_| internal())?;
-    let stride = (MAX_POSITION / slots).min(POSITION_STEP);
-    if stride == 0 {
-        return Err(conflict("board_column_full"));
-    }
-    let rank = |i| u32::try_from(i).map(|i| i * stride).map_err(|_| internal());
-    patch.position = Some(rank(index)?);
+    let placement = ranks(lane, index, 1)?;
+    patch.position = placement.inserted.into_iter().next();
     let mut changes = Vec::new();
-    for (i, (id, previous)) in lane.into_iter().enumerate() {
-        let position = rank(i + usize::from(i >= index))?;
-        if position == previous {
-            continue;
-        }
+    for (id, position) in placement.neighbors {
         let mut neighbor = store
             .task(&TaskRef::Id { task_id: id })
             .map_err(|_| internal())?
@@ -190,6 +207,116 @@ pub(crate) fn place(
         changes.push((neighbor, entry));
     }
     Ok(changes)
+}
+
+/// Append execution moves together so a merge of several tasks has one
+/// placement plan. The task mutations, rank changes and receipt commit together.
+pub(super) fn follow_execution<'a>(
+    store: &Store,
+    changes: impl IntoIterator<Item = (&'a mut TaskRecord, &'a mut TaskMutation)>,
+    execution: ExecutionMove,
+    at: Millis,
+) -> Result<(), TaskFault> {
+    let mut changes: Vec<_> = changes.into_iter().collect();
+    let moving = changes
+        .iter()
+        .filter(|(task, _)| {
+            task.summary
+                .board
+                .as_ref()
+                .is_some_and(|board| execution.moves(board))
+        })
+        .count();
+    if moving == 0 {
+        return Ok(());
+    }
+    let status = execution.destination();
+    let lane = store
+        .task_board_positions(&changes[0].0.summary.project_id, status, None)
+        .map_err(|_| internal())?;
+    let end = lane.len();
+    let placement = ranks(lane, end, moving)?;
+    let mut inserted = placement.inserted.into_iter();
+    let mut neighbors = placement.neighbors;
+    for (task, mutation) in &mut changes {
+        let Some(board) = &mut task.summary.board else {
+            continue;
+        };
+        let fields = if execution.moves(board) {
+            board.status = status;
+            board.position = inserted.next().ok_or_else(internal)?;
+            vec!["board.status".into(), "board.position".into()]
+        } else if let Some(index) = neighbors.iter().position(|(id, _)| id == &task.summary.id) {
+            board.position = neighbors.remove(index).1;
+            vec!["board.position".into()]
+        } else {
+            continue;
+        };
+        let event = mutation
+            .events
+            .iter_mut()
+            .find(|event| execution.event_matches(event.kind))
+            .ok_or_else(internal)?;
+        event.data.board = Some(board.clone());
+        event
+            .data
+            .fields
+            .get_or_insert_with(Vec::new)
+            .extend(fields);
+    }
+    changes[0].1.board_ranks = neighbors
+        .into_iter()
+        .map(|(id, rank)| (id, rank, at))
+        .collect();
+    Ok(())
+}
+
+struct Placement {
+    inserted: Vec<u32>,
+    neighbors: Vec<(String, u32)>,
+}
+
+fn ranks(lane: Vec<(String, u32)>, index: usize, count: usize) -> Result<Placement, TaskFault> {
+    debug_assert!(count > 0 && (count == 1 || index == lane.len()));
+    let low = index.checked_sub(1).map_or(-1, |i| i64::from(lane[i].1));
+    let high = lane
+        .get(index)
+        .map_or(i64::from(MAX_POSITION) + 1, |(_, rank)| i64::from(*rank));
+    let count_i64 = i64::try_from(count).map_err(|_| internal())?;
+    if high - low > count_i64 {
+        let mut inserted = Vec::with_capacity(count);
+        if index == lane.len() {
+            let mut low = low;
+            for remaining in (1..=count_i64).rev() {
+                low = (low + i64::from(POSITION_STEP)).min(high - remaining);
+                inserted.push(u32::try_from(low).map_err(|_| internal())?);
+            }
+        } else {
+            inserted.push(u32::try_from(low + (high - low) / 2).map_err(|_| internal())?);
+        }
+        return Ok(Placement {
+            inserted,
+            neighbors: Vec::new(),
+        });
+    }
+    let slots = u32::try_from(lane.len() + count).map_err(|_| internal())?;
+    let stride = (MAX_POSITION / slots).min(POSITION_STEP);
+    if stride == 0 {
+        return Err(conflict("board_column_full"));
+    }
+    let rank = |i| u32::try_from(i).map(|i| i * stride).map_err(|_| internal());
+    let inserted = (index..index + count).map(rank).collect::<Result<_, _>>()?;
+    let mut neighbors = Vec::new();
+    for (i, (id, previous)) in lane.into_iter().enumerate() {
+        let position = rank(i + if i >= index { count } else { 0 })?;
+        if position != previous {
+            neighbors.push((id, position));
+        }
+    }
+    Ok(Placement {
+        inserted,
+        neighbors,
+    })
 }
 
 pub(crate) fn comment(

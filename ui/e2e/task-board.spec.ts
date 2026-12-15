@@ -426,13 +426,18 @@ function boardBridge(setup: Setup) {
   });
 }
 
-async function open(page: Page, project: Common_Project, locale = "en") {
+async function open(
+  page: Page,
+  project: Common_Project,
+  locale = "en",
+  boardTasks = tasks,
+) {
   await addCoreBridge<Setup>(page, boardBridge, {
     epoch,
     at,
     projects: [teamProject, singleProject],
     roles,
-    tasks,
+    tasks: boardTasks,
     events,
   });
   await page.addInitScript(
@@ -633,4 +638,46 @@ test("moves with the keyboard and keeps the execution state on the card", async 
   await expect(page.locator('[data-board-card="PAY-1"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Archived", exact: true }).click();
   await expect(card).toContainText("Show partial refunds");
+});
+
+test("a keyboard move reveals the card past the column cut and keeps its opener", async ({
+  page,
+}) => {
+  const backlog = page.locator('[data-column="backlog"]');
+  const toDo = page.locator('[data-column="todo"]');
+  const extra = Array.from({ length: 50 }, (_, index) =>
+    task(index + 100, `Receipt follow-up ${index + 1}`, "todo"),
+  );
+  await open(page, teamProject, "en", [...tasks, ...extra]);
+
+  await expect(toDo.locator("[data-board-card]")).toHaveCount(50);
+  const source = backlog.locator('[data-board-card="PAY-1"]');
+  await source.getByRole("button", { name: /^PAY-1 / }).focus();
+  await page.keyboard.press("Tab");
+  await expect(
+    source.getByRole("button", { name: "Move PAY-1" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(
+    source.getByRole("button", { name: "To do", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const moved = toDo.locator('[data-board-card="PAY-1"]');
+  const opener = moved.getByRole("button", { name: /^PAY-1 / });
+  await expect(toDo.locator("[data-board-card]")).toHaveCount(52);
+  await expect(toDo.locator("[data-board-card]").last()).toHaveAttribute(
+    "data-board-card",
+    "PAY-1",
+  );
+  await expect(moved.getByRole("button", { name: "Move PAY-1" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(opener).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { level: 3, name: main.title }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "All tasks", exact: true }).click();
+  await expect(opener).toBeFocused();
 });

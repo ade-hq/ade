@@ -1399,6 +1399,7 @@ export const ru: typeof en = {
       post: "Отправить комментарий",
       activity: "История",
       older: "Показать ранние события",
+      showMore: "Показать ещё",
       historyFailed: "Не удалось загрузить историю.",
       archive: "В архив",
       archivePrompt: "Убрать задачу в архив?",
@@ -1410,7 +1411,7 @@ export const ru: typeof en = {
       moved: "Задача перемещена.",
       moveEarlier: "Выше",
       moveLater: "Ниже",
-      pr: "Запрос на слияние",
+      pr: "Pull request",
       prLink: "Ссылка на pull request",
       ci: "Проверки",
       checks: {

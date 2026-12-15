@@ -4,7 +4,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    TaskFault, chain, close, invalid, record,
+    TaskFault, board, chain, close, invalid, record,
     returns::{self, Checkout, git_unavailable},
     reviews,
 };
@@ -466,6 +466,12 @@ impl Input {
             reviews::summarize_closed(&mut task, &self.policy);
             tasks.push((task, mutation));
         }
+        board::follow_execution(
+            store,
+            tasks.iter_mut().map(|(task, mutation)| (task, mutation)),
+            board::ExecutionMove::Closed,
+            at,
+        )?;
         Ok(Write {
             receipt: recorded.receipt,
             tasks,

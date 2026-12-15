@@ -545,14 +545,18 @@ function TaskBody(props: {
         </h3>
         <Show when={!solo()}>
           <div class="team-badges">
-            <Badge tone={taskTone[props.task.status]}>
-              {props.task.status === "closed"
-                ? closedLabel()
-                : props.task.status === "working"
-                  ? text.board.agentWorking
-                  : text.taskStatus[props.task.status]}
-            </Badge>
-            <Show when={problem()}>
+            <Show
+              when={problem()}
+              fallback={
+                <Badge tone={taskTone[props.task.status]}>
+                  {props.task.status === "closed"
+                    ? closedLabel()
+                    : props.task.status === "working"
+                      ? text.board.agentWorking
+                      : text.taskStatus[props.task.status]}
+                </Badge>
+              }
+            >
               {(label) => <Badge tone="danger">{label()}</Badge>}
             </Show>
           </div>

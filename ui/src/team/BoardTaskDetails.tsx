@@ -65,7 +65,11 @@ export function BoardTaskDetails(props: {
   const [busy, setBusy] = createSignal<
     "archive" | "comment" | "history" | null
   >(null);
-  const [error, setError] = createSignal("");
+  type Operation = NonNullable<ReturnType<typeof busy>>;
+  const [error, setError] = createSignal<{
+    kind: Operation;
+    message: string;
+  } | null>(null);
   const [older, setOlder] = createSignal<Common_TaskEvent[]>([]);
   const [olderCursor, setOlderCursor] = createSignal<number | null | undefined>(
     undefined,
@@ -110,21 +114,30 @@ export function BoardTaskDetails(props: {
     return cursor === undefined ? props.task.olderActivity : cursor;
   };
 
-  const run = async (
-    kind: NonNullable<ReturnType<typeof busy>>,
-    operation: () => Promise<void>,
-  ) => {
+  const run = async (kind: Operation, operation: () => Promise<void>) => {
     if (busy()) return;
     setBusy(kind);
-    setError("");
+    setError(null);
     try {
       await operation();
     } catch (error) {
-      setError(kind === "history" ? text.historyFailed : boardError(error));
+      setError({
+        kind,
+        message: kind === "history" ? text.historyFailed : boardError(error),
+      });
     } finally {
       setBusy(null);
     }
   };
+  const operationError = (kind: Operation) => (
+    <Show when={error()?.kind === kind && error()?.message}>
+      {(message) => (
+        <p class="role-error" role="alert">
+          {message()}
+        </p>
+      )}
+    </Show>
+  );
 
   const leaveForm = () => {
     setEditing(false);
@@ -195,6 +208,7 @@ export function BoardTaskDetails(props: {
                   ref={(element) => (editButton = element)}
                   onClick={() => {
                     setConfirm(false);
+                    if (error()?.kind === "archive") setError(null);
                     setEditing(true);
                   }}
                 >
@@ -236,12 +250,14 @@ export function BoardTaskDetails(props: {
                 disabled={busy() !== null}
                 onClick={() => {
                   setConfirm(false);
+                  if (error()?.kind === "archive") setError(null);
                   onSettled(() => archiveButton?.focus());
                 }}
               >
                 {text.cancel}
               </button>
             </div>
+            {operationError("archive")}
           </div>
         </Show>
         <Show
@@ -336,6 +352,9 @@ export function BoardTaskDetails(props: {
                           <Badge tone="muted">
                             {text.columns[boardStatus(task)]}
                           </Badge>
+                          <Show when={task.board?.archived_at}>
+                            <Badge tone="muted">{text.taskArchived}</Badge>
+                          </Show>
                         </li>
                       )}
                     </For>
@@ -398,6 +417,7 @@ export function BoardTaskDetails(props: {
             >
               {text.post}
             </button>
+            {operationError("comment")}
           </form>
         </Show>
       </section>
@@ -439,14 +459,8 @@ export function BoardTaskDetails(props: {
             {text.older}
           </button>
         </Show>
+        {operationError("history")}
       </section>
-      <Show when={error()}>
-        {(message) => (
-          <p class="role-error" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
     </div>
   );
 }
