@@ -803,9 +803,10 @@
   }
 
   .usage-matrix-sort {
+    min-inline-size: min-content;
     max-inline-size: 6rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    text-align: inherit;
     vertical-align: middle;
   }
 }

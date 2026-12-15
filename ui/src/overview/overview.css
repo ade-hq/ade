@@ -1436,6 +1436,11 @@
   display: none;
 }
 
+.ov-spend-summary {
+  overflow: visible;
+  white-space: normal;
+}
+
 .ov-row-summary.literal {
   font-family: var(--font-terminal);
   font-size: var(--text-xs);
@@ -1470,6 +1475,20 @@
   }
 
   .ov-row-summary {
+    flex-basis: 100%;
+    order: 1;
+    margin-inline-start: 1.875rem;
+  }
+}
+
+/* The spend summary needs its own line sooner than shorter card summaries. */
+@container (max-width: 44rem) {
+  .ov-spend .ov-row-head {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .ov-spend-summary {
     flex-basis: 100%;
     order: 1;
     margin-inline-start: 1.875rem;
