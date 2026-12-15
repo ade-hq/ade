@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 16;
+pub(super) const SCHEMA_VERSION: u64 = 17;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -281,6 +281,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v14(&transaction)?;
     install_v15(&transaction)?;
     install_v16(&transaction)?;
+    install_v17(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
     Ok(connection)
@@ -373,6 +374,7 @@ fn migrate_transaction(
         13 => install_v14(&transaction)?,
         14 => install_v15(&transaction)?,
         15 => install_v16(&transaction)?,
+        16 => install_v17(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -511,6 +513,11 @@ fn install_v15(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v16(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v16.sql"))?;
+    Ok(())
+}
+
+fn install_v17(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v17.sql"))?;
     Ok(())
 }
 
@@ -813,6 +820,147 @@ mod tests {
     }
 
     #[test]
+    fn migrated_v16_keeps_legacy_sprint_references_and_task_history() {
+        use super::task_board_v15::{self as fixture, ASSIGNMENT, CLOSED, OPEN, PROJECT};
+        use crate::{
+            ipc::Caller,
+            store::Change,
+            tasks::record,
+            wire::tasks::{
+                TaskBoardStatus, TaskEventsArgs, TaskListArgs, TaskRef, TaskState, TaskUpdateArgs,
+            },
+        };
+        use serde_json::json;
+
+        const LEGACY: &str = "01a254bc-f780-7000-8000-5eed00000006";
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let state = &paths.dirs().state;
+        paths.ensure_private_dir(state).unwrap();
+        let db = state.join(DATABASE);
+        paths.create_private_file(&db).unwrap();
+        let open = TaskRef::Id {
+            task_id: OPEN.into(),
+        };
+        let reference = json!({"status":"in_progress","position":27,"assignees":[],
+            "labels":["planned"],"sprint_id":LEGACY,"archived_at":null});
+        {
+            let before = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+            super::task_store_fixture::legacy_schema(&before, 16);
+            fixture::populate(&before);
+            before
+                .execute(
+                    "UPDATE tasks SET board = ?2 WHERE id = ?1",
+                    params![OPEN, reference.to_string()],
+                )
+                .unwrap();
+            before
+                .execute(
+                    "UPDATE task_events SET data = json_object('board', json(?1)) WHERE n = 7",
+                    [reference.to_string()],
+                )
+                .unwrap();
+        }
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(paths, &guard).unwrap();
+        let status = store.status().unwrap();
+        assert_eq!(status.schema_version, Some(17));
+        assert!(!status.last_backup_missing);
+        let backup_path = PathBuf::from(status.last_backup.unwrap());
+        assert!(matches!(
+            verify_backup(&backup_path, Some(16)).unwrap(),
+            Verdict::Valid
+        ));
+        let backup = connect(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let original_board: String = backup
+            .query_row("SELECT board FROM tasks WHERE id = ?1", [OPEN], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&original_board).unwrap(),
+            reference
+        );
+        assert_eq!(
+            backup
+                .query_row("SELECT count(*) FROM task_events", [], |row| row
+                    .get::<_, u64>(0))
+                .unwrap(),
+            4
+        );
+
+        let mut task = store.task(&open).unwrap().unwrap();
+        let board = task.summary.board.as_ref().unwrap();
+        assert_eq!(board.sprint_id, None);
+        assert_eq!(board.legacy_sprint_id.as_deref(), Some(LEGACY));
+        assert_eq!(board.position, 27);
+        assert_eq!(board.labels, ["planned"]);
+        assert_eq!(board.status, TaskBoardStatus::InProgress);
+        assert_eq!(task.summary.state, TaskState::Open);
+        assert_eq!(
+            task.summary.holder.as_ref().unwrap().assignment_id,
+            ASSIGNMENT
+        );
+        let closed = store
+            .task(&TaskRef::Id {
+                task_id: CLOSED.into(),
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.summary.state, TaskState::Closed);
+        assert_eq!(closed.summary.parent_id.as_deref(), Some(OPEN));
+        assert_eq!(closed.summary.board.unwrap().legacy_sprint_id, None);
+        let mut history = store
+            .task_events(&TaskEventsArgs {
+                task_id: OPEN.into(),
+                before_n: None,
+                limit: None,
+            })
+            .unwrap()
+            .events;
+        assert_eq!(
+            history.iter().map(|event| event.n).collect::<Vec<_>>(),
+            [8, 7]
+        );
+        assert_eq!(
+            serde_json::to_value(history.pop().unwrap().data.board.unwrap()).unwrap(),
+            reference
+        );
+        let filter: TaskListArgs = serde_json::from_value(json!({
+            "project_id":PROJECT,"board":{"sprint_id":LEGACY}
+        }))
+        .unwrap();
+        assert_eq!(
+            store.task_list(&filter).unwrap().tasks,
+            [task.summary.clone()]
+        );
+
+        for patch in [
+            json!({"title":"Still editable"}),
+            json!({"board":{"sprint_id":null}}),
+        ] {
+            let mut patch = patch;
+            patch["task_id"] = json!(OPEN);
+            let args: TaskUpdateArgs = serde_json::from_value(patch).unwrap();
+            let event = record::update(
+                &store,
+                &Caller::Owner,
+                &mut task,
+                &args,
+                crate::supervisor::now(),
+            )
+            .unwrap()
+            .unwrap();
+            store.apply(&[Change::UpdateTask(&task, &event)]).unwrap();
+            let board = store.task(&open).unwrap().unwrap().summary.board.unwrap();
+            assert_eq!(board.legacy_sprint_id.is_some(), args.board.is_none());
+        }
+        assert!(store.task_list(&filter).unwrap().tasks.is_empty());
+    }
+
+    #[test]
     fn migrates_v14_client_accounts_and_generation_launches() {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
@@ -913,7 +1061,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(shell, None);
-        assert_eq!(store.status().unwrap().schema_version, Some(16));
+        assert_eq!(store.status().unwrap().schema_version, Some(17));
     }
 
     #[test]

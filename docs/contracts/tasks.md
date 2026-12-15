@@ -950,7 +950,7 @@ The types, args and results go into `common.schema.json`, in one block at the en
 
 ### 7.2 Operations
 
-Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `task_create_request`.
+Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `task_create_request`. The [built-in board contract](task-board.md) defines sprint operations in the same `tasks` family.
 
 | Operation | Class | Target | Idempotency | Args / result `$defs` (common) |
 | --- | --- | --- | --- | --- |
@@ -995,6 +995,8 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `task.list`, `task.get`, `task.events`, `task.report`, `task.policy.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
 | `task.create`, `task.comment`, `task.archive` | P | P | no | no | no | no | no |
+| `sprint.list`, `sprint.get` | P | P | P | P | P | P | all |
+| `sprint.create`, `sprint.update`, `sprint.start`, `sprint.preview`, `sprint.complete` | P | P | no | no | no | no | no |
 | `task.update`, `task.dispatch`, `agent.start` with `task`, `task.recall`, `task.close`, `task.reopen` | H | H | no | no | no | no | no |
 | `task.reassign` | P | S | no | no | no | no | no |
 | `task.return` | H, O | H, O | no | O | O | no | no |

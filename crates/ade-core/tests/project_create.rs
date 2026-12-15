@@ -641,7 +641,7 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = ade_core::store::Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(16));
+    assert_eq!(status.schema_version, Some(17));
     let after = Connection::open(&database).unwrap();
     let backup_name: String = after
         .query_row(

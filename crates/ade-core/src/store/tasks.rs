@@ -224,7 +224,8 @@ impl Store {
                    AND (json_extract(?8, '$.status') IS NULL
                         OR json_extract(t.board, '$.status') = json_extract(?8, '$.status'))
                    AND (json_extract(?8, '$.sprint_id') IS NULL
-                        OR json_extract(t.board, '$.sprint_id') = json_extract(?8, '$.sprint_id'))
+                        OR json_extract(t.board, '$.sprint_id') = json_extract(?8, '$.sprint_id')
+                        OR json_extract(t.board, '$.legacy_sprint_id') = json_extract(?8, '$.sprint_id'))
                    AND (json_extract(?8, '$.archived') IS NULL
                         OR (json_extract(t.board, '$.archived_at') IS NOT NULL) = json_extract(?8, '$.archived'))
                    AND (json_extract(?8, '$.label') IS NULL OR EXISTS (

@@ -19,6 +19,13 @@ pub const OPS: &[&str] = &[
     "task.update",
     "task.comment",
     "task.archive",
+    "sprint.list",
+    "sprint.get",
+    "sprint.create",
+    "sprint.update",
+    "sprint.start",
+    "sprint.preview",
+    "sprint.complete",
     "task.dispatch",
     "task.return",
     "task.recall",
@@ -463,6 +470,8 @@ pub struct TaskBoard {
     pub assignees: Vec<TaskBoardAssignee>,
     pub labels: Vec<String>,
     pub sprint_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_sprint_id: Option<Uuid7>,
     pub archived_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_url: Option<String>,
@@ -476,6 +485,7 @@ impl Default for TaskBoard {
             assignees: Vec::new(),
             labels: Vec::new(),
             sprint_id: None,
+            legacy_sprint_id: None,
             archived_at: None,
             pull_request_url: None,
         }

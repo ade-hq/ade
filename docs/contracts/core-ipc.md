@@ -1796,6 +1796,10 @@ The feature name is `tasks` (2.7). A core enables it only on a connection that a
 | `task.create` | write | project | `op_id` | tasks.md 2.2 |
 | `task.update`, `task.dispatch`, `task.return`, `task.recall`, `task.close`, `task.reopen` | write | task | `op_id` | tasks.md 2 |
 | `task.comment`, `task.archive` | write | task | `op_id` | [Built-in task board](task-board.md) |
+| `sprint.list` | read | project | none needed | [Sprints and backlog](task-board.md#sprints-and-backlog) |
+| `sprint.get`, `sprint.preview` | read | sprint | none needed | [Sprints and backlog](task-board.md#sprints-and-backlog) |
+| `sprint.create` | write | project | `op_id` | [Sprints and backlog](task-board.md#sprints-and-backlog) |
+| `sprint.update`, `sprint.start`, `sprint.complete` | write | sprint | `op_id` | [Sprints and backlog](task-board.md#sprints-and-backlog) |
 | `task.reassign` | write | project | `op_id` | tasks.md 2.2 |
 | `task.policy.set` | write | project | by value | tasks.md 5.6, the owner only |
 | `mail.send` | write | project, task | `op_id` | tasks.md 3 |

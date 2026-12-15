@@ -15,6 +15,7 @@ pub(crate) mod policy;
 pub(crate) mod record;
 pub(crate) mod returns;
 pub(crate) mod reviews;
+pub(crate) mod sprints;
 pub(crate) mod status;
 pub(crate) mod vendors;
 pub(crate) mod wait;
@@ -114,6 +115,13 @@ pub(crate) fn project(
                     | "task.update"
                     | "task.comment"
                     | "task.archive"
+                    | "sprint.list"
+                    | "sprint.get"
+                    | "sprint.create"
+                    | "sprint.update"
+                    | "sprint.start"
+                    | "sprint.preview"
+                    | "sprint.complete"
             ))
     {
         return Err(team_required());

@@ -10,6 +10,7 @@ mod output;
 mod reviews;
 mod roles;
 mod settings;
+mod sprints;
 mod tasks;
 mod terminals;
 mod wire;
@@ -297,6 +298,9 @@ impl Failure {
         } else {
             let message = self.error.message.replace(['\r', '\n'], " ");
             eprintln!("ade: {}: {message}", self.error.code);
+            if let Some(preview) = self.error.details.get("preview") {
+                eprint!("{}", sprints::preview_text(preview));
+            }
             if let Some(items) = self
                 .error
                 .details

@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod merge_calls;
+mod sprint_calls;
 impl Service {
     #[cfg(test)]
     pub(crate) fn dispatch_task_as(
@@ -94,6 +95,8 @@ impl Service {
                 request,
                 Request::TaskList(_)
                     | Request::TaskGet(_)
+                    | Request::SprintList(_)
+                    | Request::SprintGet(_)
                     | Request::TaskEvents(_)
                     | Request::TaskReport(_)
                     | Request::TaskPolicyGet(_)
@@ -200,7 +203,13 @@ impl Service {
                 tasks::require_planner(caller, op)?;
                 None
             }
-            Request::TaskComment(_) | Request::TaskArchive(_) => {
+            Request::TaskComment(_)
+            | Request::TaskArchive(_)
+            | Request::SprintCreate(_)
+            | Request::SprintUpdate(_)
+            | Request::SprintStart(_)
+            | Request::SprintPreview(_)
+            | Request::SprintComplete(_) => {
                 tasks::require_planner(caller, op)?;
                 None
             }
@@ -210,6 +219,8 @@ impl Service {
             }
             Request::TaskList(_)
             | Request::TaskGet(_)
+            | Request::SprintList(_)
+            | Request::SprintGet(_)
             | Request::TaskEvents(_)
             | Request::TaskReport(_) => None,
             _ => return Err(tasks::unsupported()),
@@ -244,6 +255,15 @@ impl Service {
             return Ok(result);
         }
         match request {
+            Request::SprintList(_)
+            | Request::SprintGet(_)
+            | Request::SprintCreate(_)
+            | Request::SprintUpdate(_)
+            | Request::SprintStart(_)
+            | Request::SprintPreview(_)
+            | Request::SprintComplete(_) => {
+                self.dispatch_sprint(&mut store, caller, op, request, receipt)
+            }
             Request::TaskList(request) => {
                 tasks::project(&store, caller, op, &request.args.project_id)?;
                 let mut result = store.task_list(&request.args).map_err(|_| internal())?;

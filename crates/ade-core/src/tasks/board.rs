@@ -107,7 +107,11 @@ pub(super) fn apply(
         board.position = position;
     }
     if let Some(sprint) = &patch.sprint_id {
+        if let Some(id) = sprint {
+            super::sprints::validate_membership(store, project, id)?;
+        }
         board.sprint_id.clone_from(sprint);
+        board.legacy_sprint_id = None;
     }
     if let Some(link) = &patch.pull_request_url {
         board.pull_request_url = link
@@ -361,7 +365,7 @@ pub(crate) fn archive(
     activity(caller, task, at, data)
 }
 
-fn activity(
+pub(super) fn activity(
     caller: &Caller,
     task: &mut TaskRecord,
     at: Millis,

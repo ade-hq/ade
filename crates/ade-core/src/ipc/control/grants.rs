@@ -89,13 +89,24 @@ const TABLE: &[Row] = &[
             "task.events",
             "task.report",
             "task.policy.get",
+            "sprint.list",
+            "sprint.get",
             "mail.list",
             "merge.check",
         ],
         cells: b"PPPPPPa",
     },
     Row {
-        ops: &["task.create", "task.comment", "task.archive"],
+        ops: &[
+            "task.create",
+            "task.comment",
+            "task.archive",
+            "sprint.create",
+            "sprint.update",
+            "sprint.start",
+            "sprint.preview",
+            "sprint.complete",
+        ],
         cells: b"PP-----",
     },
     Row {
@@ -689,6 +700,13 @@ pub(in crate::ipc) fn scope(
         | Request::UsageLimits(_)
         | Request::TaskList(_)
         | Request::TaskCreate(_)
+        | Request::SprintList(_)
+        | Request::SprintGet(_)
+        | Request::SprintCreate(_)
+        | Request::SprintUpdate(_)
+        | Request::SprintStart(_)
+        | Request::SprintPreview(_)
+        | Request::SprintComplete(_)
         | Request::TaskPolicyGet(_)
         | Request::MailList(_) => is_project(field("project_id")),
         _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
@@ -1048,6 +1066,13 @@ pub(in crate::ipc) fn context(
                     | "task.update"
                     | "task.comment"
                     | "task.archive"
+                    | "sprint.list"
+                    | "sprint.get"
+                    | "sprint.create"
+                    | "sprint.update"
+                    | "sprint.start"
+                    | "sprint.preview"
+                    | "sprint.complete"
             )
         })
         .filter_map(|op| {

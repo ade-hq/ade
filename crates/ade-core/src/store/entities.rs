@@ -297,6 +297,7 @@ pub(super) fn apply_changes(
                 super::tasks::insert(connection, task, *next, entry)?
             }
             Change::UpdateTask(task, entry) => super::tasks::update(connection, task, entry)?,
+            Change::PutSprint(sprint, event) => super::sprints::put(connection, sprint, event)?,
             Change::MutateTask(task, mutation) => {
                 super::tasks::apply_mutation(connection, task, mutation)?
             }

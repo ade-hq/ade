@@ -32,6 +32,7 @@ use crate::{
 
 mod board;
 mod mail;
+mod sprints;
 
 const BOUND: Duration = Duration::from_secs(8);
 const FEATURES: [&str; 2] = ["agents", "tasks"];

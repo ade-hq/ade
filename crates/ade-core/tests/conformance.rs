@@ -13,7 +13,7 @@ use ade_core::wire::{
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, local_models, meetings, projects, remote,
     requests::EmptyArgs,
-    session, tasks,
+    session, sprints, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -202,6 +202,21 @@ fn response(example: &Example) -> Value {
         | "tasks.schema.json#/$defs/task_comment_response"
         | "tasks.schema.json#/$defs/task_archive_response" => {
             round_trip::<Success<tasks::TaskResult>>(example)
+        }
+        "tasks.schema.json#/$defs/sprint_list_response" => {
+            round_trip::<Success<sprints::SprintListResult>>(example)
+        }
+        "tasks.schema.json#/$defs/sprint_get_response" => {
+            round_trip::<Success<sprints::SprintGetResult>>(example)
+        }
+        "tasks.schema.json#/$defs/sprint_preview_response" => {
+            round_trip::<Success<sprints::SprintPreview>>(example)
+        }
+        "tasks.schema.json#/$defs/sprint_create_response"
+        | "tasks.schema.json#/$defs/sprint_update_response"
+        | "tasks.schema.json#/$defs/sprint_start_response"
+        | "tasks.schema.json#/$defs/sprint_complete_response" => {
+            round_trip::<Success<sprints::SprintResult>>(example)
         }
         "tasks.schema.json#/$defs/task_dispatch_response" => {
             round_trip::<Success<tasks::TaskResult>>(example)
