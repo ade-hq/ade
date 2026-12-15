@@ -273,6 +273,12 @@ describe("the equivalent", () => {
     expect(priceShort(row("none"))).toBe(spend.unpriced);
   });
 
+  test("gives a partial compact price the same wording as a lower bound", () => {
+    expect(priceShort(row("partial", false, 25))).toBe(
+      spend.short.pricedFrom(amount),
+    );
+  });
+
   test("a long amount is short and never rounded up", () => {
     const usd = (value: number) => strings.moneyShort(value * 1_000_000);
     expect(usd(999.5)).toBe(strings.money(999_500_000));

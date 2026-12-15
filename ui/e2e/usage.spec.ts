@@ -2318,6 +2318,23 @@ for (const viewport of forecastSizes) {
         "rgba(0, 0, 0, 0)",
       );
       const scrolling = matrix.locator(".usage-matrix-scroll");
+      if (viewport.width === 390) {
+        await page.evaluate(() => document.fonts.ready);
+        const firstAccountFits = () =>
+          apiColumn.evaluate((header) => {
+            const scroll = header.closest(".usage-matrix-scroll");
+            const project = header.parentElement?.firstElementChild;
+            if (!scroll || !project) return false;
+            const visible = scroll.getBoundingClientRect();
+            const account = header.getBoundingClientRect();
+            return (
+              scroll.scrollLeft === 0 &&
+              project.getBoundingClientRect().right <= account.left &&
+              account.right <= visible.left + scroll.clientWidth
+            );
+          });
+        await expect.poll(firstAccountFits).toBe(true);
+      }
       if (
         await scrolling.evaluate(
           (element) => element.scrollWidth > element.clientWidth,
