@@ -13,6 +13,8 @@ pub mod homes;
 mod hosts;
 pub mod ipc;
 mod lan;
+#[cfg(test)]
+mod meetings;
 pub mod projects;
 pub mod pty;
 mod remote;
