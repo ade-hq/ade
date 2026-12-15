@@ -1377,6 +1377,7 @@ export const en = {
       round: (round: number) => `review round ${numbers.format(round)}`,
     },
     board: {
+      agentWorking: "agent working",
       columns: {
         backlog: "Backlog",
         todo: "To do",
@@ -1427,7 +1428,6 @@ export const en = {
       offline: "Connection lost. Try again when connected.",
       denied: "You don’t have permission to make this change.",
       moved: "Task moved.",
-      move: "Move",
       moveEarlier: "Move up",
       moveLater: "Move down",
       pr: "Pull request",
@@ -1470,7 +1470,13 @@ export const en = {
       chooseAssignee: "Choose an assignee",
       removeAssignee: (name: string) => `Remove ${name}`,
       moveTask: (key: string) => `Move ${key}`,
-      commentsCount: (n: number) => `${numbers.format(n)} comments`,
+      commentsCount: (n: number) =>
+        counted(n, {
+          one: "comment",
+          few: "comments",
+          many: "comments",
+          other: "comments",
+        }),
       subtasksCount: (done: number, total: number) =>
         `${numbers.format(done)}/${numbers.format(total)} subtasks`,
       person: (id: string) => `Person ${id}`,

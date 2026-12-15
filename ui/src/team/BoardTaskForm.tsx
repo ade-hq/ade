@@ -7,6 +7,7 @@ import {
   onSettled,
 } from "solid-js";
 import { newOpId } from "../ipc/client";
+import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import {
   assigneeKey,
@@ -165,41 +166,40 @@ export function BoardTaskForm(props: {
         <div class="board-form-pair">
           <div class="role-field">
             <label for={ids.status}>{text.status}</label>
-            <select
-              class="role-input"
+            <Dropdown<BoardStatus>
               id={ids.status}
+              label={text.status}
               value={status()}
-              onChange={(event) => {
-                const column = columns.find(
-                  (column) => column === event.currentTarget.value,
-                );
-                if (column) setStatus(column);
-              }}
-            >
-              <For each={columns}>
-                {(column) => (
-                  <option value={column}>{text.columns[column]}</option>
-                )}
-              </For>
-            </select>
+              disabled={busy()}
+              onChange={setStatus}
+              options={columns.map((column) => ({
+                value: column,
+                label: text.columns[column],
+              }))}
+            />
           </div>
           <div class="role-field">
             <label for={ids.parent}>{text.parent}</label>
-            <select
-              class="role-input"
+            <Dropdown
               id={ids.parent}
+              label={text.parent}
               value={parent()}
-              onChange={(event) => setParent(event.currentTarget.value)}
-            >
-              <option value="">{text.noParent}</option>
-              <For each={parents()}>
-                {(task) => (
-                  <option value={task.recordId}>
-                    {task.id} {task.title}
-                  </option>
-                )}
-              </For>
-            </select>
+              disabled={busy()}
+              onChange={setParent}
+              options={[
+                { value: "", label: text.noParent },
+                ...parents().flatMap((task) =>
+                  task.recordId
+                    ? [
+                        {
+                          value: task.recordId,
+                          label: `${task.id} ${task.title}`,
+                        },
+                      ]
+                    : [],
+                ),
+              ]}
+            />
           </div>
         </div>
         <div class="role-field">
@@ -233,14 +233,14 @@ export function BoardTaskForm(props: {
             </ul>
           </Show>
           <Show when={options().length}>
-            <select
-              class="role-input"
+            <Dropdown
               id={ids.assignee}
-              aria-label={text.assignees}
-              disabled={assignees().length >= 32}
-              onChange={(event) => {
+              label={text.assignees}
+              value=""
+              disabled={busy() || assignees().length >= 32}
+              onChange={(key) => {
                 const option = options().find(
-                  (item) => assigneeKey(item) === event.currentTarget.value,
+                  (item) => assigneeKey(item) === key,
                 );
                 if (
                   option &&
@@ -248,21 +248,16 @@ export function BoardTaskForm(props: {
                   assignees().length < 32
                 )
                   setAssignees((old) => [...old, option]);
-                event.currentTarget.value = "";
               }}
-            >
-              <option value="">{text.chooseAssignee}</option>
-              <For each={options()}>
-                {(assignee) => (
-                  <option
-                    value={assigneeKey(assignee)}
-                    disabled={selected().has(assigneeKey(assignee))}
-                  >
-                    {assigneeName(props.session, assignee)}
-                  </option>
-                )}
-              </For>
-            </select>
+              options={[
+                { value: "", label: text.chooseAssignee },
+                ...options().map((assignee) => ({
+                  value: assigneeKey(assignee),
+                  label: assigneeName(props.session, assignee),
+                  disabled: selected().has(assigneeKey(assignee)),
+                })),
+              ]}
+            />
           </Show>
           <div class="board-add-person">
             <input

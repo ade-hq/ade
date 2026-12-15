@@ -118,6 +118,16 @@ export function safePullRequest(link: string | undefined): string | null {
   }
 }
 
+/** The visible link text in task detail, given a URL accepted by safePullRequest. */
+export function pullRequestLabel(link: string): string {
+  const url = new URL(link);
+  const number =
+    /\/(?:pull|pullrequest|pull-requests|merge_requests)\/(\d+)(?:\/|$)/u.exec(
+      url.pathname,
+    )?.[1];
+  return number ? `#${number}` : url.hostname;
+}
+
 export function boardError(error: unknown): string {
   const text = strings.team.board;
   if (!(error instanceof CoreError)) return text.offline;

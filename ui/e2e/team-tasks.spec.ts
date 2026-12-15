@@ -229,7 +229,7 @@ for (const { width, height } of [
       await capture(page, info, "board", tabBar(page));
 
       for (const [key, title, status, name] of [
-        ["F-91", "Ключи API с ограничением по IP", "в работе", "working"],
+        ["F-91", "Ключи API с ограничением по IP", "агент работает", "working"],
         ["F-94", "Идемпотентность POST /v2/payments", "ждёт", "waiting"],
         ["F-90", "Ответы об ошибках в формате RFC 9457", "ждёт вас", "owner"],
         [

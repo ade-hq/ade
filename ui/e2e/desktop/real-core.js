@@ -259,10 +259,11 @@
   }
 
   const taskRow = (key) =>
-    all("button.task-row").find(
+    all("[data-board-card]").find(
       (row) => shown(row) && text(row.querySelector(".task-id")) === key,
     );
-  const rowMeta = (key) => text(taskRow(key)?.querySelector(".task-row-meta"));
+  const rowMeta = (key) =>
+    text(taskRow(key)?.querySelector(".board-card-state"));
 
   async function overviewTeam(width) {
     await enableTerminalScreenReader();
@@ -589,7 +590,7 @@
     };
     if (heading()) return;
     const row = await until(`the row of ${key}`, () => taskRow(key));
-    row.click();
+    row.querySelector("button.board-card-title").click();
     await until(`the page of ${key}`, heading);
   }
 
@@ -612,7 +613,7 @@
         "with a core and no tasks the board shows its empty text",
         () =>
           until("the empty text", () => {
-            if (all("button.task-row", panel).some(shown))
+            if (all("[data-board-card]", panel).some(shown))
               throw new Error("a task row on an empty journal");
             return text(panel).includes("Задач пока нет");
           }),
@@ -620,7 +621,7 @@
     await check(`the PM's new task appears at ${width}px`, async () => {
       await taskStep(width, 1, { title });
       await until(`${key} on the board`, () =>
-        text(taskRow(key)?.querySelector(".task-row-title")).includes(title),
+        text(taskRow(key)?.querySelector(".board-card-name")).includes(title),
       );
     });
     await check(`the PM hands ${key} to the lead`, async () => {

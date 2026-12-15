@@ -548,7 +548,9 @@ function TaskBody(props: {
             <Badge tone={taskTone[props.task.status]}>
               {props.task.status === "closed"
                 ? closedLabel()
-                : text.taskStatus[props.task.status]}
+                : props.task.status === "working"
+                  ? text.board.agentWorking
+                  : text.taskStatus[props.task.status]}
             </Badge>
             <Show when={problem()}>
               {(label) => <Badge tone="danger">{label()}</Badge>}
