@@ -3,46 +3,46 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::LazyLock,
     time::Duration,
 };
 
+use crate::homes::hashing::sha256_hex;
 use ade_platform::Paths;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use uuid::Uuid;
 
 use super::{Failure, MAX_SEGMENTS, Segment, Speaker, Track, files};
 
-const WHISPER_BUILD: &str = "b5907";
-const MODEL_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
-const MODEL_SIZE: u64 = 77_691_713;
-const MODEL_HASH: &str = "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21";
-const MODEL_NAME: &str = "ggml-tiny.bin";
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
-pub(super) struct Artifact {
-    name: &'static str,
-    bytes: u64,
-    hash: &'static str,
+static PINS: LazyLock<Pins> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../runtime/whisper-pins.json"))
+        .expect("valid embedded Whisper pins")
+});
+
+#[derive(Deserialize)]
+struct Pins {
+    build: String,
+    linux_x64: Artifact,
+    linux_arm64: Artifact,
+    model_revision: String,
+    model: Artifact,
 }
 
-const LINUX_X64: Artifact = Artifact {
-    name: "whisper-bin-ubuntu-x64",
-    bytes: 10_413_708,
-    hash: "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd",
-};
-const LINUX_ARM64: Artifact = Artifact {
-    name: "whisper-bin-ubuntu-arm64",
-    bytes: 4_623_550,
-    hash: "da2e86ac058e1db0281167355428665b82c0d92e4506d186a3894bec55ceefef",
-};
+#[derive(Deserialize)]
+pub(super) struct Artifact {
+    name: String,
+    bytes: u64,
+    sha256: String,
+}
 
 pub(super) fn artifact() -> Option<&'static Artifact> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => Some(&LINUX_X64),
-        ("linux", "aarch64") => Some(&LINUX_ARM64),
+        ("linux", "x86_64") => Some(&PINS.linux_x64),
+        ("linux", "aarch64") => Some(&PINS.linux_arm64),
         _ => None,
     }
 }
@@ -59,12 +59,12 @@ pub(super) fn cache(paths: &dyn Paths) -> PathBuf {
         .data
         .join("runtime")
         .join("whisper")
-        .join(WHISPER_BUILD)
+        .join(&PINS.build)
 }
 
 pub(super) fn download_bytes(cache: &Path) -> u64 {
     let Some(engine) = artifact() else { return 0 };
-    missing_bytes(&cache.join(MODEL_NAME), MODEL_SIZE)
+    missing_bytes(&cache.join(&PINS.model.name), PINS.model.bytes)
         + missing_bytes(&cache.join(engine.filename()), engine.bytes)
 }
 
@@ -98,17 +98,18 @@ pub(super) async fn transcribe(
         .ensure_private_dir(&work)
         .map_err(|_| Failure::Storage)?;
     let archive = cache.join(artifact.filename());
-    let model = cache.join(MODEL_NAME);
+    let model = cache.join(&PINS.model.name);
     let bytes = artifact_bytes(
         paths,
         &archive,
         &work,
         &format!(
-            "https://github.com/ggml-org/whisper.cpp/releases/download/{WHISPER_BUILD}/{}",
+            "https://github.com/ggml-org/whisper.cpp/releases/download/{}/{}",
+            PINS.build,
             artifact.filename()
         ),
         artifact.bytes,
-        artifact.hash,
+        &artifact.sha256,
     )
     .await?;
     // The model is checked on every job, even when the download cache is warm.
@@ -118,17 +119,18 @@ pub(super) async fn transcribe(
             &model,
             &work,
             &format!(
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/{MODEL_REVISION}/{MODEL_NAME}"
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/{}/{}",
+                PINS.model_revision, PINS.model.name
             ),
-            MODEL_SIZE,
-            MODEL_HASH,
+            PINS.model.bytes,
+            &PINS.model.sha256,
         )
         .await?,
     );
     tar::Archive::new(GzDecoder::new(bytes.as_slice()))
         .unpack(&work)
         .map_err(|_| Failure::Engine)?;
-    let engine = work.join(artifact.name).join("whisper-cli");
+    let engine = work.join(&artifact.name).join("whisper-cli");
     let mut segments = Vec::new();
     for (track_number, track) in tracks.iter().enumerate() {
         let mut track_segments = run_track(&engine, &model, &work, track).await?;
@@ -219,7 +221,7 @@ async fn artifact_bytes(
 }
 
 fn valid(bytes: &[u8], size: u64, hash: &str) -> bool {
-    bytes.len() as u64 == size && format!("{:x}", Sha256::digest(bytes)) == hash
+    bytes.len() as u64 == size && sha256_hex(bytes) == hash
 }
 
 async fn run_track(
