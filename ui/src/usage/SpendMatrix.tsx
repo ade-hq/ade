@@ -186,7 +186,12 @@ export function SpendMatrix(props: {
               {({ row, cells }) => (
                 <tr>
                   <th scope="row">
-                    {keyLabel(row.key)}
+                    <span
+                      class="usage-matrix-project"
+                      title={keyLabel(row.key)}
+                    >
+                      {keyLabel(row.key)}
+                    </span>
                     <Show when={"removed" in row.key && row.key.removed}>
                       <span class="usage-chip">
                         {strings.usage.spend.removed}

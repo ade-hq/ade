@@ -722,6 +722,21 @@
   overflow-wrap: normal;
 }
 
+.usage-matrix-table tr > :first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--canvas);
+}
+
+.usage-matrix-project {
+  display: inline-block;
+  max-inline-size: clamp(8rem, 32vi, 16rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
 .usage-matrix-table th .usage-chip {
   margin-inline-start: var(--space-2);
 }

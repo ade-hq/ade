@@ -2265,6 +2265,31 @@ for (const viewport of forecastSizes) {
       await expect(apiColumn).toContainText("claude-old");
       await apiColumn.getByRole("button").click();
       await expect(apiColumn).toHaveAttribute("aria-sort", "descending");
+      const scrolling = matrix.locator(".usage-matrix-scroll");
+      const firstProject = matrix.locator(".usage-matrix-project").first();
+      await expect(firstProject).toHaveText("Старый сайт");
+      const wholeProjectName = () =>
+        firstProject.evaluate((name) => {
+          const scroll = name.closest(".usage-matrix-scroll");
+          if (!scroll) return false;
+          const range = document.createRange();
+          range.selectNodeContents(name);
+          const word = range.getBoundingClientRect();
+          const viewport = scroll.getBoundingClientRect();
+          return (
+            word.left >= Math.max(viewport.left, 0) &&
+            word.right <=
+              Math.min(viewport.right, document.documentElement.clientWidth)
+          );
+        });
+      await expect.poll(wholeProjectName).toBe(true);
+      await scrolling.evaluate((element) => {
+        element.scrollLeft += 120;
+      });
+      await expect.poll(wholeProjectName).toBe(true);
+      await scrolling.evaluate((element) => {
+        element.scrollLeft = 0;
+      });
       await expectWholeForecastWords(matrix.locator("th, td, p"));
       await capture(page, info, "spend-matrix");
 

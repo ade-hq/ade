@@ -1184,7 +1184,8 @@ result adds `matrix` with `columns` (account key, account kind when known, and
 totals), and `rows` in the same order as the project and remainder rows in the result. Each
 matrix row has only its recorded cells, addressed by zero-based column index.
 Totals and cells carry `counted_tokens` and `equivalent` from the same ledger
-read. Each amount is rounded from its own aggregate. An omitted request flag
+read. Each amount is rounded from its own aggregate. The project column stays
+visible during horizontal scrolling. An omitted request flag
 keeps the existing response. Non-project breakdowns omit the matrix.
 
 Spend also offers a Task kind view. S3 task usage counts tokens over an
