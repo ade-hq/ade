@@ -129,6 +129,7 @@ impl Call {
                 | Request::AccountProjectionRollback(_)
                 | Request::AccountProjectionResolve(_)
                 | Request::CoreSetProjectsRoot(_)
+                | Request::MeetingGet(_)
                 | Request::CorePrepareWindowClose(_)
                 | Request::CoreCancelWindowClose(_)
                 | Request::CoreSetFolderTrust(_)

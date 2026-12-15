@@ -1,12 +1,14 @@
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
 use ade_platform::{Paths, open_regular_nofollow};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
+
+use super::{Failure, Segment, job::Job};
 
 pub(super) fn remove_file(path: &Path) -> io::Result<()> {
     absent_ok(fs::remove_file(path))
@@ -55,9 +57,12 @@ pub(super) fn remove_temporaries(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn read_limited(path: &Path, max: u64) -> io::Result<Vec<u8>> {
-    let file = open_regular_nofollow(path)?;
+    read_bounded(open_regular_nofollow(path)?, max)
+}
+
+pub(super) fn read_bounded(reader: impl Read, max: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(max + 1).read_to_end(&mut bytes)?;
+    reader.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
         return Err(io::Error::other("meeting file exceeds its size limit"));
     }
@@ -73,12 +78,49 @@ pub(super) fn replace_json<T: Serialize + ?Sized>(
     path: &Path,
     data: &T,
 ) -> io::Result<()> {
+    replace_file(
+        paths,
+        path,
+        |file| serde_json::to_writer(file, data).map_err(io::Error::other),
+        || Ok(()),
+    )
+}
+
+pub(super) fn replace_transcript(
+    paths: &dyn Paths,
+    path: &Path,
+    segments: &[Segment],
+    job: &Job,
+) -> Result<(), Failure> {
+    let result = replace_file(
+        paths,
+        path,
+        |file| {
+            let mut writer = BufWriter::new(job.io(file));
+            serde_json::to_writer(&mut writer, segments)?;
+            writer.flush()
+        },
+        || job.check_io(),
+    );
+    job.check()?;
+    result.map_err(|_| Failure::Storage)
+}
+
+fn replace_file(
+    paths: &dyn Paths,
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    check()?;
     let temp = path.with_extension(format!("tmp-{}", Uuid::now_v7()));
     let mut file = paths.create_private_file(&temp).map_err(io::Error::other)?;
     let result = (|| {
-        serde_json::to_writer(&mut file, data)?;
+        write(&mut file)?;
         file.flush()?;
+        check()?;
         file.sync_all()?;
+        check()?;
         drop(file);
         fs::rename(&temp, path)
     })();

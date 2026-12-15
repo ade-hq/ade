@@ -3,6 +3,7 @@
 mod audio;
 mod engine;
 mod files;
+mod job;
 mod requests;
 #[cfg(test)]
 mod tests;
@@ -14,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use ade_platform::Paths;
+use ade_platform::{Paths, open_regular_nofollow};
 use tokio::{
     runtime::Handle,
     sync::{Notify, watch},
@@ -27,6 +28,7 @@ use crate::wire::meetings::{
     Source, Speaker, Status,
 };
 use files::{read_json, remove_dir, remove_file, replace_json};
+use job::Job;
 
 const MAX_MEETINGS: usize = 100;
 const MAX_TRACKS: usize = 8;
@@ -63,7 +65,7 @@ impl From<io::Error> for Refusal {
 
 struct Active {
     directory: PathBuf,
-    cancel: watch::Sender<bool>,
+    cancel: Option<watch::Sender<bool>>,
 }
 
 #[derive(Default)]
@@ -91,8 +93,12 @@ impl Meetings {
     pub(crate) fn stop(&self) {
         let mut state = self.state.lock().expect("meeting state poisoned");
         state.stopping = true;
-        if let Some(active) = &state.active {
-            active.cancel.send_replace(true);
+        if let Some(cancel) = state
+            .active
+            .as_ref()
+            .and_then(|active| active.cancel.as_ref())
+        {
+            cancel.send_replace(true);
         }
     }
 
@@ -183,14 +189,24 @@ impl Meetings {
     }
 
     fn view(&self, selection: &Selection) -> Result<GetResult, Refusal> {
-        let state = self.state.lock().expect("meeting state poisoned");
         let directory = self
             .project(&selection.project_id)
             .join(&selection.meeting_id);
-        let meeting = self.record(&directory, &state)?;
+        // IPC runs this read on a blocking worker. Acquire the file together
+        // with its metadata, then read it independently of cancel and delete.
+        let (meeting, transcript) = {
+            let state = self.state.lock().expect("meeting state poisoned");
+            let meeting = self.record(&directory, &state)?;
+            let transcript = meeting
+                .transcript_present
+                .then(|| open_regular_nofollow(&directory.join(TRANSCRIPT)))
+                .transpose()?;
+            (meeting, transcript)
+        };
         let offset = selection.offset.unwrap_or_default();
-        let segments = if meeting.transcript_present {
-            let all: Vec<Segment> = read_json(&directory.join(TRANSCRIPT), 64 * 1024 * 1024)?;
+        let segments = if let Some(file) = transcript {
+            let bytes = files::read_bounded(file, 64 * 1024 * 1024)?;
+            let all: Vec<Segment> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             all.into_iter().skip(offset).take(PAGE).collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -258,7 +274,7 @@ impl Meetings {
         let (cancel, signal) = watch::channel(false);
         state.active = Some(Active {
             directory: directory.clone(),
-            cancel,
+            cancel: Some(cancel),
         });
         let store = self.clone();
         let job_record = record.clone();
@@ -277,26 +293,16 @@ impl Meetings {
         directory: PathBuf,
         mut record: Meeting,
         inputs: Vec<(PathBuf, Option<Speaker>)>,
-        mut signal: watch::Receiver<bool>,
+        signal: watch::Receiver<bool>,
     ) {
-        let deadline = Instant::now() + JOB_LIMIT;
-        let result = self
-            .process(&directory, &mut record, inputs, &mut signal, deadline)
-            .await;
-        let mut state = self.state.lock().expect("meeting state poisoned");
-        let result = if *signal.borrow() {
-            Err(Failure::Cancelled)
-        } else {
-            result
-        };
-        let settled = match result {
-            Ok(segments) => self.finish(&directory, &mut record, &segments),
-            Err(failure) => self.fail(&directory, &mut record, failure),
-        };
-        if settled.is_err() {
-            let _ = self.fail(&directory, &mut record, Failure::Storage);
-        }
-        state.active = None;
+        let job = Job::new(signal, Instant::now() + JOB_LIMIT);
+        let result = self.process(&directory, &mut record, inputs, &job).await;
+        let store = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            store.settle(&directory, &mut record, result, &job);
+        })
+        .await;
+        self.state.lock().expect("meeting state poisoned").active = None;
         self.idle.notify_one();
     }
 
@@ -305,47 +311,88 @@ impl Meetings {
         directory: &Path,
         record: &mut Meeting,
         inputs: Vec<(PathBuf, Option<Speaker>)>,
-        signal: &mut watch::Receiver<bool>,
-        deadline: Instant,
+        job: &Job,
     ) -> Result<Vec<Segment>, Failure> {
         let paths = self.paths.clone();
         let staging = directory.join("audio");
-        let staging_signal = signal.clone();
+        let record_path = directory.join(RECORD);
+        record.status = Status::Processing;
+        let processing = record.clone();
+        let staging_job = job.clone();
         let tracks = tokio::task::spawn_blocking(move || {
-            audio::stage(&*paths, &staging, inputs, &staging_signal, deadline)
+            let tracks = audio::stage(&*paths, &staging, inputs, &staging_job)?;
+            staging_job.check()?;
+            replace_json(&*paths, &record_path, &processing).map_err(|_| Failure::Storage)?;
+            Ok::<_, Failure>(tracks)
         })
         .await
         .map_err(|_| Failure::Storage)??;
-        record.status = Status::Processing;
-        {
-            let _state = self.state.lock().expect("meeting state poisoned");
-            replace_json(&*self.paths, &directory.join(RECORD), record)
-                .map_err(|_| Failure::Storage)?;
-        }
-        tokio::select! {
-            biased;
-            _ = signal.wait_for(|cancelled| *cancelled) => Err(Failure::Cancelled),
-            result = tokio::time::timeout_at(
-                deadline,
-                engine::transcribe(&*self.paths, directory, &tracks),
-            ) => result.map_err(|_| Failure::Timeout)?,
+        engine::transcribe(&self.paths, directory, &tracks, job).await
+    }
+
+    fn settle(
+        &self,
+        directory: &Path,
+        record: &mut Meeting,
+        result: Result<Vec<Segment>, Failure>,
+        job: &Job,
+    ) {
+        let outcome = result.and_then(|segments| {
+            self.store_transcript(directory, record, &segments, job)?;
+            Ok(segments.len())
+        });
+        let outcome = {
+            let mut state = self.state.lock().expect("meeting state poisoned");
+            // Keep deletion and new imports out until the final record is on disk.
+            // Cancel and publication are ordered here without holding the lock for I/O.
+            let outcome = job.check().and(outcome);
+            if let Some(active) = &mut state.active {
+                active.cancel = None;
+            }
+            outcome
+        };
+        let settled = match outcome {
+            Ok(count) => self.publish(directory, record, count),
+            Err(failure) => self.fail(directory, record, failure),
+        };
+        if settled.is_err() {
+            let _ = self.fail(directory, record, Failure::Storage);
         }
     }
 
+    fn store_transcript(
+        &self,
+        directory: &Path,
+        record: &Meeting,
+        segments: &[Segment],
+        job: &Job,
+    ) -> Result<(), Failure> {
+        job.check()?;
+        remove_dir(&directory.join("work")).map_err(|_| Failure::Storage)?;
+        files::replace_transcript(&*self.paths, &directory.join(TRANSCRIPT), segments, job)?;
+        complete_audio(directory, record.keep_audio).map_err(|_| Failure::Storage)
+    }
+
+    fn publish(&self, directory: &Path, record: &mut Meeting, count: usize) -> io::Result<()> {
+        record.status = Status::Ready;
+        record.audio_present = record.keep_audio;
+        record.transcript_present = true;
+        record.segment_count = count;
+        replace_json(&*self.paths, &directory.join(RECORD), record)
+    }
+
+    #[cfg(test)]
     fn finish(
         &self,
         directory: &Path,
         record: &mut Meeting,
         segments: &[Segment],
     ) -> io::Result<()> {
-        remove_dir(&directory.join("work"))?;
-        replace_json(&*self.paths, &directory.join(TRANSCRIPT), segments)?;
-        complete_audio(directory, record.keep_audio)?;
-        record.status = Status::Ready;
-        record.audio_present = record.keep_audio;
-        record.transcript_present = true;
-        record.segment_count = segments.len();
-        replace_json(&*self.paths, &directory.join(RECORD), record)
+        let (_cancel, signal) = watch::channel(false);
+        let job = Job::new(signal, Instant::now() + JOB_LIMIT);
+        self.store_transcript(directory, record, segments, &job)
+            .map_err(|failure| io::Error::other(format!("{failure:?}")))?;
+        self.publish(directory, record, segments.len())
     }
 
     fn fail(&self, directory: &Path, record: &mut Meeting, failure: Failure) -> io::Result<()> {
@@ -367,12 +414,13 @@ impl Meetings {
             .project(&selection.project_id)
             .join(&selection.meeting_id);
         self.record(&directory, &state)?;
-        if let Some(active) = state
+        if let Some(cancel) = state
             .active
             .as_ref()
             .filter(|active| active.directory == directory)
+            .and_then(|active| active.cancel.as_ref())
         {
-            active.cancel.send_replace(true);
+            cancel.send_replace(true);
         }
         Ok(())
     }
@@ -383,6 +431,13 @@ impl Meetings {
         let directory = project.join(&remove.meeting_id);
         if !directory.exists() {
             return Ok(());
+        }
+        if state
+            .active
+            .as_ref()
+            .is_some_and(|active| active.directory == directory)
+        {
+            return Err(Refusal::Busy);
         }
         let mut record = self.record(&directory, &state)?;
         if matches!(record.status, Status::Importing | Status::Processing) {

@@ -1,20 +1,24 @@
 use std::{
     fs,
-    io::Write,
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
-use crate::homes::hashing::sha256_hex;
-use ade_platform::Paths;
+use crate::homes::hashing::hex;
+use ade_platform::{Paths, open_regular_nofollow};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use uuid::Uuid;
 
-use super::{Failure, MAX_SEGMENTS, Segment, Speaker, Track, files};
+use super::{Failure, MAX_SEGMENTS, Segment, Speaker, Track, files, job::Job};
+
+#[cfg(test)]
+mod tests;
 
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
@@ -80,60 +84,64 @@ fn missing_bytes(path: &Path, expected: u64) -> u64 {
 }
 
 pub(super) async fn transcribe(
-    paths: &dyn Paths,
+    paths: &Arc<dyn Paths>,
     directory: &Path,
     tracks: &[Track],
+    job: &Job,
 ) -> Result<Vec<Segment>, Failure> {
     let artifact = artifact().ok_or(Failure::Engine)?;
-    let cache = cache(paths);
-    let cache_parent = cache.parent().ok_or(Failure::Storage)?;
-    paths
-        .ensure_private_dir(cache_parent)
-        .map_err(|_| Failure::Storage)?;
-    paths
-        .ensure_private_dir(&cache)
-        .map_err(|_| Failure::Storage)?;
+    let cache = cache(&**paths);
     let work = directory.join("work");
-    paths
-        .ensure_private_dir(&work)
-        .map_err(|_| Failure::Storage)?;
+    let dirs = [
+        cache.parent().ok_or(Failure::Storage)?.to_owned(),
+        cache.clone(),
+        work.clone(),
+    ];
+    let private_paths = paths.clone();
+    tokio::task::spawn_blocking(move || {
+        dirs.iter()
+            .try_for_each(|dir| private_paths.ensure_private_dir(dir))
+    })
+    .await
+    .map_err(|_| Failure::Storage)?
+    .map_err(|_| Failure::Storage)?;
     let archive = cache.join(artifact.filename());
     let model = cache.join(&PINS.model.name);
     let bytes = artifact_bytes(
         paths,
-        &archive,
+        archive,
         &work,
         &format!(
             "https://github.com/ggml-org/whisper.cpp/releases/download/{}/{}",
             PINS.build,
             artifact.filename()
         ),
-        artifact.bytes,
-        &artifact.sha256,
+        artifact,
+        job,
     )
     .await?;
     // The model is checked on every job, even when the download cache is warm.
     drop(
         artifact_bytes(
             paths,
-            &model,
+            model.clone(),
             &work,
             &format!(
                 "https://huggingface.co/ggerganov/whisper.cpp/resolve/{}/{}",
                 PINS.model_revision, PINS.model.name
             ),
-            PINS.model.bytes,
-            &PINS.model.sha256,
+            &PINS.model,
+            job,
         )
         .await?,
     );
-    tar::Archive::new(GzDecoder::new(bytes.as_slice()))
-        .unpack(&work)
-        .map_err(|_| Failure::Engine)?;
+    unpack(Cursor::new(bytes), work.clone(), job.clone()).await?;
     let engine = work.join(&artifact.name).join("whisper-cli");
     let mut segments = Vec::new();
     for (track_number, track) in tracks.iter().enumerate() {
-        let mut track_segments = run_track(&engine, &model, &work, track).await?;
+        let mut track_segments = job
+            .while_active(run_track(&engine, &model, &work, track))
+            .await?;
         if segments.len() + track_segments.len() > MAX_SEGMENTS {
             return Err(Failure::Engine);
         }
@@ -148,18 +156,56 @@ pub(super) async fn transcribe(
 }
 
 async fn artifact_bytes(
-    paths: &dyn Paths,
-    target: &Path,
+    paths: &Arc<dyn Paths>,
+    target: PathBuf,
     work: &Path,
     url: &str,
-    size: u64,
-    hash: &str,
+    artifact: &'static Artifact,
+    job: &Job,
 ) -> Result<Vec<u8>, Failure> {
-    if let Ok(bytes) = files::read_limited(target, size)
-        && valid(&bytes, size, hash)
-    {
+    let cached_path = target.clone();
+    let cached_job = job.clone();
+    let cached = tokio::task::spawn_blocking(move || {
+        let bytes = open_regular_nofollow(&cached_path)
+            .and_then(|file| files::read_bounded(cached_job.io(file), artifact.bytes));
+        cached_job.check()?;
+        if let Ok(bytes) = bytes
+            && valid(&bytes, artifact, &cached_job)?
+        {
+            return Ok(Some(bytes));
+        }
+        Ok::<_, Failure>(None)
+    })
+    .await
+    .map_err(|_| Failure::Storage)??;
+    if let Some(bytes) = cached {
         return Ok(bytes);
     }
+    let bytes = job.while_active(download(url, artifact.bytes)).await?;
+    let paths = paths.clone();
+    let temporary = work.join(format!("download-{}", Uuid::now_v7()));
+    let job = job.clone();
+    tokio::task::spawn_blocking(move || {
+        if !valid(&bytes, artifact, &job)? {
+            return Err(Failure::Download);
+        }
+        let mut file = paths
+            .create_private_file(&temporary)
+            .map_err(|_| Failure::Storage)?;
+        let written = job.io(&mut file).write_all(&bytes);
+        job.check()?;
+        written.map_err(|_| Failure::Storage)?;
+        file.sync_all().map_err(|_| Failure::Storage)?;
+        job.check()?;
+        drop(file);
+        fs::rename(&temporary, &target).map_err(|_| Failure::Storage)?;
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| Failure::Storage)?
+}
+
+async fn download(url: &str, size: u64) -> Result<Vec<u8>, Failure> {
     #[expect(deprecated, reason = "use ADE's existing ring TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
@@ -168,20 +214,16 @@ async fn artifact_bytes(
             if hop.previous().len() < 6
                 && url.scheme() == "https"
                 && url.port_or_known_default() == Some(443)
-                && matches!(
-                    url.host_str(),
-                    Some(
+                && url.host_str().is_some_and(|host| {
+                    matches!(
+                        host,
                         "github.com"
                             | "release-assets.githubusercontent.com"
                             | "objects.githubusercontent.com"
                             | "huggingface.co"
-                            | "us.aws.cdn.hf.co"
-                            | "eu.aws.cdn.hf.co"
-                            | "cas-bridge.xethub.hf.co"
-                            | "cdn-lfs.huggingface.co"
-                            | "cdn-lfs-us-1.huggingface.co"
-                    )
-                )
+                    ) || host.ends_with(".hf.co")
+                        || host.ends_with(".huggingface.co")
+                })
             {
                 hop.follow()
             } else {
@@ -189,7 +231,7 @@ async fn artifact_bytes(
             }
         }))
         .no_proxy()
-        .timeout(Duration::from_secs(300))
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|_| Failure::Download)?;
     let mut response = client
@@ -205,23 +247,35 @@ async fn artifact_bytes(
         }
         bytes.extend_from_slice(&chunk);
     }
-    if !valid(&bytes, size, hash) {
-        return Err(Failure::Download);
-    }
-    let temporary = work.join(format!("download-{}", Uuid::now_v7()));
-    let mut file = paths
-        .create_private_file(&temporary)
-        .map_err(|_| Failure::Storage)?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|_| Failure::Storage)?;
-    drop(file);
-    fs::rename(&temporary, target).map_err(|_| Failure::Storage)?;
     Ok(bytes)
 }
 
-fn valid(bytes: &[u8], size: u64, hash: &str) -> bool {
-    bytes.len() as u64 == size && sha256_hex(bytes) == hash
+fn valid(bytes: &[u8], artifact: &Artifact, job: &Job) -> Result<bool, Failure> {
+    if bytes.len() as u64 != artifact.bytes {
+        return Ok(false);
+    }
+    let mut hash = Sha256::new();
+    for chunk in bytes.chunks(128 * 1024) {
+        job.check()?;
+        hash.update(chunk);
+    }
+    job.check()?;
+    Ok(hex(&hash.finalize()) == artifact.sha256)
+}
+
+async fn unpack(
+    source: impl Read + Send + 'static,
+    work: PathBuf,
+    job: Job,
+) -> Result<(), Failure> {
+    tokio::task::spawn_blocking(move || {
+        let decoder = GzDecoder::new(job.io(source));
+        let result = tar::Archive::new(job.io(decoder)).unpack(work);
+        job.check()?;
+        result.map_err(|_| Failure::Engine)
+    })
+    .await
+    .map_err(|_| Failure::Engine)?
 }
 
 async fn run_track(

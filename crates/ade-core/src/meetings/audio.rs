@@ -5,10 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::{Failure, Speaker, Track, job::Job};
 use ade_platform::{Paths, open_regular_nofollow};
-use tokio::{sync::watch, time::Instant};
-
-use super::{Failure, Speaker, Track};
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TRACK_MS: u64 = 60 * 60 * 1_000;
@@ -17,8 +15,7 @@ pub(super) fn stage(
     paths: &dyn Paths,
     directory: &Path,
     inputs: Vec<(PathBuf, Option<Speaker>)>,
-    signal: &watch::Receiver<bool>,
-    deadline: Instant,
+    job: &Job,
 ) -> Result<Vec<Track>, Failure> {
     paths
         .ensure_private_dir(directory)
@@ -28,7 +25,7 @@ pub(super) fn stage(
     let mut tracks = Vec::new();
     let mut buffer = vec![0_u8; 128 * 1024];
     for (index, (input, speaker)) in inputs.into_iter().enumerate() {
-        check(signal, deadline)?;
+        job.check()?;
         let canonical = input.canonicalize().map_err(|_| Failure::InvalidAudio)?;
         if !seen.insert(canonical) {
             return Err(Failure::InvalidAudio);
@@ -44,7 +41,7 @@ pub(super) fn stage(
             .map_err(|_| Failure::Storage)?;
         let mut source = source.take(bytes);
         loop {
-            check(signal, deadline)?;
+            job.check()?;
             let count = source
                 .read(&mut buffer)
                 .map_err(|_| Failure::InvalidAudio)?;
@@ -69,16 +66,6 @@ pub(super) fn stage(
         });
     }
     Ok(tracks)
-}
-
-fn check(signal: &watch::Receiver<bool>, deadline: Instant) -> Result<(), Failure> {
-    if *signal.borrow() {
-        Err(Failure::Cancelled)
-    } else if Instant::now() >= deadline {
-        Err(Failure::Timeout)
-    } else {
-        Ok(())
-    }
 }
 
 /// Accept the bounded PCM WAV subset that Whisper can read directly.
