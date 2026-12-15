@@ -60,13 +60,14 @@ pub struct CatalogueModel {
     pub manifest_digest: String,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Problem {
     Runtime,
     Deadline,
     InvalidResponse,
     StoreUnknown,
+    StoreUnreadable { path: String },
     DiskShortage { required: u64, available: u64 },
     ModelMissing,
     AlreadyInstalled,

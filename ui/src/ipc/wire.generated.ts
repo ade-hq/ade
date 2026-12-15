@@ -3414,6 +3414,10 @@ export type Local_models_problem =
       code: "store_unknown";
     }
   | {
+      code: "store_unreadable";
+      path: string;
+    }
+  | {
       code: "model_missing";
     }
   | {

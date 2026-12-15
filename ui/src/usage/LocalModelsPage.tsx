@@ -27,7 +27,7 @@ type View = Result<"local_models.get">;
 function size(bytes: number): string {
   const [value, unit] =
     bytes >= 1e9 ? [bytes / 1e9, "GB"] : [bytes / 1e6, "MB"];
-  return new Intl.NumberFormat(undefined, {
+  return new Intl.NumberFormat(strings.locale, {
     style: "unit",
     unit: unit === "GB" ? "gigabyte" : "megabyte",
     unitDisplay: "short",
@@ -38,6 +38,8 @@ function size(bytes: number): string {
 function problemText(problem: Problem): string {
   if (problem.code === "disk_shortage")
     return text.diskShortage(size(problem.required), size(problem.available));
+  if (problem.code === "store_unreadable")
+    return text.storeUnreadable(problem.path);
   return text.problems[problem.code];
 }
 
@@ -192,7 +194,10 @@ export function LocalModelsPage(props: {
       const current = revision;
       try {
         const result = await core.localModels();
-        if (!disposed && current === revision && !pending()) setView(result);
+        if (!disposed && current === revision && !pending()) {
+          setView(result);
+          setFailure(undefined);
+        }
       } catch (cause) {
         if (!disposed && current === revision && !pending())
           setFailure({ cause });
@@ -475,7 +480,8 @@ export function LocalModelsPage(props: {
                       <span>{model.licence}</span>
                       <span>{size(model.download_bytes)}</span>
                       <span>
-                        {text.context} {model.context_tokens.toLocaleString()}
+                        {text.context}{" "}
+                        {model.context_tokens.toLocaleString(strings.locale)}
                       </span>
                     </p>
                     <p class="muted">

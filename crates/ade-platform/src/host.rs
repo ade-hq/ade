@@ -1,7 +1,10 @@
 //! The OS this process runs on, and the one file-system question the vendor-folder fallback of
 //! accounts.md 2.7 asks. The core never selects an OS itself; it asks here.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOs {
@@ -18,6 +21,20 @@ pub const fn host_os() -> HostOs {
         HostOs::Macos
     } else {
         HostOs::Linux
+    }
+}
+
+/// Mount point covering an absolute path in this process's mount namespace.
+/// Linux can find it even when the current user cannot enter the directory.
+pub fn covering_mount(path: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::covering_mount(path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
     }
 }
 

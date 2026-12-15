@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use ade_platform::{
@@ -9,8 +10,12 @@ use ade_platform::{
 };
 
 use super::*;
+use ollama::tests::{Exchange, fake, reply};
 
 const AVAILABLE: u64 = 1024 * 1024 * 1024;
+const EMPTY: &str = r#"{"models":[]}"#;
+const INSTALLED: &str =
+    r#"{"models":[{"name":"smollm2:135m","size":270898672,"digest":"unexpected-digest"}]}"#;
 
 struct Disk {
     blocked: PathBuf,
@@ -69,4 +74,122 @@ async fn unreadable_ollama_store_uses_its_mount_point_for_disk_preflight() {
         .await;
     set_file_mode(&private, 0o700).unwrap();
     assert_eq!(result.map_err(|_| "filesystem unreadable"), Ok(AVAILABLE));
+}
+
+fn fixture_registry(ollama: Ollama) -> Registry {
+    let registry = Registry {
+        ollama,
+        ..Registry::default()
+    };
+    registry.lock().runtime = RuntimeState::Unchecked;
+    registry
+}
+
+fn version() -> Exchange {
+    reply("GET /api/version HTTP/1.1", r#"{"version":"0.18.0"}"#)
+}
+
+fn tags(body: &'static str) -> Exchange {
+    reply("GET /api/tags HTTP/1.1", body)
+}
+
+fn action(registry: &Registry, request: Action) -> Result<View, Error<ErrorCode>> {
+    let disk: Arc<dyn MachineLoadSource> = Arc::new(Disk {
+        blocked: PathBuf::from("/outside-fixture"),
+    });
+    tokio::task::block_in_place(|| registry.action(&Handle::current(), &disk, &request))
+}
+
+fn start_pull(registry: &Registry, store: &Path) -> Job {
+    action(
+        registry,
+        Action::Pull {
+            tag: CATALOGUE[0].tag.clone(),
+            model_store: Some(store.to_str().unwrap().into()),
+        },
+    )
+    .unwrap()
+    .job
+    .unwrap()
+}
+
+async fn wait_for_job(registry: &Registry, ready: impl Fn(&Job) -> bool) -> Job {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if let Some(job) = registry.view().job.filter(|job| ready(job)) {
+                return job;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("expected local model job state")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connect_and_disconnect_update_the_registry_inventory() {
+    let (ollama, server) = fake(vec![version(), tags(INSTALLED)]).await;
+    let registry = fixture_registry(ollama);
+    let connected = action(&registry, Action::Connect).unwrap();
+    assert!(connected.state == RuntimeState::Connected);
+    assert_eq!(connected.version.as_deref(), Some("0.18.0"));
+    assert_eq!(connected.models[0].tag, CATALOGUE[0].tag);
+    let disconnected = action(&registry, Action::Disconnect).unwrap();
+    assert!(disconnected.state == RuntimeState::Available);
+    assert!(disconnected.models.is_empty());
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pull_refuses_other_commands_until_cancel_updates_the_job() {
+    let (ollama, server) = fake(vec![
+        version(),
+        tags(EMPTY),
+        tags(EMPTY),
+        Exchange {
+            request: "POST /api/pull HTTP/1.1",
+            body: "{\"status\":\"pulling layer\",\"digest\":\"sha256:layer\",\"total\":10,\"completed\":4}\n",
+            hold_open: true,
+        },
+        version(),
+        tags(EMPTY),
+    ])
+    .await;
+    let registry = fixture_registry(ollama);
+    let store = tempfile::tempdir().unwrap();
+    action(&registry, Action::Connect).unwrap();
+    let started = start_pull(&registry, store.path());
+    wait_for_job(&registry, |job| job.completed_bytes == 4).await;
+    let refused = action(&registry, Action::Disconnect).err().unwrap();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.retryable);
+    action(&registry, Action::Cancel { job_id: started.id }).unwrap();
+    wait_for_job(&registry, |job| job.state == JobState::Cancelled).await;
+    assert!(registry.view().state == RuntimeState::Connected);
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_successful_pull_stream_still_requires_the_reviewed_digest() {
+    let (ollama, server) = fake(vec![
+        version(),
+        tags(EMPTY),
+        tags(EMPTY),
+        reply("POST /api/pull HTTP/1.1", "{\"status\":\"success\"}\n"),
+        version(),
+        tags(INSTALLED),
+    ])
+    .await;
+    let registry = fixture_registry(ollama);
+    let store = tempfile::tempdir().unwrap();
+    action(&registry, Action::Connect).unwrap();
+    start_pull(&registry, store.path());
+    let job = wait_for_job(&registry, |job| {
+        matches!(job.state, JobState::Failed | JobState::Succeeded)
+    })
+    .await;
+    assert!(job.state == JobState::Failed);
+    assert!(matches!(job.problem, Some(Problem::CatalogueChanged)));
+    assert_eq!(registry.view().models[0].digest, "unexpected-digest");
+    server.await.unwrap();
 }

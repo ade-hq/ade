@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::fs;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::portable::names::DESKTOP_EXE;
@@ -261,6 +261,44 @@ fn parse_proc(stat: &str, meminfo: &str, load: &str) -> Option<(CpuCounters, u64
         .checked_mul(100)?
         .checked_add(fraction.parse().ok()?)?;
     Some((cpu, ram_used, ram_total, load))
+}
+
+pub(crate) fn covering_mount(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let table = fs::read("/proc/self/mountinfo").ok()?;
+    table
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.split(|&byte| byte == b' ').nth(4))
+        .map(mount_path)
+        .filter(|mount| mount.is_absolute() && path.starts_with(mount))
+        .max_by_key(|mount| mount.as_os_str().len())
+}
+
+fn mount_path(mut field: &[u8]) -> PathBuf {
+    let mut path = Vec::with_capacity(field.len());
+    while let Some((&byte, rest)) = field.split_first() {
+        let escaped = if byte == b'\\' {
+            match rest.get(..3) {
+                Some(b"040") => Some(b' '),
+                Some(b"011") => Some(b'\t'),
+                Some(b"012") => Some(b'\n'),
+                Some(b"134") => Some(b'\\'),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(decoded) = escaped {
+            path.push(decoded);
+            field = &rest[3..];
+        } else {
+            path.push(byte);
+            field = rest;
+        }
+    }
+    PathBuf::from(OsString::from_vec(path))
 }
 
 fn disk_space(path: &Path) -> io::Result<(u64, u64)> {

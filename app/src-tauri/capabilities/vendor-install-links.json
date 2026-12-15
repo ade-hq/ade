@@ -8,6 +8,8 @@
       "allow": [
         { "url": "https://code.claude.com/docs/en/setup" },
         { "url": "https://learn.chatgpt.com/docs/codex/cli" },
+        { "url": "https://docs.ollama.com/linux" },
+        { "url": "https://ollama.com/library/*" },
         { "url": "https://t.me/*[?]start=*" }
       ]
     }

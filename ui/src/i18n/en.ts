@@ -2871,6 +2871,7 @@ export const en = {
     },
     diskShortage: (need: string, available: string) =>
       `The model disk needs ${need} free. It has ${available}.`,
+    storeUnreadable: (path: string) => `No permission to read ${path}.`,
     progress: (completed: string, total: string) => `${completed} of ${total}`,
   },
   usage: {

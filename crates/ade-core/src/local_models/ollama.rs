@@ -169,7 +169,7 @@ impl Ollama {
             .timeout(Duration::from_secs(2 * 60 * 60))
             .json(&json!({"model":tag,"stream":true}));
         let mut layers = HashMap::new();
-        stream(request, |line| {
+        stream(request, LINE_MAX, |line| {
             if let (Some(digest), Some(completed), Some(total)) =
                 (line.digest, line.completed, line.total)
             {
@@ -207,6 +207,7 @@ impl Ollama {
                     "model":tag, "prompt":prompt, "stream":true,
                     "think":false, "options":{"num_predict":1024}
                 })),
+            JSON_MAX,
             |line| {
                 if let Some(text) = line.response {
                     reply(&text)?;
@@ -261,6 +262,7 @@ async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Fa
 
 async fn stream(
     request: RequestBuilder,
+    max_line_bytes: usize,
     mut on_line: impl FnMut(StreamLine) -> Result<bool, Fault>,
 ) -> Result<(), Fault> {
     let mut response = send(request).await?;
@@ -271,6 +273,9 @@ async fn stream(
         }
         let update: StreamLine =
             serde_json::from_slice(bytes).map_err(|_| Fault::InvalidResponse)?;
+        if bytes.len() > LINE_MAX && update.done != Some(true) {
+            return Err(Fault::InvalidResponse);
+        }
         if update.error.is_some() {
             return Err(Fault::Runtime);
         }
@@ -278,7 +283,7 @@ async fn stream(
     };
     while let Some(chunk) = response.chunk().await.map_err(http_fault)? {
         for part in chunk.split_inclusive(|&byte| byte == b'\n') {
-            if line.len() + part.len() > LINE_MAX {
+            if line.len() + part.len() > max_line_bytes {
                 return Err(Fault::InvalidResponse);
             }
             line.extend_from_slice(part);
@@ -298,4 +303,4 @@ async fn stream(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

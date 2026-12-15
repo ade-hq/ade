@@ -434,6 +434,23 @@
           "type": "object",
           "properties": {
             "code": {
+              "const": "store_unreadable"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "code",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
               "const": "model_missing"
             }
           },

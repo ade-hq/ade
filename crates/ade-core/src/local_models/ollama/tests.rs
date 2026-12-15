@@ -13,13 +13,13 @@ use super::*;
 const BOUND: Duration = Duration::from_secs(5);
 const TAG: &str = "smollm2:135m";
 
-struct Exchange {
-    request: &'static str,
-    body: &'static str,
-    hold_open: bool,
+pub(in crate::local_models) struct Exchange {
+    pub(in crate::local_models) request: &'static str,
+    pub(in crate::local_models) body: &'static str,
+    pub(in crate::local_models) hold_open: bool,
 }
 
-fn reply(request: &'static str, body: &'static str) -> Exchange {
+pub(in crate::local_models) fn reply(request: &'static str, body: &'static str) -> Exchange {
     Exchange {
         request,
         body,
@@ -27,7 +27,7 @@ fn reply(request: &'static str, body: &'static str) -> Exchange {
     }
 }
 
-async fn fake(exchanges: Vec<Exchange>) -> (Ollama, JoinHandle<()>) {
+pub(in crate::local_models) async fn fake(exchanges: Vec<Exchange>) -> (Ollama, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {

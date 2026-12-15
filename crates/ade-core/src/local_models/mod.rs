@@ -5,11 +5,12 @@ mod ollama;
 mod tests;
 
 use std::{
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
 };
 
-use ade_platform::{HostOs, MachineLoadSource, host_os};
+use ade_platform::{HostOs, MachineLoadSource, PlatformError, covering_mount, host_os};
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot};
 use uuid::Uuid;
@@ -121,7 +122,7 @@ impl Registry {
             models: state.models.clone(),
             catalogue: CATALOGUE.clone(),
             job: state.job.clone(),
-            problem: state.problem,
+            problem: state.problem.clone(),
         }
     }
 
@@ -325,21 +326,23 @@ impl Work {
         // the daemon's host path in this case. Never assume that it shares ADE's HOME or filesystem.
         let store = self.model_store.clone();
         tokio::task::spawn_blocking(move || {
-            let reading = weight
+            let weight_space = weight
                 .as_deref()
-                .and_then(|path| disk.read(path).ok())
-                .or_else(|| {
-                    let store = store.filter(|path| path.is_dir())?;
-                    let blobs = store.join("blobs");
-                    let path = if blobs.is_dir() { &blobs } else { &store };
-                    disk.read(path).ok()
-                });
-            reading.map(|reading| reading.disk_available_bytes)
+                .map_or(Err(Problem::StoreUnknown), |path| disk_space(&*disk, path));
+            if weight_space.is_ok() {
+                return weight_space;
+            }
+            let store_space = store
+                .as_deref()
+                .and_then(store_disk_path)
+                .map_or(Err(Problem::StoreUnknown), |path| disk_space(&*disk, &path));
+            match store_space {
+                Err(Problem::StoreUnknown) => weight_space,
+                checked => checked,
+            }
         })
         .await
-        .ok()
-        .flatten()
-        .ok_or(Problem::StoreUnknown)
+        .unwrap_or(Err(Problem::StoreUnknown))
     }
 
     fn confirm(&self, models: &[InstalledModel]) -> Result<(), Problem> {
@@ -360,6 +363,33 @@ impl Work {
         }
         Ok(())
     }
+}
+
+fn store_disk_path(store: &Path) -> Option<PathBuf> {
+    let blobs = store.join("blobs");
+    match fs::metadata(&blobs) {
+        Ok(metadata) if metadata.is_dir() => Some(blobs),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Some(blobs),
+        _ => store.is_dir().then(|| store.to_owned()),
+    }
+}
+
+fn disk_space(disk: &dyn MachineLoadSource, path: &Path) -> Result<u64, Problem> {
+    let reading = match disk.read(path) {
+        Ok(reading) => reading,
+        Err(error)
+            if matches!(&error, PlatformError::PermissionDenied { .. })
+                || matches!(&error, PlatformError::Io { source, .. } if source.kind() == io::ErrorKind::PermissionDenied) =>
+        {
+            covering_mount(path)
+                .and_then(|mount| disk.read(&mount).ok())
+                .ok_or_else(|| Problem::StoreUnreadable {
+                    path: path.to_string_lossy().into_owned(),
+                })?
+        }
+        Err(_) => return Err(Problem::StoreUnknown),
+    };
+    Ok(reading.disk_available_bytes)
 }
 
 fn problem(fault: Fault) -> Problem {

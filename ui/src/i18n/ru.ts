@@ -2869,6 +2869,7 @@ export const ru: typeof en = {
     },
     diskShortage: (need: string, available: string) =>
       `Для загрузки нужно ${need} свободного места. На диске есть ${available}.`,
+    storeUnreadable: (path: string) => `Нет прав на чтение ${path}.`,
     progress: (completed: string, total: string) => `${completed} из ${total}`,
   },
   usage: {
