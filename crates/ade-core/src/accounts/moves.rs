@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use ade_platform::Environment;
 use serde_json::json;
 
 use super::{Result, get, invalid, launch::plain_home};
@@ -56,7 +57,7 @@ pub(crate) struct TargetRequest<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct BillingCheck<'a> {
-    pub(crate) env: &'a ade_platform::Environment,
+    pub(crate) env: &'a Environment,
     pub(crate) codex_openai_thread: bool,
 }
 
@@ -117,15 +118,30 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
+        self.prepare_move_billing(
+            row,
+            cwd,
+            &mut billing.env.clone(),
+            billing.codex_openai_thread,
+        )
+    }
+
+    pub(crate) fn prepare_move_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &mut Environment,
+        codex_openai_thread: bool,
+    ) -> bool {
         non_metered(row)
             && self.account_home(row).is_some_and(|home| {
-                super::billing_route::verified(
+                super::billing_route::prepare(
                     self,
                     row.account.client,
                     &home,
                     cwd,
-                    billing.env,
-                    billing.codex_openai_thread,
+                    env,
+                    codex_openai_thread,
                 )
             })
     }

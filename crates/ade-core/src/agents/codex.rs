@@ -58,7 +58,6 @@ pub(crate) fn launch(
         for name in CODEX_OVERRIDES {
             env.remove(OsStr::new(name));
         }
-        env.remove(OsStr::new("OPENAI_API_KEY"));
     }
     env.set("ADE_TERMINAL_ID", request.terminal_id);
     env.set("ADE_GENERATION", request.generation.to_string());

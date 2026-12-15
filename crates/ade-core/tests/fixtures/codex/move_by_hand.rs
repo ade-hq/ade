@@ -357,6 +357,25 @@ fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 fn a_verified_codex_limit_prompt_moves_automatically() {
     let mut setup = MoveFixture::new(100, false, false);
     setup.write_hook_approval(None);
+    let (source_env, _) = setup.launches.recv_timeout(BOUND).unwrap();
+    let shell_key = OsStr::new("OPENAI_API_KEY");
+    assert!(source_env.get(shell_key).is_some());
+    let project = Path::new(setup.started["terminal"]["cwd"].as_str().unwrap());
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let outside_config = project.parent().unwrap().join(".codex");
+    fs::create_dir_all(&outside_config).unwrap();
+    fs::write(
+        outside_config.join("config.toml"),
+        "model_provider = 'outside-project'\n",
+    )
+    .unwrap();
+    let path = home(&setup.target).join("config.toml");
+    let mut config = fs::read_to_string(&path)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    config["profiles"]["unused"]["model_provider"] = toml_edit::value("unused-provider");
+    fs::write(path, config.to_string()).unwrap();
     ok(setup.fixture.read(
         "account.project.set",
         json!({
@@ -381,6 +400,12 @@ fn a_verified_codex_limit_prompt_moves_automatically() {
     assert_eq!(moved["to_account_id"], setup.target["id"]);
     assert_eq!(moved["evidence"]["signal"], "codex_usage_limit_exceeded");
     assert_eq!(moved["outcome"], "moved");
+    let (env, args) = setup.launches.recv_timeout(BOUND).unwrap();
+    assert!(env.get(shell_key).is_none());
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-c", "model_provider=\"openai\""])
+    );
 }
 
 #[test]
@@ -451,6 +476,7 @@ fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     let sqlite = OsStr::new("CODEX_SQLITE_HOME");
     assert!(env.get(sqlite).is_some());
     assert_eq!(env.get(sqlite), first.0.get(sqlite));
+    assert!(env.get(OsStr::new("OPENAI_API_KEY")).is_some());
     let done = setup.settled(&started);
     assert_eq!(done["outcome"], "moved", "{done}");
     assert!(done["carried"].is_null());

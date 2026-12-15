@@ -56,6 +56,7 @@ impl Shells for FixtureShells {
         base.env.set("PATH", &self.bin);
         base.env.set("CODEX_API_KEY", "fixture-env");
         base.env.set("CODEX_ACCESS_TOKEN", "fixture-env");
+        base.env.set("OPENAI_API_KEY", "fixture-env");
         // A login shell that carries the sign-in mark of accounts.md 1.8 must not make any tab a
         // sign-in tab: only `account.sign_in` marks one.
         base.env.set("ADE_ACCOUNT_SIGN_IN", "inherited");

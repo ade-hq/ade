@@ -73,29 +73,24 @@ pub(crate) fn subscription_environment(client: AccountClient, env: &mut Environm
     for name in names {
         env.remove(OsStr::new(name));
     }
-    if client == AccountClient::Codex {
-        env.remove(OsStr::new("OPENAI_API_KEY"));
-    }
 }
 
-pub(crate) fn verified(
+pub(crate) fn prepare(
     service: &Service,
     client: AccountClient,
     home: &Path,
     cwd: &Path,
-    env: &Environment,
+    env: &mut Environment,
     codex_openai_thread: bool,
 ) -> bool {
     let fs = StdFs::new(service.platform.paths.clone());
     match client {
-        AccountClient::Codex => {
-            codex_openai_thread && prepare_codex(service, home, cwd, &mut env.clone())
-        }
+        AccountClient::Codex => codex_openai_thread && prepare_codex(&fs, home, cwd, env),
         AccountClient::ClaudeCode => {
             absent(env, CLAUDE_OVERRIDES)
                 && absent(env, CLAUDE_ROUTE)
                 && claude_config(&fs, home, "settings.json")
-                && cwd.ancestors().all(|root| {
+                && project_ancestors(cwd).all(|root| {
                     claude_config(&fs, root, ".claude/settings.json")
                         && claude_config(&fs, root, ".claude/settings.local.json")
                 })
@@ -114,39 +109,51 @@ pub(crate) fn verified(
     }
 }
 
-/// Use the same filter for the preview, admission and the subscription move's launch.
-pub(crate) fn prepare_codex(
-    service: &Service,
-    home: &Path,
-    cwd: &Path,
-    env: &mut Environment,
-) -> bool {
+fn prepare_codex(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &mut Environment) -> bool {
     if !absent(
         env,
-        &[
-            "OPENAI_API_KEY",
-            "OPENAI_BASE_URL",
-            "CODEX_API_KEY",
-            "CODEX_ACCESS_TOKEN",
-        ],
+        &["OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
     ) {
         return false;
     }
-    let fs = StdFs::new(service.platform.paths.clone());
     let mut names = Vec::new();
-    if !codex_config(&fs, home, "config.toml", &mut names)
-        || !cwd
-            .ancestors()
-            .all(|root| codex_config(&fs, root, ".codex/config.toml", &mut names))
+    let canonical_home = fs.canonicalize(home).ok();
+    if !codex_config(fs, home, "config.toml", &mut names)
+        || !project_ancestors(cwd).all(|root| {
+            let dot_codex = root.join(".codex");
+            dot_codex == home
+                || canonical_home.as_ref().is_some_and(|home| {
+                    fs.canonicalize(&dot_codex)
+                        .as_ref()
+                        .is_ok_and(|dir| dir == home)
+                })
+                || codex_config(fs, root, ".codex/config.toml", &mut names)
+        })
         || (std::env::consts::OS == "linux"
-            && !codex_config(&fs, Path::new("/etc/codex"), "config.toml", &mut names))
+            && !codex_config(fs, Path::new("/etc/codex"), "config.toml", &mut names))
     {
         return false;
     }
+    // Only the automatic target spawn uses this environment. Keep the verified
+    // subscription route free of a fallback key even if the client reauthenticates.
+    env.remove(OsStr::new("OPENAI_API_KEY"));
     for name in names {
         env.remove(OsStr::new(&name));
     }
     true
+}
+
+/// Match the default vendor root search, including .git files in linked worktrees.
+fn project_ancestors(cwd: &Path) -> impl Iterator<Item = &Path> {
+    let root = cwd
+        .ancestors()
+        .find(|dir| {
+            let marker = dir.join(".git");
+            std::fs::metadata(&marker)
+                .is_ok_and(|meta| !meta.is_dir() || marker.join("HEAD").exists())
+        })
+        .unwrap_or(cwd);
+    cwd.ancestors().take_while(move |dir| dir.starts_with(root))
 }
 
 fn absent(env: &Environment, keys: &[&str]) -> bool {
@@ -202,13 +209,17 @@ fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String
     if !selected
         || [
             "profile",
-            "profiles",
             "openai_base_url",
             "chatgpt_base_url",
             "sqlite_home",
         ]
         .iter()
         .any(|key| config.contains_key(*key))
+        || config.get("project_root_markers").is_some_and(|value| {
+            !value.as_array().is_some_and(
+                |markers| matches!(markers.as_slice(), [marker] if marker.as_str() == Some(".git")),
+            )
+        })
         || config
             .get("forced_login_method")
             .is_some_and(|value| value.as_str() != Some("chatgpt"))
