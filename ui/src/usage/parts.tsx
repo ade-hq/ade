@@ -15,6 +15,7 @@ import { ChevronDown } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref, type ResourcePart } from "./address";
+import { Forecast } from "./Forecast";
 import {
   coverageTexts,
   missingLaunches,
@@ -251,10 +252,11 @@ export function Brief(props: { short: string; full: string }) {
 /** The equivalent in a phone's row, never cut; its detail has the full form. */
 export function PriceBrief(props: {
   row: { equivalent: Equivalent; tokens: Tokens };
+  inColumn?: boolean;
 }) {
   return (
     <span class="usage-brief muted" data-price title={priceText(props.row)}>
-      <span aria-hidden="true">{priceShort(props.row)}</span>
+      <span aria-hidden="true">{priceShort(props.row, props.inColumn)}</span>
       <span class="visually-hidden">{priceText(props.row)}</span>
     </span>
   );
@@ -270,9 +272,22 @@ export function Legend(props: { text: string }) {
 }
 
 /** One window: a bar only with the vendor's percent, else what is known. */
-export function WindowValue(props: { window: LimitWindow; muted?: boolean }) {
+export function WindowValue(props: {
+  window: LimitWindow;
+  muted?: boolean;
+  detail?: boolean;
+}) {
   const view = () => windowView(props.window);
-  const said = () => [view().note, view().end].filter((part) => part !== null);
+  const forecast = () => (props.detail ? props.window.forecast : undefined);
+  const unreportedPercent = () =>
+    forecast()?.verdict === "not_enough_data" &&
+    props.window.used_percent === null &&
+    props.window.state === "current" &&
+    !props.window.reached;
+  const said = () =>
+    [unreportedPercent() ? null : view().note, view().end].filter(
+      (part) => part !== null,
+    );
   return (
     <span class="usage-window" data-muted={props.muted ? "" : undefined}>
       <Show when={view().percent !== null}>
@@ -289,6 +304,11 @@ export function WindowValue(props: { window: LimitWindow; muted?: boolean }) {
       <Show when={said().length > 0}>
         <span class="usage-window-text">{text.list(said())}</span>
       </Show>
+      <Forecast
+        forecast={forecast()}
+        resetsAt={props.window.resets_at}
+        unreportedPercent={unreportedPercent()}
+      />
     </span>
   );
 }

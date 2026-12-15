@@ -112,7 +112,7 @@ export function LimitRing(
           }
         >
           {(forecast) => (
-            <Forecast forecast={forecast()} reset={props.end} compact />
+            <Forecast forecast={forecast()} resetsAt={props.resetsAt} compact />
           )}
         </Show>
       </div>

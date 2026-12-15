@@ -1,11 +1,12 @@
 // «Ресурсы»: «Расход», «Модели» and «Нагрузка» under one switch
 // (docs/contracts/usage.md 6.1, 6.3). The part, the scope, the period and the
 // dimension are in the address.
-import { For, Match, Show, Switch, useContext } from "solid-js";
+import { Match, Show, Switch, useContext } from "solid-js";
 import { MachineBreakdown } from "../overview/LoadBreakdown";
 import { MachineMeters } from "../overview/LoadCard";
 import { OverviewSourceContext } from "../overview/overview-source";
 import { NoData } from "../overview/parts";
+import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import {
   calendarMonths,
@@ -75,18 +76,16 @@ function SpendPeriods(props: {
       />
       <Show when={month()}>
         {(selected) => (
-          <select
-            class="ov-button usage-month-select"
-            aria-label={text.calendarMonth}
+          <Dropdown
+            class="usage-month-picker"
+            label={text.calendarMonth}
             value={selected()}
-            onChange={(event) =>
-              props.onChange({ month: event.currentTarget.value })
-            }
-          >
-            <For each={offered()}>
-              {(id) => <option value={id}>{text.monthName(id)}</option>}
-            </For>
-          </select>
+            options={offered().map((value) => ({
+              value,
+              label: text.monthName(value),
+            }))}
+            onChange={(value) => props.onChange({ month: value })}
+          />
         )}
       </Show>
     </div>

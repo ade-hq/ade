@@ -123,8 +123,9 @@ const cutPrices = (page: Page) =>
       .map((price) => price.textContent),
   );
 
-/** A phone's row is one line and its price names the API's prices. */
+/** A phone's row is one line. Spend names the price source in the legend. */
 async function expectPriceLines(page: Page) {
+  const spend = (await page.locator('.usage[data-usage="spend"]').count()) > 0;
   const rows = await page.locator(".usage-spend").evaluateAll((items) =>
     items.map((item) => {
       const price = item.querySelector("[data-price]");
@@ -140,7 +141,9 @@ async function expectPriceLines(page: Page) {
   );
   expect(rows.length).toBeGreaterThan(0);
   for (const { price, apart } of rows) {
-    expect(price).toMatch(/^((≈|от|≥) .*\$ API|нет цены)$/);
+    expect(price).toMatch(
+      spend ? /^((≈|от|≥) .*\$|нет цены)$/ : /^((≈|от|≥) .*\$ API|нет цены)$/,
+    );
     expect(apart).toBeLessThan(4);
   }
 }
@@ -362,10 +365,9 @@ const readings: {
     label: "claude-1",
     row: /сброс /,
     detail: [
-      "нет процента",
+      "процент не сообщается",
       "Источник: строка состояния Claude Code",
       /Прочитано \S/,
-      "Неизвестно, все ли окна прочитаны",
       /Потолок adehq 80\s%: сейчас 62\s%/,
       "в списке проекта, работает сейчас, расход за 30 д",
       /Доля проекта 50\s%: сейчас 34\s%/,
@@ -2164,6 +2166,12 @@ for (const viewport of forecastSizes) {
           page.locator(`.usage-account-detail [data-forecast="${verdict}"]`),
         ).toBeInViewport();
       }
+      await expect(
+        forecast.filter({ hasText: "темп 40 % в час" }),
+      ).toContainText("по замерам за 45 мин");
+      await expect(
+        forecast.filter({ hasText: "Хватит до сброса" }),
+      ).toContainText("расход почти не растёт, по замерам за 60 мин");
       await expectWholeForecastWords(forecast);
       if (viewport.width >= 1200)
         await expect(page.locator(".sections")).toBeVisible();
@@ -2185,14 +2193,25 @@ for (const viewport of forecastSizes) {
       await open(page, "section=resources");
       await page.getByRole("button", { name: "Месяц", exact: true }).click();
       const month = page.getByRole("combobox", { name: "Месяц" });
-      const current = await month.inputValue();
+      const selectedPeriod = () =>
+        new URL(page.url()).searchParams.get("period") ?? "";
+      await expect(page).toHaveURL(/[?&]period=\d{4}-\d{2}(&|$)/);
+      const current = selectedPeriod();
       expect(current).toMatch(/^\d{4}-\d{2}$/);
-      await month.selectOption({ index: 1 });
-      const previous = await month.inputValue();
+      await month.click();
+      const previousOption = page
+        .getByRole("listbox", { name: "Месяц" })
+        .getByRole("option")
+        .nth(1);
+      const previousLabel = await previousOption.innerText();
+      await previousOption.click();
+      await expect(month).toContainText(previousLabel);
+      const previous = selectedPeriod();
+      expect(previous).toMatch(/^\d{4}-\d{2}$/);
       expect(previous < current).toBe(true);
       await expect(page).toHaveURL(new RegExp(`[?&]period=${previous}(&|$)`));
       await page.reload();
-      await expect(month).toHaveValue(previous);
+      await expect(month).toContainText(previousLabel);
       const coverage = page.locator(".usage-month-coverage");
       await expect(coverage).toContainText("Первая и последняя запись");
       await expectWholeForecastWords(coverage);

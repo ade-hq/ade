@@ -226,19 +226,20 @@ export function allTokens(tokens: Tokens): number {
 }
 
 /** «≈ 0,66 $ по ценам API», «от…», «не меньше…» or «нет цены». */
-export function priceText(row: {
-  equivalent: Equivalent;
-  tokens: Tokens;
-}): string {
+export function priceText(
+  row: { equivalent: Equivalent; tokens: Tokens },
+  inColumn = false,
+): string {
   const { equivalent } = row;
   const amount = strings.money(equivalent.amount_micros);
+  const text = inColumn ? spend.cell : spend;
   switch (equivalent.state) {
     case "priced":
       return equivalent.lower_bound
-        ? spend.pricedFrom(amount)
-        : spend.priced(amount);
+        ? text.pricedFrom(amount)
+        : text.priced(amount);
     case "partial":
-      return spend.partial(
+      return text.partial(
         amount,
         strings.portion(equivalent.unpriced_tokens, allTokens(row.tokens)),
       );
@@ -248,16 +249,22 @@ export function priceText(row: {
 }
 
 /** The same in a phone's row: «≈ 0,66 $ API», «от…», «≥…» or «нет цены». */
-export function priceShort(row: { equivalent: Equivalent }): string {
+export function priceShort(
+  row: { equivalent: Equivalent },
+  inColumn = false,
+): string {
   const { equivalent } = row;
   const amount = strings.moneyShort(equivalent.amount_micros);
+  const text = inColumn ? spend.cell : spend.short;
   switch (equivalent.state) {
     case "priced":
       return equivalent.lower_bound
-        ? spend.short.pricedFrom(amount)
-        : spend.short.priced(amount);
+        ? text.pricedFrom(amount)
+        : text.priced(amount);
     case "partial":
-      return spend.short.partial(amount);
+      return inColumn
+        ? spend.cell.shortPartial(amount)
+        : spend.short.partial(amount);
     case "none":
       return spend.unpriced;
   }

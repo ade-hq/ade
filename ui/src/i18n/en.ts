@@ -54,13 +54,12 @@ const utcMonth = new Intl.DateTimeFormat(locale, {
   year: "numeric",
   timeZone: "UTC",
 });
-const utcHour = new Intl.DateTimeFormat(locale, {
+const localHour = new Intl.DateTimeFormat(locale, {
   month: "short",
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
   hourCycle: "h23",
-  timeZone: "UTC",
 });
 const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const averageLoad = new Intl.NumberFormat(locale, {
@@ -2720,9 +2719,9 @@ export const en = {
     monthCoverage: {
       outsideRetention: "This month is outside the usage retention period.",
       retainedFrom: (start: string) =>
-        `Usage retained from ${utcHour.format(new Date(start))} UTC.`,
+        `Usage retained from ${localHour.format(new Date(start))}.`,
       observed: (first: string, last: string) =>
-        `First and last recorded hours: ${utcHour.format(new Date(first))} – ${utcHour.format(new Date(last))} UTC.`,
+        `First and last recorded hours: ${localHour.formatRange(new Date(first), new Date(last))}.`,
       empty: "No usage recorded for this month.",
     },
     periods: {
@@ -2751,11 +2750,12 @@ export const en = {
           time && isToday(time)
             ? `Risk · ${clock.format(new Date(time))}`
             : "At risk",
-        rate: (rate: number) => `${burnRate.format(rate)} pp/h`,
-        span: (minutes: number) => `${numbers.format(minutes)} min of readings`,
-        runsOutAt: (time: string) => `Runs out ${at(time)}`,
-        approximate: "Estimate at the observed rate",
-        variable: "Estimate uncertain: rate varied",
+        pace: (rate: number, minutes: number) =>
+          `${rate === 0 ? "usage barely rises" : `pace ${burnRate.format(rate)}% per hour`}, based on ${numbers.format(minutes)} min of readings`,
+        runsOutAt: (time: string, reset?: string | null) =>
+          `Runs out ${at(time)}, before reset${reset ? ` (${moment(reset)})` : ""}`,
+        approximate: "Estimate based on recent usage",
+        variable: "Usage varied during these readings",
         reset: "Reset between readings",
         gap: "Gap between readings",
         discontinuity: "Readings changed",
@@ -2875,7 +2875,6 @@ export const en = {
       agyDetail:
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
       incomplete: "Not all windows were read",
-      completenessUnknown: "Unknown whether all windows were read",
       classes: { five_hour: "5h", week: "Week" },
       names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
       resets: (time: string) => `resets ${moment(time)}`,
@@ -2885,7 +2884,7 @@ export const en = {
       reached: "used up",
       quotaReached: "Quota used up",
       resetUnknown: "reset time unknown",
-      noPercent: "no percentage",
+      noPercent: "percentage not reported",
       noWindow: "no such window",
       note: "The limit counts everything the account spent, including outside adehq.",
       moreProjects: (count: number) => `${numbers.format(count)} more`,
@@ -2949,6 +2948,13 @@ export const en = {
       pricedFrom: (amount: string) => `from ${amount} at API prices`,
       partial: (amount: string, share: string) =>
         `at least ${amount} at API prices, ${share} of tokens without a price`,
+      cell: {
+        priced: (amount: string) => `≈ ${amount}`,
+        pricedFrom: (amount: string) => `from ${amount}`,
+        partial: (amount: string, share: string) =>
+          `at least ${amount}, ${share} of tokens without a price`,
+        shortPartial: (amount: string) => `≥ ${amount}`,
+      },
       /** A phone's row; its legend and its detail say the whole. */
       short: {
         priced: (amount: string) => `≈ ${amount} API`,
@@ -2995,7 +3001,7 @@ export const en = {
           other: "launches",
         })} without recorded usage`,
       causes:
-        "idle, an unverified session binding, an unreadable file, or replies without a token breakdown; adehq does not tell these apart",
+        "Usage is missing when a launch spent no tokens or adehq could not read its usage.",
       modelIgnored: "launches regardless of model",
       footnote:
         "Only sessions of adehq roles are counted. The API price is not a bill: the subscription is paid separately.",

@@ -6,12 +6,17 @@ import "./usage.css";
 export function Forecast(props: {
   forecast: Common_UsageForecast | undefined;
   compact?: boolean;
-  reset?: string | null;
+  resetsAt?: string | null;
+  unreportedPercent?: boolean;
 }) {
-  const verdict = (forecast: Common_UsageForecast) =>
-    strings.usage.limits.forecast[forecast.verdict];
+  const text = strings.usage.limits.forecast;
+  const verdict = (forecast: Common_UsageForecast) => {
+    if (props.unreportedPercent) return strings.usage.limits.noPercent;
+    if (forecast.verdict === "runs_out_before_reset" && forecast.runs_out_at)
+      return text.runsOutAt(forecast.runs_out_at, props.resetsAt);
+    return text[forecast.verdict];
+  };
   const compact = (forecast: Common_UsageForecast) => {
-    const text = strings.usage.limits.forecast;
     if (forecast.verdict === "runs_out_before_reset") {
       return text.riskShort(forecast.runs_out_at);
     }
@@ -19,21 +24,25 @@ export function Forecast(props: {
       ? text.lastsShort
       : text.not_enough_data;
   };
-  const description = (forecast: Common_UsageForecast) => {
-    const text = strings.usage.limits.forecast;
-    const parts =
+  const pace = (forecast: Common_UsageForecast) =>
+    forecast.verdict === "not_enough_data"
+      ? null
+      : text.pace(
+          forecast.rate_pp_per_hour,
+          Math.round(forecast.sample_span_ms / 60_000),
+        );
+  const notes = (forecast: Common_UsageForecast) =>
+    [
       forecast.verdict === "not_enough_data"
-        ? []
-        : [
-            text.rate(forecast.rate_pp_per_hour),
-            text.span(Math.round(forecast.sample_span_ms / 60_000)),
-            forecast.runs_out_at ? text.runsOutAt(forecast.runs_out_at) : "",
-            text[forecast.uncertainty],
-          ];
-    if (forecast.boundary) parts.push(text[forecast.boundary]);
-    if (props.reset) parts.push(props.reset);
-    return strings.usage.list(parts.filter(Boolean));
-  };
+        ? null
+        : text[forecast.uncertainty],
+      forecast.boundary ? text[forecast.boundary] : null,
+      props.compact &&
+      props.resetsAt &&
+      forecast.verdict !== "runs_out_before_reset"
+        ? strings.usage.limits.resets(props.resetsAt)
+        : null,
+    ].filter((part) => part !== null);
   return (
     <Show when={props.forecast}>
       {(forecast) => (
@@ -43,11 +52,13 @@ export function Forecast(props: {
           title={
             props.compact
               ? strings.usage.list(
-                  [verdict(forecast()), description(forecast())].filter(
-                    Boolean,
-                  ),
+                  [
+                    verdict(forecast()),
+                    pace(forecast()),
+                    ...notes(forecast()),
+                  ].filter((part) => part !== null),
                 )
-              : undefined
+              : strings.usage.list(notes(forecast())) || undefined
           }
         >
           <Show when={props.compact}>
@@ -56,12 +67,17 @@ export function Forecast(props: {
           <span class={props.compact ? "visually-hidden" : undefined}>
             {verdict(forecast())}
           </span>
-          <Show when={description(forecast())}>
+          <Show when={pace(forecast())}>
             {(detail) => (
               <span class={props.compact ? "visually-hidden" : "muted"}>
                 {detail()}
               </span>
             )}
+          </Show>
+          <Show when={notes(forecast()).length > 0}>
+            <span class="visually-hidden">
+              {strings.usage.list(notes(forecast()))}
+            </span>
           </Show>
         </span>
       )}

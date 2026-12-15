@@ -55,13 +55,12 @@ const utcMonth = new Intl.DateTimeFormat(locale, {
   year: "numeric",
   timeZone: "UTC",
 });
-const utcHour = new Intl.DateTimeFormat(locale, {
+const localHour = new Intl.DateTimeFormat(locale, {
   month: "short",
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
   hourCycle: "h23",
-  timeZone: "UTC",
 });
 const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const plural = new Intl.PluralRules(locale);
@@ -2714,9 +2713,9 @@ export const ru: typeof en = {
     monthCoverage: {
       outsideRetention: "Данные за этот месяц уже вышли из срока хранения.",
       retainedFrom: (start: string) =>
-        `Данные хранятся с ${utcHour.format(new Date(start))} UTC.`,
+        `Данные хранятся с ${localHour.format(new Date(start))}.`,
       observed: (first: string, last: string) =>
-        `Первая и последняя запись: ${utcHour.format(new Date(first))} – ${utcHour.format(new Date(last))} UTC.`,
+        `Первая и последняя запись: ${localHour.formatRange(new Date(first), new Date(last))}.`,
       empty: "За этот месяц нет записей о расходе.",
     },
     periods: {
@@ -2745,9 +2744,10 @@ export const ru: typeof en = {
           time && isToday(time)
             ? `Риск · ${clock.format(new Date(time))}`
             : "Риск",
-        rate: (rate: number) => `${burnRate.format(rate)} п. п./ч`,
-        span: (minutes: number) => `Замеры за ${numbers.format(minutes)} мин`,
-        runsOutAt: (time: string) => `Исчерпается ${at(time)}`,
+        pace: (rate: number, minutes: number) =>
+          `${rate === 0 ? "расход почти не растёт" : `темп ${burnRate.format(rate)} % в час`}, по замерам за ${numbers.format(minutes)} мин`,
+        runsOutAt: (time: string, reset?: string | null) =>
+          `Кончится ${at(time)}, раньше сброса${reset ? ` (${moment(reset)})` : ""}`,
         approximate: "Оценка по текущему темпу",
         variable: "Неточная оценка: темп менялся",
         reset: "Между замерами был сброс",
@@ -2869,7 +2869,6 @@ export const ru: typeof en = {
       agyDetail:
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
       incomplete: "Прочитаны не все окна",
-      completenessUnknown: "Неизвестно, все ли окна прочитаны",
       classes: { five_hour: "5 ч", week: "Неделя" },
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
@@ -2880,7 +2879,7 @@ export const ru: typeof en = {
       reached: "исчерпан",
       quotaReached: "Квота исчерпана",
       resetUnknown: "время сброса неизвестно",
-      noPercent: "нет процента",
+      noPercent: "процент не сообщается",
       noWindow: "такого окна нет",
       note: "Лимит считает всё, что потратил аккаунт, в том числе вне adehq.",
       moreProjects: (count: number) => `Ещё ${numbers.format(count)}`,
@@ -2944,6 +2943,13 @@ export const ru: typeof en = {
       pricedFrom: (amount: string) => `от ${amount} по ценам API`,
       partial: (amount: string, share: string) =>
         `не меньше ${amount} по ценам API, без цены ${share} токенов`,
+      cell: {
+        priced: (amount: string) => `≈ ${amount}`,
+        pricedFrom: (amount: string) => `от ${amount}`,
+        partial: (amount: string, share: string) =>
+          `не меньше ${amount}, без цены ${share} токенов`,
+        shortPartial: (amount: string) => `≥ ${amount}`,
+      },
       /** A phone's row; its legend and its detail say the whole. */
       short: {
         priced: (amount: string) => `≈ ${amount} API`,
@@ -2990,7 +2996,7 @@ export const ru: typeof en = {
           other: "запуска",
         })} без записанного расхода`,
       causes:
-        "простой, непроверенная привязка сессии, нечитаемый файл или ответы без разбивки токенов; adehq не различает эти случаи",
+        "Расход не записан, если запуск не потратил токены или adehq не смог прочитать данные о расходе.",
       modelIgnored: "запуски без учёта модели",
       footnote:
         "Считаются только сессии ролей adehq. Цена по API не счёт: подписка оплачивается отдельно.",

@@ -27,7 +27,6 @@ import {
   focusRow,
 } from "./parts";
 import type { UsagePlace } from "./address";
-import { Forecast } from "./Forecast";
 import { readBar } from "./refresh";
 import {
   classWindow,
@@ -171,8 +170,8 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                       <WindowValue
                         window={window}
                         muted={current().state === "stale"}
+                        detail
                       />
-                      <Forecast forecast={window.forecast} />
                     </div>
                   </li>
                 )}
@@ -183,12 +182,8 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
               <span>{text.readAt(current().read_at)}</span>{" "}
               <StaleChip account={props.account} />
             </p>
-            <Show when={current().completeness !== "complete"}>
-              <p class="muted">
-                {current().completeness === "incomplete"
-                  ? text.incomplete
-                  : text.completenessUnknown}
-              </p>
+            <Show when={current().completeness === "incomplete"}>
+              <p class="muted">{text.incomplete}</p>
             </Show>
           </>
         )}

@@ -296,7 +296,7 @@ function SpendLines(props: RowsProps) {
                 short={text.amount(row().counted_tokens)}
                 full={strings.overview.spend.tokens(row().counted_tokens)}
               />
-              <PriceBrief row={row()} />
+              <PriceBrief row={row()} inColumn />
             </button>
             <Show when={props.open === id()}>
               <RowDetail
@@ -359,7 +359,7 @@ function SpendCells(props: RowsProps) {
               <td class="usage-number">
                 {text.amount(tokens().output_tokens)}
               </td>
-              <td data-price>{priceText(row())}</td>
+              <td data-price>{priceText(row(), true)}</td>
               <td class="usage-number">{strings.number(row().sessions)}</td>
             </tr>
             <Show when={open()}>

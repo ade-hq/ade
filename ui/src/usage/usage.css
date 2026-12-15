@@ -62,8 +62,20 @@
   align-items: center;
 }
 
-.usage-month-select {
-  max-inline-size: 100%;
+.usage-month-picker {
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--touch-target) / 2 + 3px);
+  background: var(--canvas);
+}
+
+.usage-month-picker .dropdown-button {
+  padding-inline: 0.625rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--canvas);
+  font-weight: 600;
 }
 
 .usage-month-coverage,
