@@ -3,6 +3,7 @@ import type {
   Common_TaskBoardAssignee,
   Common_TaskBoardPatch,
   Common_TaskBoardStatus,
+  Common_TaskEvent,
   Common_task_update_args,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -126,6 +127,24 @@ export function pullRequestLabel(link: string): string {
       url.pathname,
     )?.[1];
   return number ? `#${number}` : url.hostname;
+}
+
+export function boardActivityText(event: Common_TaskEvent): string {
+  const text = strings.team.board;
+  const { board, fields } = event.data;
+  let label = text.events[event.kind];
+  if (event.kind === "updated") {
+    if (fields?.includes("board.archived_at")) label = text.taskArchived;
+    else if (fields?.includes("board.status")) label = text.taskMoved;
+    else if (fields?.includes("board.position")) label = text.reordered;
+  }
+  if (
+    !board ||
+    board.archived_at ||
+    (fields?.length === 1 && fields[0] === "board.position")
+  )
+    return label;
+  return `${label} · ${text.columns[board.status]}`;
 }
 
 export function boardError(error: unknown): string {

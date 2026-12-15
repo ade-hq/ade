@@ -421,6 +421,11 @@ export function TaskBoard(props: {
   const move = async (task: Task, target: Move, restoreFocus: boolean) => {
     const actions = props.session.board;
     if (!actions || !writable() || busy()) return;
+    const moveSelector = `[data-board-move="${CSS.escape(task.id)}"]`;
+    const source = restoreFocus
+      ? root?.querySelector(moveSelector)?.closest("[data-board-card]")
+      : undefined;
+    const focused = document.activeElement;
     setBusy(true);
     setError("");
     setNotice("");
@@ -449,9 +454,14 @@ export function TaskBoard(props: {
                 props.onLimit(column, limit);
             }
             onSettled(() => {
-              const control = root?.querySelector<HTMLElement>(
-                `[data-board-move="${CSS.escape(task.id)}"]`,
-              );
+              const currentFocus = document.activeElement;
+              if (
+                !mounted ||
+                (currentFocus !== document.body &&
+                  (currentFocus !== focused || !source?.contains(currentFocus)))
+              )
+                return;
+              const control = root?.querySelector<HTMLElement>(moveSelector);
               (
                 control ?? root?.querySelector<HTMLElement>("[data-view-title]")
               )?.focus();
@@ -666,17 +676,24 @@ export function TaskBoard(props: {
                       <button
                         type="button"
                         class="quiet board-show-more"
-                        onClick={() => {
+                        onClick={(event) => {
                           const next = items()[limit()];
+                          const trigger = event.currentTarget;
                           props.onLimit(column, limit() + pageSize);
                           if (next)
-                            onSettled(() =>
+                            onSettled(() => {
+                              const focused = document.activeElement;
+                              if (
+                                focused !== document.body &&
+                                focused !== trigger
+                              )
+                                return;
                               root
                                 ?.querySelector<HTMLElement>(
                                   `[data-opener="${CSS.escape(`board:${next.id}`)}"]`,
                                 )
-                                ?.focus(),
-                            );
+                                ?.focus();
+                            });
                         }}
                       >
                         {text.showMore}

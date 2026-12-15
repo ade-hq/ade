@@ -1,5 +1,7 @@
 import { expect, test } from "vitest";
+import type { Common_TaskEvent } from "../ipc/wire.generated";
 import {
+  boardActivityText,
   boardDraft,
   boardEditPatch,
   pullRequestLabel,
@@ -54,6 +56,66 @@ test("a title edit preserves fields changed by another device", () => {
   expect(boardEditPatch(original, { ...original, pullRequest: "" })).toEqual({
     board: { pull_request_url: null },
   });
+});
+
+test("activity keeps the execution label and shows the column on a move", () => {
+  const at = "2026-12-15T10:00:00Z";
+  const event = {
+    n: 1,
+    task_id: "task",
+    project_id: "project",
+    at,
+    by: { kind: "core" },
+  } as const;
+  const board = {
+    assignees: [],
+    labels: [],
+    sprint_id: null,
+    archived_at: null,
+    position: 1024,
+  };
+  const cases = [
+    ["dispatched", "in_progress", "Assigned work · In progress"],
+    ["merged", "done", "Merged · Done"],
+    ["closed", "done", "Closed · Done"],
+    ["reopened", "in_progress", "Reopened · In progress"],
+    ["updated", "todo", "Moved task · To do"],
+  ] as const;
+  for (const [kind, status, label] of cases) {
+    const data = {
+      board: { ...board, status },
+      fields: ["board.status", "board.position"],
+    };
+    expect(boardActivityText({ ...event, kind, data })).toBe(label);
+  }
+
+  const rankOnly = {
+    board: { ...board, status: "done" },
+    fields: ["board.position"],
+  } satisfies Common_TaskEvent["data"];
+  expect(boardActivityText({ ...event, kind: "merged", data: rankOnly })).toBe(
+    "Merged",
+  );
+  expect(boardActivityText({ ...event, kind: "updated", data: rankOnly })).toBe(
+    "Changed position",
+  );
+  expect(
+    boardActivityText({
+      ...event,
+      kind: "updated",
+      data: { ...rankOnly, fields: ["board.position", "title"] },
+    }),
+  ).toBe("Changed position · Done");
+  expect(
+    boardActivityText({
+      ...event,
+      kind: "updated",
+      data: {
+        board: { ...board, status: "done", archived_at: at },
+        fields: ["board.archived_at"],
+      },
+    }),
+  ).toBe("Archived task");
 });
 
 test("pull request links use HTTPS without credentials and have concise labels", () => {
