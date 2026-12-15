@@ -13,6 +13,10 @@ pub mod homes;
 mod hosts;
 pub mod ipc;
 mod lan;
+#[cfg(test)]
+mod local_models {
+    mod ollama;
+}
 mod meetings;
 pub mod projects;
 pub mod pty;
