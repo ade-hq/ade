@@ -211,6 +211,7 @@ function Blocks(props: {
           session={props.team.settled()}
           hasRoster={props.coreTeam.roster.count() > 0}
           pm={props.coreTeam.roster.pmTerminal()}
+          terminals={props.coreTeam.roster.terminals()}
           onTerminal={(id) => props.coreTeam?.openTerminal(id, "terminal")}
           allHref={props.links.tabHref("tasks")}
           onAll={() => props.links.onTab("tasks")}

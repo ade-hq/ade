@@ -2100,6 +2100,9 @@
           "description": "S2 agents feature (adapters.md 1.1): present exactly when the terminal is a role tab. Absent without the feature.",
           "$ref": "#/$defs/AdapterBinding"
         },
+        "account_move_blocked": {
+          "$ref": "#/$defs/AccountMoveBlocked"
+        },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
           "type": "object",
@@ -3396,7 +3399,7 @@
       "required": ["project_id", "auto_move", "allowed"],
       "properties": {
         "project_id": { "$ref": "#/$defs/Uuid7" },
-        "auto_move": { "description": "Automatic moves (5.1). False until S4 enforces spend caps; until then a core refuses true.", "type": "boolean" },
+        "auto_move": { "description": "Automatic moves to verified non-metered targets (5.1).", "type": "boolean" },
         "limit_share_percent": { "description": "Project share of a subscription's limits. Omitted for all limits (accounts.md 3.4).", "type": "integer", "minimum": 0, "maximum": 100 },
         "allowed": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountProjectEntry" } }
       }
@@ -3452,7 +3455,7 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered"] }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "unavailable"] }
       }
     },
     "AccountMoveBlocked": {
@@ -4020,7 +4023,7 @@
       "required": ["project_id", "auto_move", "allowed"],
       "properties": {
         "project_id": { "$ref": "#/$defs/Uuid7" },
-        "auto_move": { "description": "Refused as true until S4 enforces spend caps (5.1).", "type": "boolean" },
+        "auto_move": { "description": "Enable automatic moves to verified non-metered targets (5.1).", "type": "boolean" },
         "limit_share_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "allowed": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountProjectEntry" } }
       },
@@ -4058,6 +4061,22 @@
       "type": "object",
       "required": ["move"],
       "properties": { "move": { "$ref": "#/$defs/AccountMove" } }
+    },
+    "account_move_preview_args": {
+      "type": "object",
+      "required": ["terminal_id", "expect_generation", "to_account_id"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "expect_generation": { "type": "integer", "minimum": 1 },
+        "to_account_id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "additionalProperties": false
+    },
+    "account_move_preview_result": {
+      "type": "object",
+      "required": ["billing_route_verified"],
+      "properties": { "billing_route_verified": { "type": "boolean" } },
+      "additionalProperties": false
     },
     "AccountProjectionState": {
       "description": "The account's projection (homes.md 1.8, 1.9): never (no projection has completed yet), ok (the home holds the active manifest), waiting (reason client_running: it runs once no process of the home is left), paused (reason foreign_write: targets changed outside ADE; pause names them for a resolution), failed (reason: a projection_failed reason). paths are the targets concerned, empty for ok.",

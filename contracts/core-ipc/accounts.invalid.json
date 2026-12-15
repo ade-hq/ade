@@ -429,6 +429,30 @@
       }
     },
     {
+      "name": "account move preview without the expected generation",
+      "ref": "accounts.schema.json#/$defs/move_preview_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move.preview",
+        "args": {
+          "terminal_id": "019c0000-0000-7000-8000-000000000002",
+          "to_account_id": "019c0000-0000-7000-8000-000000000005"
+        }
+      }
+    },
+    {
+      "name": "account move preview response without the billing finding",
+      "ref": "accounts.schema.json#/$defs/move_preview_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
       "name": "invalid account resolve request",
       "ref": "accounts.schema.json#/$defs/resolve_request",
       "message": {

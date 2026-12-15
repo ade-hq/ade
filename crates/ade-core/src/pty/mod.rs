@@ -699,6 +699,7 @@ impl Manager {
             }
         }
         if let Some(mut adapter) = adapter {
+            terminal.account_move_blocked = store.active_move_block(&terminal.id)?;
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id
                 && binding.session.verification == AdapterVerification::Verified

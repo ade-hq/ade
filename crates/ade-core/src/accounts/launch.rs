@@ -20,7 +20,7 @@ use crate::{
 };
 use ade_platform::{Environment, Stage};
 
-const CLAUDE_OVERRIDES: &[&str] = &[
+pub(crate) const CLAUDE_OVERRIDES: &[&str] = &[
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN",

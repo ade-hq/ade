@@ -189,6 +189,20 @@ export function RoleTabHeader(props: {
       ? moveTo()
       : (targets[0]?.id ?? "");
   };
+  const moveGeneration = createMemo(() => props.terminal.generation);
+  const movePreview = createMemo(async () => {
+    if (!moving()) return null;
+    const client = props.controls.client();
+    const account = moveChoice();
+    if (!client || !account) return null;
+    return client
+      .request("account.move.preview", {
+        terminal_id: props.terminal.id,
+        expect_generation: moveGeneration(),
+        to_account_id: account,
+      })
+      .catch(() => null);
+  });
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -963,6 +977,11 @@ export function RoleTabHeader(props: {
               />
             </div>
           </div>
+          <Show when={movePreview()?.billing_route_verified !== true}>
+            <p class="role-tab-notice" role="status">
+              {text.moveBillingWarning}
+            </p>
+          </Show>
           <div class="core-form-actions">
             <button
               type="submit"
@@ -982,6 +1001,24 @@ export function RoleTabHeader(props: {
           <p class="role-tab-notice" role="status">
             {line()}
           </p>
+        )}
+      </Show>
+      <Show when={props.terminal.account_move_blocked}>
+        {(blocked) => (
+          <div class="role-tab-notice">
+            <p>{text.moveBlocked(props.terminal.title)}</p>
+            <Show when={blocked().skipped.length}>
+              <ul>
+                {blocked().skipped.map(({ account_id, reason }) => (
+                  <li>
+                    {accounts().find((account) => account.id === account_id)
+                      ?.label ?? account_id}{" "}
+                    · {text.moveSkipped[reason]}
+                  </li>
+                ))}
+              </ul>
+            </Show>
+          </div>
         )}
       </Show>
       <Show when={roleHandover()}>

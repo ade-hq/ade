@@ -458,6 +458,9 @@ function coreBridge({
                 asked = frame.args as typeof asked;
                 reply(frame.id, { move: moveRecord("waiting_turn_end", null) });
                 break;
+              case "account.move.preview":
+                reply(frame.id, { billing_route_verified: false });
+                break;
               case "account.move.get":
                 moveReads++;
                 if (failedReads > 0) {
@@ -534,7 +537,7 @@ const subscription: Common_Account = {
   updated_at: at,
 };
 
-for (const width of [390, 1440]) {
+for (const width of [390, 1024, 1200, 1440]) {
   test(`project accounts can be ordered and saved at ${width}px`, async ({
     page,
   }, info) => {
@@ -569,8 +572,25 @@ for (const width of [390, 1440]) {
     const autoMove = block.getByRole("switch", {
       name: "Автоматически переносить сеансы",
     });
-    await expect(autoMove).toBeDisabled();
+    await expect(autoMove).toBeEnabled();
     await expect(autoMove).not.toBeChecked();
+    if (width !== 390) {
+      await expect(
+        page.getByRole("navigation", { name: "Проекты" }),
+      ).toBeVisible();
+    }
+    await page.evaluate(() => document.fonts.ready);
+    await autoMove.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`auto-move-off-${width}.png`),
+      animations: "disabled",
+    });
+    await autoMove.click();
+    await expect(autoMove).toBeChecked();
+    await shot(page, {
+      path: info.outputPath(`auto-move-on-${width}.png`),
+      animations: "disabled",
+    });
     // ADE-167: the share is a select; its closed list holds the same text.
     const share = block.getByRole("combobox", { name: "Доля проекта" });
     await expect(share).toHaveText("Все лимиты");
@@ -614,6 +634,9 @@ for (const width of [390, 1440]) {
       .getByRole("button", { name: "Сохранить аккаунты проекта" })
       .click();
     await expect(share).toHaveText("50%");
+    await expect(autoMove).toBeChecked();
+    await autoMove.click();
+    await expect(autoMove).not.toBeChecked();
     await expect(block.getByRole("listitem").first()).toContainText(
       "1250 в младших единицах USD в месяц",
     );
@@ -1694,6 +1717,12 @@ test.describe("account move", () => {
       // ADE-96: the app's dropdown names the first target.
       const picker = header.getByRole("combobox", { name: "Аккаунт" });
       await expect(picker).toHaveText("Резервная подписка");
+      await expect(
+        header.getByText(/Перенос может повлечь расходы на API/),
+      ).toBeVisible();
+      await expect(
+        header.getByRole("button", { name: "Перенести", exact: true }),
+      ).toBeEnabled();
       await page.evaluate(() => document.fonts.ready);
       await shot(header, {
         path: info.outputPath(`role-tab-move-${width}.png`),

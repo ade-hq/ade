@@ -26,7 +26,7 @@ CREATE TABLE account_readings (
 ) STRICT;
 CREATE TABLE project_account_settings (
   project_id TEXT PRIMARY KEY REFERENCES projects(id),
-  auto_move INTEGER NOT NULL DEFAULT 0 CHECK (auto_move IN (0,1))   -- stays 0 until S4 (3.4)
+  auto_move INTEGER NOT NULL DEFAULT 0 CHECK (auto_move IN (0,1))   -- project opt-in (3.4)
 ) STRICT;
 CREATE TABLE project_accounts (
   project_id TEXT NOT NULL REFERENCES projects(id),

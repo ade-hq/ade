@@ -336,6 +336,9 @@ fn response(example: &Example) -> Value {
         | "accounts.schema.json#/$defs/move_get_response" => {
             round_trip::<Success<accounts::MoveResult>>(example)
         }
+        "accounts.schema.json#/$defs/move_preview_response" => {
+            round_trip::<Success<accounts::MovePreviewResult>>(example)
+        }
         "accounts.schema.json#/$defs/install_response"
         | "accounts.schema.json#/$defs/install_get_response" => {
             round_trip::<Success<accounts::InstallResult>>(example)

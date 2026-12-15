@@ -1311,6 +1311,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
         let mut published_title = None;
         let mut next_title = Instant::now();
         let mut next_adapter = Instant::now();
+        let mut attempted_move = None;
         loop {
             tokio::select! {
                 _ = session.ring.wake.notified() => {}
@@ -1323,7 +1324,14 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             let process = process.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let Some(_fence) = session.lifecycle.try_lock().ok() else {
-                    return Some((exit, next_record, published_title, next_title, next_adapter));
+                    return Some((
+                        exit,
+                        next_record,
+                        published_title,
+                        next_title,
+                        next_adapter,
+                        attempted_move,
+                    ));
                 };
                 if session
                     .running()
@@ -1356,7 +1364,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     refresh_record(&store, &session, &process);
                     next_record = time + RECORD_INTERVAL;
                 }
-                if time >= next_adapter {
+                let adapter_tick = time >= next_adapter;
+                if adapter_tick {
                     match update_adapter(&service, &store, &session, &process) {
                         // New usage moves the project's share (accounts.md 4.4).
                         Ok(Some(account)) => service.pty.usage_committed(&account),
@@ -1402,11 +1411,35 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     }
                     return None;
                 }
-                Some((exit, next_record, published_title, next_title, next_adapter))
+                drop(_fence);
+                if adapter_tick && exit.is_none() {
+                    service.pty.observe_automatic_move(
+                        &service,
+                        &store,
+                        &session,
+                        &process,
+                        &mut attempted_move,
+                    );
+                }
+                Some((
+                    exit,
+                    next_record,
+                    published_title,
+                    next_title,
+                    next_adapter,
+                    attempted_move,
+                ))
             })
             .await;
             let Ok(Some(next)) = result else { break };
-            (exit, next_record, published_title, next_title, next_adapter) = next;
+            (
+                exit,
+                next_record,
+                published_title,
+                next_title,
+                next_adapter,
+                attempted_move,
+            ) = next;
         }
     });
 }

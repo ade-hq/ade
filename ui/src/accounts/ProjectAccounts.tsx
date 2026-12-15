@@ -229,7 +229,7 @@ export function ProjectAccounts(props: {
     await action.run(async () => {
       const settings = await props.actions.setProject({
         project_id: props.projectId,
-        auto_move: false,
+        auto_move: saved()?.auto_move ?? false,
         limit_share_percent:
           current.share === "" ? null : Number(current.share),
         allowed: current.entries.map(({ cap, ...entry }) => ({
@@ -281,12 +281,26 @@ export function ProjectAccounts(props: {
     action.run(async () => {
       const next = await props.actions.setProject({
         project_id: props.projectId,
-        auto_move: false,
+        auto_move: settings.auto_move,
         limit_share_percent: value === "" ? null : Number(value),
         allowed: settings.allowed,
       });
       setSaved(next);
       notice.say(text.shareChanged(shareLabel(shareValue(next))));
+    });
+
+  const setAutoMove = (
+    settings: Common_AccountProjectSettings,
+    enabled: boolean,
+  ) =>
+    action.run(async () => {
+      const next = await props.actions.setProject({
+        project_id: props.projectId,
+        limit_share_percent: settings.limit_share_percent,
+        allowed: settings.allowed,
+        auto_move: enabled,
+      });
+      setSaved(next);
     });
 
   return (
@@ -414,7 +428,22 @@ export function ProjectAccounts(props: {
           <input
             type="checkbox"
             role="switch"
-            disabled
+            checked={saved()?.auto_move ?? false}
+            disabled={
+              !saved() ||
+              Boolean(draft()) ||
+              !verified() ||
+              stale() ||
+              Boolean(loadError()) ||
+              action.running()
+            }
+            onChange={(event) => {
+              const settings = saved();
+              const enabled = event.currentTarget.checked;
+              // Display the persisted setting until the core replies.
+              event.currentTarget.checked = settings?.auto_move ?? false;
+              if (settings) void setAutoMove(settings, enabled);
+            }}
             aria-labelledby={moveLabelId}
             aria-describedby={moveNoteId}
           />

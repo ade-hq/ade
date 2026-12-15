@@ -1,0 +1,312 @@
+//! File and environment checks for the route a subscription move would launch.
+
+use std::{
+    ffi::OsStr,
+    io::{self, ErrorKind},
+    path::Path,
+};
+
+use ade_platform::Environment;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
+
+use crate::{
+    homes::{HomeFs, StdFs, fs::EntryKind, guard::Guard},
+    supervisor::Service,
+    wire::accounts::AccountClient,
+};
+
+use super::launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES};
+
+const CONFIG_LIMIT: u64 = 1024 * 1024;
+const CLAUDE_ROUTE: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+];
+
+/// Codex resume prefers thread metadata in the shared state database. Also check the
+/// rollout so the file fallback uses the same provider.
+pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
+    let Ok(store) = service.ensure_codex_store() else {
+        return false;
+    };
+    let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
+        .ok()
+        .flatten()
+        .and_then(|path| crate::dialogue::codex::session_meta(&path));
+    if !rollout.is_some_and(|meta| meta["id"] == id && meta["model_provider"] == "openai") {
+        return false;
+    }
+    let path = store.join("sqlite/state_5.sqlite");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) => error.kind() == ErrorKind::NotFound,
+        Ok(meta) if meta.is_file() => Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .and_then(|db| {
+            db.busy_timeout(std::time::Duration::ZERO)?;
+            db.query_row(
+                "SELECT model_provider = 'openai' FROM threads WHERE id = ?1",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()
+        })
+        .is_ok_and(|provider| provider.unwrap_or(true)),
+        Ok(_) => false,
+    }
+}
+
+/// The subscription launch strips these shell overrides before applying the settings
+/// checks. No credentials or setting values are retained in the result.
+pub(crate) fn subscription_environment(client: AccountClient, env: &mut Environment) {
+    let names: &[&str] = match client {
+        AccountClient::Codex => CODEX_OVERRIDES,
+        AccountClient::ClaudeCode => CLAUDE_OVERRIDES,
+        _ => &[],
+    };
+    for name in names {
+        env.remove(OsStr::new(name));
+    }
+    if client == AccountClient::Codex {
+        env.remove(OsStr::new("OPENAI_API_KEY"));
+    }
+}
+
+pub(crate) fn verified(
+    service: &Service,
+    client: AccountClient,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    codex_openai_thread: bool,
+) -> bool {
+    let fs = StdFs::new(service.platform.paths.clone());
+    match client {
+        AccountClient::Codex => {
+            codex_openai_thread && prepare_codex(service, home, cwd, &mut env.clone())
+        }
+        AccountClient::ClaudeCode => {
+            absent(env, CLAUDE_OVERRIDES)
+                && absent(env, CLAUDE_ROUTE)
+                && claude_config(&fs, home, "settings.json")
+                && cwd.ancestors().all(|root| {
+                    claude_config(&fs, root, ".claude/settings.json")
+                        && claude_config(&fs, root, ".claude/settings.local.json")
+                })
+                && claude_managed(&fs, env)
+        }
+        AccountClient::QwenCode => crate::agents::qwen::billing_settings(env, cwd, home)
+            .iter()
+            .all(|path| {
+                path.parent()
+                    .zip(path.file_name())
+                    .is_some_and(|(parent, name)| {
+                        json_config(&fs, parent, Path::new(name), qwen_subscription)
+                    })
+            }),
+        AccountClient::Antigravity => false,
+    }
+}
+
+/// Use the same filter for the preview, admission and the subscription move's launch.
+pub(crate) fn prepare_codex(
+    service: &Service,
+    home: &Path,
+    cwd: &Path,
+    env: &mut Environment,
+) -> bool {
+    if !absent(
+        env,
+        &[
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+        ],
+    ) {
+        return false;
+    }
+    let fs = StdFs::new(service.platform.paths.clone());
+    let mut names = Vec::new();
+    if !codex_config(&fs, home, "config.toml", &mut names)
+        || !cwd
+            .ancestors()
+            .all(|root| codex_config(&fs, root, ".codex/config.toml", &mut names))
+        || (std::env::consts::OS == "linux"
+            && !codex_config(&fs, Path::new("/etc/codex"), "config.toml", &mut names))
+    {
+        return false;
+    }
+    for name in names {
+        env.remove(OsStr::new(&name));
+    }
+    true
+}
+
+fn absent(env: &Environment, keys: &[&str]) -> bool {
+    keys.iter().all(|name| env.get(OsStr::new(name)).is_none())
+}
+
+fn config_bytes(fs: &dyn HomeFs, root: &Path, file: &Path) -> io::Result<Option<Vec<u8>>> {
+    let path = root.join(file);
+    match fs.metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        result => {
+            result?;
+            let resolved = Guard::new(fs, root)
+                .admit(&path)
+                .map_err(|_| ErrorKind::InvalidData)?;
+            if fs.metadata(&resolved)?.kind != EntryKind::File {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            fs.read(&resolved, CONFIG_LIMIT).map(Some)
+        }
+    }
+}
+
+fn json_config(
+    fs: &dyn HomeFs,
+    root: &Path,
+    file: &Path,
+    check: impl FnOnce(&Value) -> bool,
+) -> bool {
+    match config_bytes(fs, root, file) {
+        Ok(None) => true,
+        Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes)
+            .is_ok_and(|value| value.is_object() && check(&value)),
+        Err(_) => false,
+    }
+}
+
+fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String>) -> bool {
+    let bytes = match config_bytes(fs, root, Path::new(file)) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return true,
+        Err(_) => return false,
+    };
+    let Some(config) = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(text).ok())
+    else {
+        return false;
+    };
+    let selected = config
+        .get("model_provider")
+        .is_none_or(|value| value.as_str() == Some("openai"));
+    if !selected
+        || [
+            "profile",
+            "profiles",
+            "openai_base_url",
+            "chatgpt_base_url",
+            "sqlite_home",
+        ]
+        .iter()
+        .any(|key| config.contains_key(*key))
+        || config
+            .get("forced_login_method")
+            .is_some_and(|value| value.as_str() != Some("chatgpt"))
+    {
+        return false;
+    }
+    config.get("model_providers").is_none_or(|providers| {
+        providers.as_table().is_some_and(|providers| {
+            !providers.contains_key("openai")
+                && providers.values().all(|provider| {
+                    provider.as_table().is_some_and(|provider| {
+                        provider.get("env_key").is_none_or(|name| {
+                            provider
+                                .get("requires_openai_auth")
+                                .is_none_or(|value| value.as_bool() == Some(false))
+                                && name.as_str().is_some_and(|name| {
+                                    if !name
+                                        .bytes()
+                                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                                        || name.is_empty()
+                                    {
+                                        return false;
+                                    }
+                                    if [
+                                        "HOME",
+                                        "USERPROFILE",
+                                        "PATH",
+                                        "CODEX_HOME",
+                                        "CODEX_SQLITE_HOME",
+                                    ]
+                                    .iter()
+                                    .any(|key| name.eq_ignore_ascii_case(key))
+                                        || name.to_ascii_uppercase().starts_with("ADE_")
+                                    {
+                                        return false;
+                                    }
+                                    names.push(name.to_owned());
+                                    true
+                                })
+                        })
+                    })
+                })
+        })
+    })
+}
+
+fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str) -> bool {
+    json_config(fs, root, Path::new(file), |settings| {
+        settings.get("apiKeyHelper").is_none()
+            && settings.get("env").is_none_or(|env| {
+                env.as_object().is_some_and(|env| {
+                    env.keys().all(|key| {
+                        CLAUDE_OVERRIDES
+                            .iter()
+                            .chain(CLAUDE_ROUTE)
+                            .all(|name| !key.eq_ignore_ascii_case(name))
+                    })
+                })
+            })
+    })
+}
+
+fn claude_managed(fs: &dyn HomeFs, env: &Environment) -> bool {
+    let root = match std::env::consts::OS {
+        "linux" => Path::new("/etc/claude-code").to_owned(),
+        "macos" => Path::new("/Library/Application Support/ClaudeCode").to_owned(),
+        "windows" => {
+            let Some(program_files) = env.get(OsStr::new("ProgramFiles")) else {
+                return false;
+            };
+            Path::new(program_files).join("ClaudeCode")
+        }
+        _ => return false,
+    };
+    let drop_ins = root.join("managed-settings.d");
+    claude_config(fs, &root, "managed-settings.json")
+        && match fs.read_dir(&drop_ins) {
+            Err(error) => error.kind() == ErrorKind::NotFound,
+            Ok(entries) => entries.iter().all(|entry| {
+                entry.name.to_str().is_some_and(|name| {
+                    name.starts_with('.')
+                        || !name.ends_with(".json")
+                        || claude_config(fs, &drop_ins, name)
+                })
+            }),
+        }
+}
+
+fn qwen_subscription(settings: &Value) -> bool {
+    let Some(auth) = settings
+        .get("security")
+        .and_then(|security| security.get("auth"))
+    else {
+        return true;
+    };
+    auth.is_object()
+        && ["selectedType", "enforcedType"].iter().all(|key| {
+            auth.get(key)
+                .is_none_or(|value| value.as_str() == Some("qwen-subscription"))
+        })
+}

@@ -51,6 +51,13 @@ pub(crate) struct TargetRequest<'a> {
     pub(crate) cwd: &'a Path,
     pub(crate) project: Option<&'a str>,
     pub(crate) confirm_spend: bool,
+    pub(crate) billing: Option<BillingCheck<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BillingCheck<'a> {
+    pub(crate) env: &'a ade_platform::Environment,
+    pub(crate) codex_openai_thread: bool,
 }
 
 /// A move from or to an account whose history ADE does not keep in its shared store
@@ -64,7 +71,10 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
     )
 }
 
-fn skipped(account: &str, reason: MoveSkipReason) -> crate::wire::common::Error<ErrorCode> {
+pub(crate) fn skipped(
+    account: &str,
+    reason: MoveSkipReason,
+) -> crate::wire::common::Error<ErrorCode> {
     error(
         ErrorCode::NoMoveTarget,
         "The target account cannot take this session now",
@@ -101,6 +111,25 @@ pub(crate) fn metered_refusal(
 }
 
 impl Service {
+    pub(crate) fn move_billing_verified(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> bool {
+        non_metered(row)
+            && self.account_home(row).is_some_and(|home| {
+                super::billing_route::verified(
+                    self,
+                    row.account.client,
+                    &home,
+                    cwd,
+                    billing.env,
+                    billing.codex_openai_thread,
+                )
+            })
+    }
+
     /// The launch applies the shared SQLite directory only for enrolled, intact Codex homes.
     pub(crate) fn check_codex_move_home(&self, row: &AccountRecord) -> Result<()> {
         if row.account.client == AccountClient::Codex && self.codex_sqlite(row)?.is_none() {
@@ -184,6 +213,11 @@ impl Service {
         if !non_metered(&row) {
             return Err(metered(id, request.confirm_spend));
         }
+        if let Some(billing) = request.billing
+            && !self.move_billing_verified(&row, request.cwd, billing)
+        {
+            return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+        }
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
         // sign-in, and no program of it runs here.
         if request.client == AccountClient::ClaudeCode {
@@ -214,7 +248,19 @@ impl Service {
         if !non_metered(&row) {
             return Err(metered(id, request.confirm_spend));
         }
-        match self.target_verdict(&row) {
+        let verdict = if request.billing.is_some()
+            && request.client == AccountClient::QwenCode
+            && row
+                .account
+                .limits
+                .as_ref()
+                .is_none_or(|reading| reading.source != LimitSource::QwenQuotaError)
+        {
+            LimitVerdict::Unknown
+        } else {
+            self.target_verdict(&row)
+        };
+        match verdict {
             LimitVerdict::Room => {}
             LimitVerdict::Full => return Err(skipped(id, MoveSkipReason::ReadingFull)),
             LimitVerdict::Unknown => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),

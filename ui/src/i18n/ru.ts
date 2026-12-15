@@ -864,7 +864,11 @@ export const ru: typeof en = {
       confirmYes: (action: string) => `Да, ${action.toLocaleLowerCase("ru")}`,
       secondRole: "Добавить агента",
       moveAction: "Перенести на другой аккаунт",
+      moveBlocked: (role: string) =>
+        `${role}: лимит исчерпан. Нет подходящего аккаунта для автоматического переноса.`,
       moveTo: "Аккаунт",
+      moveBillingWarning:
+        "ADE не подтвердил оплату по подписке. Перенос может повлечь расходы на API.",
       moveApply: "Перенести",
       moveClient: "Antigravity поддерживает один аккаунт.",
       moveNotAtLimit: "Доступно, когда сеанс остановился на лимите.",
@@ -882,6 +886,8 @@ export const ru: typeof en = {
         reading_unknown:
           "Не удалось узнать, сколько лимита осталось у этого аккаунта.",
         metered: "У этого аккаунта возможна доплата за превышение лимита.",
+        billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
+        unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
@@ -3731,7 +3737,8 @@ export const ru: typeof en = {
       order:
         "При запуске из проекта ADE предпочитает первый аккаунт каждого клиента в списке.",
       autoMove: "Автоматически переносить сеансы",
-      autoMoveNote: "Станет доступно после включения контроля расходов.",
+      autoMoveNote:
+        "При подтверждённом лимите переносит сеанс на разрешённую подписку без доплат.",
       share: "Доля проекта",
       shareChanged: (share: string) => `Доля проекта: ${share}.`,
       preferred: "Предпочтительные аккаунты",

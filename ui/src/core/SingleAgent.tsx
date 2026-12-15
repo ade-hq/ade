@@ -284,7 +284,11 @@ function AgentWaiting(props: {
                 onClick={() => props.onOpen()}
               >
                 <ArrowRight />
-                <span class="ov-row-main">{text.waiting[kind()]}</span>
+                <span class="ov-row-main">
+                  {props.terminal?.account_move_blocked
+                    ? strings.terminal.role.moveBlocked(props.terminal.title)
+                    : text.waiting[kind()]}
+                </span>
                 <span class="ov-row-meta">
                   {strings.overview.ago(minutes())}
                 </span>

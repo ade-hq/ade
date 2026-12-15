@@ -237,6 +237,7 @@ impl Manager {
             spawned: None,
             stopped_source: false,
             relaunch: Some(launch),
+            automatic: None,
         }
         .drive_with_hold(hold);
         receipt
@@ -341,6 +342,7 @@ impl Pending<'_> {
             cwd: src.row.cwd_canonical.as_path(),
             project: Some(&src.role.project_id),
             confirm_spend: false,
+            billing: None,
         })?;
         let mut db = self.store.lock().expect("store poisoned");
         if let Some(approval) = &launch.approval {

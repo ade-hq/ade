@@ -875,7 +875,11 @@ export const en = {
       confirmYes: (action: string) => `Yes, ${action.toLocaleLowerCase("en")}`,
       secondRole: "Add an agent",
       moveAction: "Move to another account",
+      moveBlocked: (role: string) =>
+        `${role} is at its limit. No eligible account for an automatic move.`,
       moveTo: "Account",
+      moveBillingWarning:
+        "ADE could not verify subscription billing. This move may incur API charges.",
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
       moveNotAtLimit: "Available when the session has stopped at its limit.",
@@ -892,6 +896,8 @@ export const en = {
         reading_full: "This account has no limit left.",
         reading_unknown: "Could not tell how much limit this account has left.",
         metered: "This account may charge beyond its limit.",
+        billing_route_unknown: "Subscription billing could not be verified.",
+        unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
       moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
@@ -3721,7 +3727,8 @@ export const en = {
       order:
         "The first account for each client is preferred when starting from this project.",
       autoMove: "Automatically move sessions",
-      autoMoveNote: "Available when spend caps can be enforced.",
+      autoMoveNote:
+        "At a verified limit, move to an allowed subscription that cannot incur extra charges.",
       share: "Project share",
       shareChanged: (share: string) => `Project share: ${share}.`,
       preferred: "Preferred accounts",

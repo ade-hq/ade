@@ -1,6 +1,7 @@
 //! Accounts registry and launch resolution (accounts.md sections 1–3).
 
 mod agy_usage;
+pub(crate) mod billing_route;
 mod claude_usage;
 pub mod codex;
 mod detection;
@@ -234,9 +235,6 @@ impl Service {
         settings: &AccountProjectSettings,
     ) -> Result<AccountProjectResult> {
         let saved = self.account_project(store, &settings.project_id)?.settings;
-        if settings.auto_move {
-            return Err(invalid("/args/auto_move", "auto_move_unavailable"));
-        }
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {

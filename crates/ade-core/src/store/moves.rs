@@ -16,8 +16,8 @@ use crate::{
     supervisor::timestamp,
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountMove, AccountMoveEvidence, MoveLoss, MoveOutcome,
-            MoveState, MoveTrigger, ResolvedBy,
+            AccountBinding, AccountClient, AccountMove, AccountMoveBlocked, AccountMoveEvidence,
+            MoveLoss, MoveOutcome, MoveState, MoveTrigger, ResolvedBy,
         },
         common::Error,
     },
@@ -95,12 +95,54 @@ const MOVES: &str = "SELECT m.*, EXISTS (SELECT 1 FROM roles r WHERE r.id = m.ro
                      FROM account_moves m";
 
 impl Store {
+    pub(crate) fn record_move_block(
+        &self,
+        block: &AccountMoveBlocked,
+        role_key: &str,
+        at: Millis,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO account_move_blocks
+             (block_id, terminal_id, role_key, client, from_account_id, evidence, skipped, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                block.block_id, block.terminal_id, role_key, enum_text(block.client)?,
+                block.from_account_id, to_json(&block.evidence)?, to_json(&block.skipped)?, at
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn account_move(&self, id: &str) -> Result<Option<MoveRecord>, StoreError> {
         read_one(
             &self.connection,
             &format!("{MOVES} WHERE m.move_id = ?1"),
             [id],
             record,
+        )
+    }
+
+    pub(crate) fn active_move_block(
+        &self,
+        terminal: &str,
+    ) -> Result<Option<AccountMoveBlocked>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM account_move_blocks WHERE terminal_id = ?1 AND cleared_at IS NULL
+             ORDER BY created_at DESC, block_id DESC LIMIT 1",
+            [terminal],
+            |row| {
+                Ok(AccountMoveBlocked {
+                    block_id: row.get("block_id")?,
+                    terminal_id: row.get("terminal_id")?,
+                    role_id: Some(row.get("role_key")?),
+                    client: from_text(row, "client")?,
+                    from_account_id: row.get("from_account_id")?,
+                    evidence: from_json(row, "evidence")?,
+                    skipped: from_json(row, "skipped")?,
+                    created_at: timestamp(row.get("created_at")?),
+                })
+            },
         )
     }
 
@@ -230,6 +272,12 @@ pub(super) fn put_move(connection: &Connection, record: &MoveRecord) -> Result<(
             record.finished_at,
         ],
     )?;
+    if record.state == MoveState::Done || record.outcome == Some(MoveOutcome::OldLost) {
+        connection.execute(
+            "UPDATE account_move_blocks SET cleared_at = ?2 WHERE role_key = ?1 AND cleared_at IS NULL",
+            params![record.role_key, record.updated_at],
+        )?;
+    }
     Ok(())
 }
 

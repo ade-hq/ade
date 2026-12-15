@@ -186,6 +186,14 @@ pub(crate) fn idle_at_limit(
     last_write: Option<i64>,
     at: i64,
 ) -> Result<(), &'static str> {
+    limit_prompt_at(state, last_write, at).map(drop)
+}
+
+pub(crate) fn limit_prompt_at(
+    state: &Generation,
+    last_write: Option<i64>,
+    at: i64,
+) -> Result<i64, &'static str> {
     if state.binding.session.verification != AdapterVerification::Verified {
         return Err("no_session_id");
     }
@@ -211,7 +219,7 @@ pub(crate) fn idle_at_limit(
     if last_write.is_some_and(|write| write >= recorded) {
         return Err("not_idle");
     }
-    Ok(())
+    Ok(recorded)
 }
 
 /// The display state of a verified Codex binding from its bound session's rollout (adapters.md
