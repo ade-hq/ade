@@ -129,7 +129,7 @@ mod tests {
         assert!(writer.priority(reply.to_vec()).is_ok());
         tab.holds(reply);
         writer.release_handover_hold();
-        assert!(writer.resting_since(None));
+        assert!(writer.resting_since(writer.last_write()));
         let _ = writer.reserve_input(1).unwrap().submit(b"x".to_vec());
         tab.holds(b"\x1b[1;1Rx");
         writer.stop();
