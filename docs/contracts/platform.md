@@ -1285,7 +1285,7 @@ Secret Service implementations keep attributes unencrypted for lookup (spec, loo
 
 The Linux client is the pure-Rust `oo7` crate (MIT), not libsecret, the C library the task names next to Secret Service. Both speak the same D-Bus API; `oo7` avoids linking a C library and GLib into the core and needs nothing from the build machine. This is a deliberate choice, and L2 may raise it with the lead.
 
-## 7. Sandbox hook (interface only)
+## 7. Sandbox hook
 
 ```rust
 pub trait Sandbox: Send + Sync {
@@ -1301,19 +1301,32 @@ pub enum SandboxCapability {
 
 #[derive(Clone, Debug)]
 pub struct SandboxProfile {
-    pub read_only: Vec<PathBuf>,
-    pub read_write: Vec<PathBuf>,
-    /// Not visible inside: other roles' homes and keys.
-    pub hidden: Vec<PathBuf>,
+    /// Apply in order. A later child mount can narrow an earlier directory bind.
+    pub mounts: Vec<SandboxMount>,
     pub network: NetworkPolicy,
     pub die_with_parent: bool,
 }
+
+#[derive(Clone, Debug)]
+pub enum SandboxMount {
+    Bind { source: PathBuf, destination: PathBuf, access: MountAccess },
+    BindFile { source: Arc<File>, destination: PathBuf, access: MountAccess },
+    Tmpfs { destination: PathBuf, access: MountAccess },
+    Mask { destination: PathBuf },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MountAccess { ReadOnly, ReadWrite }
 
 #[derive(Clone, Copy, Debug)]
 pub enum NetworkPolicy { Host, None }
 ```
 
-In S1 every implementation returns `SandboxCapability::None`, `wrap` returns `Unsupported`, and `LaunchSpec::sandbox` must be `None`. ADE-228 supersedes ADE-1b's plan to sandbox every Linux role. The implementation card adds Bubblewrap on Linux for roles that select `worktree` (adapters.md 2.1.1, control.md 4.1). `off` is the default. Windows and macOS report `None` with their platform reason until their own card. Keep the controlling PTY in the wrapped launch and pass the existing generation capability by its file path (control.md 3.2).
+In S1 every implementation returns `SandboxCapability::None`, `wrap` returns `Unsupported`, and `LaunchSpec::sandbox` must be `None`. ADE-228 supersedes ADE-1b's plan to sandbox every Linux role. The implementation adds Bubblewrap on Linux for roles that select `worktree` (adapters.md 2.1.1, control.md 4.1). `off` is the default. Windows and macOS report `None` with their platform reason until their own card.
+
+Use absolute paths. Resolve and validate host paths before wrapping. Open `BindFile` sources without following links, and carry the open descriptors through the wrapper until it installs the mounts. This stops a changed link from selecting the wrong file between validation and launch. Overlay read-only entries after writable ancestors. In particular, mounting a writable admin directory must leave the files that point it back to the shared repository read-only. `Tmpfs` supports the private writable `/tmp` and any private parent views the client needs. `Mask` hides the named host path. The platform owns the process and device mounts and the bounded setup confirmation. The core supplies the generation's files and capability by path (control.md 3.2).
+
+Keep the controlling PTY in the wrapped launch. The role gets its own PTY, with Bubblewrap launching the client directly on the slave. There is no unsandboxed command interpreter on that slave to execute injected input. On the ADE-228 baseline, the Unix platform starts `spec.program` directly and gives the child the controlling terminal (`crates/ade-platform/src/unix/process.rs:13-32,57-73`). The core passes the agent spec to the PTY (`crates/ade-core/src/pty/lifecycle.rs:570-591`).
 
 ## 8. WebView differences the UI must handle
 
