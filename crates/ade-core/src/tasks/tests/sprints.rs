@@ -37,6 +37,149 @@ fn as_role(
 }
 
 #[test]
+fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
+    run(async {
+        let core = Core::start();
+        let mut board = core.owner(&FEATURES).await;
+        board.ready().await;
+        let project = core.seed_project("shop");
+        let other = core.seed_project("other");
+        let db = Connection::open(core.database()).unwrap();
+        let (_, proof) = mail::approved_session(&db, &project, "planner", "pm");
+        let mut planner = mail::cli(&core, &proof).await;
+        let mut other_owner = core.owner(&FEATURES).await;
+        other_owner.ready().await;
+        let subscribed = board
+            .request(
+                "events.subscribe",
+                json!({"topics":["tasks"],"project_id":project}),
+                None,
+            )
+            .await;
+        planned(&mut other_owner, &other).await;
+        let sprint = planned(&mut planner, &project).await;
+        let created = board.read().await;
+        assert_eq!(created["name"], "sprint.changed");
+        assert_eq!(created["sub"], result(&subscribed)["sub"]);
+        assert_eq!(
+            created["data"],
+            json!({"project_id":project,"sprint_id":sprint,"action":"created"})
+        );
+
+        let patch = json!({"project_id":project,"sprint_id":sprint,"patch":{"name":"Release"}});
+        let op_id = Uuid::now_v7();
+        let updated = planner
+            .request("sprint.update", patch.clone(), Some(op_id))
+            .await;
+        assert_eq!(result(&updated)["sprint"]["name"], "Release");
+        let event = board.read().await;
+        assert_eq!(event["name"], "sprint.changed");
+        assert_eq!(event["data"]["action"], "updated");
+        assert_eq!(event["data"]["sprint_id"], sprint);
+        let replay = planner.request("sprint.update", patch, Some(op_id)).await;
+        assert_eq!(result(&updated), result(&replay));
+
+        let start = json!({"project_id":project,"sprint_id":sprint});
+        result(&write(&mut planner, "sprint.start", start).await);
+        let started = board.read().await;
+        assert_eq!(started["name"], "sprint.changed");
+        assert_eq!(started["data"]["action"], "started");
+
+        let card = write(
+            &mut other_owner,
+            "task.create",
+            json!({"project_id":project,"title":"Ship the board","kind":"routine","board":{"sprint_id":sprint}}),
+        ).await;
+        let card_id = &result(&card)["task"]["id"];
+        assert_eq!(board.read().await["name"], "task.updated");
+        let assigned = board.read().await;
+        assert_eq!(assigned["name"], "sprint.membership_changed");
+        assert_eq!(assigned["data"]["project_id"], project);
+
+        for destination in [Value::Null, sprint.clone()] {
+            let updated = write(
+                &mut other_owner,
+                "task.update",
+                json!({"task_id":card_id,"board":{"sprint_id":destination}}),
+            )
+            .await;
+            assert_eq!(result(&updated)["task"]["board"]["sprint_id"], destination);
+            assert_eq!(board.read().await["name"], "task.updated");
+            assert_eq!(board.read().await["name"], "sprint.membership_changed");
+        }
+
+        let mut completion = json!({"project_id":project,"sprint_id":sprint,"destination_id":null});
+        let preview = planner
+            .request("sprint.preview", completion.clone(), None)
+            .await;
+        completion["preview_token"] = result(&preview)["preview_token"].clone();
+        result(&write(&mut planner, "sprint.complete", completion).await);
+        let moved = board.read().await;
+        assert_eq!(moved["name"], "task.updated");
+        assert_eq!(&moved["data"]["task"]["id"], card_id);
+        assert_eq!(moved["data"]["task"]["board"]["sprint_id"], Value::Null);
+        let completed = board.read().await;
+        assert_eq!(completed["name"], "sprint.changed");
+        assert_eq!(completed["data"]["action"], "completed");
+        assert_eq!(board.read().await["name"], "sprint.membership_changed");
+    });
+}
+
+#[test]
+fn sprint_preview_includes_staying_cards_outside_the_task_page() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let sprint = planned(&mut owner, &project).await;
+        result(
+            &write(
+                &mut owner,
+                "sprint.start",
+                json!({"project_id":project,"sprint_id":sprint}),
+            )
+            .await,
+        );
+        let mut expected = Vec::new();
+        for (status, reason, title) in [
+            ("done", "done", "Published the changelog"),
+            ("todo", "archived", "Keep the original draft"),
+        ] {
+            let reply = write(
+                &mut owner,
+                "task.create",
+                json!({"project_id":project,"title":title,"kind":"routine","board":{"sprint_id":sprint,"status":status}}),
+            ).await;
+            let task = &result(&reply)["task"];
+            if reason == "archived" {
+                result(&write(&mut owner, "task.archive", json!({"task_id":task["id"]})).await);
+            }
+            expected.push(json!({"task_id":task["id"],"key":task["key"],"title":title,"status":status,"reason":reason}));
+        }
+        let page = owner
+            .request(
+                "task.list",
+                json!({"project_id":project,"limit":1,"board":{"archived":false}}),
+                None,
+            )
+            .await;
+        assert_eq!(result(&page)["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(result(&page)["tasks"][0]["id"], expected[0]["task_id"]);
+        let preview = owner
+            .request(
+                "sprint.preview",
+                json!({"project_id":project,"sprint_id":sprint,"destination_id":null}),
+                None,
+            )
+            .await;
+        let preview = result(&preview);
+        assert_eq!(preview["tasks"], json!([]));
+        assert_eq!(preview["staying"], json!(expected));
+    });
+}
+
+#[test]
 fn sprint_membership_and_completion_refuse_invalid_sources_and_targets() {
     run(async {
         let core = Core::start();
