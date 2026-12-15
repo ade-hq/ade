@@ -1228,6 +1228,12 @@ export const ru: typeof en = {
       full: "В проекте 100 встреч. Удалите одну, чтобы импортировать новую.",
       unsupported: "Для локальной расшифровки нужен 64-разрядный Linux.",
     },
+    deleteMenu: "Удалить",
+    deleteItem: {
+      audio: "Запись",
+      transcript: "Расшифровку",
+      meeting: "Встречу",
+    },
     remove: {
       audio: "Удалить запись",
       transcript: "Удалить расшифровку",

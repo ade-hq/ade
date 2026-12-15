@@ -109,6 +109,7 @@ export function MoreMenu(props: {
    * panel keeps `label`.
    */
   toggle?: JSX.Element;
+  toggleRef?: (button: HTMLButtonElement) => void;
   children: JSX.Element;
 }) {
   const id = createUniqueId();
@@ -154,7 +155,10 @@ export function MoreMenu(props: {
         title={props.label}
         aria-expanded={open() ? "true" : "false"}
         aria-controls={id}
-        ref={(element) => (toggle = element)}
+        ref={(element) => {
+          toggle = element;
+          props.toggleRef?.(element);
+        }}
         onClick={() => setOpen((shown) => !shown)}
       >
         {props.toggle ?? <MoreIcon />}

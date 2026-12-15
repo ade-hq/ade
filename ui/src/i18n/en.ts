@@ -1240,6 +1240,12 @@ export const en = {
       full: "This project has 100 meetings. Delete one to import another.",
       unsupported: "Local transcription is available on 64-bit Linux hosts.",
     },
+    deleteMenu: "Delete",
+    deleteItem: {
+      audio: "Audio",
+      transcript: "Transcript",
+      meeting: "Meeting",
+    },
     remove: {
       audio: "Delete audio",
       transcript: "Delete transcript",

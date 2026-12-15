@@ -139,13 +139,16 @@
 
 .meeting-action-row {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
 }
 
-.meeting-delete {
-  min-inline-size: min-content;
-  padding-inline: var(--space-2);
-  overflow-wrap: normal;
+.meeting-delete-menu .more-menu-toggle.more-menu-text {
+  min-block-size: var(--touch-target);
+}
+
+.meeting-delete-menu .more-menu-list > button:not(:disabled) {
+  color: var(--danger);
 }
 
 .meeting-delete:not(:disabled) {

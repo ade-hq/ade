@@ -16,16 +16,24 @@ for (const width of [390, 1024, 1200, 1440]) {
 
     const panel = page.getByRole("tabpanel", { name: "Встречи", exact: true });
     const transcript = panel.getByRole("article");
-    const deleteAudio = transcript.getByRole("button", {
-      name: "Удалить запись",
+    const deleteMenu = transcript.getByRole("button", {
+      name: "Удалить",
       exact: true,
     });
-    const deleteTranscript = transcript.getByRole("button", {
-      name: "Удалить расшифровку",
+    const choices = transcript.getByRole("group", {
+      name: "Удалить",
       exact: true,
     });
-    const remove = transcript.getByRole("button", {
-      name: "Удалить встречу",
+    const deleteAudio = choices.getByRole("button", {
+      name: "Запись",
+      exact: true,
+    });
+    const deleteTranscript = choices.getByRole("button", {
+      name: "Расшифровку",
+      exact: true,
+    });
+    const remove = choices.getByRole("button", {
+      name: "Встречу",
       exact: true,
     });
     await expect(
@@ -39,8 +47,6 @@ for (const width of [390, 1024, 1200, 1440]) {
         exact: true,
       }),
     ).toBeVisible();
-    await expect(deleteAudio).toBeVisible();
-    await expect(deleteTranscript).toBeVisible();
     await expect(
       transcript.getByRole("heading", { name: "Расшифровка" }),
     ).toBeVisible();
@@ -62,25 +68,34 @@ for (const width of [390, 1024, 1200, 1440]) {
       if (!list || !detail) throw new Error("Meeting list or detail is absent");
       expect(list.x + list.width).toBeLessThanOrEqual(detail.x);
       expect(list.y).toBe(detail.y);
-      const [audio, text, meeting] = await Promise.all(
-        [deleteAudio, deleteTranscript, remove].map((button) =>
-          button.boundingBox(),
-        ),
-      );
-      if (!audio || !text || !meeting)
-        throw new Error("Delete action is absent");
-      expect(text.y).toBe(audio.y);
-      expect(meeting.y).toBe(audio.y);
     }
     await shot(page, {
       path: info.outputPath(`meetings-${width}.png`),
       animations: "disabled",
     });
 
+    await deleteMenu.press("Enter");
+    await expect(deleteMenu).toHaveAttribute("aria-expanded", "true");
+    await expect(deleteAudio).toBeVisible();
+    await expect(deleteTranscript).toBeVisible();
+    await expect(remove).toBeVisible();
+    if (width === 1200) {
+      await shot(page, {
+        path: info.outputPath("meetings-delete-menu-1200.png"),
+        animations: "disabled",
+      });
+    }
+    await page.keyboard.press("Tab");
+    await expect(deleteAudio).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(choices).toBeHidden();
+    await expect(deleteMenu).toBeFocused();
+
     for (const [action, name] of [
       [deleteAudio, "Удалить запись"],
       [deleteTranscript, "Удалить расшифровку"],
     ] as const) {
+      await deleteMenu.click();
       await action.click();
       const confirm = transcript.getByRole("group", { name, exact: true });
       await expect(
@@ -89,7 +104,10 @@ for (const width of [390, 1024, 1200, 1440]) {
       await confirm
         .getByRole("button", { name: "Отмена", exact: true })
         .click();
+      await expect(deleteMenu).toBeFocused();
+      await deleteMenu.click();
       await expect(action).toBeVisible();
+      await deleteMenu.click();
     }
 
     await panel.getByRole("button", { name: /Планирование недели/ }).click();
@@ -101,7 +119,9 @@ for (const width of [390, 1024, 1200, 1440]) {
       exact: true,
     });
     await expect(retry).toBeEnabled();
+    await deleteMenu.click();
     await expect(remove).toBeEnabled();
+    await deleteMenu.click();
     await shot(page, {
       path: info.outputPath(`meetings-failed-${width}.png`),
       animations: "disabled",
@@ -118,6 +138,7 @@ for (const width of [390, 1024, 1200, 1440]) {
       await expect(
         transcript.getByRole("heading", { name: title, exact: true }),
       ).toBeVisible();
+      await deleteMenu.click();
       await remove.click();
       await transcript
         .getByRole("group", { name: "Удалить встречу", exact: true })

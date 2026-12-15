@@ -8,6 +8,8 @@ import {
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Meetings_meeting as Meeting } from "../ipc/wire.generated";
+import { ChevronDown } from "../shell/icons";
+import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import { demoMeetings, hasDemoMeetings } from "./demo";
 import { meetingError } from "./errors";
@@ -58,6 +60,7 @@ export function MeetingsPanel(props: {
   const [importForm, setImportForm] = createSignal<{ previous?: Meeting }>();
   const [busy, setBusy] = createSignal(false);
   const [confirm, setConfirm] = createSignal<Target>();
+  let deleteToggle: HTMLButtonElement | undefined;
   const titleId = createUniqueId();
   const scope = { project_id: props.projectId };
   const selectedMeeting = () =>
@@ -327,34 +330,45 @@ export function MeetingsPanel(props: {
                                     {text.retry}
                                   </button>
                                 </Show>
-                                <Show when={item().audio_present}>
-                                  <button
-                                    type="button"
-                                    class="meeting-delete"
-                                    disabled={busy()}
-                                    onClick={() => setConfirm("audio")}
-                                  >
-                                    {text.remove.audio}
-                                  </button>
-                                </Show>
-                                <Show when={item().transcript_present}>
-                                  <button
-                                    type="button"
-                                    class="meeting-delete"
-                                    disabled={busy()}
-                                    onClick={() => setConfirm("transcript")}
-                                  >
-                                    {text.remove.transcript}
-                                  </button>
-                                </Show>
-                                <button
-                                  type="button"
-                                  class="meeting-delete"
-                                  disabled={busy()}
-                                  onClick={() => setConfirm("meeting")}
+                                <MoreMenu
+                                  class="meeting-delete-menu"
+                                  label={text.deleteMenu}
+                                  toggle={
+                                    <>
+                                      {text.deleteMenu}
+                                      <ChevronDown />
+                                    </>
+                                  }
+                                  toggleRef={(button) =>
+                                    (deleteToggle = button)
+                                  }
                                 >
-                                  {text.remove.meeting}
-                                </button>
+                                  <Show when={item().audio_present}>
+                                    <button
+                                      type="button"
+                                      disabled={busy()}
+                                      onClick={() => setConfirm("audio")}
+                                    >
+                                      {text.deleteItem.audio}
+                                    </button>
+                                  </Show>
+                                  <Show when={item().transcript_present}>
+                                    <button
+                                      type="button"
+                                      disabled={busy()}
+                                      onClick={() => setConfirm("transcript")}
+                                    >
+                                      {text.deleteItem.transcript}
+                                    </button>
+                                  </Show>
+                                  <button
+                                    type="button"
+                                    disabled={busy()}
+                                    onClick={() => setConfirm("meeting")}
+                                  >
+                                    {text.deleteItem.meeting}
+                                  </button>
+                                </MoreMenu>
                               </div>
                             }
                           >
@@ -364,7 +378,14 @@ export function MeetingsPanel(props: {
                                 role="group"
                                 aria-label={text.remove[target()]}
                               >
-                                <p>{text.confirmRemove[target()]}</p>
+                                <p
+                                  tabindex="-1"
+                                  ref={(prompt) =>
+                                    queueMicrotask(() => prompt.focus())
+                                  }
+                                >
+                                  {text.confirmRemove[target()]}
+                                </p>
                                 <button
                                   type="button"
                                   class="meeting-delete"
@@ -377,7 +398,10 @@ export function MeetingsPanel(props: {
                                   type="button"
                                   class="quiet"
                                   disabled={busy()}
-                                  onClick={() => setConfirm(undefined)}
+                                  onClick={() => {
+                                    setConfirm(undefined);
+                                    queueMicrotask(() => deleteToggle?.focus());
+                                  }}
                                 >
                                   {text.cancel}
                                 </button>
