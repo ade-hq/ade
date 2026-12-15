@@ -176,6 +176,10 @@ fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)
 }
 
 fn local_client() -> io::Result<Client> {
+    #[allow(
+        deprecated,
+        reason = "reqwest initializes TLS even for loopback HTTP and ADE ships the ring provider"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .no_proxy()
@@ -238,8 +242,20 @@ impl Endpoint {
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.request_with_query(method, path, &[])
+    }
+
+    fn request_with_query(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> RequestBuilder {
         let mut url = self.url.clone();
         url.set_path(path);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query.iter().copied());
+        }
         self.http
             .request(method, url)
             .basic_auth("opencode", Some(&self.password))
@@ -351,22 +367,24 @@ impl Endpoint {
 
     pub(crate) async fn messages(&self, id: &str, cursor: Option<&str>) -> io::Result<Value> {
         let route = format!("/api/session/{id}/message");
-        let mut request = self
-            .request(Method::GET, &route)
-            .query(&[("limit", "50"), ("type", "assistant")]);
-        if let Some(cursor) = cursor {
-            request = request.query(&[("cursor", cursor)]);
-        } else {
-            request = request.query(&[("order", "desc")]);
-        }
-        body(request).await
+        let page = cursor.map_or(("order", "desc"), |cursor| ("cursor", cursor));
+        body(self.request_with_query(
+            Method::GET,
+            &route,
+            &[("limit", "50"), ("type", "assistant"), page],
+        ))
+        .await
     }
 
     pub(crate) async fn quota(&self) -> io::Result<Value> {
+        let directory = self.cwd.to_str().ok_or_else(unavailable)?;
         let response = response_ok(
-            self.request(Method::GET, "/api/experimental/usage/limits")
-                .query(&[("directory", &self.cwd)])
-                .timeout(QUOTA_TIMEOUT),
+            self.request_with_query(
+                Method::GET,
+                "/api/experimental/usage/limits",
+                &[("directory", directory)],
+            )
+            .timeout(QUOTA_TIMEOUT),
         )
         .await?;
         let envelope = decode_body(response).await?;
@@ -482,11 +500,15 @@ mod tests {
     // requests declared here, including on each pin's error paths.
     async fn fixture(
         cwd: PathBuf,
-        responses: Vec<(&'static str, &'static str, Value)>,
+        responses: Vec<(&str, &'static str, Value)>,
     ) -> (Endpoint, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let endpoint = Endpoint::fixture(&url, cwd);
+        let responses: Vec<_> = responses
+            .into_iter()
+            .map(|(route, status, body)| (route.to_owned(), status, body))
+            .collect();
         let server = tokio::spawn(async move {
             for (route, status, data) in responses {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -511,6 +533,56 @@ mod tests {
             }
         });
         (endpoint, server)
+    }
+
+    #[tokio::test]
+    async fn console_limits_require_a_successful_response_from_the_owned_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let mut query = Url::parse("http://127.0.0.1").unwrap();
+        query
+            .query_pairs_mut()
+            .append_pair("directory", worktree.to_str().unwrap());
+        let request = format!(
+            "GET /api/experimental/usage/limits?{} HTTP/1.1",
+            query.query().unwrap()
+        );
+        let limits: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/opencode/v2/limits.json"
+        ))
+        .unwrap();
+        let no_go = json!({"go":null,"budgets":limits["budgets"]});
+        let other = worktree.join("other");
+        std::fs::create_dir(&other).unwrap();
+        for (status, directory, data, expected) in [
+            ("200 OK", &worktree, limits, Some(3)),
+            ("200 OK", &worktree, no_go, Some(1)),
+            ("200 OK", &worktree, Value::Null, None),
+            ("200 OK", &other, json!({"budgets":[]}), None),
+            ("503 Service Unavailable", &worktree, Value::Null, None),
+        ] {
+            let (endpoint, server) = fixture(
+                worktree.clone(),
+                vec![(
+                    &request,
+                    status,
+                    json!({"location":{"directory":directory},"data":data}),
+                )],
+            )
+            .await;
+            let result = endpoint.quota().await;
+            if directory != &worktree || status != "200 OK" {
+                assert!(result.is_err());
+            }
+            let reading = result
+                .ok()
+                .and_then(|data| super::super::quota::read(data, 1));
+            assert_eq!(reading.map(|reading| reading.windows.len()), expected);
+            tokio::time::timeout(REQUEST_TIMEOUT, server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -568,6 +640,76 @@ mod tests {
                     .is_err()
             );
             tokio::time::timeout(REQUEST_TIMEOUT, task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_tabs_select_sessions_on_their_own_account_servers() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let tmp_a = worktree.join("account-a");
+        let tmp_b = worktree.join("account-b");
+        let (mut a, server_a) = fixture(
+            worktree.clone(),
+            vec![
+                (
+                    "GET /api/info HTTP/1.1",
+                    "200 OK",
+                    json!({"version":"2.4.1","pid":41,"paths":{"tmp":tmp_a}}),
+                ),
+                (
+                    "GET /api/session/ses_a HTTP/1.1",
+                    "200 OK",
+                    json!({"data":{"id":"ses_a","location":{"directory":worktree}}}),
+                ),
+            ],
+        )
+        .await;
+        let (mut b, server_b) = fixture(
+            worktree.clone(),
+            vec![
+                (
+                    "GET /api/info HTTP/1.1",
+                    "200 OK",
+                    json!({"version":"2.5.1","pid":42,"paths":{"tmp":tmp_b}}),
+                ),
+                (
+                    "GET /api/session/ses_a HTTP/1.1",
+                    "404 Not Found",
+                    Value::Null,
+                ),
+                (
+                    "GET /api/info HTTP/1.1",
+                    "200 OK",
+                    json!({"version":"2.5.1","pid":42,"paths":{"tmp":tmp_b}}),
+                ),
+                (
+                    "GET /api/session/ses_b HTTP/1.1",
+                    "200 OK",
+                    json!({"data":{"id":"ses_b","location":{"directory":worktree}}}),
+                ),
+            ],
+        )
+        .await;
+        a.scoped_tmp = Some(tmp_a);
+        b.scoped_tmp = Some(tmp_b);
+        let (selected, wrong_account) = tokio::join!(
+            a.select_session("2.4.1", 41, Some("ses_a"), None),
+            b.select_session("2.5.1", 42, Some("ses_a"), None)
+        );
+        assert_eq!(selected.unwrap(), "ses_a");
+        assert!(wrong_account.is_err());
+        assert_eq!(
+            b.select_session("2.5.1", 42, Some("ses_b"), None)
+                .await
+                .unwrap(),
+            "ses_b"
+        );
+        for server in [server_a, server_b] {
+            tokio::time::timeout(REQUEST_TIMEOUT, server)
                 .await
                 .unwrap()
                 .unwrap();

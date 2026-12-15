@@ -5,12 +5,14 @@ import { join } from "node:path";
 import plugin from "../../../../src/agents/opencode/tool-environment.mjs";
 
 const [root, pin, ownerConfig] = process.argv.slice(2);
+const ownerPath = (name) =>
+  ownerConfig === "explicit" ? join(root, name) : "";
 const fixtures = [
-  ["XDG_CONFIG_HOME", ownerConfig === "explicit" ? join(root, "owner-config") : ""],
-  ["XDG_DATA_HOME", join(root, "owner-data")],
-  ["XDG_CACHE_HOME", join(root, "owner-cache")],
-  ["XDG_STATE_HOME", join(root, "owner-state")],
-  ["TMPDIR", join(root, "owner-temp")],
+  ["XDG_CONFIG_HOME", ownerPath("owner-config")],
+  ["XDG_DATA_HOME", ownerPath("owner-data")],
+  ["XDG_CACHE_HOME", ownerPath("owner-cache")],
+  ["XDG_STATE_HOME", ownerPath("owner-state")],
+  ["TMPDIR", ownerPath("owner-temp")],
 ];
 const owner = { HOME: root, PATH: process.env.PATH };
 if (process.env.SystemRoot) owner.SystemRoot = process.env.SystemRoot;
@@ -45,30 +47,43 @@ await plugin.setup({
 assert.ok(called);
 const shellEnv = pin === "2.4.1" ? { ...client, ...hookEnv } : hookEnv;
 const fakeGh = join(root, "fake-gh.mjs");
-writeFileSync(fakeGh, `
+writeFileSync(
+  fakeGh,
+  `
   import { readFileSync } from "node:fs";
   import { join } from "node:path";
   const config = process.env.XDG_CONFIG_HOME || join(process.env.HOME, ".config");
   process.stdout.write(readFileSync(join(config, "gh", "config"), "utf8"));
-`);
+`,
+);
 const nested = join(root, "nested-tool.mjs");
-writeFileSync(nested, `
+writeFileSync(
+  nested,
+  `
   import { spawnSync } from "node:child_process";
   const child = spawnSync(process.execPath, [process.argv[2]], { encoding: "utf8", timeout: 3000 });
   if (child.status !== 0) process.exit(1);
   process.stdout.write(child.stdout);
-`);
+`,
+);
 const identity = spawnSync(process.execPath, [nested, fakeGh], {
-  env: shellEnv, encoding: "utf8", timeout: 5000,
+  env: shellEnv,
+  encoding: "utf8",
+  timeout: 5000,
 });
 assert.equal(identity.status, 0);
 assert.equal(identity.stdout, "fixture-user");
 const git = spawnSync("git", ["config", "--global", "user.name"], {
-  env: shellEnv, encoding: "utf8", timeout: 5000,
+  env: shellEnv,
+  encoding: "utf8",
+  timeout: 5000,
 });
 assert.equal(git.status, 0);
 assert.equal(git.stdout.trim(), "fixture-user");
-assert.equal(readFileSync(join(config, "gh", "config"), "utf8"), identity.stdout);
+assert.equal(
+  readFileSync(join(config, "gh", "config"), "utf8"),
+  identity.stdout,
+);
 for (const [name, value] of fixtures) {
   assert.equal(shellEnv[name], value);
   assert.equal(process.env[name], client[name]);

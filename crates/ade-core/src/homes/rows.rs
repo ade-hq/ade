@@ -187,6 +187,7 @@ pub fn classify(client: Client, rel: &str) -> Class {
                 }
             }
         },
+        Client::OpenCode2 => Class::Unknown,
     }
 }
 
@@ -313,6 +314,7 @@ impl HomeSpec {
                     .starts_with(".gemini/config/")
                     .then(|| self.shared(scratch_rel, ".gemini/config"))
             }
+            Client::OpenCode2 => None,
         }
     }
 }

@@ -522,6 +522,49 @@ fn disabled_opencode_refuses_account_admission_and_leaves_plain_terminal_xdg_alo
     );
 }
 
+#[test]
+fn rulesync_can_use_an_xdg_neighbor_but_cannot_use_an_opencode_client_directory() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".qwen");
+    let sibling = fx.dir("fixture-config/rulesync");
+    let rules = fx.dir("fixture-config/rulesync/.rulesync/rules");
+    fs::write(
+        sibling.join("rulesync.jsonc"),
+        r#"{"targets":["qwencode"],"features":["rules"]}"#,
+    )
+    .unwrap();
+    fs::write(rules.join("team.md"), "fixture source").unwrap();
+    let mut args = register_args("qwen_code", &home);
+    args["projection"] = json!("none");
+    let account = ok(fx.write("account.register", args))["account"].clone();
+    let id = account_id(&account);
+    let options = ok(fx.read("account.generator.get", json!({"account_id":id})));
+    assert!(
+        options["sources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(sibling))
+    );
+    for relative in [
+        "fixture-config/opencode",
+        ".local/share/opencode",
+        ".cache/opencode",
+        ".local/state/opencode",
+    ] {
+        let directory = fx.dir(relative);
+        assert_eq!(
+            refusal(
+                fx.read(
+                    "account.generator.get",
+                    json!({"account_id":id,"source":directory})
+                ),
+                "invalid_argument"
+            )["reason"],
+            "rulesync_source_inside_account"
+        );
+    }
+}
+
 fn account_id(account: &Value) -> &str {
     account["id"].as_str().unwrap()
 }
@@ -602,6 +645,10 @@ fn detects_only_documented_fixture_homes_and_leaves_their_tree_unchanged() {
     assert_eq!(opencode["launch_available"], false);
     assert_eq!(opencode["installed"], false);
     assert_eq!(opencode["multi_account"], true);
+    assert_eq!(
+        opencode["default_home"],
+        json!(config.parent().unwrap().join("opencode"))
+    );
     assert!(opencode["program"].is_null() && opencode["version"].is_null());
     assert!(opencode["home_variable"].is_null());
     assert_eq!(

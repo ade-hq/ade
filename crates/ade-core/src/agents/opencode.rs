@@ -277,3 +277,163 @@ pub(crate) fn write_tool_plugin(platform: &Platform, dir: &Path) -> io::Result<(
 pub(crate) fn generated_files() -> [PathBuf; 2] {
     [PathBuf::from(SETTINGS), PathBuf::from(TOOL_PLUGIN)]
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, process::Command};
+
+    use super::*;
+    use crate::{
+        agents::{
+            claude::LaunchAccount,
+            mcp::{HomeKind, McpAttach, Variables, launch_set},
+        },
+        homes::mcp_record::McpCatalogue,
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    struct NoVariables;
+
+    impl Variables for NoVariables {
+        fn get(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn executable_discovery_requires_a_pinned_version_in_the_scoped_environment() {
+        use ade_platform::fake::{FakeConfig, platform};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+        let home = root.path().join("account");
+        let explicit = root.path().join("opencode2");
+        let fallback = root.path().join("opencode");
+        let mut environment = Environment::new();
+        environment.set("PATH", std::env::join_paths([root.path()]).unwrap());
+        let scoped = isolated_environment(environment, &home);
+        for (program, version) in [(&explicit, "1.19.6"), (&fallback, "2.4.1")] {
+            let home = home.clone();
+            machine.register_program(
+                program,
+                Arc::new(move |ctx, args| {
+                    assert_eq!(args, ["--version"]);
+                    for root in OPENCODE_ROOTS {
+                        assert_eq!(
+                            ctx.environment().get(OsStr::new(root.variable)),
+                            Some(home.join(root.account_child).as_os_str())
+                        );
+                    }
+                    ctx.write_out(format!("{version}\n").as_bytes()).unwrap();
+                }),
+            );
+        }
+        assert_eq!(
+            LaunchAccount::qualified_opencode(&platform, root.path(), &scoped).unwrap(),
+            (fallback, "2.4.1".into())
+        );
+        machine.register_program(
+            &explicit,
+            Arc::new(|ctx, _| {
+                ctx.write_out(b"2.5.1\n").unwrap();
+            }),
+        );
+        assert_eq!(
+            LaunchAccount::qualified_opencode(&platform, root.path(), &scoped).unwrap(),
+            (explicit, "2.5.1".into())
+        );
+    }
+
+    #[test]
+    fn local_mcp_child_receives_owner_homes_while_opencode_keeps_the_account_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let account_root = root.path().join("account");
+        let owner_config = root.path().join("owner-config");
+        let mut env = Environment::new();
+        env.set("XDG_CONFIG_HOME", owner_config.as_os_str());
+        env.set("HOME", root.path().as_os_str());
+        for name in ["PATH", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(name) {
+                env.set(name, value);
+            }
+        }
+        let catalogue = json!({"mcpServers":{"local":{
+            "command":"node",
+            "args":["--eval", "process.stdout.write(JSON.stringify([process.env.XDG_CONFIG_HOME, process.env.XDG_DATA_HOME]))"]
+        }}});
+        let catalogue = McpCatalogue::parse(Some(catalogue.to_string().as_bytes()), None, None);
+        let set = launch_set(
+            &catalogue,
+            &BTreeMap::new(),
+            AccountClient::OpenCode2,
+            HomeKind::Kept,
+            &[],
+            None,
+        );
+        for version in ["2.4.1", "2.5.1"] {
+            let account = LaunchAccount {
+                account_id: "account".into(),
+                resolved_by: ResolvedBy::Explicit,
+                kind: AccountKind::Subscription,
+                program: root.path().join("opencode2"),
+                home: Some(account_root.clone()),
+                client_version: Some(version.into()),
+            };
+            let mut plan = launch(
+                LaunchRequest {
+                    terminal_id: "terminal",
+                    role_id: "role",
+                    generation: 1,
+                    cwd: root.path(),
+                    owner_home: root.path(),
+                    account: &account,
+                    resume: None,
+                    model: None,
+                    effort: None,
+                    prompt: None,
+                    title: "Fixture",
+                    forwarder: root.path(),
+                    generation_dir: root.path(),
+                },
+                env.clone(),
+                1000,
+            )
+            .unwrap();
+            assert_eq!(
+                plan.attach_catalogue(&set, &NoVariables, root.path(), None),
+                McpAttach::Attached {
+                    names: vec!["local".into()],
+                    missing: vec![]
+                }
+            );
+            let settings = plan.settings.take().unwrap();
+            let local = &settings["mcp"]["local"];
+            assert_eq!(local["type"], "local");
+            let command = local["command"].as_array().unwrap();
+            let mut child = Command::new(command[0].as_str().unwrap());
+            child.env_clear().current_dir(root.path());
+            child.args(command[1..].iter().map(|arg| arg.as_str().unwrap()));
+            for name in ["PATH", "SystemRoot", "HOME"] {
+                if let Some(value) = plan.spec.env.get(OsStr::new(name)) {
+                    child.env(name, value);
+                }
+            }
+            for (name, value) in local["environment"].as_object().unwrap() {
+                child.env(name, value.as_str().unwrap());
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success());
+            let inherited: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(inherited, json!([owner_config, ""]));
+            assert_eq!(
+                plan.spec.env.get(OsStr::new("XDG_CONFIG_HOME")),
+                Some(account_root.join("config").as_os_str())
+            );
+            assert_eq!(
+                plan.spec.env.get(OsStr::new("XDG_DATA_HOME")),
+                Some(account_root.join("data").as_os_str())
+            );
+        }
+    }
+}

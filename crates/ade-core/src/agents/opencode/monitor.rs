@@ -242,7 +242,7 @@ async fn connect(endpoint: &Endpoint) -> io::Result<(reqwest::Response, Vec<u8>)
             return Err(io::ErrorKind::InvalidData.into());
         }
         buffer.extend_from_slice(&chunk);
-        if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+        while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
             let line = &buffer[..newline];
             let Some(data) = line.strip_prefix(b"data:") else {
                 buffer.drain(..=newline);
@@ -470,7 +470,8 @@ mod tests {
     async fn event_connection_requires_the_pinned_ready_frame_and_bounds_pending_bytes() {
         let root = tempfile::tempdir().unwrap();
         let working_dir = root.path().canonicalize().unwrap();
-        let ready = b"data: {\"type\":\"server.connected\",\"data\":{}}\n\n".to_vec();
+        let ready = b": opening stream\nevent: server.connected\ndata: {\"type\":\"server.connected\",\"data\":{}}\n\n"
+            .to_vec();
         for (body, accepted) in [
             (ready, true),
             (b"data: {\"type\":\"unrelated\"}\n\n".to_vec(), false),
@@ -511,6 +512,116 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn reconnect_recovers_current_usage_and_permission_state_from_the_owned_server() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let endpoint = Endpoint::fixture(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            cwd.clone(),
+        );
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/opencode/v2/usage.json"
+        ))
+        .unwrap();
+        let mut old = fixture["messages"][0].clone();
+        old["id"] = json!("msg_previous_generation");
+        old["time"]["created"] = json!(999);
+        let server = tokio::spawn(async move {
+            let mut connections = 0;
+            let mut event_stream = None;
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                let request = line.split_ascii_whitespace().nth(1).unwrap().to_owned();
+                while line != "\r\n" {
+                    line.clear();
+                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                }
+                let mut stream = stream.into_inner();
+                if request == "/api/event" {
+                    connections += 1;
+                    let handshake = "data: {\"type\":\"server.connected\",\"data\":{}}\n\n";
+                    if connections == 1 {
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{handshake}",
+                            handshake.len()
+                        );
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                    } else {
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{handshake}\r\n",
+                            handshake.len()
+                        );
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                        event_stream = Some(stream);
+                    }
+                    continue;
+                }
+                let body = match request.as_str() {
+                    "/api/session/ses_fixture" => {
+                        json!({"data":{"id":"ses_fixture","location":{"directory":cwd},"time":{}}})
+                    }
+                    "/api/session/active" => json!({"data":{}}),
+                    "/api/session/ses_fixture/permission" if event_stream.is_some() => {
+                        json!({"data":[{"id":"permission_fixture"}]})
+                    }
+                    "/api/session/ses_fixture/permission" => json!({"data":[]}),
+                    "/api/session/ses_fixture/message?limit=50&type=assistant&order=desc"
+                        if event_stream.is_some() =>
+                    {
+                        json!({"data":[fixture["messages"][0], old]})
+                    }
+                    "/api/session/ses_fixture/message?limit=50&type=assistant&order=desc" => {
+                        json!({"data":[]})
+                    }
+                    _ => panic!("unexpected OpenCode request: {request}"),
+                }
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        let (ready, _startup) = mpsc::sync_channel(1);
+        let (_drain, drainage) = tokio::sync::mpsc::unbounded_channel();
+        let client = tokio::spawn(follow(
+            endpoint,
+            "ses_fixture".into(),
+            Arc::clone(&snapshot),
+            1000,
+            ready,
+            drainage,
+        ));
+        tokio::time::timeout(CONNECT_BOUND, async {
+            loop {
+                {
+                    let state = snapshot.lock().unwrap();
+                    if state.state == Some(AdapterState::WaitingApproval) {
+                        assert!(state.confirmed);
+                        assert!(state.incomplete);
+                        assert_eq!(state.records.len(), 1);
+                        assert_eq!(state.records["msg_complete"].tokens.output_tokens, 19);
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        client.abort();
+        server.abort();
     }
 
     #[test]

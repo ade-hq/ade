@@ -28,12 +28,7 @@ pub trait ProcessTable: Send + Sync {
 
 /// The variable a client reads its home from (accounts.md 1.2). Antigravity has none.
 pub fn home_variable(client: Client) -> Option<&'static str> {
-    match client {
-        Client::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
-        Client::Codex => Some("CODEX_HOME"),
-        Client::QwenCode => Some("QWEN_HOME"),
-        Client::Antigravity => None,
-    }
+    client.home_variable()
 }
 
 /// A home and the programs of its client.

@@ -116,9 +116,9 @@ pub struct CheckRequest<'a> {
 }
 
 /// Where a layer item lands, relative to the home a global run writes (section 2).
-fn scratch_path(client: Client, item: &LayerItem) -> (String, bool) {
+fn scratch_path(client: Client, item: &LayerItem) -> Option<(String, bool)> {
     let name = &item.name;
-    match (item.kind, client) {
+    Some(match (item.kind, client) {
         (ItemKind::Skill, Client::ClaudeCode) => (format!(".claude/skills/{name}"), false),
         (ItemKind::Skill, Client::Codex) => (format!(".agents/skills/{name}"), false),
         (ItemKind::Skill, Client::QwenCode) => (format!(".qwen/skills/{name}"), false),
@@ -129,7 +129,8 @@ fn scratch_path(client: Client, item: &LayerItem) -> (String, bool) {
         (ItemKind::Rule, Client::Codex) => (".codex/AGENTS.md".to_owned(), true),
         (ItemKind::Rule, Client::QwenCode) => (format!(".qwen/rules/{name}.md"), false),
         (ItemKind::Rule, Client::Antigravity) => (format!(".gemini/config/rules/{name}.md"), false),
-    }
+        (_, Client::OpenCode2) => return None,
+    })
 }
 
 fn feature_of(item: &LayerItem) -> Feature {
@@ -367,7 +368,9 @@ impl Checker<'_> {
         project_scope: bool,
         scratch: &Path,
     ) -> Result<Option<ItemStatus>, ProjectionError> {
-        let (rel, folded) = scratch_path(client, &item);
+        let Some((rel, folded)) = scratch_path(client, &item) else {
+            return Ok(None);
+        };
         let Some((listed, base)) = live_path(client, request.user_home, &rel) else {
             return Ok(None);
         };
@@ -474,7 +477,7 @@ mod tests {
                 kind: ItemKind::Rule,
                 name: "style".into(),
             };
-            let (rel, folded) = scratch_path(client, &rule);
+            let (rel, folded) = scratch_path(client, &rule).unwrap();
             assert_eq!(
                 classify(client, &rel),
                 Class::File(Feature::Rules),
@@ -485,7 +488,7 @@ mod tests {
                 kind: ItemKind::Skill,
                 name: "demo".into(),
             };
-            let (rel, folded) = scratch_path(client, &skill);
+            let (rel, folded) = scratch_path(client, &skill).unwrap();
             assert!(!folded);
             assert_eq!(
                 classify(client, &format!("{rel}/SKILL.md")),

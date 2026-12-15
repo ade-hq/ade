@@ -127,6 +127,7 @@ fn global_rows(client: Client, feature: Feature) -> &'static [(&'static str, Sha
             Shape::Key(&["mcpServers"]),
         )],
         (Client::Antigravity, Hooks) => &[(".gemini/config/hooks.json", Shape::Key(&["rulesync"]))],
+        (Client::OpenCode2, _) => &[],
     }
 }
 
@@ -182,6 +183,7 @@ fn project_rows(client: Client, feature: Feature) -> &'static [(&'static str, Sh
         (Client::Antigravity, Skills) => &[(".agents/skills", Shape::SkillsDir)],
         (Client::Antigravity, Mcp) => &[(".agents/mcp_config.json", Shape::Key(&["mcpServers"]))],
         (Client::Antigravity, Hooks) => &[(".agents/hooks.json", Shape::Key(&["rulesync"]))],
+        (Client::OpenCode2, _) => &[],
     }
 }
 
@@ -457,6 +459,7 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
             Client::Codex => home.root.join("AGENTS.md"),
             Client::QwenCode => home.root.join("QWEN.md"),
             Client::Antigravity => home.user_home.join(".gemini/GEMINI.md"),
+            Client::OpenCode2 => home.root.join("config/opencode/AGENTS.md"),
         };
         let base = match home.client {
             Client::Antigravity => &home.user_home,
@@ -490,6 +493,7 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
                 home.user_home.join(".gemini/config/hooks.json"),
                 Some(&["rulesync"]),
             ),
+            Client::OpenCode2 => continue,
         };
         if fs.metadata(&lock_dir.join(HOOKS_LOCK)).is_ok()
             && let Ok(path) = fs.canonicalize(&hooks)
