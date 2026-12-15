@@ -36,6 +36,20 @@ fn as_role(
         .dispatch_granted_as(caller, &mail::principal(core, caller), request)
 }
 
+async fn next_board_change(client: &mut Client) -> Value {
+    timeout(BOUND, async {
+        loop {
+            let event = client.read().await;
+            // Creating a task can also notify its planner on this subscription.
+            if event["name"] != "mail.updated" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for a board change")
+}
+
 #[test]
 fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
     run(async {
@@ -58,7 +72,7 @@ fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
             .await;
         planned(&mut other_owner, &other).await;
         let sprint = planned(&mut planner, &project).await;
-        let created = board.read().await;
+        let created = next_board_change(&mut board).await;
         assert_eq!(created["name"], "sprint.changed");
         assert_eq!(created["sub"], result(&subscribed)["sub"]);
         assert_eq!(
@@ -72,7 +86,7 @@ fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
             .request("sprint.update", patch.clone(), Some(op_id))
             .await;
         assert_eq!(result(&updated)["sprint"]["name"], "Release");
-        let event = board.read().await;
+        let event = next_board_change(&mut board).await;
         assert_eq!(event["name"], "sprint.changed");
         assert_eq!(event["data"]["action"], "updated");
         assert_eq!(event["data"]["sprint_id"], sprint);
@@ -81,7 +95,7 @@ fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
 
         let start = json!({"project_id":project,"sprint_id":sprint});
         result(&write(&mut planner, "sprint.start", start).await);
-        let started = board.read().await;
+        let started = next_board_change(&mut board).await;
         assert_eq!(started["name"], "sprint.changed");
         assert_eq!(started["data"]["action"], "started");
 
@@ -91,8 +105,8 @@ fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
             json!({"project_id":project,"title":"Ship the board","kind":"routine","board":{"sprint_id":sprint}}),
         ).await;
         let card_id = &result(&card)["task"]["id"];
-        assert_eq!(board.read().await["name"], "task.updated");
-        let assigned = board.read().await;
+        assert_eq!(next_board_change(&mut board).await["name"], "task.updated");
+        let assigned = next_board_change(&mut board).await;
         assert_eq!(assigned["name"], "sprint.membership_changed");
         assert_eq!(assigned["data"]["project_id"], project);
 
@@ -104,8 +118,11 @@ fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
             )
             .await;
             assert_eq!(result(&updated)["task"]["board"]["sprint_id"], destination);
-            assert_eq!(board.read().await["name"], "task.updated");
-            assert_eq!(board.read().await["name"], "sprint.membership_changed");
+            assert_eq!(next_board_change(&mut board).await["name"], "task.updated");
+            assert_eq!(
+                next_board_change(&mut board).await["name"],
+                "sprint.membership_changed"
+            );
         }
 
         let mut completion = json!({"project_id":project,"sprint_id":sprint,"destination_id":null});
@@ -114,14 +131,17 @@ fn sprint_changes_from_a_cli_planner_reach_the_project_subscriber() {
             .await;
         completion["preview_token"] = result(&preview)["preview_token"].clone();
         result(&write(&mut planner, "sprint.complete", completion).await);
-        let moved = board.read().await;
+        let moved = next_board_change(&mut board).await;
         assert_eq!(moved["name"], "task.updated");
         assert_eq!(&moved["data"]["task"]["id"], card_id);
         assert_eq!(moved["data"]["task"]["board"]["sprint_id"], Value::Null);
-        let completed = board.read().await;
+        let completed = next_board_change(&mut board).await;
         assert_eq!(completed["name"], "sprint.changed");
         assert_eq!(completed["data"]["action"], "completed");
-        assert_eq!(board.read().await["name"], "sprint.membership_changed");
+        assert_eq!(
+            next_board_change(&mut board).await["name"],
+            "sprint.membership_changed"
+        );
     });
 }
 
