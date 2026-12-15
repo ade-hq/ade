@@ -323,8 +323,8 @@ The ADE-228 implementation adds `role.set_sandbox` to the operation matrix and t
 
 | `reason` | Operation | Condition |
 | --- | --- | --- |
-| `api_account` | `agent.start`, `agent.relaunch` | The account the launch would use is `api_key` or `prepaid` (accounts 1.4). Event: a worker's start spends API credit. |
-| `overage_account` | `agent.start`, `agent.relaunch` | The account is a subscription whose `overage` is `possible` or `unknown`, and the owner has not consented to that for this project (5.4). The project's `allowed` list is an order of preference (accounts 3.4) and counts as no consent. Event: a night of workers runs past the plan into paid usage. |
+| `api_account` | `agent.start`, `agent.relaunch`, `task.dispatch` when it resumes a generation (tasks 2.2) | The account the launch would use is `api_key` or `prepaid` (accounts 1.4). Event: a worker's start spends API credit. |
+| `overage_account` | `agent.start`, `agent.relaunch`, `task.dispatch` when it resumes a generation (tasks 2.2) | The account is a subscription whose `overage` is `possible` or `unknown`, and the owner has not consented to that for this project (5.4). The project's `allowed` list is an order of preference (accounts 3.4) and counts as no consent. Event: a night of workers runs past the plan into paid usage. |
 | `standing_role` | `agent.start` | The role is new and its set is `pm`, `lead` or `duty`. Event: an agent solves a problem by adding a second lead. |
 | `external_worktree` | `worktree.remove` | `confirm_external` is true. Event: a folder outside ADE's layout, which the owner made by hand, is deleted. |
 | `ignored_files` | `worktree.remove` | `ignored_digest` is given. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
@@ -353,6 +353,8 @@ Event for the terms: a lead starts a worker without naming an account, the card 
 | `used`, `expired` | final |
 
 Approvals live in the core's memory. A restart ends the role tabs that asked, and a caller from outside asks again.
+
+A queued `task.dispatch` applies this flow before resume admission. The core uses the original dispatcher's identity and request for the approval and checks the same terms again before spawn. While approval is pending the queue stays visible and no assignment is given to the recipient. The approval decision advances or refuses the queued launch without another dispatch from the lead (tasks 2.2).
 
 ### 5.3 What the owner sees
 
@@ -491,6 +493,8 @@ The adapter classifies focus, mouse and keyboard input for the idle check in ada
 
 Codex's `notify` callback reports a turn's end. The TUI can then start a queued follow-up or open a dialog. A quiet tab is insufficient evidence for a lifecycle operation requiring rest. [Codex notify source](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs), [Codex TUI turn handling](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272).
 
+The pending lifecycle stop after a returned task or submitted verdict follows tasks 2.2. The lead can request it through `agent.stop` with its existing grant and draft check. The owner can confirm **Stop now** from the tab. A client turn-end report is a retry trigger for this stop. The rest conditions for `terminal.wait`, reap and handover keep the evidence defined above.
+
 ### 7.2 Message delivery
 
 No ADE component may write a message, mailbox notice or handover request into an agent's terminal input line. This applies to typing, paste, synthetic submissions, file pointers and writes through a proxy or another process. Waiting for the owner to stop typing, for the tab to lose focus or for it to reach rest is never a delivery path. The PTY input path carries explicit owner input and emulator protocol replies. Lifecycle controls have their own authorization and carry no message data.
@@ -499,7 +503,7 @@ Event: on 2026-12-16 at 05:2x +07, the owner reported that an agent's message wa
 
 Roles, duty sessions and other callers with the mail grants use `mail.send` (tasks 3, 7.3). The core stores the message before any notification. A client may wake through a qualified native inbox or a dedicated structured turn protocol (adapters 6.6). Otherwise the message stays queued until an authorized inbox read or wait. A caller outside ADE uses the existing project session and mail grants. The legacy `terminal.send` wire name stays reserved and unsupported, with no CLI command or approval flow.
 
-A new generation's explicit launch brief travels through the vendor launch interface (6.4). This includes dispatch to a returned worker, after its previous generation has ended (tasks 2.2). A message to a running role uses mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
+A new generation's explicit launch brief travels through the vendor launch interface (6.4). This includes dispatch to a returned worker or reviewer, after its previous generation has ended and launch approvals are settled (tasks 2.2). Ordinary messages to a running role use mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
 
 ### 7.3 `terminal.wait`
 
@@ -702,7 +706,7 @@ The operation sets take the rows of tasks 7.3 as that contract gives them, with 
 - A session of the set `duty` reads, and reads and sends mail.
 - `ade` without a session reads the journal of every project. The rest is `permission_denied`, `owner_only`, and is not put to the owner as an approval: a task needs a holder that can be told about its return.
 
-No task operation asks the owner. `agent.start` with a `task` keeps the approvals and the consent of section 5. While an approval is pending nothing is assigned; the assignment is written at admission, when the checks of tasks run again.
+Task operations that launch a generation keep the approvals and consent of section 5. This includes `agent.start` with a `task` and a `task.dispatch` that resumes a generation. While an approval is pending nothing is assigned. Admission writes the assignment after the checks run again.
 
 A standing role of another area that hands out work gets the set `lead` from the owner; with `worker` it takes and returns tasks.
 

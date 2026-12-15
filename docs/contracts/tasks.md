@@ -126,7 +126,7 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 | --- | --- | --- | --- |
 | `task.create` | owner, PM, lead | the parent is open and in the project | The task, and its first assignment: a PM's own task is held by that PM for `plan`, a lead's own by that lead for `lead`. The owner's goes to the project's live PM for `plan`, else to its live lead for `lead`, with a notice; with neither it has no holder. A session counts as a PM or lead by its set. |
 | `task.update` | the creator, every role in the chain with purpose `plan` or `lead`, the owner | the task is open | Changes the given fields, adds words. Raising `max_review_rounds` above the policy's is for the PM and the owner only (5.2). |
-| `task.dispatch` | the holder, the owner; with `continues` also the dispatcher of the open assignment it takes over | the task is open; the receiver belongs to this project, fits the purpose and is an existing role or active session; `role_busy`; for `work` with `continues` 2.7; for a returned worker, the resume checks below | A new assignment under the caller's and a notice in the receiver's mailbox. For a stopped worker that returned its work, dispatch also resumes its session with a launch brief. |
+| `task.dispatch` | the holder, the owner; with `continues` also the dispatcher of the open assignment it takes over | the task is open; the receiver is live, in this project and fits the purpose; `role_busy`; for `work` with `continues` 2.7; for `review` 5.2. The only exception to the live-receiver check is the return and resume path below. | A new assignment under the caller's and a notice in the receiver's mailbox. Dispatch to a worker or reviewer that completed its assignment uses the return and resume path below. |
 | `agent.start` with `task` | as `task.dispatch` | those of `task.dispatch` and of `agent.start` | The same for a role that does not run yet, written in the admission transaction that creates the role. The first prompt is the text of 2.3, followed by the request's `prompt` when there is one. `work` for a task that has a worktree starts in that worktree (`conflict`, `details.reason: "other_worktree"`). The approvals of control 5 apply as to any start: while one is pending nothing is assigned, and the checks run again at admission. A spawn that fails ends the assignment with `start_failed`, and the caller holds the task again. |
 | `task.return` | the holder | `not_holder`; for `ready` see below | Ends the caller's assignment with `returned` and the result, stores the report, sets `head`, and puts a notice in the dispatcher's mailbox. |
 | `review.submit` | the holder of a `review` assignment | 5.2 | A reviewer's return: the receipt, and the assignment ends with `reviewed`. |
@@ -150,15 +150,19 @@ The hand-in checks are a project's quick ones. They say nothing about the merge,
 
 The core reads Git by core-ipc 4.4.3 and runs nothing from the worktree.
 
-**Return and dispatch to the same worker.** When a non-standing worker (control 8) returns a `work` assignment with `ade task return`, the core records the accepted return and answers it before stopping that generation. Once adapter evidence confirms the return turn has finished, the core uses the lifecycle close procedure for `agent.stop` (adapters 8). It keeps the role, tab, session binding and worktree. Under the lifecycle lock, recheck the generation and the writer before stopping. A new turn, pending dialog or possible owner draft leaves the process running. If the client cannot prove the turn has settled, the worker remains running for explicit lifecycle control. The accepted return stands if the stop is deferred or fails. An already ended generation needs no stop.
+**Finish a generation after a return or verdict.** For a non-standing worker or reviewer (control 8), an accepted `task.return` of `work` or `review.submit` of `review` records the result and a pending lifecycle stop for that generation. The command gets its answer before the stop. The core retries at every turn-end report and each confirmed-idle event. Codex, Qwen Code and Antigravity CLI have no confirmed rest under control 7.1 and use their turn-end reports for these retries. Use end evidence from the current verified generation for the return turn or a later turn. Under the lifecycle lock, recheck the current generation and the writer before closing through the process lifecycle of `agent.stop` (adapters 8), which sends no keystrokes. A newer active turn, pending dialog or owner input since the last turn end leaves the stop pending. A confirmed-idle report by itself leaves that input protected. If there is no end evidence, the stop stays pending until another report or the owner's decision. The accepted return or verdict stands throughout.
 
-Event: the owner sends a prompt just as the worker finishes its return. The stop must leave the new turn or draft intact.
+The tab shows the pending stop and **Stop now** to the owner. If a draft may be lost, the action says so before the owner confirms the stop. The lead may request the same generation's stop with `ade role stop <role> --generation <n>`, which calls `agent.stop` under the existing grant (control 4.3). This starts a lifecycle stop when the writer check allows it. If owner input may be a draft, the request leaves the stop pending and reports it as pending. In the absence of a known turn end, any owner input in the generation may be a draft. The owner can submit the draft and let the next turn settle, or confirm **Stop now**. After the stop the finished worker's or reviewer's tab shows `exited`. The role, binding, dialogue and worktree stay, and another prompt in that tab requires a resume.
 
-A later dispatch to that role, including attempt 2 with review findings, starts a resumed generation once the previous generation has a recorded end with no survivors and the session lease is free. The regular authorization, account, worktree and verified-binding checks apply. Without a recorded end with no survivors, dispatch fails with `conflict` and `details.reason: "author_running"` and can be retried after the stop is confirmed.
+Event: the owner types just as the worker returns its report. The stop would discard an unfinished draft unless the owner gets to finish it or explicitly stop the tab.
 
-On admission, record the assignment and its generation once with the dispatch receipt, as for `agent.start` with `task`. The core uses `session: "resume"` (the `--resume` path) and passes the dispatch instructions and review note as the brief through the vendor launch interface (2.3, control 6.4 and 7.2). A refused launch leaves the dispatcher holding the task. A failed spawn uses the existing `start_failed` outcome. An unconfirmed brief uses the launch result of control 6.4 and remains inspectable on the same generation.
+**Dispatch to a returned worker or reviewer.** A later dispatch to that role records a queued assignment on the task if the stop is still pending or the previous generation's survivors are unresolved. This includes attempt 2 with review fixes and round 2 to the same reviewer. The queued entry reserves the next assignment against competing dispatches. The dispatcher remains the holder, and the lead sees the queued assignment and its current blocking reason (`author_running` while the old generation may still be running). Repeating the same request by `op_id` returns its recorded status. As soon as the end with no survivors is recorded and the session lease is free, the core advances the original dispatch to resume admission. For a role whose generation already ended on this return path, the same checks can run at dispatch. A stopped role outside this path still needs an explicit start or takeover under 2.7.
 
-Event: a second dispatch arrives before the worker's return stop finishes. Starting another process immediately would let two generations work on the same task or session.
+Event: a lead dispatches fixes while the previous generation is still finishing. A second process could edit the same worktree, and asking the lead to retry could leave the fix undispatched.
+
+Apply the standard authorization, account, worktree, binding and owner approval checks for a resume (control 5). While approval is pending, the dispatch stays queued and nothing is assigned or started, as with `agent.start` with `task`. Recheck the approval terms at admission. When all checks pass, admit the assignment and its generation once using the original dispatch receipt. Use `session: "resume"` (the `--resume` path) with the assignment instructions and findings in a brief through the vendor launch interface (2.3, control 6.4 and 7.2). A denied approval, withdrawn dispatch or refused launch starts nothing and leaves the dispatcher as holder. A failed spawn uses `start_failed`. An unconfirmed brief remains inspectable on that generation as in control 6.4.
+
+Event: the account selected for the queued resume changes while the owner is deciding whether to allow overage.
 
 When a role is removed (`role.remove`, `project.remove`), its open assignments end with `role_removed`, those under them with `withdrawn`, and the dispatcher gets a `withdrawn` notice with the result `role_removed`. A takeover (2.7) leaves one with `taken_over` in the mailbox of the first role, so that its agent, resumed later, learns that the task is not its own any more. Restarting, resuming, moving or replacing the agent of a role changes no assignment: the same role goes on with the same task, and the journal records `session_changed`. The role, and not its agent's session, is the holder.
 
@@ -189,9 +193,10 @@ This is round <n> of <max>.
 [Read only <previous head>..<head> and the findings still open: F1.1, F1.3. Keep their ids.]
 Submit the verdict: ade review submit <KEY> --head <head> --findings <file> --report <file>, with --approve or --changes
                                                 | the same with --of-report <report id> in place of --head
+When the verdict is accepted, finish this turn.
 ```
 
-For a role that already runs, the notice of `task.dispatch` carries the same instructions by mail. For a returned worker whose generation has ended, those instructions are the brief of its resumed generation (2.2). The command names are those of 9.1.
+For a role continuing in its current generation, the notice of `task.dispatch` carries the same instructions by mail. For a worker or reviewer on the return and resume path, those instructions are the brief of its next generation (2.2). The command names are those of 9.1.
 
 ### 2.4 "The worker ended"
 
@@ -276,21 +281,21 @@ Finished workers. After a close the core removes the workers and reviewers that 
 
 ### 2.7 How a fix goes round
 
-The lead can watch results for all its tasks with `ade event wait` from its CLI session (4.2). Each line it prints names the task, the assignment and what happened, and is printed once.
+The lead can watch results for all its tasks with `ade event wait` from its CLI session (4.2). A lead or PM in an ADE tab sees an unread mark for hand-ins or verdicts with `reach: on_read` until it chooses to read or wait (3.3).
 
-The author returned its first attempt and its generation ended:
+The author returned attempt 1 and the reviewer submitted round 1. The lead dispatches the fix once, including when the author's stop is still pending:
 
 ```text
 ade event wait                      verdict SHOP-12 review 1: changes, F1.1 F1.2
 ade review resolve SHOP-12 F1.2 --dropped "cannot happen: the field is required"
 ade task dispatch SHOP-12 --to dev-12 --for work --note "Fix F1.1"
-ade event wait                      hand-in SHOP-12 work 2: ready, 2222222
-ade review resolve SHOP-12 F1.1 --fixed 2222222
 ```
 
-The dispatch starts a resumed generation of `dev-12` with the brief for attempt 2 (2.2). The brief travels through the client's launch interface.
+1. If `dev-12` is still running, its attempt 2 stays queued with `author_running`. The core retries the pending stop on each reported turn end or confirmed idle. The tab shows the pending stop. The lead can request it with `ade role stop dev-12 --generation <n>` under its `agent.stop` grant. With input since the last turn end, the stop waits for the owner's draft to be submitted and that turn to settle, or for the owner to confirm **Stop now**.
+2. After the old generation ends with no survivors, the tab shows `exited`. The core advances the queued dispatch, waits for any required owner approval, then resumes `dev-12` with the attempt 2 brief. The lead does not send the dispatch again. The launch brief carries the findings through the vendor launch interface.
+3. After `hand-in SHOP-12 work 2: ready`, the lead records `ade review resolve SHOP-12 F1.1 --fixed 2222222`. It can dispatch round 2 with `ade task dispatch SHOP-12 --to rev-12 --for review`. The same queue and resume rules apply to `rev-12` after its verdict. The reviewer receives the round 2 brief in the resumed generation. If the lead verifies the fix itself, it uses `ade review verify-fix SHOP-12 ...` (5.2).
 
-Then either `ade task dispatch SHOP-12 --to <reviewer> --for review` for round 2, or `ade review verify-fix SHOP-12 ...` when the lead checked the fix itself (5.2).
+Event: round 2 goes to the reviewer from round 1 while that reviewer's stop is pending. The queued dispatch must reach its next generation without another command from the lead.
 
 The author is gone, here because its subscription ran out in the middle of the fix:
 
@@ -396,7 +401,7 @@ The core stores mail before signaling the recipient. `delivery.reach` reports ho
 
 A notice carries a mailbox reference or unread count. The reader uses `ade mail inbox` and `ade mail ack` or an ADE MCP tool with the same caller and scope. A turn-bound hook can expose a mailbox instruction as context or a client notice at its own callback. A hook that only runs at a turn boundary offers `on_read`. Never type a notice, payload or pointer into a PTY (control 7.2).
 
-Until a qualified wake is available, an idle running role, including a standing role or a worker that has yet to return, keeps mail `queued` with `reach: on_read` until it chooses to read or wait (4.2). An already open authorized wait can take the mail. Viewing the unread mark leaves the message unread. Ordinary mail never stops, relaunches or refocuses a role or starts a synthetic prompt. Dispatch to a returned worker uses the separate launch path of 2.2 after the generation ends.
+Until a qualified wake is available, an idle running role keeps mail `queued` with `reach: on_read` until it chooses to read or wait (4.2). This includes hand-ins and verdicts addressed to a lead or PM inside ADE. An already open authorized wait can take the mail. Viewing the unread mark leaves the message unread. Ordinary mail never stops, relaunches or refocuses a role or starts a synthetic prompt. Dispatch to a returned worker or reviewer uses the separate launch path of 2.2 after the generation ends.
 
 Event: an idle standing role has queued mail and the owner needs to know why it has yet to respond.
 
@@ -937,6 +942,7 @@ The three partial unique indexes on `task_assignments` hold the rules of 2.1: on
 
 - Each operation of 2.2, 3.4 and section 5 commits its rows, its journal row, the notices it causes and its receipt (core-ipc 2.8) in one transaction, then publishes (7.4). Git, GitHub and account limits are read before that transaction, and what they said is compared again inside it: what each task offers, its holder and `updated_at` must be the ones the check started from, else the operation starts over, up to three times, then `conflict` with `details.reason: "changed"`.
 - `agent.start` with `task` writes the assignment in its admission transaction (core-ipc 4.5.3 step 3) and the `assignment_generations` row with it. `agent.relaunch`, a move and a handover add a row in the admission of each new generation of a role with open assignments, and `session_changed` for each of them.
+- A pending return stop is tied to the generation that returned the work or verdict. A queued dispatch keeps the original request and status together with the assignment entry until admission or refusal (2.2). Recall, task close and role removal settle the queue with their existing assignment outcomes. Check the request still applies under the task and lifecycle locks before spawn. A core crash does not certify an orderly stop or clear the generation's session lease (adapters 10).
 - Start-up, after core-ipc 1.7 step 6: a message `delivered` to a generation that has ended becomes `queued`, except a notice; a `nudge` with result `pending` becomes `unconfirmed`; open `work` and `review` assignments whose generation is `lost` get `worker_ended` `exited`; an assignment admitted with an `agent.start` that start-up settles as failed ends with `start_failed`. Nothing is sent to GitHub until a head needs a reading.
 - `mail_lease_ms` and `worker_ended_quiet_ms` run from stored times, so a restart neither forgets nor repeats them.
 
@@ -1024,7 +1030,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 - `task.reopen`: for a closed task, H is the last chain.
 - S for `task.reassign` means that `from` is the caller.
 - The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`.
-- None of these operations asks the owner (control 5.1). Merging is the lead's decision once the receipts are there. `agent.start` with `task` keeps every approval and consent of control 5.
+- Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval. Merging is the lead's decision once the receipts are there.
 - The owner's window and phone may call everything except `mail.inbox` and the waits for `mail` and `task`, which need a mailbox.
 
 ### 7.4 Events
@@ -1397,7 +1403,7 @@ Each command is one operation unless the table says otherwise. The program, `--j
 | `ade task list [--mine] [--closed]`, `ade task show <KEY>`, `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
 | `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>]` | `task.create` |
 | `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>` | `task.update` |
-| `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
+| `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued assignment and reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
 | `ade role start ... --task <KEY> --for work\|review [--continues <role> --cause ...] [--same-maker <why>]` | control's command with `task`. `--brief` may then be left out (2.3), and `--for review` passes the set `reviewer` unless `--as` is given. |
 | `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>]` | `task.return`. `--ready` without `--head` offers the report. |
 | `ade task reassign --from <role>\|session:<name> --to <role>\|session:<name> [<KEY>...]` | `task.reassign` |
@@ -1521,7 +1527,7 @@ After S3-T8 the rehearsal of the cutover plan (its card C2) can run: F2, F3, F7,
 | # | Risk | What happens and what ADE does |
 | --- | --- | --- |
 | R1 | An agent forgets `ade task return`. | `worker_ended` reaches the dispatcher after five minutes (2.4). The first prompt and the notice name the command. |
-| R2 | An idle running role without a qualified wake has unread mail. | Mail stays `queued` with `reach: on_read`. The owner sees an unread mark on the tab and in Agents and the role can read or wait for mail when it chooses (3.3). New work for a returned worker uses the dispatch brief after its generation ends (2.2). |
+| R2 | An idle running role without a qualified wake has unread mail. | Mail stays `queued` with `reach: on_read`. The owner sees an unread mark on the tab and in Agents and the role can read or wait for mail when it chooses (3.3). Later assignments for a returned worker or reviewer use the launch brief after its generation ends (2.2). |
 | R3 | A wake starts a turn and costs tokens. A renewed wait costs a model call per expiry if the client wakes the model to renew it. | One coalesced notice for queued mail, at most once a minute. Mail has no automatic wait renewal. A proposed background wake must account for its wait deadline, expiry notices and resulting model calls during qualification (adapters 6.6). |
 | R4 | The future-time rule refuses a sentence that is true. | The agent gets the time and the reason and rewords it; the lists are data with a test per word. A refusal costs one call. |
 | R5 | GitHub changes a field of its answers or limits the requests. | The receipt reads `unavailable` and nothing merges by mistake. A merge needs a reading that just succeeded (5.3). `scripts/merge-guard.mjs` stays in the repository until S3-T9's comparison has passed. |
