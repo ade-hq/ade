@@ -767,7 +767,13 @@
   cursor: pointer;
 }
 
+.usage-matrix-sort:not(:disabled):active {
+  transform: none;
+}
+
+.usage-matrix-sort:not(:disabled):hover,
 .usage-matrix-table th[aria-sort] .usage-matrix-sort {
+  background: transparent;
   color: var(--text);
   text-decoration: underline;
   text-underline-offset: 0.2em;

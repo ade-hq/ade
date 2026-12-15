@@ -2273,6 +2273,10 @@ for (const viewport of forecastSizes) {
       await expect(apiColumn.getByRole("button")).not.toHaveAttribute(
         "aria-pressed",
       );
+      await expect(apiColumn.getByRole("button")).toHaveCSS(
+        "background-color",
+        "rgba(0, 0, 0, 0)",
+      );
       const scrolling = matrix.locator(".usage-matrix-scroll");
       if (
         await scrolling.evaluate(
