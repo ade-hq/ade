@@ -2739,7 +2739,6 @@ export const ru: typeof en = {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
         not_enough_data: "Мало данных",
-        lastsShort: "Хватит",
         riskShort: (time: string | null) =>
           time && isToday(time)
             ? `Риск · ${clock.format(new Date(time))}`
@@ -2749,7 +2748,7 @@ export const ru: typeof en = {
         runsOutAt: (time: string, reset?: string | null) =>
           `Кончится ${at(time)}, раньше сброса${reset ? ` (${moment(reset)})` : ""}`,
         approximate: "Оценка по текущему темпу",
-        variable: "Неточная оценка: темп менялся",
+        variable: "Темп менялся, поэтому оценка приблизительная",
         reset: "Между замерами был сброс",
         gap: "Пропуск между замерами",
         discontinuity: "Показания изменились",

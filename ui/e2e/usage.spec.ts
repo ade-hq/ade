@@ -2172,6 +2172,11 @@ for (const viewport of forecastSizes) {
       await expect(
         forecast.filter({ hasText: "Хватит до сброса" }),
       ).toContainText("расход почти не растёт, по замерам за 60 мин");
+      await expect(
+        forecast.getByText("Темп менялся, поэтому оценка приблизительная", {
+          exact: true,
+        }),
+      ).toBeVisible();
       await expectWholeForecastWords(forecast);
       if (viewport.width >= 1200)
         await expect(page.locator(".sections")).toBeVisible();
@@ -2187,6 +2192,10 @@ for (const viewport of forecastSizes) {
       }
       const cardForecast = account.locator("[data-forecast]").first();
       await expect(cardForecast).toBeVisible();
+      await expect(account.locator(".ov-limit-reset")).toBeVisible();
+      await expect(
+        limits.locator('[data-account="demo-account-codex-1"] .ov-limit-reset'),
+      ).toHaveCount(2);
       await expectWholeForecastWords(account.locator("[data-forecast]"));
       await captureAt(account, info, "overview-forecast");
 

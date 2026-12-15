@@ -18,6 +18,8 @@ const HOUR: i64 = 60 * MINUTE;
 const SAMPLE_INTERVAL: i64 = 5 * MINUTE;
 const MIN_SPAN: i64 = 30 * MINUTE;
 const MAX_GAP: i64 = 2 * HOUR;
+// Claude's usage reply can shift the same reset by several hundred ms.
+const RESET_TOLERANCE_MS: u64 = 2_000;
 pub(crate) const HISTORY_SPAN: i64 = 24 * HOUR;
 const MAX_SAMPLES: usize = 512;
 
@@ -55,22 +57,28 @@ fn boundary(
         return Some(Boundary::Gap);
     };
     let (old, new) = (&older.windows[old], &newer.windows[new]);
-    if reset_at(old).is_some_and(|end| end <= new_at && reset_at(new) != Some(end)) {
+    let old_reset = reset_at(old);
+    let reset_changed = match (old_reset, reset_at(new)) {
+        (Some(old), Some(new)) => old.abs_diff(new) > RESET_TOLERANCE_MS,
+        (old, new) => old != new,
+    };
+    if reset_changed && old_reset.is_some_and(|end| end <= new_at) {
         return Some(Boundary::Reset);
     }
-    let (Some(old_percent), Some(new_percent)) = (percent(old), percent(new)) else {
-        return Some(Boundary::Gap);
-    };
-    if !(0..=MAX_GAP).contains(&new_at.saturating_sub(old_at)) {
+    let (old_percent, new_percent) = (percent(old), percent(new));
+    if old_percent.is_some() != new_percent.is_some()
+        || !(0..=MAX_GAP).contains(&new_at.saturating_sub(old_at))
+    {
         return Some(Boundary::Gap);
     }
     (older.source != newer.source
         || old.window_minutes != new.window_minutes
-        || reset_at(old) != reset_at(new)
-        || new_percent < old_percent
-        || old.reached
-        || old_percent >= 100.0)
-        .then_some(Boundary::Discontinuity)
+        || reset_changed
+        || old.reached != new.reached
+        || old_percent
+            .zip(new_percent)
+            .is_some_and(|(old, new)| new < old))
+    .then_some(Boundary::Discontinuity)
 }
 
 /// The current reading remains in its original slot. Keep snapshots of earlier

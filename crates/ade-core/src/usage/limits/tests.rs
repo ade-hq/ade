@@ -1016,6 +1016,50 @@ fn forecast_continues_through_small_reset_time_jitter() {
 }
 
 #[test]
+fn forecast_keeps_a_jittered_reset_that_just_passed_in_an_earlier_reading() {
+    let forecast = forecast_at(&[
+        (AS_OF - 30 * MINUTE, 70.0, AS_OF - 500),
+        (AS_OF - 15 * MINUTE, 70.0, AS_OF - 500),
+        (AS_OF, 70.0, AS_OF + 500),
+    ]);
+    assert_eq!(forecast["verdict"], "lasts_until_reset");
+    assert!(forecast.get("boundary").is_none());
+}
+
+#[test]
+fn sampling_keeps_a_new_percentage_gap_without_resampling_an_unreported_window() {
+    let reset = AS_OF + HOUR;
+    let observed = |at, used| {
+        reading(
+            LimitSource::ClaudeStatusline,
+            at,
+            LimitVerdict::Room,
+            vec![
+                window("five_hour", used, Some(reset)),
+                window("spend_limit", None, None),
+            ],
+        )
+    };
+    let mut history = Vec::new();
+    let first = observed(AS_OF - 3 * MINUTE, Some(70.0));
+    let second = observed(AS_OF - 2 * MINUTE, Some(70.0));
+    let missing = observed(AS_OF - MINUTE, None);
+    let latest = observed(AS_OF, None);
+    forecast::sample(&mut history, None, &first);
+    forecast::sample(&mut history, Some(&first), &second);
+    assert_eq!(history.len(), 1);
+    forecast::sample(&mut history, Some(&second), &missing);
+    forecast::sample(&mut history, Some(&missing), &latest);
+    assert_eq!(
+        history
+            .iter()
+            .map(|sample| &sample.read_at)
+            .collect::<Vec<_>>(),
+        [&first.read_at, &second.read_at, &missing.read_at],
+    );
+}
+
+#[test]
 fn forecast_with_fast_burn_runs_out_before_reset() {
     let reset = AS_OF + HOUR;
     let forecast = forecast_at(&[

@@ -2745,7 +2745,6 @@ export const en = {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
         not_enough_data: "Not enough data",
-        lastsShort: "Enough",
         riskShort: (time: string | null) =>
           time && isToday(time)
             ? `Risk · ${clock.format(new Date(time))}`

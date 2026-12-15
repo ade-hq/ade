@@ -48,6 +48,10 @@ export function LimitRing(
     const shown = line();
     return shown?.kind === "words" ? shown.text : null;
   };
+  const risk = () =>
+    left() && props.forecast?.verdict === "runs_out_before_reset"
+      ? props.forecast
+      : undefined;
   const value = () =>
     props.percent === null ? noValue : strings.percentOf(props.percent);
   const words = (parts: readonly (string | null)[]) =>
@@ -89,7 +93,7 @@ export function LimitRing(
           </span>
         </span>
         <Show
-          when={left() ? props.forecast : undefined}
+          when={risk()}
           fallback={
             <Show
               when={left()}

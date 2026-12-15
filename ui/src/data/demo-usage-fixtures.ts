@@ -119,7 +119,11 @@ function read(
     read_at: time(state === "fresh" ? -2 * MINUTE : -3 * HOUR),
     completeness,
     headline,
-    windows: [...windows],
+    windows: windows.map((item) =>
+      state === "fresh" && item.state === "current" && !item.forecast
+        ? { ...item, forecast: { verdict: "not_enough_data" } }
+        : item,
+    ),
   };
 }
 
@@ -287,7 +291,7 @@ function demoLedger(): DemoLedger {
               rate_pp_per_hour: 40,
               sample_span_ms: 45 * MINUTE,
               runs_out_at: time(55 * MINUTE),
-              uncertainty: "approximate",
+              uncertainty: "variable",
             },
           },
           {
@@ -425,7 +429,10 @@ function demoLedger(): DemoLedger {
         "codex",
         "fresh",
         [
-          window("primary", "five_hour", 18, { reset: 170 * MINUTE }),
+          {
+            ...window("primary", "five_hour", 18, { reset: 170 * MINUTE }),
+            forecast: { verdict: "not_enough_data", boundary: "gap" },
+          },
           window("secondary", "week", 70, { reset: 2 * DAY }),
         ],
         "secondary",

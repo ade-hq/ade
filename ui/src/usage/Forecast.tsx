@@ -16,14 +16,10 @@ export function Forecast(props: {
       return text.runsOutAt(forecast.runs_out_at, props.resetsAt);
     return text[forecast.verdict];
   };
-  const compact = (forecast: Common_UsageForecast) => {
-    if (forecast.verdict === "runs_out_before_reset") {
-      return text.riskShort(forecast.runs_out_at);
-    }
-    return forecast.verdict === "lasts_until_reset"
-      ? text.lastsShort
-      : text.not_enough_data;
-  };
+  const compact = (forecast: Common_UsageForecast) =>
+    forecast.verdict === "runs_out_before_reset"
+      ? text.riskShort(forecast.runs_out_at)
+      : verdict(forecast);
   const pace = (forecast: Common_UsageForecast) =>
     forecast.verdict === "not_enough_data"
       ? null
@@ -31,6 +27,12 @@ export function Forecast(props: {
           forecast.rate_pp_per_hour,
           Math.round(forecast.sample_span_ms / 60_000),
         );
+  const visibleNote = (forecast: Common_UsageForecast) => {
+    if (props.compact) return null;
+    if (forecast.verdict === "not_enough_data")
+      return forecast.boundary ? text[forecast.boundary] : null;
+    return forecast.uncertainty === "variable" ? text.variable : null;
+  };
   const notes = (forecast: Common_UsageForecast) =>
     [
       forecast.verdict === "not_enough_data"
@@ -42,7 +44,9 @@ export function Forecast(props: {
       forecast.verdict !== "runs_out_before_reset"
         ? strings.usage.limits.resets(props.resetsAt)
         : null,
-    ].filter((part) => part !== null);
+    ].filter(
+      (part): part is string => part !== null && part !== visibleNote(forecast),
+    );
   return (
     <Show when={props.forecast}>
       {(forecast) => (
@@ -73,6 +77,9 @@ export function Forecast(props: {
                 {detail()}
               </span>
             )}
+          </Show>
+          <Show when={visibleNote(forecast())}>
+            {(detail) => <span class="muted">{detail()}</span>}
           </Show>
           <Show when={notes(forecast()).length > 0}>
             <span class="visually-hidden">

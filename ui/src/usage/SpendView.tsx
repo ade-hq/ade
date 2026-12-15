@@ -620,9 +620,7 @@ export function SpendView(props: {
                   when={props.wide}
                   fallback={
                     <div class="usage-list">
-                      <Show when={parts().named.length > 0}>
-                        <Legend text={text.legend} />
-                      </Show>
+                      <Legend text={text.legend} />
                       <ul
                         class="usage-rows"
                         aria-label={text.listLabel}

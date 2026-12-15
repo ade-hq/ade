@@ -90,15 +90,15 @@ What a `current` window draws:
 
 - with a `used_percent`: a bar with that percent, and «исчерпан» when `reached`;
 - `reached` with `used_percent` null: no bar and no amount, the text «Квота исчерпана», and no reset time when `resets_at` is null. Qwen's quota error stores exactly this window (`accounts/limits.rs`, `quota`, reached, no percent, no reset);
-- neither: «нет процента», no bar.
+- neither: «процент не сообщается», no bar.
 
 The `headline` is the `name` of the `current` window that ranks highest: a `reached` window above any window that is not, then the higher `used_percent`, ties going to the window listed first. A window with no percent that is not reached does not rank. Null when no window ranks. The rank only chooses the window. The bar and the amount always show the stored `used_percent` and `reached`, so a reached window without a percent draws the exhausted text, not 100%. The phone row draws the headline only; the detail draws all.
 
 #### 2.3.1 Burn history and forecast
 
-ADE retains up to 512 local account readings from the last 24 hours in the account's reading record. It samples the reads ADE already receives. Each snapshot carries the observed timestamp, source, window names, provider percentages and explicit resets when supplied. The store retains readings at five-minute spacing or longer, and preserves both sides of a break. A reset, source change, decreasing percent, missing window, missing percent, failed read or gap over two hours breaks continuity. A cleared account reading drops its history. Upgrading starts from the latest stored reading. History includes activity outside ADE when the provider includes that activity in its reading. ADE estimates burn by subtracting provider percentages within one window cycle. The estimate covers the sampled segment only.
+ADE retains up to 512 local account readings from the last 24 hours in the account's reading record. It samples the reads ADE already receives. Each snapshot carries the observed timestamp, source, window names, provider percentages and explicit resets when supplied. The store retains readings at least five minutes apart and preserves both sides of a new break. A reset, source or window length change, decreasing percent, change in whether a window or percent is supplied, failed read or gap over two hours breaks continuity. A window that consistently lacks a percentage does not force extra samples. Explicit reset timestamps up to two seconds apart in adjacent readings are treated as the same cycle, including when checking whether the old reset has passed and been replaced. A cleared account reading drops its history. Upgrading starts from the latest stored reading. History includes activity outside ADE when the provider includes that activity in its reading. ADE estimates burn by subtracting provider percentages within one window cycle. The estimate covers the sampled segment only.
 
-A fresh, current window may carry `forecast`. Its `verdict` is `lasts_until_reset`, `runs_out_before_reset` or `not_enough_data`. To estimate, the core requires at least three observations spanning at least 30 minutes in the latest uninterrupted segment and the same explicit future reset in each. A reset inferred from window length, a missing percentage, or a reached window gives `not_enough_data`. For a stale or ended window the field is absent. The Qwen console uses the same sampling rules in memory and keeps history across refreshes. Closing the console, requiring sign-in, an unavailable console reading or restarting the core clears that history. Console history belongs to the display path and supplies no CLI quota evidence.
+A fresh, current window may carry `forecast`. Its `verdict` is `lasts_until_reset`, `runs_out_before_reset` or `not_enough_data`. To estimate, the core requires at least three observations spanning at least 30 minutes in the latest uninterrupted segment. Each observation needs an explicit reset for the same cycle, and the latest reset must be in the future. A reset inferred from window length, a missing percentage, or a reached window gives `not_enough_data`. For a stale or ended window the field is absent. The Qwen console uses the same sampling rules in memory and keeps history across refreshes. Closing the console, requiring sign-in, an unavailable console reading or restarting the core clears that history. Console history belongs to the display path and supplies no CLI quota evidence.
 
 An estimate carries `rate_pp_per_hour` (percentage points per hour), `sample_span_ms` and `runs_out_at` (UTC timestamp, null for zero burn or exhaustion at or beyond the reset). It projects from the last sample. Exhaustion at the reset counts as lasting until reset. `uncertainty` is `approximate`, or `variable` when the sample intervals' rates disagree on whether the quota lasts to the reset. Either estimate or `not_enough_data` can carry `boundary` when there is evidence of a `reset`, a `gap` or another `discontinuity` just before the sampled segment. These values describe past observations under a constant-rate assumption. They never change a launch gate.
 
@@ -229,7 +229,7 @@ Every bucket has a project and a role (core-ipc 13.4), so those dimensions have 
 
 ### 3.4 Price equivalents
 
-Basis. An equivalent is what a bucket's tokens would cost at the list price that the maker of the model publishes for its own API, standard tier, for the model id the bucket records, in force at the bucket hour's UTC date. It is a comparison: not what a subscription paid, and not what another provider serving the same model charges. The UI says «по ценам API» every time it shows one, the overview included (6.4, 6.5), and the detail names the maker's site and the date.
+Basis. An equivalent is what a bucket's tokens would cost at the list price that the maker of the model publishes for its own API, standard tier, for the model id the bucket records, in force at the bucket hour's UTC date. It is a comparison: not what a subscription paid, and not what another provider serving the same model charges. Spend rows name the API basis in the table heading or phone legend. Standalone prices include «по ценам API» or its short form (6.4, 6.5), and the detail names the maker's site and the date.
 
 What can be priced. These rules decide which entries the rate table (5.11) may hold; the core only matches:
 
@@ -1013,9 +1013,9 @@ The demo source keeps working: the stand and the developer's demo data get match
 
 At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «не позже HH:MM» or the reason of 2.2 in muted text, and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
 
-Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; the completeness line of 2.2; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
+Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все окна» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
-A window's detail shows the forecast verdict and any rate, sample span, estimated exhaustion time, uncertainty and boundary that the core supplies. Where a window shows a reset countdown, the overview card uses that line for the forecast verdict and the local exhaustion time when it falls today. The tooltip and accessible description carry the reset and full forecast. The estimate is also in the Limits detail.
+A window's detail shows a forecast verdict in plain language. A risk verdict names the local exhaustion and reset times. The smaller line gives the pace and sample duration, with a separate wording for a flat rate. A variable pace note is visible, as is the boundary reason for `not_enough_data` when the core supplies one. Other uncertainty and boundary notes are in the tooltip and accessible text. A window without a reported percent shows one line explaining that. The overview retains the reset countdown except for `runs_out_before_reset`, which uses the line for a risk label and includes the local exhaustion time when it falls today. Its tooltip and accessible text give the full forecast and reset.
 
 At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
@@ -1025,7 +1025,7 @@ The project overview's «Лимиты проекта» card (`LimitsCard`) reads
 
 «Расход» at 390 px, initial state:
 
-1. the period switch «24 ч | 7 д | 30 д | Месяц» and a UTC month selector when «Месяц» is active. Monthly results show the available retention and recorded-hour evidence next to the breakdown switch;
+1. the period switch «24 ч | 7 д | 30 д | Месяц» and a dropdown styled like the period pills when «Месяц» is active. Month boundaries use UTC. The retention boundary and first and last recorded hours display in local time next to the breakdown switch;
 2. the total line, «68 тыс. токенов · не меньше $0,66 по ценам API» (the equivalent in the forms of 6.5), with «без чтения кэша» under it; a tap opens the four token kinds, the cache-read note and the footnote;
 3. the dimension switch «Проекты | Аккаунты | Модели | Роли» (no «Проекты» within a scope);
 4. five rows, requested with `limit: 5`, and the `rest` row as «Остальные · N»; tapping it repeats the request with `limit: 1000` and shows every row in place;
@@ -1075,12 +1075,11 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `none`, `qwen_console_sign_in` | «Войдите в Qwen» |
 | `none`, `qwen_console_unavailable` | «Лимит Qwen не прочитан» |
 | completeness `incomplete` | «Прочитаны не все окна» |
-| completeness `unknown` (detail only) | «Неизвестно, все ли окна прочитаны» |
 | window `reset` | «окно сброшено в {время}, новых данных нет» |
 | window `ended` | «окно закончилось не позже {время}, новых данных нет» |
 | window `reached` | «исчерпан» |
 | reached without a percent | «Квота исчерпана», and with no reset time «время сброса неизвестно» |
-| window without a percent | «нет процента» |
+| window without a percent | «процент не сообщается» |
 | reading in progress | «читаю…» |
 | limits note | «Лимит считает всё, что потратил аккаунт, в том числе вне adehq.» |
 | ceiling, `observed` | «Потолок adehq {N}%: сейчас {M}%» |
@@ -1098,15 +1097,15 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | counted tokens | «{N} токенов» and, in the detail, «Без чтения кэша: это повторное чтение уже отправленного контекста.» |
 | sessions | «{N} сессий» in a row, «Сессий с расходом: {N}» in a detail |
 | hours with usage | «Часов с расходом: {N}» and «часы, в которые записан хоть один запрос; это не время работы» |
-| equivalent `priced` | «≈ {сумма} по ценам API» |
-| equivalent `partial` | «не меньше {сумма} по ценам API, без цены {доля}% токенов», with or without `lower_bound`; {доля} is `unpriced_tokens` over all four token kinds |
+| equivalent `priced` | «≈ {сумма}» in Spend rows, «≈ {сумма} по ценам API» when shown on its own |
+| equivalent `partial` | «не меньше {сумма}, без цены {доля}% токенов» in the Spend table, «≥ {сумма}» in phone Spend rows. Standalone prices add «по ценам API». {доля} is `unpriced_tokens` over all four token kinds, with or without `lower_bound` |
 | equivalent `none` | «нет цены»; detail «Цена есть только у моделей с одной публичной ценой у создателя модели» |
-| `priced` with `lower_bound` | «от {сумма} по ценам API» in place of «≈ {сумма} по ценам API» |
+| `priced` with `lower_bound` | «от {сумма}» in Spend rows, «от {сумма} по ценам API» when shown on its own |
 | rate | «цены API: {сайт}, с {дата}» |
 | charges | «Списания: провайдер не даёт adehq их читать» |
 | unallocated | «Без привязки · {N} токенов»; «{клиент}: без аккаунта»; «{клиент}: модель неизвестна» |
 | rest | «Остальные · {N}»; past 1,000 rows «Сузьте период или выберите проект» |
-| coverage | «Не записано: {N} запусков»; `not_built` «{клиент}: adehq пока не записывает расход ({N} запусков)»; `supported` «{клиент}: {N} из {M} запусков без записанного расхода» with «простой, непроверенная привязка сессии, нечитаемый файл или ответы без разбивки токенов; adehq не различает эти случаи» |
+| coverage | «Не записано: {N} запусков»; `not_built` «{клиент}: adehq пока не записывает расход ({N} запусков)»; `supported` «{клиент}: {N} из {M} запусков без записанного расхода» with «Расход не записан, если запуск не потратил токены или adehq не смог прочитать данные о расходе.» |
 | model filter | «запуски без учёта модели» |
 | too large | «Слишком много данных для одного ответа»; with a way to narrow «выберите проект или период короче» |
 | footnote | «Считаются только сессии ролей adehq. Цена по API не счёт: подписка оплачивается отдельно.» |
