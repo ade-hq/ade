@@ -2740,6 +2740,11 @@ export const ru: typeof en = {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
         not_enough_data: "Мало данных",
+        lastsShort: "Хватит",
+        riskShort: (time: string | null) =>
+          time && isToday(time)
+            ? `Риск · ${clock.format(new Date(time))}`
+            : "Риск",
         rate: (rate: number) => `${burnRate.format(rate)} п. п./ч`,
         span: (minutes: number) => `Замеры за ${numbers.format(minutes)} мин`,
         runsOutAt: (time: string) => `Исчерпается ${at(time)}`,

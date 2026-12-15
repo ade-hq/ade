@@ -89,25 +89,33 @@ export function LimitRing(
           </span>
         </span>
         <Show
-          when={left()}
+          when={left() ? props.forecast : undefined}
           fallback={
-            <Show when={said()}>
-              {(text) => <span class="ov-limit-note">{text()}</span>}
+            <Show
+              when={left()}
+              fallback={
+                <Show when={said()}>
+                  {(text) => <span class="ov-limit-note">{text()}</span>}
+                </Show>
+              }
+            >
+              {(time) => (
+                <span class="ov-limit-reset">
+                  <ResetMark />
+                  <span aria-hidden="true">{time()}</span>
+                  <span class="visually-hidden">
+                    {words([props.note, props.end])}
+                  </span>
+                </span>
+              )}
             </Show>
           }
         >
-          {(time) => (
-            <span class="ov-limit-reset">
-              <ResetMark />
-              <span aria-hidden="true">{time()}</span>
-              <span class="visually-hidden">
-                {words([props.note, props.end])}
-              </span>
-            </span>
+          {(forecast) => (
+            <Forecast forecast={forecast()} reset={props.end} compact />
           )}
         </Show>
       </div>
-      <Forecast forecast={props.forecast} compact />
     </div>
   );
 }

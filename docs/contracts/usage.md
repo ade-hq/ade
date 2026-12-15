@@ -626,7 +626,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
     "dependentRequired": { "model": ["client"] },
     "additionalProperties": false
   },
-  "UsageSpendPeriod": { "oneOf": [{ "$ref": "#/$defs/UsagePeriod" }, { "type": "string", "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$" }] },
+  "UsageSpendPeriod": { "oneOf": [{ "$ref": "#/$defs/UsagePeriod" }, { "type": "string", "pattern": "^([1-9][0-9]{3}|[0-9][1-9][0-9]{2}|[0-9]{2}[1-9][0-9]|[0-9]{3}[1-9])-(0[1-9]|1[0-2])$" }] },
   "UsageMonthCoverage": {
     "type": "object",
     "required": ["retained_from", "first_recorded_hour", "last_recorded_hour"],
@@ -1015,7 +1015,7 @@ At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); 
 
 Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; the completeness line of 2.2; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
-A window's detail shows the forecast verdict and any rate, sample span, estimated exhaustion time, uncertainty and boundary that the core supplies. The overview card shows the verdict and estimated exhaustion time in each window it displays. The full estimate is in the Limits detail.
+A window's detail shows the forecast verdict and any rate, sample span, estimated exhaustion time, uncertainty and boundary that the core supplies. Where a window shows a reset countdown, the overview card uses that line for the forecast verdict and the local exhaustion time when it falls today. The tooltip and accessible description carry the reset and full forecast. The estimate is also in the Limits detail.
 
 At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
