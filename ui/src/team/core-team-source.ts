@@ -133,7 +133,7 @@ interface Feed {
    * applied: a summary read before it is older and is dropped.
    */
   summaries: Map<string, number>;
-  boardWrites: Map<string, string>;
+  planningWrites: Map<string, string>;
   /**
    * Changes of what an open task's record shows, per task id: its summary,
    * its mail, the tasks below it in its stack. A record read before one of
@@ -189,7 +189,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         named: new Set(),
         names: {},
         summaries: new Map(),
-        boardWrites: new Map(),
+        planningWrites: new Map(),
         changes: new Map(),
         epoch: 0,
         synced: -1,
@@ -677,10 +677,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     op: K,
     args: Args<K>,
   ): Promise<Result<K>> {
-    const client = untrack(core.currentClient);
-    if (!client || !offersTasks(client) || !ready(feed))
-      throw new CoreNotReady("disconnected");
-    return prepareOperation(op, args).attempt(client);
+    return prepareOperation(op, args).attempt(planningClient(feed));
   }
 
   function idOf(feed: Feed, key: string): string {
@@ -689,41 +686,110 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     return id;
   }
 
-  async function boardWrite<
-    K extends "task.create" | "task.update" | "task.comment" | "task.archive",
-  >(feed: Feed, op: K, args: Args<K>): Promise<string> {
+  function planningClient(feed: Feed) {
     const client = untrack(core.currentClient);
     if (!client || !offersTasks(client) || !ready(feed))
       throw new CoreNotReady("disconnected");
+    return client;
+  }
+
+  async function planningWrite<K extends Mutation>(
+    feed: Feed,
+    op: K,
+    args: Args<K>,
+  ): Promise<{ result: Result<K>; replay: boolean }> {
+    const client = planningClient(feed);
     const fingerprint = JSON.stringify([op, args]);
-    const pending = feed.boardWrites.get(fingerprint);
+    const pending = feed.planningWrites.get(fingerprint);
     const operation = prepareOperation(op, args, pending ?? newOpId());
-    feed.boardWrites.set(fingerprint, operation.opId);
-    const epoch = feed.epoch;
-    const seen = new Map(feed.summaries);
+    feed.planningWrites.set(fingerprint, operation.opId);
     try {
-      const { task } = await operation.attempt(client);
-      feed.boardWrites.delete(fingerprint);
-      if (
-        epoch === feed.epoch &&
-        !pending &&
-        seen.get(task.id) === feed.summaries.get(task.id)
-      ) {
-        changed(feed, task.id);
-        remember(feed, task);
-        emit(feed, { kind: "task", task: row(feed, task) });
-      }
-      if (feed.opened.has(task.id)) refreshDetail(feed, task.id);
-      return task.key;
+      const result = await operation.attempt(client);
+      feed.planningWrites.delete(fingerprint);
+      return { result, replay: pending !== undefined };
     } catch (error) {
-      if (error instanceof CoreError) feed.boardWrites.delete(fingerprint);
+      if (error instanceof CoreError && error.code !== "op_in_progress")
+        feed.planningWrites.delete(fingerprint);
       throw error;
     }
   }
 
+  async function boardWrite<
+    K extends "task.create" | "task.update" | "task.comment" | "task.archive",
+  >(feed: Feed, op: K, args: Args<K>): Promise<string> {
+    const epoch = feed.epoch;
+    const seen = new Map(feed.summaries);
+    const {
+      result: { task },
+      replay,
+    } = await planningWrite(feed, op, args);
+    if (
+      epoch === feed.epoch &&
+      !replay &&
+      seen.get(task.id) === feed.summaries.get(task.id)
+    ) {
+      changed(feed, task.id);
+      remember(feed, task);
+      emit(feed, { kind: "task", task: row(feed, task) });
+    }
+    if (feed.opened.has(task.id)) refreshDetail(feed, task.id);
+    return task.key;
+  }
+
   function link(projectId: string): TeamLink {
     const feed = feedOf(projectId);
+    const project_id = projectId;
+    const sprintArgs = (sprint_id: string) => ({ project_id, sprint_id });
+    const sprintWrite = async <
+      K extends
+        "sprint.create" | "sprint.update" | "sprint.start" | "sprint.complete",
+    >(
+      op: K,
+      args: Args<K>,
+    ) => (await planningWrite(feed, op, args)).result.sprint;
     return {
+      sprints: {
+        async list() {
+          const client = planningClient(feed);
+          const rows = [];
+          let before: string | null = null;
+          do {
+            const page: Result<"sprint.list"> = await client.request(
+              "sprint.list",
+              {
+                project_id,
+                before: before ?? undefined,
+              },
+            );
+            rows.push(...page.sprints);
+            before = page.next_before;
+          } while (before);
+          return rows;
+        },
+        async get(id) {
+          const { sprint } = await planningClient(feed).request(
+            "sprint.get",
+            sprintArgs(id),
+          );
+          return sprint;
+        },
+        create: (details) =>
+          sprintWrite("sprint.create", { ...details, project_id }),
+        update: (id, patch) =>
+          sprintWrite("sprint.update", { ...sprintArgs(id), patch }),
+        start: (id) => sprintWrite("sprint.start", sprintArgs(id)),
+        preview: (id, destination_id) =>
+          planningClient(feed).request("sprint.preview", {
+            ...sprintArgs(id),
+            destination_id,
+          }),
+        complete: ({ sprint_id, destination_id, preview_token }) =>
+          sprintWrite("sprint.complete", {
+            ...sprintArgs(sprint_id),
+            destination_id,
+            preview_token,
+          }),
+      },
       board: {
         create: (args) =>
           boardWrite(feed, "task.create", {

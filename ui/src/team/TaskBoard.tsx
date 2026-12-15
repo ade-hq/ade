@@ -9,6 +9,8 @@ import {
 } from "solid-js";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
+import { isRendered } from "../format";
+import type { Common_Sprint } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   assigneeKey,
@@ -25,10 +27,19 @@ import {
 import { AgentsIcon } from "./icons";
 import { Badge, holderProblem, stepPosition, taskTone } from "./parts";
 import type { TeamSession } from "./session";
+import {
+  SprintCompletion,
+  SprintEditor,
+  SprintHeader,
+  SprintOutcome,
+  startSprintError,
+} from "./SprintPanel";
+import { sprintOptions } from "./sprints";
 import { outcomeLabel } from "./TaskParts";
 import type { Task } from "./team-source";
 
 const text = strings.team.board;
+const sprintText = strings.team.sprint;
 
 export interface BoardFilters {
   query: string;
@@ -39,11 +50,16 @@ export interface BoardFilters {
 
 const noAssignee = "unassigned";
 const pageSize = 50;
+const backlogPage = 12;
 
 export type BoardLimits = Partial<Record<BoardStatus, number>>;
 
-function revealLimit(items: readonly Task[], matches: (task: Task) => boolean) {
-  return Math.ceil((items.findIndex(matches) + 1) / pageSize) * pageSize;
+function revealLimit(
+  items: readonly Task[],
+  matches: (task: Task) => boolean,
+  size = pageSize,
+) {
+  return Math.ceil((items.findIndex(matches) + 1) / size) * size;
 }
 
 export function AssigneeAvatars(props: {
@@ -107,10 +123,12 @@ function TaskCard(props: {
   opener: string;
   childrenTasks: readonly Task[];
   canMove: boolean;
+  canAssign: boolean;
   busy: boolean;
   lane?: readonly Task[];
   onDrag: (id: string | null) => void;
   onMove: (task: Task, move: Move) => void;
+  onAssigned: (taskId: string) => void;
   onOpen: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
@@ -132,6 +150,41 @@ function TaskCard(props: {
   const round = () => props.task.rounds?.used ?? props.task.review?.round ?? 0;
   const move = (status: BoardStatus, before: string | null) =>
     props.onMove(props.task, { status, before });
+  const [assigning, setAssigning] = createSignal(false);
+  const [assignmentError, setAssignmentError] = createSignal("");
+  const membership = () => props.task.board?.sprint_id ?? null;
+  const targets = () =>
+    props.session.sprints
+      ?.assignable()
+      .filter((sprint) => sprint.id !== membership()) ?? [];
+  let menuToggle: HTMLButtonElement | undefined;
+  const assign = async (destination: string | null) => {
+    if (!props.session.board || !props.canAssign || assigning()) return;
+    const before = document.activeElement;
+    setAssigning(true);
+    setAssignmentError("");
+    try {
+      await props.session.board.update(props.task.id, {
+        board: { sprint_id: destination },
+      });
+      if (
+        document.activeElement === document.body ||
+        document.activeElement === before
+      )
+        props.onAssigned(props.task.id);
+    } catch (error) {
+      setAssignmentError(boardError(error));
+      void props.session.sprints?.refresh();
+      if (
+        document.activeElement === document.body &&
+        menuToggle &&
+        isRendered(menuToggle)
+      )
+        menuToggle.focus();
+    } finally {
+      setAssigning(false);
+    }
+  };
 
   return (
     <li
@@ -167,54 +220,95 @@ function TaskCard(props: {
             <span>{props.task.title}</span>
           </span>
         </button>
-        <Show when={props.canMove}>
+        <Show
+          when={
+            props.canMove ||
+            (props.canAssign && (targets().length || membership()))
+          }
+        >
           <MoreMenu
             class="board-move"
             label={text.moveTask(props.task.id)}
-            toggleRef={(button) => (button.dataset.boardMove = props.task.id)}
+            toggleRef={(button) => {
+              menuToggle = button;
+              button.dataset.boardMove = props.task.id;
+            }}
           >
-            <For
-              each={columns.filter(
-                (column) => column !== boardStatus(props.task),
-              )}
-            >
-              {(column) => (
+            <Show when={props.canMove}>
+              <For
+                each={columns.filter(
+                  (column) => column !== boardStatus(props.task),
+                )}
+              >
+                {(column) => (
+                  <button
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() => move(column, null)}
+                  >
+                    {text.columns[column]}
+                  </button>
+                )}
+              </For>
+              <button
+                type="button"
+                disabled={props.busy || index() <= 0}
+                onClick={() =>
+                  move(
+                    boardStatus(props.task),
+                    props.lane?.[index() - 1]?.recordId ?? null,
+                  )
+                }
+              >
+                {text.moveEarlier}
+              </button>
+              <button
+                type="button"
+                disabled={props.busy || !canMoveLater()}
+                onClick={() =>
+                  move(
+                    boardStatus(props.task),
+                    props.lane?.[index() + 2]?.recordId ?? null,
+                  )
+                }
+              >
+                {text.moveLater}
+              </button>
+            </Show>
+            <Show when={props.canAssign}>
+              <For each={targets()}>
+                {(sprint) => (
+                  <button
+                    class="sprint-menu-item"
+                    type="button"
+                    title={sprintText.addNamed(sprint.name)}
+                    disabled={props.busy || assigning()}
+                    onClick={() => void assign(sprint.id)}
+                  >
+                    {sprintText.addNamed(sprint.name)}
+                  </button>
+                )}
+              </For>
+              <Show when={membership()}>
                 <button
                   type="button"
-                  disabled={props.busy}
-                  onClick={() => move(column, null)}
+                  disabled={props.busy || assigning()}
+                  onClick={() => void assign(null)}
                 >
-                  {text.columns[column]}
+                  {sprintText.remove}
                 </button>
-              )}
-            </For>
-            <button
-              type="button"
-              disabled={props.busy || index() <= 0}
-              onClick={() =>
-                move(
-                  boardStatus(props.task),
-                  props.lane?.[index() - 1]?.recordId ?? null,
-                )
-              }
-            >
-              {text.moveEarlier}
-            </button>
-            <button
-              type="button"
-              disabled={props.busy || !canMoveLater()}
-              onClick={() =>
-                move(
-                  boardStatus(props.task),
-                  props.lane?.[index() + 2]?.recordId ?? null,
-                )
-              }
-            >
-              {text.moveLater}
-            </button>
+              </Show>
+            </Show>
           </MoreMenu>
         </Show>
       </div>
+      <Show when={assignmentError()}>
+        {(message) => (
+          <p class="role-error" role="alert">
+            {message()}
+          </p>
+        )}
+      </Show>
       <div class="board-card-state" id={detailsId}>
         <Show
           when={
@@ -313,6 +407,8 @@ export function TaskBoard(props: {
   filters: BoardFilters;
   limits: BoardLimits;
   opener: string | null;
+  sprintId: string;
+  onSprint: (id: string) => void;
   onLimit: (column: BoardStatus, limit: number) => void;
   onFilter: (patch: Partial<BoardFilters>) => void;
   onOpenTask: (taskId: string, opener: string) => void;
@@ -324,6 +420,13 @@ export function TaskBoard(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [notice, setNotice] = createSignal("");
+  const [mode, setMode] = createSignal<"create" | "edit" | "complete">();
+  const [starting, setStarting] = createSignal(false);
+  const [startError, setStartError] = createSignal("");
+  const [completed, setCompleted] = createSignal<Common_Sprint>();
+  const [backlogLimit, setBacklogLimit] = createSignal(backlogPage);
+  const backlogHeading = createUniqueId();
+  let sprintOpener: HTMLButtonElement | undefined;
   let root: HTMLElement | undefined;
   let mounted = true;
   onCleanup(() => {
@@ -331,13 +434,40 @@ export function TaskBoard(props: {
   });
   const writable = () =>
     Boolean(props.session.board && props.session.team.ready);
+  const sprints = props.session.sprints;
+  const selected = createMemo(() =>
+    sprints?.list().find((sprint) => sprint.id === props.sprintId),
+  );
+  const sprintWritable = () => sprints?.available() === true && writable();
+  const activeSprint = () =>
+    sprints?.list().find((sprint) => sprint.state === "active");
   const tasks = () => props.session.team.tasks;
+  const inScope = createMemo(() => {
+    const id = selected()?.id;
+    return id
+      ? tasks().filter((task) => task.board?.sprint_id === id)
+      : tasks();
+  });
   const active = createMemo(() =>
-    tasks().filter((task) => !task.board?.archived_at),
+    inScope().filter((task) => !task.board?.archived_at),
   );
   const archived = createMemo(() =>
-    tasks().filter((task) => task.board?.archived_at),
+    inScope().filter((task) => task.board?.archived_at),
   );
+  const backlog = createMemo(() =>
+    tasks()
+      .filter((task) => !task.board?.archived_at && !task.board?.sprint_id)
+      .sort(boardOrder),
+  );
+  const shownBacklog = () =>
+    Math.max(
+      backlogLimit(),
+      revealLimit(
+        backlog(),
+        (task) => props.opener === `board:${task.id}:sprint-backlog`,
+        backlogPage,
+      ),
+    );
   const shown = () =>
     props.filters.view === "archived" ? archived() : active();
   const assignees = createMemo(() => boardAssignees(shown()));
@@ -418,6 +548,79 @@ export function TaskBoard(props: {
     setDragged(id);
     if (!id) setDrop(null);
   };
+  const focusAfter = (find: () => HTMLElement | undefined | null) => {
+    const before = document.activeElement;
+    onSettled(() => {
+      if (
+        !mounted ||
+        (document.activeElement !== document.body &&
+          document.activeElement !== before)
+      )
+        return;
+      const target = find();
+      if (target && isRendered(target)) target.focus();
+    });
+  };
+  const focusSprint = () =>
+    root?.querySelector<HTMLElement>(
+      ".sprint-header h4, .sprint-picker button",
+    );
+  const openMode = (
+    next: NonNullable<ReturnType<typeof mode>>,
+    opener: HTMLButtonElement,
+  ) => {
+    sprintOpener = opener;
+    setMode(next);
+  };
+  const closeMode = () => {
+    focusAfter(() => sprintOpener);
+    setMode(undefined);
+  };
+  const saveSprint = (sprint: Common_Sprint) => {
+    sprints?.record(sprint);
+    if (!mounted) return;
+    focusAfter(() => root?.querySelector<HTMLElement>(".sprint-header h4"));
+    props.onSprint(sprint.id);
+    setStartError("");
+    setMode(undefined);
+  };
+  const start = async () => {
+    const sprint = selected();
+    if (
+      !sprints ||
+      !sprint ||
+      starting() ||
+      mode() ||
+      activeSprint() ||
+      !sprintWritable()
+    )
+      return;
+    const before = document.activeElement;
+    setStarting(true);
+    setStartError("");
+    try {
+      const started = await sprints.actions.start(sprint.id);
+      sprints.record(started);
+      if (!mounted || selected()?.id !== sprint.id) return;
+      if (
+        document.activeElement === before ||
+        document.activeElement === document.body
+      )
+        focusAfter(() => root?.querySelector<HTMLElement>(".sprint-header h4"));
+      setNotice(sprintText.started);
+    } catch (error) {
+      const alreadyActive = startSprintError(error);
+      if (alreadyActive) await sprints.refresh();
+      if (
+        mounted &&
+        selected()?.id === sprint.id &&
+        !(alreadyActive && activeSprint())
+      )
+        setStartError(boardError(error));
+    } finally {
+      setStarting(false);
+    }
+  };
   const move = async (task: Task, target: Move, restoreFocus: boolean) => {
     const actions = props.session.board;
     if (!actions || !writable() || busy()) return;
@@ -488,16 +691,28 @@ export function TaskBoard(props: {
           }
           childrenTasks={children().get(task.recordId ?? "") ?? []}
           canMove={Boolean(lane && writable() && task.recordId)}
+          canAssign={Boolean(
+            sprintWritable() && task.recordId && !task.board?.archived_at,
+          )}
           busy={busy()}
           lane={lane?.()}
           onDrag={onDrag}
           onMove={(task, target) => void move(task, target, true)}
+          onAssigned={(id) => {
+            setNotice(sprintText.assigned);
+            focusAfter(
+              () =>
+                root?.querySelector<HTMLElement>(
+                  `[data-board-move="${CSS.escape(id)}"]`,
+                ) ?? focusSprint(),
+            );
+          }}
           onOpen={props.onOpenTask}
         />
       )}
     </For>
   );
-  const hasTasks = () => active().length > 0 || archived().length > 0;
+  const hasBoard = () => Boolean(sprints?.list().length || tasks().length);
 
   return (
     <section
@@ -509,8 +724,28 @@ export function TaskBoard(props: {
         <h3 id={titleId} tabindex="-1" data-view-title>
           {strings.team.tasks.title}
         </h3>
-        <span class="count">{strings.number(shown().length)}</span>
-        <Show when={hasTasks() && props.session.board}>
+        <Show when={shown().length && selected()?.state !== "completed"}>
+          <span class="count">{strings.number(shown().length)}</span>
+        </Show>
+        <Show when={sprints?.available()}>
+          <button
+            type="button"
+            class="quiet sprint-new"
+            aria-expanded={mode() === "create" ? "true" : "false"}
+            disabled={!sprintWritable() || Boolean(mode()) || starting()}
+            onClick={(event) => openMode("create", event.currentTarget)}
+          >
+            {sprintText.new}
+          </button>
+        </Show>
+        <Show
+          when={
+            hasBoard() &&
+            props.session.board &&
+            !mode() &&
+            selected()?.state !== "completed"
+          }
+        >
           <button
             type="button"
             class="quiet board-new"
@@ -521,211 +756,395 @@ export function TaskBoard(props: {
           </button>
         </Show>
       </div>
-      <Show
-        when={hasTasks()}
-        fallback={
-          <div class="region-empty board-empty">
-            <p>{props.single ? text.empty : strings.team.tasks.empty}</p>
-            <Show when={props.session.board}>
-              <button
-                type="button"
-                class="quiet"
-                data-opener="board:new"
-                onClick={() => props.onCreate("board:new")}
-              >
-                {text.newTask}
-              </button>
-            </Show>
-          </div>
-        }
-      >
-        <div class="board-toolbar">
-          <div class="board-views">
-            <For each={["board", "people", "archived"] as const}>
-              {(view) => (
+      <Show when={sprints?.loadFailed()}>
+        <div class="sprint-load-error">
+          <p class="role-error" role="alert">
+            {sprintText.loadFailed}
+          </p>
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => void sprints?.refresh()}
+          >
+            {strings.team.retry}
+          </button>
+        </div>
+      </Show>
+      <span class="team-sr-only" role="status">
+        {notice()}
+      </span>
+      <Show when={mode() === "create" && sprints}>
+        {(model) => (
+          <SprintEditor
+            sprints={model()}
+            opener={sprintOpener}
+            onCancel={closeMode}
+            onSave={saveSprint}
+          />
+        )}
+      </Show>
+      <Show when={mode() !== "create"}>
+        <Show
+          when={hasBoard()}
+          fallback={
+            <div class="region-empty board-empty">
+              <p>{props.single ? text.empty : strings.team.tasks.empty}</p>
+              <Show when={props.session.board}>
                 <button
                   type="button"
-                  class="project-tab"
-                  aria-pressed={props.filters.view === view ? "true" : "false"}
-                  onClick={() =>
-                    props.onFilter({ view, label: "", assignee: "" })
-                  }
+                  class="quiet"
+                  data-opener="board:new"
+                  onClick={() => props.onCreate("board:new")}
                 >
-                  {view === "people" ? text.who : text[view]}
+                  {text.newTask}
                 </button>
-              )}
-            </For>
-          </div>
-          <div class="board-filters">
-            <input
-              type="search"
-              class="role-input"
-              aria-label={text.search}
-              placeholder={text.search}
-              value={props.filters.query}
-              onInput={(event) =>
-                props.onFilter({ query: event.currentTarget.value })
-              }
-            />
-            <Dropdown
-              label={text.assignees}
-              value={props.filters.assignee}
-              onChange={(assignee) => props.onFilter({ assignee })}
-              options={[
-                { value: "", label: text.allAssignees },
-                { value: noAssignee, label: text.unassigned },
-                ...assignees().map((person) => ({
-                  value: assigneeKey(person),
-                  label: assigneeName(props.session, person),
-                })),
-              ]}
-            />
-            <Dropdown
-              label={text.labels}
-              value={props.filters.label}
-              onChange={(label) => props.onFilter({ label })}
-              options={[
-                { value: "", label: text.allLabels },
-                ...labels().map((label) => ({ value: label, label })),
-              ]}
-            />
-          </div>
-        </div>
-        <Show when={error()}>
-          {(message) => (
-            <p class="role-error" role="alert">
-              {message()}
-            </p>
-          )}
-        </Show>
-        <span class="team-sr-only" role="status">
-          {notice()}
-        </span>
-        <Show
-          when={
-            visible().length === 0 &&
-            (props.filters.view !== "board" || shown().length)
+              </Show>
+            </div>
           }
         >
-          <p class="muted">
-            {props.filters.view === "archived" && !archived().length
-              ? text.noArchived
-              : text.noMatches}
-          </p>
-        </Show>
-        <Show when={props.filters.view === "board"}>
-          <div class="board-columns">
-            <For each={columns}>
-              {(column) => {
-                const heading = createUniqueId();
-                const items = createMemo(() => columnItems(column));
-                const limit = createMemo(() =>
-                  Math.max(
-                    props.limits[column] ?? pageSize,
-                    props.opener
-                      ? revealLimit(
-                          items(),
-                          (task) => `board:${task.id}` === props.opener,
-                        )
-                      : 0,
-                  ),
-                );
-                const page = createMemo(() => items().slice(0, limit()));
-                return (
-                  <section
-                    class="board-column"
-                    aria-labelledby={heading}
-                    data-column={column}
-                    data-drop={drop() === column ? "" : undefined}
-                    onDragOver={(event) => {
-                      if (dragged() && !busy()) {
-                        event.preventDefault();
-                        setDrop(column);
+          <div class="board-toolbar">
+            <Show when={selected()?.state !== "completed" && !mode()}>
+              <div class="board-views">
+                <For each={["board", "people", "archived"] as const}>
+                  {(view) => (
+                    <button
+                      type="button"
+                      class="project-tab"
+                      aria-pressed={
+                        props.filters.view === view ? "true" : "false"
                       }
+                      onClick={() =>
+                        props.onFilter({ view, label: "", assignee: "" })
+                      }
+                    >
+                      {view === "people" ? text.who : text[view]}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <div class="board-filters">
+              <Show when={sprints?.list().length}>
+                <Dropdown
+                  class="sprint-picker sprint-options"
+                  label={sprintText.picker}
+                  value={selected()?.id ?? ""}
+                  options={[
+                    { value: "", label: sprintText.allTasks },
+                    ...sprintOptions(sprints?.list() ?? []),
+                  ]}
+                  disabled={Boolean(mode()) || starting()}
+                  onChange={(id) => {
+                    setStartError("");
+                    setBacklogLimit(backlogPage);
+                    props.onSprint(id);
+                  }}
+                />
+              </Show>
+              <Show when={selected()?.state !== "completed" && !mode()}>
+                <input
+                  type="search"
+                  class="role-input"
+                  aria-label={text.search}
+                  placeholder={text.search}
+                  value={props.filters.query}
+                  onInput={(event) =>
+                    props.onFilter({ query: event.currentTarget.value })
+                  }
+                />
+                <Dropdown
+                  label={text.assignees}
+                  value={props.filters.assignee}
+                  onChange={(assignee) => props.onFilter({ assignee })}
+                  options={[
+                    { value: "", label: text.allAssignees },
+                    { value: noAssignee, label: text.unassigned },
+                    ...assignees().map((person) => ({
+                      value: assigneeKey(person),
+                      label: assigneeName(props.session, person),
+                    })),
+                  ]}
+                />
+                <Dropdown
+                  label={text.labels}
+                  value={props.filters.label}
+                  onChange={(label) => props.onFilter({ label })}
+                  options={[
+                    { value: "", label: text.allLabels },
+                    ...labels().map((label) => ({ value: label, label })),
+                  ]}
+                />
+              </Show>
+            </div>
+          </div>
+          <Show when={selected()}>
+            {(sprint) => (
+              <SprintHeader
+                sprint={sprint()}
+                tasks={inScope()}
+                active={activeSprint()}
+                writable={sprintWritable()}
+                editing={mode() === "edit"}
+                completing={mode() === "complete"}
+                onEdit={(opener) => openMode("edit", opener)}
+                onStart={() => void start()}
+                starting={starting()}
+                startError={startError()}
+                onComplete={(opener) => openMode("complete", opener)}
+              />
+            )}
+          </Show>
+          <Show when={mode() === "edit" && selected() && sprints}>
+            {(model) => (
+              <SprintEditor
+                sprints={model()}
+                sprint={selected()}
+                opener={sprintOpener}
+                onCancel={closeMode}
+                onSave={saveSprint}
+              />
+            )}
+          </Show>
+          <Show when={mode() === "complete" && selected() && sprints}>
+            {(model) => (
+              <Show when={selected()}>
+                {(sprint) => (
+                  <SprintCompletion
+                    sprint={sprint()}
+                    sprints={model()}
+                    tasks={inScope()}
+                    writable={sprintWritable()}
+                    opener={sprintOpener}
+                    onCancel={closeMode}
+                    onComplete={(result) => {
+                      setCompleted(result);
+                      saveSprint(result);
+                      setNotice(sprintText.finished);
                     }}
-                    onDrop={(event) => {
-                      const task = props.session.task(dragged());
-                      if (!task) return;
-                      event.preventDefault();
-                      const key =
-                        event.target instanceof Element
-                          ? event.target.closest<HTMLElement>(
-                              "[data-board-card]",
-                            )?.dataset.boardCard
-                          : undefined;
-                      const before = key ? props.session.task(key) : undefined;
-                      onDrag(null);
-                      if (before?.id === task.id) return;
-                      void move(
-                        task,
-                        { status: column, before: before?.recordId ?? null },
-                        false,
-                      );
-                    }}
+                  />
+                )}
+              </Show>
+            )}
+          </Show>
+          <Show
+            when={
+              !mode() && selected()?.state === "completed"
+                ? selected()?.id
+                : undefined
+            }
+            keyed
+          >
+            <SprintOutcome
+              sprint={selected()!}
+              saved={
+                completed()?.id === selected()?.id ? completed() : undefined
+              }
+              sprints={sprints!}
+              ready={props.session.team.ready === true}
+            />
+          </Show>
+          <Show when={!mode() && selected()?.state !== "completed"}>
+            <div
+              class={[
+                "sprint-work",
+                selected()?.state === "planned" &&
+                  props.filters.view !== "archived" &&
+                  "sprint-planning",
+              ]}
+            >
+              <div class="sprint-work-board">
+                <Show when={error()}>
+                  {(message) => (
+                    <p class="role-error" role="alert">
+                      {message()}
+                    </p>
+                  )}
+                </Show>
+                <Show
+                  when={
+                    visible().length === 0 &&
+                    (props.filters.view !== "board" || shown().length)
+                  }
+                >
+                  <p class="muted">
+                    {props.filters.view === "archived" && !archived().length
+                      ? text.noArchived
+                      : text.noMatches}
+                  </p>
+                </Show>
+                <Show when={props.filters.view === "board"}>
+                  <div class="board-columns">
+                    <For each={columns}>
+                      {(column) => {
+                        const heading = createUniqueId();
+                        const items = createMemo(() => columnItems(column));
+                        const limit = createMemo(() =>
+                          Math.max(
+                            props.limits[column] ?? pageSize,
+                            props.opener
+                              ? revealLimit(
+                                  items(),
+                                  (task) => `board:${task.id}` === props.opener,
+                                )
+                              : 0,
+                          ),
+                        );
+                        const page = createMemo(() =>
+                          items().slice(0, limit()),
+                        );
+                        return (
+                          <section
+                            class="board-column"
+                            aria-labelledby={heading}
+                            data-column={column}
+                            data-drop={drop() === column ? "" : undefined}
+                            onDragOver={(event) => {
+                              if (dragged() && !busy()) {
+                                event.preventDefault();
+                                setDrop(column);
+                              }
+                            }}
+                            onDrop={(event) => {
+                              const task = props.session.task(dragged());
+                              if (!task) return;
+                              event.preventDefault();
+                              const key =
+                                event.target instanceof Element
+                                  ? event.target.closest<HTMLElement>(
+                                      "[data-board-card]",
+                                    )?.dataset.boardCard
+                                  : undefined;
+                              const before = key
+                                ? props.session.task(key)
+                                : undefined;
+                              onDrag(null);
+                              if (before?.id === task.id) return;
+                              void move(
+                                task,
+                                {
+                                  status: column,
+                                  before: before?.recordId ?? null,
+                                },
+                                false,
+                              );
+                            }}
+                          >
+                            <header class="board-column-head">
+                              <h4 id={heading}>{text.columns[column]}</h4>
+                              <Show when={items().length}>
+                                <span class="count">
+                                  {strings.number(items().length)}
+                                </span>
+                              </Show>
+                            </header>
+                            <ol class="board-cards" aria-labelledby={heading}>
+                              {cards(page, "", () => lanes()[column])}
+                            </ol>
+                            <Show when={items().length > limit()}>
+                              <button
+                                type="button"
+                                class="quiet board-show-more"
+                                onClick={(event) => {
+                                  const next = items()[limit()];
+                                  const trigger = event.currentTarget;
+                                  props.onLimit(column, limit() + pageSize);
+                                  if (next)
+                                    onSettled(() => {
+                                      const focused = document.activeElement;
+                                      if (
+                                        focused !== document.body &&
+                                        focused !== trigger
+                                      )
+                                        return;
+                                      root
+                                        ?.querySelector<HTMLElement>(
+                                          `[data-opener="${CSS.escape(`board:${next.id}`)}"]`,
+                                        )
+                                        ?.focus();
+                                    });
+                                }}
+                              >
+                                {text.showMore}
+                              </button>
+                            </Show>
+                            <Show when={!items().length}>
+                              <p class="board-column-empty muted">
+                                {text.emptyColumn}
+                              </p>
+                            </Show>
+                          </section>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+                <Show when={props.filters.view === "people"}>
+                  <div class="board-groups">
+                    <For each={groups()}>
+                      {([key, group]) => (
+                        <section class="board-column">
+                          <h4>{group.label}</h4>
+                          <ol class="board-cards" aria-label={group.label}>
+                            {cards(() => group.tasks, key)}
+                          </ol>
+                        </section>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+                <Show when={props.filters.view === "archived"}>
+                  <ol
+                    class="board-cards board-groups"
+                    aria-label={text.archived}
                   >
-                    <header class="board-column-head">
-                      <h4 id={heading}>{text.columns[column]}</h4>
+                    {cards(visible, "archive")}
+                  </ol>
+                </Show>
+              </div>
+              <Show
+                when={
+                  selected()?.state === "planned" &&
+                  props.filters.view !== "archived"
+                }
+              >
+                <section
+                  class="board-column sprint-backlog"
+                  aria-labelledby={backlogHeading}
+                >
+                  <header class="board-column-head">
+                    <h4 id={backlogHeading}>{sprintText.backlog}</h4>
+                    <Show when={backlog().length}>
                       <span class="count">
-                        {strings.number(items().length)}
+                        {strings.number(backlog().length)}
                       </span>
-                    </header>
-                    <ol class="board-cards" aria-labelledby={heading}>
-                      {cards(page, "", () => lanes()[column])}
+                    </Show>
+                  </header>
+                  <Show
+                    when={backlog().length}
+                    fallback={<p class="muted">{sprintText.noBacklog}</p>}
+                  >
+                    <ol class="board-cards" aria-labelledby={backlogHeading}>
+                      {cards(
+                        () => backlog().slice(0, shownBacklog()),
+                        "sprint-backlog",
+                      )}
                     </ol>
-                    <Show when={items().length > limit()}>
+                    <Show when={backlog().length > shownBacklog()}>
                       <button
                         type="button"
                         class="quiet board-show-more"
-                        onClick={(event) => {
-                          const next = items()[limit()];
-                          const trigger = event.currentTarget;
-                          props.onLimit(column, limit() + pageSize);
-                          if (next)
-                            onSettled(() => {
-                              const focused = document.activeElement;
-                              if (
-                                focused !== document.body &&
-                                focused !== trigger
-                              )
-                                return;
-                              root
-                                ?.querySelector<HTMLElement>(
-                                  `[data-opener="${CSS.escape(`board:${next.id}`)}"]`,
-                                )
-                                ?.focus();
-                            });
-                        }}
+                        onClick={() =>
+                          setBacklogLimit(shownBacklog() + backlogPage)
+                        }
                       >
                         {text.showMore}
                       </button>
                     </Show>
-                    <Show when={!items().length}>
-                      <p class="board-column-empty muted">{text.emptyColumn}</p>
-                    </Show>
-                  </section>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
-        <Show when={props.filters.view === "people"}>
-          <div class="board-groups">
-            <For each={groups()}>
-              {([key, group]) => (
-                <section class="board-column">
-                  <h4>{group.label}</h4>
-                  <ol class="board-cards" aria-label={group.label}>
-                    {cards(() => group.tasks, key)}
-                  </ol>
+                  </Show>
                 </section>
-              )}
-            </For>
-          </div>
-        </Show>
-        <Show when={props.filters.view === "archived"}>
-          <ol class="board-cards board-groups" aria-label={text.archived}>
-            {cards(visible, "archive")}
-          </ol>
+              </Show>
+            </div>
+          </Show>
         </Show>
       </Show>
     </section>

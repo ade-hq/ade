@@ -23,6 +23,7 @@ import {
 } from "./board";
 import { TeamBack } from "./parts";
 import type { TeamSession } from "./session";
+import { sprintOptions } from "./sprints";
 import { isClosed, type Task } from "./team-source";
 
 const text = strings.team.board;
@@ -30,6 +31,7 @@ const text = strings.team.board;
 export function BoardTaskForm(props: {
   session: TeamSession;
   task?: Task;
+  sprintId?: string;
   onCancel: () => void;
   onSaved: (key: string) => void;
 }) {
@@ -41,6 +43,11 @@ export function BoardTaskForm(props: {
   const [labels, setLabels] = createSignal(initial.labels);
   const [parent, setParent] = createSignal(initial.parent);
   const [pullRequest, setPullRequest] = createSignal(initial.pullRequest);
+  const sprints = props.session.sprints;
+  const sprintText = strings.team.sprint;
+  const [sprint, setSprint] = createSignal(
+    original ? initial.sprint : (props.sprintId ?? ""),
+  );
   const [assignees, setAssignees] = createSignal<Assignee[]>([
     ...initial.assignees,
   ]);
@@ -54,6 +61,7 @@ export function BoardTaskForm(props: {
     labels: createUniqueId(),
     parent: createUniqueId(),
     pr: createUniqueId(),
+    sprint: createUniqueId(),
     assignee: createUniqueId(),
     person: createUniqueId(),
   };
@@ -107,6 +115,7 @@ export function BoardTaskForm(props: {
             status: status(),
             labels: boardLabels(labels()),
             assignees: assignees(),
+            ...(sprint() ? { sprint_id: sprint() } : {}),
             ...(link ? { pull_request_url: link } : {}),
           },
         });
@@ -120,12 +129,14 @@ export function BoardTaskForm(props: {
         status: status(),
         labels: labels(),
         pullRequest: pullRequest(),
+        sprint: sprint(),
         assignees: assignees(),
       });
       if (Object.keys(patch).length) await actions.update(original.id, patch);
       props.onSaved(original.id);
     } catch (error) {
       setError(boardError(error));
+      if (sprint() !== initial.sprint) void sprints?.refresh();
     } finally {
       setBusy(false);
     }
@@ -202,6 +213,35 @@ export function BoardTaskForm(props: {
             />
           </div>
         </div>
+        <Show when={sprints && (sprints.assignable().length || sprint())}>
+          <div class="role-field">
+            <label for={ids.sprint}>{sprintText.picker}</label>
+            <Dropdown
+              id={ids.sprint}
+              label={sprintText.picker}
+              class="sprint-options"
+              value={sprint()}
+              disabled={busy()}
+              onChange={setSprint}
+              options={[
+                { value: "", label: sprintText.backlog },
+                ...sprintOptions(sprints?.assignable() ?? []),
+                ...(sprint() &&
+                !sprints?.assignable().some((item) => item.id === sprint())
+                  ? [
+                      {
+                        value: sprint(),
+                        label:
+                          sprints?.list().find((item) => item.id === sprint())
+                            ?.name ?? sprintText.missingSprint,
+                        disabled: true,
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          </div>
+        </Show>
         <div class="role-field">
           <label for={ids.assignee}>{text.assignees}</label>
           <Show when={assignees().length}>
@@ -340,6 +380,7 @@ export function BoardTaskForm(props: {
 
 export function NewBoardTask(props: {
   session: TeamSession;
+  sprintId?: string;
   backLabel: string;
   onBack: () => void;
   onCreated: (key: string) => void;
@@ -354,6 +395,7 @@ export function NewBoardTask(props: {
       </header>
       <BoardTaskForm
         session={props.session}
+        sprintId={props.sprintId}
         onCancel={props.onBack}
         onSaved={props.onCreated}
       />

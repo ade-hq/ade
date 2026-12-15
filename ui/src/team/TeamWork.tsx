@@ -10,6 +10,7 @@ import {
   Match,
   Show,
   Switch,
+  createEffect,
   createMemo,
   createSignal,
   onSettled,
@@ -29,6 +30,7 @@ import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
 import { TaskDetail } from "./TaskDetail";
 import "./team.css";
 import "./board.css";
+import "./sprints.css";
 
 const text = strings.team;
 
@@ -172,6 +174,18 @@ function TabArea(props: {
     label: "",
   });
   const [limits, setLimits] = createSignal<BoardLimits>({});
+  const [sprintId, setSprintId] = createSignal("");
+  const sprints = props.session.sprints;
+  createEffect(
+    () => props.tab === "tasks" && props.open && props.session.team.ready,
+    (open) => {
+      if (!open || !sprints) return;
+      const refresh = () => void sprints.refresh();
+      refresh();
+      window.addEventListener("focus", refresh);
+      return () => window.removeEventListener("focus", refresh);
+    },
+  );
   const taskId = createMemo(() => {
     const current = view();
     return current.kind === "task" ? current.id : null;
@@ -235,6 +249,11 @@ function TabArea(props: {
           filters={filters()}
           limits={limits()}
           opener={props.nav.top(props.tab).opener}
+          sprintId={sprintId()}
+          onSprint={(id) => {
+            setSprintId(id);
+            setFilters((old) => ({ ...old, label: "", assignee: "" }));
+          }}
           onLimit={(column, limit) =>
             setLimits((old) => ({ ...old, [column]: limit }))
           }
@@ -250,6 +269,7 @@ function TabArea(props: {
       <Match when={view().kind === "create"}>
         <NewBoardTask
           session={props.session}
+          sprintId={sprintId()}
           backLabel={backLabel()}
           onBack={() => props.nav.back("tasks")}
           onCreated={props.nav.created}

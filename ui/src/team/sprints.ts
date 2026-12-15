@@ -1,0 +1,145 @@
+import { createMemo, createSignal } from "solid-js";
+import { CoreError } from "../ipc/client";
+import type {
+  Common_Sprint,
+  Common_SprintOutcome,
+  Common_SprintOutcomeTask,
+  Common_SprintTaskOutcome,
+  Common_sprint_preview_result,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+import { columns } from "./board";
+import type { SprintActions } from "./team-source";
+
+const order = { active: 0, planned: 1, completed: 2 };
+
+export function createSprints(actions: SprintActions) {
+  const [items, setItems] = createSignal<Common_Sprint[]>([]);
+  const [available, setAvailable] = createSignal(false);
+  const [loadFailed, setLoadFailed] = createSignal(false);
+  let revision = 0;
+
+  const refresh = async () => {
+    const request = ++revision;
+    try {
+      const result = await actions.list();
+      if (request !== revision) return;
+      setItems(result);
+      setAvailable(true);
+      setLoadFailed(false);
+    } catch (error) {
+      if (request !== revision) return;
+      // Older cores still support the board.
+      const unsupported =
+        error instanceof CoreError &&
+        (error.code === "unknown_op" || error.code === "unsupported");
+      if (unsupported) setAvailable(false);
+      setLoadFailed(!unsupported);
+    }
+  };
+
+  const list = createMemo(() =>
+    [...items()].sort(
+      (a, b) => order[a.state] - order[b.state] || b.id.localeCompare(a.id),
+    ),
+  );
+  const assignable = createMemo(() =>
+    list().filter((sprint) => sprint.state !== "completed"),
+  );
+  const record = (sprint: Common_Sprint) => {
+    ++revision;
+    setItems((old) => [
+      sprint,
+      ...old
+        .filter((item) => item.id !== sprint.id)
+        .map((item) =>
+          sprint.state === "active" && item.state === "active"
+            ? { ...item, state: "completed" as const }
+            : item,
+        ),
+    ]);
+    void refresh();
+  };
+  return { actions, available, list, assignable, loadFailed, refresh, record };
+}
+
+export type ProjectSprints = ReturnType<typeof createSprints>;
+
+export function sprintOptions(sprints: readonly Common_Sprint[]) {
+  return sprints.map((sprint) => ({
+    value: sprint.id,
+    label: sprint.name,
+    group: strings.team.sprint.states[sprint.state],
+  }));
+}
+
+export function calendarDate(date: Date = new Date()) {
+  return [
+    String(date.getFullYear()).padStart(4, "0"),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+export function daysLeft(end: string, today: string = calendarDate()) {
+  return Math.max(0, (Date.parse(end) - Date.parse(today)) / 86_400_000 + 1);
+}
+
+export function sprintDates(start: string, end: string) {
+  const format = new Intl.DateTimeFormat(strings.locale, {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  });
+  return format.formatRange(new Date(start), new Date(end));
+}
+
+export function outcomeOf(
+  task: Common_SprintOutcomeTask,
+  outcome: Common_SprintOutcome,
+): Common_SprintTaskOutcome {
+  return (
+    task.outcome ??
+    (task.status === "done"
+      ? { kind: "done" }
+      : { kind: "moved", destination_id: outcome.destination_id })
+  );
+}
+
+export function sprintErrorReason(error: unknown) {
+  return error instanceof CoreError ? error.payload.details.reason : undefined;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+export function changedPreview(
+  error: unknown,
+  previous: Common_sprint_preview_result,
+): Common_sprint_preview_result | undefined {
+  if (!(error instanceof CoreError) || error.code !== "conflict") return;
+  const { reason, preview } = error.payload.details;
+  if (
+    reason === "sprint_preview_changed" &&
+    isObject(preview) &&
+    preview.sprint_id === previous.sprint_id &&
+    preview.destination_id === previous.destination_id &&
+    typeof preview.preview_token === "string" &&
+    Array.isArray(preview.tasks) &&
+    preview.tasks.every(
+      (task: unknown) =>
+        isObject(task) &&
+        typeof task.task_id === "string" &&
+        typeof task.key === "string" &&
+        typeof task.title === "string" &&
+        columns.some((column) => column === task.status),
+    )
+  ) {
+    return {
+      sprint_id: previous.sprint_id,
+      destination_id: previous.destination_id,
+      preview_token: preview.preview_token,
+      tasks: preview.tasks,
+    };
+  }
+}

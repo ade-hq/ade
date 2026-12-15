@@ -1,6 +1,10 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type {
   Common_Project,
+  Common_Sprint,
+  Common_SprintOutcomeTask,
+  Common_sprint_create_args,
+  Common_sprint_update_args,
   Common_TaskBoard,
   Common_TaskDetail,
   Common_TaskEvent,
@@ -132,6 +136,9 @@ type Setup = FixtureBuild & {
   roles: typeof roles;
   tasks: Common_TaskDetail[];
   events: Common_TaskEvent[];
+  sprints?: Common_Sprint[];
+  archiveOnComplete?: string;
+  refuseSprintCreate?: boolean;
 };
 
 // The app uses its production task source and serialization. This fixture
@@ -161,7 +168,7 @@ function boardBridge(setup: Setup) {
     core,
     store: {
       state: "ok",
-      schema_version: 16,
+      schema_version: setup.sprints ? 17 : 16,
       path: "/state/ade.sqlite3",
       last_backup: null,
       last_backup_missing: false,
@@ -188,7 +195,11 @@ function boardBridge(setup: Setup) {
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
-  const refuse = (id: number, code: string) =>
+  const refuse = (
+    id: number,
+    code: string,
+    details: Record<string, unknown> = {},
+  ) =>
     send({
       t: "res",
       id,
@@ -199,7 +210,7 @@ function boardBridge(setup: Setup) {
         message: "Fixture refusal",
         retryable: false,
         admitted: false,
-        details: {},
+        details,
       },
     });
   const change = (
@@ -227,8 +238,41 @@ function boardBridge(setup: Setup) {
         data: { task, event },
       });
   };
+  const sprintRows = (sprint: Common_Sprint) =>
+    setup.tasks.filter(
+      (task) =>
+        task.project_id === sprint.project_id &&
+        task.board?.sprint_id === sprint.id,
+    );
+  const sprintTask = (task: Common_TaskDetail) => ({
+    task_id: task.id,
+    key: task.key,
+    title: task.title,
+    status: task.board?.status ?? "backlog",
+  });
+  const previewOf = (sprint: Common_Sprint, destination_id: string | null) => {
+    const tasks = sprintRows(sprint)
+      .filter(
+        (task) => task.board?.status !== "done" && !task.board?.archived_at,
+      )
+      .map(sprintTask);
+    return {
+      sprint_id: sprint.id,
+      destination_id,
+      tasks,
+      preview_token: JSON.stringify([
+        sprint.id,
+        destination_id,
+        ...tasks.map((task) => task.task_id),
+      ]),
+    };
+  };
   function answer(id: number, op: string, args: Record<string, unknown>) {
     const found = setup.tasks.find((task) => task.id === args.task_id);
+    const sprints = setup.sprints?.filter(
+      (sprint) => sprint.project_id === args.project_id,
+    );
+    const sprint = sprints?.find((sprint) => sprint.id === args.sprint_id);
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits });
@@ -289,6 +333,100 @@ function boardBridge(setup: Setup) {
         });
       case "mail.list":
         return reply(id, { messages: [], next: null });
+      case "sprint.list":
+        return sprints
+          ? reply(id, {
+              sprints: sprints.map((row) => ({ ...row, outcome: undefined })),
+              next_before: null,
+            })
+          : refuse(id, "unknown_op");
+      case "sprint.get":
+        return sprint
+          ? reply(id, { sprint, events: [] })
+          : refuse(id, "not_found");
+      case "sprint.create": {
+        if (setup.refuseSprintCreate) {
+          setup.refuseSprintCreate = false;
+          return refuse(id, "permission_denied");
+        }
+        const draft = args as Common_sprint_create_args;
+        const sprint: Common_Sprint = {
+          ...draft,
+          id: "01a254bc-f780-7008-8008-000000000180",
+          state: "planned",
+        };
+        setup.sprints?.push(sprint);
+        return reply(id, { sprint });
+      }
+      case "sprint.update":
+        if (!sprint || sprint.state === "completed")
+          return refuse(id, "conflict");
+        Object.assign(sprint, (args as Common_sprint_update_args).patch);
+        return reply(id, { sprint });
+      case "sprint.start":
+        if (!sprint || sprint.state !== "planned")
+          return refuse(id, "conflict");
+        if (sprints?.some((item) => item.state === "active"))
+          return refuse(id, "conflict", { reason: "sprint_already_active" });
+        sprint.state = "active";
+        return reply(id, { sprint });
+      case "sprint.preview":
+      case "sprint.complete": {
+        if (sprint?.state !== "active") return refuse(id, "conflict");
+        const destination =
+          typeof args.destination_id === "string" ? args.destination_id : null;
+        if (
+          destination &&
+          !sprints?.some(
+            (sprint) => sprint.id === destination && sprint.state === "planned",
+          )
+        )
+          return refuse(id, "invalid_argument");
+        if (op === "sprint.preview")
+          return reply(id, previewOf(sprint, destination));
+        if (setup.archiveOnComplete) {
+          const archived = sprintRows(sprint).find(
+            (task) => task.key === setup.archiveOnComplete,
+          );
+          setup.archiveOnComplete = undefined;
+          if (archived?.board) {
+            archived.board.archived_at = setup.at;
+            change(archived, "updated", { fields: ["board.archived_at"] });
+          }
+        }
+        const preview = previewOf(sprint, destination);
+        if (args.preview_token !== preview.preview_token)
+          return refuse(id, "conflict", {
+            reason: "sprint_preview_changed",
+            preview,
+          });
+        const tasks = sprintRows(sprint).map(
+          (task): Common_SprintOutcomeTask => ({
+            ...sprintTask(task),
+            outcome:
+              task.board?.status === "done"
+                ? { kind: "done" }
+                : task.board?.archived_at
+                  ? { kind: "archived" }
+                  : { kind: "moved", destination_id: destination },
+          }),
+        );
+        sprint.state = "completed";
+        sprint.outcome = { destination_id: destination, tasks };
+        for (const task of sprintRows(sprint)) {
+          if (
+            task.board &&
+            preview.tasks.some((item) => item.task_id === task.id)
+          ) {
+            task.board.sprint_id = destination;
+            change(task, "updated", {
+              board: task.board,
+              fields: ["board.sprint_id"],
+            });
+          }
+        }
+        return reply(id, { sprint });
+      }
       case "task.create": {
         if (!refused) {
           refused = true;
@@ -316,7 +454,7 @@ function boardBridge(setup: Setup) {
             position: 0,
             assignees: draft.board?.assignees ?? [],
             labels: draft.board?.labels ?? [],
-            sprint_id: null,
+            sprint_id: draft.board?.sprint_id ?? null,
             archived_at: null,
           },
           comment_count: 0,
@@ -332,6 +470,8 @@ function boardBridge(setup: Setup) {
         if (update.body !== undefined) found.body = update.body;
         if (update.board?.status) found.board.status = update.board.status;
         if (update.board?.labels) found.board.labels = update.board.labels;
+        if (update.board?.sprint_id !== undefined)
+          found.board.sprint_id = update.board.sprint_id;
         if (update.board_before_id !== undefined) {
           const lane = setup.tasks
             .filter(
@@ -431,6 +571,10 @@ async function open(
   project: Common_Project,
   locale = "en",
   boardTasks = tasks,
+  sprintSetup?: Pick<
+    Setup,
+    "sprints" | "archiveOnComplete" | "refuseSprintCreate"
+  >,
 ) {
   await addCoreBridge<Setup>(page, boardBridge, {
     epoch,
@@ -439,6 +583,7 @@ async function open(
     roles,
     tasks: boardTasks,
     events,
+    ...sprintSetup,
   });
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
@@ -449,7 +594,12 @@ async function open(
   await expect(page.locator(".built-in-board")).toBeVisible();
 }
 
-async function capture(page: Page, info: TestInfo, name: string) {
+async function capture(
+  page: Page,
+  info: TestInfo,
+  name: string,
+  extraText = "",
+) {
   await page.evaluate(() => {
     window.scrollTo({ left: 0, top: 0, behavior: "instant" });
     document
@@ -457,12 +607,13 @@ async function capture(page: Page, info: TestInfo, name: string) {
       ?.scrollTo({ left: 0, top: 0, behavior: "instant" });
   });
   expect(
-    await page.evaluate(() => {
+    await page.evaluate((extraText) => {
       const problems: string[] = [];
       if (document.documentElement.scrollWidth > innerWidth)
         problems.push("Document scrolls sideways");
       const nodes = document.querySelectorAll<HTMLElement>(
-        ".board-card-name, .board-column h4, .board-form label, .board-comment, .board-description p",
+        ".board-card-name, .board-column h4, .board-form label, .board-comment, .board-description p" +
+          extraText,
       );
       for (const element of nodes) {
         if (!element.getClientRects().length) continue;
@@ -478,13 +629,22 @@ async function capture(page: Page, info: TestInfo, name: string) {
         }
       }
       return problems;
-    }),
+    }, extraText),
   ).toEqual([]);
   await shot(page, {
     path: info.outputPath(`board-${name}-${page.viewportSize()?.width}.png`),
     animations: "disabled",
     fullPage: page.viewportSize()?.width === 390,
   });
+}
+
+function captureSprint(page: Page, info: TestInfo, name: string) {
+  return capture(
+    page,
+    info,
+    name,
+    ", .sprint-title, .sprint-goal, .sprint-panel label, .sprint-facts li, .sprint-options .dropdown-option-label",
+  );
 }
 
 for (const width of [390, 1024, 1200, 1440]) {
@@ -714,4 +874,333 @@ test("Back leaves focus on a tab chosen before the board restores its opener", a
   await expect(
     page.getByRole("tab", { name: "Agents", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
+});
+
+const sprintCopy = {
+  en: {
+    picker: "Sprint",
+    allTasks: "All tasks",
+    newSprint: "New sprint",
+    complete: "Complete sprint",
+    destination: "Move unfinished tasks to",
+    changed: "The list changed. Check it before completing the sprint.",
+    start: "Start sprint",
+    active: "Active",
+    backlog: "Sprint backlog",
+    outcome: "Sprint outcome",
+    archived: "Archived",
+    activeAlready: "Active sprint:",
+    inProgress: "Payment history improvements",
+    planned: "Billing and support follow-up",
+    goal: "Make it easier to find refunds and explain payment changes.",
+  },
+  ru: {
+    picker: "Спринт",
+    allTasks: "Все задачи",
+    newSprint: "Новый спринт",
+    complete: "Завершить спринт",
+    destination: "Куда перенести незавершённые задачи",
+    changed: "Список изменился. Проверьте его перед завершением.",
+    start: "Начать спринт",
+    active: "Активный",
+    backlog: "Бэклог спринтов",
+    outcome: "Итоги спринта",
+    archived: "Архив",
+    activeAlready: "Активный спринт:",
+    inProgress: "Улучшения истории платежей",
+    planned: "Доработки платежей и поддержки",
+    goal: "Упростить поиск возвратов и объяснить изменения платежей.",
+  },
+};
+
+function sprintFixtures(copy: typeof sprintCopy.en) {
+  const active: Common_Sprint = {
+    id: uuid(81),
+    project_id: teamId,
+    state: "active",
+    name: copy.inProgress,
+    start_date: "2026-12-14",
+    end_date: "2026-12-23",
+    goal: copy.goal,
+  };
+  const planned: Common_Sprint = {
+    ...active,
+    id: uuid(82),
+    state: "planned",
+    name: copy.planned,
+    start_date: "2026-12-24",
+    end_date: "2027-01-05",
+  };
+  const old: Common_Sprint = {
+    ...active,
+    id: uuid(80),
+    state: "completed",
+    name: copy.inProgress + " 1",
+    start_date: "2026-12-02",
+    end_date: "2026-12-11",
+    outcome: {
+      destination_id: null,
+      tasks: [
+        {
+          task_id: uuid(71),
+          key: "PAY-71",
+          title: "Keep archived receipts searchable",
+          status: "todo",
+          outcome: { kind: "archived" },
+        },
+      ],
+    },
+  };
+  const plannedCard = task(72, "Check the monthly billing report", "todo");
+  const backlog = task(
+    73,
+    "UninterruptedPaymentHistoryReconciliationIdentifier".repeat(2),
+    "backlog",
+  );
+  const done = task(74, "Show the currency in the payment history", "done");
+  const moving = task(75, "Add the refund date to receipts", "todo");
+  const archive = task(
+    76,
+    "Keep the earlier receipt wording for reference",
+    "backlog",
+  );
+  const cards = [
+    structuredClone(main),
+    done,
+    moving,
+    archive,
+    plannedCard,
+    backlog,
+  ];
+  for (const card of cards) {
+    if (!card.board) throw new Error("Sprint fixtures need board data");
+    card.board.sprint_id =
+      card === backlog ? null : card === plannedCard ? planned.id : active.id;
+    if (card === archive) card.board.archived_at = at;
+  }
+  return { sprints: [planned, active, old], cards };
+}
+
+async function chooseByKeyboard(page: Page, label: string, steps: number) {
+  const picker = page.getByRole("combobox", { name: label, exact: true });
+  await picker.focus();
+  await page.keyboard.press("Enter");
+  for (let i = 0; i < Math.abs(steps); i++)
+    await page.keyboard.press(steps < 0 ? "ArrowUp" : "ArrowDown");
+  await page.keyboard.press("Enter");
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  for (const locale of ["en", "ru"] as const) {
+    test.describe(`Sprint screen at ${width}px in ${locale}`, () => {
+      test.use({
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
+      });
+
+      test("captures planning, completion, changed tasks and saved outcome", async ({
+        page,
+      }, info) => {
+        const copy = sprintCopy[locale];
+        const { sprints, cards } = sprintFixtures(copy);
+        await open(page, singleProject, locale, cards, {
+          sprints,
+          archiveOnComplete: "PAY-75",
+        });
+        await expect(
+          page.getByRole("button", { name: copy.newSprint }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("combobox", { name: copy.picker }),
+        ).toHaveCount(0);
+        if (width >= 1024)
+          await expect(page.locator("nav.rail .project-list")).toBeVisible();
+        await captureSprint(page, info, `sprint-${locale}-empty`);
+
+        await page.goto(`/?project=${teamId}&tab=tasks`);
+        const picker = page.getByRole("combobox", {
+          name: copy.picker,
+          exact: true,
+        });
+        await expect(picker).toContainText(copy.allTasks);
+        await chooseByKeyboard(page, copy.picker, 1);
+        await expect(
+          page.getByRole("heading", { name: copy.inProgress }),
+        ).toBeVisible();
+        await expect(page.locator('[data-board-card="PAY-1"]')).toBeVisible();
+        await expect(page.locator('[data-board-card="PAY-72"]')).toHaveCount(0);
+        if (width >= 1024)
+          await expect(page.locator("nav.rail .project-list")).toBeVisible();
+        if (width >= 1200)
+          await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await captureSprint(page, info, `sprint-${locale}-active`);
+
+        await chooseByKeyboard(page, copy.picker, 1);
+        await expect(
+          page.getByRole("heading", { name: copy.planned }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("heading", { name: copy.backlog }),
+        ).toBeVisible();
+        await expect(
+          page.getByText(`${copy.activeAlready} ${copy.inProgress}`),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: copy.start }),
+        ).toHaveCount(0);
+        await captureSprint(page, info, `sprint-${locale}-planning`);
+        if (width === 390) {
+          await page.setViewportSize({ width: 320, height: 844 });
+          await captureSprint(page, info, `sprint-${locale}-planning`);
+          await page.setViewportSize({ width, height: 844 });
+        }
+
+        await chooseByKeyboard(page, copy.picker, -1);
+        const openCompletion = page.getByRole("button", {
+          name: copy.complete,
+          exact: true,
+        });
+        await openCompletion.focus();
+        await page.keyboard.press("Enter");
+        const completion = page.getByRole("region", {
+          name: copy.complete,
+          exact: true,
+        });
+        const finish = completion.getByRole("button", {
+          name: copy.complete,
+          exact: true,
+        });
+        await expect(
+          completion.getByRole("heading", { name: copy.complete }),
+        ).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(
+          completion.getByRole("combobox", { name: copy.destination }),
+        ).toBeFocused();
+        await chooseByKeyboard(page, copy.destination, 1);
+        await expect(completion).toContainText("PAY-75");
+        await expect(completion).toContainText("PAY-74");
+        await expect(finish).toBeEnabled();
+        await captureSprint(page, info, `sprint-${locale}-completing`);
+
+        await page.keyboard.press("Tab");
+        await expect(finish).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(completion.getByRole("alert")).toHaveText(copy.changed);
+        await expect(
+          completion.locator(".sprint-rows").first(),
+        ).not.toContainText("PAY-75");
+        await expect(completion.locator(".sprint-rows").last()).toContainText(
+          "PAY-75",
+        );
+        await expect(finish).toBeFocused();
+        await captureSprint(page, info, `sprint-${locale}-changed`);
+        await page.keyboard.press("Enter");
+        await expect(
+          page.getByRole("heading", { name: copy.outcome }),
+        ).toBeVisible();
+        await expect(
+          page.locator(".sprint-row").filter({ hasText: "PAY-75" }),
+        ).toBeVisible();
+        await expect(
+          page.locator(".sprint-row").filter({ hasText: "PAY-1 " }),
+        ).toBeVisible();
+        await captureSprint(page, info, `sprint-${locale}-past`);
+
+        await chooseByKeyboard(page, copy.picker, -1);
+        await expect(
+          page.getByRole("heading", { name: copy.planned }),
+        ).toBeVisible();
+        const start = page.getByRole("button", {
+          name: copy.start,
+          exact: true,
+        });
+        await start.focus();
+        await page.keyboard.press("Enter");
+        await expect(page.locator(".sprint-header")).toContainText(copy.active);
+        await expect(page.locator('[data-board-card="PAY-1"]')).toBeVisible();
+        await expect(page.locator('[data-board-card="PAY-75"]')).toHaveCount(0);
+        await chooseByKeyboard(page, copy.picker, 2);
+        await expect(
+          page.getByRole("heading", { name: copy.outcome }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("heading", { name: copy.archived, exact: true }),
+        ).toBeVisible();
+        await expect(page.locator(".sprint-row")).toContainText("PAY-71");
+      });
+    });
+  }
+}
+
+test("keeps a refused sprint draft and edits it in a solo project", async ({
+  page,
+}) => {
+  await open(page, singleProject, "en", tasks, {
+    sprints: [],
+    refuseSprintCreate: true,
+  });
+  await page.getByRole("button", { name: "New sprint", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Sprint name" });
+  await name.fill("Plan the next release");
+  const goal = page.getByRole("textbox", { name: "Goal", exact: true });
+  await goal.fill("Review the payment flow.");
+  const create = page.getByRole("button", { name: "Create sprint" });
+  await create.click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "You don’t have permission to make this change.",
+  );
+  await expect(name).toHaveValue("Plan the next release");
+  await expect(goal).toHaveValue("Review the payment flow.");
+  await create.click();
+  await expect(
+    page.getByRole("heading", { name: "Plan the next release" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit sprint" }).click();
+  await goal.fill("Review billing and the payment flow.");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".sprint-goal")).toHaveText(
+    "Review billing and the payment flow.",
+  );
+
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  const sprint = page.getByRole("combobox", { name: "Sprint", exact: true });
+  await expect(sprint).toContainText("Plan the next release");
+  await page
+    .getByRole("textbox", { name: "Title", exact: true })
+    .fill("Verify the release notes");
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "You don’t have permission to make this change.",
+  );
+  await expect(sprint).toContainText("Plan the next release");
+  await save.click();
+  await expect(
+    page.getByRole("heading", { name: "Verify the release notes" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit task" }).click();
+  await chooseByKeyboard(page, "Sprint", -1);
+  await save.click();
+  await expect(page.getByRole("button", { name: "Edit task" })).toBeVisible();
+  await page.getByRole("button", { name: "All tasks", exact: true }).click();
+  const card = page
+    .locator(".sprint-backlog")
+    .locator('[data-board-card="SITE-1"]');
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Move SITE-1" }).click();
+  await card
+    .getByRole("button", { name: "Add to Plan the next release" })
+    .click();
+  const member = page
+    .locator(".board-columns")
+    .locator('[data-board-card="SITE-1"]');
+  await expect(member).toBeVisible();
+  await member.getByRole("button", { name: "Move SITE-1" }).click();
+  await member
+    .getByRole("button", { name: "Return to sprint backlog" })
+    .click();
+  await expect(card).toBeVisible();
+  await expect(member).toHaveCount(0);
 });

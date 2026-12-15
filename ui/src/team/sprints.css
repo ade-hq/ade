@@ -1,0 +1,135 @@
+.sprint-panel,
+.sprint-load-error,
+.sprint-panel-body,
+.sprint-work,
+.sprint-work-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  gap: var(--space-3);
+  align-content: start;
+}
+
+.sprint-panel {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.sprint-panel h4,
+.sprint-panel h5,
+.sprint-panel p,
+.sprint-load-error p,
+.sprint-backlog p,
+.sprint-facts,
+.sprint-rows {
+  margin: 0;
+}
+
+.sprint-heading,
+.sprint-facts {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+.sprint-facts,
+.sprint-rows {
+  list-style: none;
+  padding: 0;
+}
+
+.sprint-facts {
+  font-size: var(--text-sm);
+}
+
+.sprint-heading h4 {
+  font-size: 1rem;
+}
+
+.sprint-title,
+.sprint-goal,
+.sprint-options .dropdown-option-label,
+.sprint-menu-item {
+  min-inline-size: 0;
+  word-break: normal;
+  overflow-wrap: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sprint-goal {
+  white-space: pre-wrap;
+}
+
+.sprint-panel .approval-actions,
+.sprint-load-error {
+  justify-items: start;
+}
+
+.sprint-panel .role-field,
+.sprint-panel .dropdown,
+.sprint-panel .role-input {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.sprint-picker {
+  grid-column: 1 / -1;
+}
+
+@container (min-width: 48rem) {
+  .board-filters:has(> input):has(> .sprint-picker) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) repeat(
+        2,
+        minmax(0, 1fr)
+      );
+  }
+
+  .board-filters:has(> input) > .sprint-picker {
+    grid-column: auto;
+  }
+}
+
+.sprint-rows {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.sprint-row {
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.sprint-backlog {
+  align-content: start;
+  min-inline-size: 0;
+}
+
+.sprint-load-error {
+  gap: var(--space-2);
+}
+
+.board-move .sprint-menu-item {
+  display: block;
+  text-align: start;
+  min-block-size: var(--touch-target);
+}
+
+@container (min-width: 42rem) {
+  .sprint-planning {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+
+  .sprint-planning .board-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.sprint-header .approval-actions[hidden] {
+  display: none;
+}

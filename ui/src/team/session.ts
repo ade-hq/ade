@@ -7,6 +7,7 @@ import { createStore, onCleanup, snapshot } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import type { RoleChoice } from "./roles";
+import { createSprints, type ProjectSprints } from "./sprints";
 import type {
   Account,
   Agent,
@@ -68,6 +69,7 @@ export function isExhausted(account: Pick<Account, "fiveHour" | "week">) {
 export interface TeamSession {
   team: Team;
   board?: TeamLink["board"];
+  sprints?: ProjectSprints;
   /** Terminal lines already played per agent; reopening does not replay. */
   seen: Map<string, number>;
   agent(id: Party | null): Agent | undefined;
@@ -303,6 +305,7 @@ export function createTeamSession(
   return {
     team,
     board: link?.board,
+    sprints: link?.sprints && createSprints(link.sprints),
     seen: new Map(),
     agent: findAny,
     task: (id) => (id ? team.tasks.find((task) => task.id === id) : undefined),

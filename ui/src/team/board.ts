@@ -22,6 +22,7 @@ interface BoardDraft {
   labels: string;
   assignees: Assignee[];
   pullRequest: string;
+  sprint: string;
 }
 
 export function boardDraft(task?: Task): BoardDraft {
@@ -34,6 +35,7 @@ export function boardDraft(task?: Task): BoardDraft {
     assignees:
       task?.board?.assignees.map((assignee) => ({ ...assignee })) ?? [],
     pullRequest: task?.board?.pull_request_url ?? "",
+    sprint: task?.board?.sprint_id ?? "",
   };
 }
 
@@ -62,6 +64,7 @@ export function boardEditPatch(
     board.labels = labels;
   const link = after.pullRequest.trim();
   if (link !== before.pullRequest.trim()) board.pull_request_url = link || null;
+  if (after.sprint !== before.sprint) board.sprint_id = after.sprint || null;
   const title = after.title.trim();
   return {
     ...(statusChanged ? { board_before_id: null } : {}),

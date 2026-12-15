@@ -5,6 +5,9 @@
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
 import type {
+  Common_Sprint,
+  Common_SprintDetails,
+  Common_sprint_preview_result,
   Common_TaskBoard,
   Common_TaskEvent,
   Common_task_create_args,
@@ -597,12 +600,29 @@ export interface BoardActions {
   history(key: string, before: number): Promise<Common_task_events_result>;
 }
 
+export interface SprintActions {
+  list(): Promise<Common_Sprint[]>;
+  get(id: string): Promise<Common_Sprint>;
+  create(details: Common_SprintDetails): Promise<Common_Sprint>;
+  update(
+    id: string,
+    details: Partial<Common_SprintDetails>,
+  ): Promise<Common_Sprint>;
+  start(id: string): Promise<Common_Sprint>;
+  preview(
+    id: string,
+    destination: string | null,
+  ): Promise<Common_sprint_preview_result>;
+  complete(preview: Common_sprint_preview_result): Promise<Common_Sprint>;
+}
+
 /**
  * What the owner does to a live team (tasks.md 9.2): each resolves once
  * the core took it, and its effect comes back as a change.
  */
 export interface TeamLink {
   board?: BoardActions;
+  sprints?: SprintActions;
   /** Changes from now on; returns the way to stop them. */
   watch(apply: (change: TeamChange) => void): () => void;
   /** Read the whole record of a task opened on screen. */
