@@ -36,7 +36,10 @@ export const keepsFollowing = (
   failedReads: number,
 ): boolean => !settled(move) && failedReads < FAILED_READS_ALLOWED;
 
-const skipped = strings.terminal.role.moveSkipped;
+const text = strings.terminal.role;
+
+export const moveSkipText = (reason: string) =>
+  text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {
@@ -48,7 +51,7 @@ export const moveErrorText: ErrorTexts = (code, details) => {
     typeof one === "object" && one !== null && "reason" in one
       ? one.reason
       : undefined;
-  return typeof reason === "string" ? skipped[reason] : undefined;
+  return typeof reason === "string" ? moveSkipText(reason) : undefined;
 };
 
 /**
