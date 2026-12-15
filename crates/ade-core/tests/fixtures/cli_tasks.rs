@@ -164,34 +164,55 @@ fn solo_sprints_complete_and_replay_through_the_cli_without_a_remote() {
     };
     let unfinished = create_task("Publish the draft", "in_progress");
     let done = create_task("Write the draft", "done");
+    let unfinished_id = &unfinished["task"]["id"];
     let done_id = &done["task"]["id"];
     let key = unfinished["task"]["key"].as_str().unwrap();
+    let done_key = done["task"]["key"].as_str().unwrap();
+    let task_ids = |response: &Value, field: &str| {
+        response["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task[field].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let ids = |left: &Value, right: &Value| {
+        std::collections::BTreeSet::from([left, right].map(|id| id.as_str().unwrap().to_owned()))
+    };
+    let stale = |preview: &Value| {
+        let token = preview["preview_token"].as_str().unwrap();
+        let refusal = fault(&[
+            "sprint",
+            "complete",
+            source_id,
+            "--to",
+            next_id,
+            "--preview",
+            token,
+        ]);
+        assert_eq!(refusal["code"], "conflict");
+        assert_eq!(refusal["details"]["reason"], "sprint_preview_changed");
+        assert_eq!(refusal["admitted"], false);
+        refusal["details"]["preview"].clone()
+    };
     let initial = run(&["sprint", "preview", source_id, "--to", next_id]);
     assert_eq!(initial["tasks"].as_array().unwrap().len(), 1);
-    assert_eq!(initial["tasks"][0]["task_id"], unfinished["task"]["id"]);
-
+    assert_eq!(initial["tasks"][0]["task_id"], *unfinished_id);
     let extra = create_task("Check the links", "todo");
     let extra_key = extra["task"]["key"].as_str().unwrap();
+    let extra_id = &extra["task"]["id"];
+    let expanded = stale(&initial);
+    assert_eq!(expanded["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(task_ids(&expanded, "task_id"), ids(unfinished_id, extra_id));
     run(&["task", "archive", extra_key]);
-    let old_token = initial["preview_token"].as_str().unwrap();
-    let refusal = fault(&[
-        "sprint",
-        "complete",
-        source_id,
-        "--to",
-        next_id,
-        "--preview",
-        old_token,
-    ]);
-    assert_eq!(refusal["code"], "conflict");
-    assert_eq!(refusal["details"]["reason"], "sprint_preview_changed");
-    assert_eq!(refusal["admitted"], false);
-    let refreshed = &refusal["details"]["preview"];
+    let archived_journal = run(&["task", "events", extra_key]);
+    let refreshed = stale(&expanded);
     assert_eq!(
         refreshed,
-        &run(&["sprint", "preview", source_id, "--to", next_id])
+        run(&["sprint", "preview", source_id, "--to", next_id])
     );
-    assert_eq!(refreshed["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(refreshed["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(refreshed["tasks"][0]["task_id"], *unfinished_id);
     assert_eq!(
         run(&["task", "list", "--sprint", source_id])["tasks"]
             .as_array()
@@ -225,18 +246,36 @@ fn solo_sprints_complete_and_replay_through_the_cli_without_a_remote() {
     assert_eq!(receipt["sprint"]["state"], "completed");
     let outcome = &receipt["sprint"]["outcome"];
     assert_eq!(outcome["destination_id"], next_id);
-    assert_eq!(outcome["tasks"].as_array().unwrap().len(), 3);
-    assert!(
-        outcome["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|task| task["task_id"] == *done_id && task["status"] == "done")
+    let snapshot = outcome["tasks"].as_array().unwrap();
+    assert_eq!(snapshot.len(), 3);
+    for (id, status, disposition) in [
+        (done_id, "done", json!({"kind":"done"})),
+        (extra_id, "todo", json!({"kind":"archived"})),
+        (
+            unfinished_id,
+            "in_progress",
+            json!({"kind":"moved","destination_id":next_id}),
+        ),
+    ] {
+        let row = snapshot.iter().find(|task| task["task_id"] == *id).unwrap();
+        assert_eq!(row["status"], status);
+        assert_eq!(row["outcome"], disposition);
+    }
+    let staying = run(&["task", "list", "--sprint", source_id]);
+    assert_eq!(staying["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(task_ids(&staying, "id"), ids(done_id, extra_id));
+    let plain = result(
+        &mut session(&root, "sprint-lead", &["sprint", "show", source_id]),
+        0,
     );
-    assert_eq!(
-        run(&["task", "list", "--sprint", source_id])["tasks"][0]["id"],
-        *done_id
-    );
+    let stdout = String::from_utf8_lossy(&plain.stdout);
+    for line in [
+        "Write the draft  Done".to_owned(),
+        "Check the links  Archived".to_owned(),
+        format!("Publish the draft  Moved to {next_id}"),
+    ] {
+        assert!(stdout.contains(&line), "{stdout}");
+    }
     let rolled = run(&["task", "show", key]);
     assert_eq!(rolled["task"]["state"], "open");
     assert!(rolled["task"]["holder"].is_null());
@@ -245,7 +284,8 @@ fn solo_sprints_complete_and_replay_through_the_cli_without_a_remote() {
     assert_eq!(rolled["task"]["assignments"], json!([]));
     let archived = run(&["task", "show", extra_key]);
     assert!(archived["task"]["board"]["archived_at"].is_string());
-    assert_eq!(archived["task"]["board"]["sprint_id"], next_id);
+    assert_eq!(archived["task"]["board"]["sprint_id"], source_id);
+    assert_eq!(run(&["task", "events", extra_key]), archived_journal);
     let journal = run(&["task", "events", key]);
     assert_eq!(
         journal["events"][0]["data"]["fields"],
@@ -258,24 +298,27 @@ fn solo_sprints_complete_and_replay_through_the_cli_without_a_remote() {
     assert_eq!(journal["events"][0]["data"]["board"]["sprint_id"], next_id);
     assert_eq!(run(&complete), receipt);
     assert_eq!(run(&["task", "events", key]), journal);
+    assert_eq!(run(&["task", "events", extra_key]), archived_journal);
 
-    run(&[
+    run(&["task", "update", key, "--title", "Publish the revision"]);
+    let edited_done = run(&[
         "task",
         "update",
-        key,
+        done_key,
         "--title",
-        "Publish the revision",
+        "Rewrite the draft",
         "--board-status",
-        "done",
+        "todo",
     ]);
+    assert_eq!(edited_done["task"]["board"]["status"], "todo");
     assert_eq!(
         run(&["sprint", "start", next_id])["sprint"]["state"],
         "active"
     );
     let preview = run(&["sprint", "preview", next_id, "--to", "backlog"]);
     assert_eq!(preview["tasks"].as_array().unwrap().len(), 1);
-    assert_eq!(preview["tasks"][0]["task_id"], extra["task"]["id"]);
-    run(&[
+    assert_eq!(preview["tasks"][0]["task_id"], *unfinished_id);
+    let completed_next = run(&[
         "sprint",
         "complete",
         next_id,
@@ -284,7 +327,11 @@ fn solo_sprints_complete_and_replay_through_the_cli_without_a_remote() {
         "--preview",
         preview["preview_token"].as_str().unwrap(),
     ]);
-    assert!(run(&["task", "show", extra_key])["task"]["board"]["sprint_id"].is_null());
+    assert_eq!(
+        completed_next["sprint"]["outcome"]["tasks"][0]["outcome"],
+        json!({"kind":"moved","destination_id":null})
+    );
+    let backlog_journal = run(&["task", "events", key]);
     let saved = run(&["sprint", "show", source_id]);
     assert_eq!(&saved["sprint"]["outcome"], outcome);
     assert_eq!(
@@ -297,6 +344,13 @@ fn solo_sprints_complete_and_replay_through_the_cli_without_a_remote() {
         ["created", "started", "completed"]
     );
     assert_eq!(run(&complete), receipt);
+    assert!(run(&["task", "show", key])["task"]["board"]["sprint_id"].is_null());
+    assert_eq!(run(&["task", "events", key]), backlog_journal);
+    assert_eq!(
+        run(&["task", "show", extra_key])["task"]["board"]["sprint_id"],
+        source_id
+    );
+    assert_eq!(run(&["task", "events", extra_key]), archived_journal);
 }
 
 #[test]

@@ -304,6 +304,43 @@ fn constraint(result: rusqlite::Result<usize>, expected: &str) {
 }
 
 #[test]
+fn sqlite_refuses_a_second_active_sprint_in_the_same_project() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let paths = platform.paths.as_ref();
+    paths.ensure_private_dir(&paths.dirs().state).unwrap();
+    let db = paths.dirs().state.join("ade.sqlite3");
+    let before = Connection::open(&db).unwrap();
+    task_store::legacy_schema(&before, 9);
+    before
+        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
+        .unwrap();
+    drop(before);
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let _store = Store::open(paths, &guard).unwrap();
+    let database = Connection::open(db).unwrap();
+    database
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+         INSERT INTO sprints (id, project_id, record) VALUES
+         ('first', 'p', '{\"state\":\"active\"}'), ('second', 'p', '{\"state\":\"planned\"}');",
+        )
+        .unwrap();
+    let promote = || {
+        database.execute(
+            "UPDATE sprints SET record = json_set(record, '$.state', 'active') WHERE id = 'second'",
+            [],
+        )
+    };
+    constraint(promote(), "sprints.project_id");
+    database.execute(
+        "UPDATE sprints SET record = json_set(record, '$.state', 'completed') WHERE id = 'first'",
+        [],
+    ).unwrap();
+    assert_eq!(promote().unwrap(), 1);
+}
+
+#[test]
 fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let root = tempfile::tempdir().unwrap();
     let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();

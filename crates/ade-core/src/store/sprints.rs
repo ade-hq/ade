@@ -8,6 +8,11 @@ use super::{
 };
 use crate::wire::sprints::{Sprint, SprintEvent, SprintListArgs, SprintListResult, SprintTask};
 
+pub(crate) struct SprintMember {
+    pub task: SprintTask,
+    pub archived: bool,
+}
+
 impl Store {
     pub fn sprint(&self, project: &str, id: &str) -> Result<Option<Sprint>, StoreError> {
         read_one(
@@ -62,19 +67,23 @@ impl Store {
         &self,
         project: &str,
         id: &str,
-    ) -> Result<Vec<SprintTask>, StoreError> {
+    ) -> Result<Vec<SprintMember>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT id, key, title, json_extract(board, '$.status') AS status
+            "SELECT id, key, title, json_extract(board, '$.status') AS status,
+                    json_extract(board, '$.archived_at') IS NOT NULL AS archived
              FROM tasks WHERE project_id = ?1 AND json_extract(board, '$.sprint_id') = ?2
              ORDER BY id",
             params![project, id],
             |row| {
-                Ok(SprintTask {
-                    task_id: row.get("id")?,
-                    key: row.get("key")?,
-                    title: row.get("title")?,
-                    status: from_text(row, "status")?,
+                Ok(SprintMember {
+                    task: SprintTask {
+                        task_id: row.get("id")?,
+                        key: row.get("key")?,
+                        title: row.get("title")?,
+                        status: from_text(row, "status")?,
+                    },
+                    archived: row.get("archived")?,
                 })
             },
         )
