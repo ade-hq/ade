@@ -18,7 +18,7 @@ const HOUR: i64 = 60 * MINUTE;
 const SAMPLE_INTERVAL: i64 = 5 * MINUTE;
 const MIN_SPAN: i64 = 30 * MINUTE;
 const MAX_GAP: i64 = 2 * HOUR;
-const HISTORY_SPAN: i64 = 24 * HOUR;
+pub(crate) const HISTORY_SPAN: i64 = 24 * HOUR;
 const MAX_SAMPLES: usize = 512;
 
 fn observed_at(reading: &AccountLimitReading) -> Option<i64> {

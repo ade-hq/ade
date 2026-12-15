@@ -9,6 +9,7 @@ use super::{Result, get};
 use crate::{
     ipc::{error, internal},
     supervisor::{Service, now, timestamp},
+    usage::forecast,
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountLimitWindow, LimitSource,
@@ -26,22 +27,75 @@ const MAX_AGE_MS: i64 = 2 * HOUR_MS;
 const MAX_RESET_AHEAD_MS: i64 = 40 * 24 * HOUR_MS;
 
 #[derive(Default)]
-pub(crate) struct Readings(Mutex<HashMap<String, (QwenConsoleReport, i64)>>);
+pub(crate) struct Readings(Mutex<HashMap<String, Entry>>);
+
+struct Entry {
+    report: QwenConsoleReport,
+    deadline: i64,
+    latest_month: Option<AccountLimitReading>,
+    history: Vec<AccountLimitReading>,
+}
 
 pub(crate) enum Display {
     Missing(UsageNoneWhy),
-    Month(AccountLimitReading),
+    Month {
+        reading: AccountLimitReading,
+        history: Vec<AccountLimitReading>,
+    },
+}
+
+fn month_reading(report: &QwenConsoleReport) -> Option<AccountLimitReading> {
+    let QwenConsoleReport::Month {
+        used_percent,
+        resets_at_ms,
+        read_at_ms,
+    } = report
+    else {
+        return None;
+    };
+    Some(AccountLimitReading {
+        source: LimitSource::QwenConsole,
+        read_at: timestamp(*read_at_ms),
+        verdict: LimitVerdict::Room,
+        windows: vec![AccountLimitWindow {
+            name: "month".into(),
+            used_percent: Some(used_percent.clone()),
+            resets_at: Some(timestamp(*resets_at_ms)),
+            window_minutes: None,
+            reached: used_percent.as_f64() == Some(100.0),
+        }],
+    })
 }
 
 impl Readings {
     fn update(&self, id: &str, report: &QwenConsoleReport, at: i64) -> bool {
         let mut entries = self.0.lock().expect("Qwen readings poisoned");
-        entries.retain(|_, (_, deadline)| *deadline > at);
+        entries.retain(|_, entry| entry.deadline > at - forecast::HISTORY_SPAN);
         if *report == QwenConsoleReport::Closed {
-            return entries.remove(id).is_some();
+            return entries.remove(id).is_some_and(|entry| entry.deadline > at);
         }
-        let previous = entries.insert(id.into(), (report.clone(), at + LEASE_MS));
-        previous.is_none_or(|(old, _)| old != *report)
+        let entry = entries.entry(id.into()).or_insert_with(|| Entry {
+            report: QwenConsoleReport::Closed,
+            deadline: at,
+            latest_month: None,
+            history: Vec::new(),
+        });
+        let changed = entry.deadline <= at || entry.report != *report;
+        entry.deadline = at + LEASE_MS;
+        entry.report = report.clone();
+        if let Some(reading) = month_reading(report) {
+            if entry.latest_month.as_ref() != Some(&reading) {
+                forecast::sample(&mut entry.history, entry.latest_month.as_ref(), &reading);
+                entry.latest_month = Some(reading);
+            }
+        } else if matches!(
+            report,
+            QwenConsoleReport::SignIn | QwenConsoleReport::Unavailable
+        ) {
+            entry.history.clear();
+            entry.latest_month = None;
+        }
+        changed
     }
 
     pub(crate) fn display(&self, id: &str, at: i64) -> (Display, Option<i64>) {
@@ -49,32 +103,23 @@ impl Readings {
         use UsageNoneWhy as Why;
 
         let entries = self.0.lock().expect("Qwen readings poisoned");
-        let Some((report, deadline)) = entries.get(id).filter(|(_, until)| at < *until) else {
+        let Some(entry) = entries.get(id).filter(|entry| at < entry.deadline) else {
             return (Display::Missing(Why::QwenConsoleClosed), None);
         };
-        let display = match report {
+        let display = match &entry.report {
             Report::Closed => Display::Missing(Why::QwenConsoleClosed),
             Report::Loading => Display::Missing(Why::QwenConsoleLoading),
             Report::SignIn => Display::Missing(Why::QwenConsoleSignIn),
             Report::Unavailable => Display::Missing(Why::QwenConsoleUnavailable),
-            Report::Month {
-                used_percent,
-                resets_at_ms,
-                read_at_ms,
-            } => Display::Month(AccountLimitReading {
-                source: LimitSource::QwenConsole,
-                read_at: timestamp(*read_at_ms),
-                verdict: LimitVerdict::Room,
-                windows: vec![AccountLimitWindow {
-                    name: "month".into(),
-                    used_percent: Some(used_percent.clone()),
-                    resets_at: Some(timestamp(*resets_at_ms)),
-                    window_minutes: None,
-                    reached: used_percent.as_f64() == Some(100.0),
-                }],
-            }),
+            Report::Month { .. } => match entry.latest_month.clone() {
+                Some(reading) => Display::Month {
+                    reading,
+                    history: entry.history.clone(),
+                },
+                None => Display::Missing(Why::QwenConsoleUnavailable),
+            },
         };
-        (display, Some(*deadline))
+        (display, Some(entry.deadline))
     }
 }
 

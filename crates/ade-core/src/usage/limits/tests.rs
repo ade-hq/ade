@@ -1014,3 +1014,51 @@ fn forecast_with_fast_burn_runs_out_before_reset() {
     assert_eq!(forecast["runs_out_at"], timestamp(AS_OF + 5 * MINUTE));
     assert_eq!(forecast["uncertainty"], "approximate");
 }
+
+#[test]
+fn qwen_console_forecasts_its_month_without_setting_cli_limits() {
+    use crate::wire::accounts::{QwenConsoleArgs, QwenConsoleReport};
+    use crate::wire::usage::{UsageForecastVerdict, UsageLimitsArgs};
+
+    let fixture = Fixture::new();
+    fixture.account(AccountSpec::new("q1", AccountClient::QwenCode, 1));
+    let service = &fixture.service;
+    let clock = now();
+    let report = |report| {
+        service
+            .report_qwen_console(&QwenConsoleArgs {
+                account_id: "q1".into(),
+                report,
+            })
+            .unwrap();
+    };
+    for (age, used) in [(30, 30), (15, 60), (0, 90)] {
+        report(QwenConsoleReport::Loading);
+        report(QwenConsoleReport::Month {
+            read_at_ms: clock - age * MINUTE,
+            resets_at_ms: clock + HOUR,
+            used_percent: Number::from(used),
+        });
+    }
+
+    let result = service
+        .usage_limits(&UsageLimitsArgs { project_id: None })
+        .unwrap();
+    let reading = body(find(&result, "q1"));
+    assert_eq!(reading.source, LimitSource::QwenConsole);
+    assert_eq!(
+        reading.windows[0].forecast.as_ref().unwrap().verdict,
+        UsageForecastVerdict::RunsOutBeforeReset
+    );
+    fixture.with(|store| {
+        assert!(
+            store
+                .account("q1")
+                .unwrap()
+                .unwrap()
+                .account
+                .limits
+                .is_none()
+        );
+    });
+}

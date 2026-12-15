@@ -485,11 +485,11 @@ pub(super) fn compute(
                 let (display, deadline) = qwen.display(&account.id, as_of);
                 changes.extend(deadline);
                 match display {
-                    qwen_console::Display::Month(month) => {
+                    qwen_console::Display::Month { reading, history } => {
                         let (mut view, changes) =
-                            render_reading(&month, as_of, qwen_console::FRESH_MS);
+                            render_reading(&reading, as_of, qwen_console::FRESH_MS);
                         if let UsageLimitsReading::Fresh(body) = &mut view {
-                            add_forecasts(body, &month, &[], as_of);
+                            add_forecasts(body, &reading, &history, as_of);
                         }
                         (view, changes)
                     }
