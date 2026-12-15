@@ -896,6 +896,8 @@ export const en = {
         reading_full: "This account has no limit left.",
         reading_unknown: "Could not tell how much limit this account has left.",
         metered: "This account may charge beyond its limit.",
+      } as Partial<Record<string, string>>,
+      autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,

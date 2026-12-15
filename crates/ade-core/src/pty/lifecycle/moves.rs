@@ -323,7 +323,13 @@ impl Manager {
         process: &Running,
         attempted: &mut Option<PromptKey>,
     ) {
-        if process.agent.is_none() || session.moving().is_some() {
+        if session.moving().is_some()
+            || process
+                .launch
+                .lock()
+                .expect("PTY launch poisoned")
+                .is_none()
+        {
             return;
         }
         let adapter = {

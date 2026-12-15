@@ -33,7 +33,7 @@ import {
 } from "./RoleControl";
 import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
-import { keepsFollowing, moveStepText } from "./moves";
+import { keepsFollowing, moveSkipText, moveStepText } from "./moves";
 import { handoverErrorText, unfinished } from "./handover";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
@@ -1013,7 +1013,7 @@ export function RoleTabHeader(props: {
                   <li>
                     {accounts().find((account) => account.id === account_id)
                       ?.label ?? account_id}{" "}
-                    · {text.moveSkipped[reason]}
+                    · {moveSkipText(reason)}
                   </li>
                 ))}
               </ul>
