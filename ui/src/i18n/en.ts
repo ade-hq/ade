@@ -1168,6 +1168,8 @@ export const en = {
     recordings: "Meeting recordings",
     loading: "Loading meetings…",
     empty: "No recordings imported yet.",
+    emptyHint:
+      "Use one file for the call or one per participant. Transcription runs on this computer.",
     retry: "Retry",
     retryFiles: "Select the recording files again.",
     desktopImport: "Open the ADE desktop app to import recordings.",
@@ -1215,7 +1217,7 @@ export const en = {
     },
     failure: {
       invalid_audio:
-        "This recording could not be opened as a supported WAV file.",
+        "Could not read the recording. Use 16-bit PCM WAV, mono or stereo, at 8 to 48 kHz. Up to 60 minutes per file and 512 MiB total.",
       storage: "ADE could not save or remove its meeting files.",
       download: "Could not download or verify the local transcription files.",
       engine: "Local transcription failed while processing the recording.",

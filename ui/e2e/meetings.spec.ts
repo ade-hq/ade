@@ -16,6 +16,18 @@ for (const width of [390, 1024, 1200, 1440]) {
 
     const panel = page.getByRole("tabpanel", { name: "Встречи", exact: true });
     const transcript = panel.getByRole("article");
+    const deleteAudio = transcript.getByRole("button", {
+      name: "Удалить запись",
+      exact: true,
+    });
+    const deleteTranscript = transcript.getByRole("button", {
+      name: "Удалить расшифровку",
+      exact: true,
+    });
+    const remove = transcript.getByRole("button", {
+      name: "Удалить встречу",
+      exact: true,
+    });
     await expect(
       panel.getByRole("button", { name: "Импортировать запись", exact: true }),
     ).toBeEnabled();
@@ -27,15 +39,8 @@ for (const width of [390, 1024, 1200, 1440]) {
         exact: true,
       }),
     ).toBeVisible();
-    await expect(
-      transcript.getByRole("button", { name: "Удалить запись", exact: true }),
-    ).toBeVisible();
-    await expect(
-      transcript.getByRole("button", {
-        name: "Удалить расшифровку",
-        exact: true,
-      }),
-    ).toBeVisible();
+    await expect(deleteAudio).toBeVisible();
+    await expect(deleteTranscript).toBeVisible();
     await expect(
       transcript.getByRole("heading", { name: "Расшифровка" }),
     ).toBeVisible();
@@ -57,20 +62,42 @@ for (const width of [390, 1024, 1200, 1440]) {
       if (!list || !detail) throw new Error("Meeting list or detail is absent");
       expect(list.x + list.width).toBeLessThanOrEqual(detail.x);
       expect(list.y).toBe(detail.y);
+      const [audio, text, meeting] = await Promise.all(
+        [deleteAudio, deleteTranscript, remove].map((button) =>
+          button.boundingBox(),
+        ),
+      );
+      if (!audio || !text || !meeting)
+        throw new Error("Delete action is absent");
+      expect(text.y).toBe(audio.y);
+      expect(meeting.y).toBe(audio.y);
     }
     await shot(page, {
       path: info.outputPath(`meetings-${width}.png`),
       animations: "disabled",
     });
 
+    for (const [action, name] of [
+      [deleteAudio, "Удалить запись"],
+      [deleteTranscript, "Удалить расшифровку"],
+    ] as const) {
+      await action.click();
+      const confirm = transcript.getByRole("group", { name, exact: true });
+      await expect(
+        confirm.getByRole("button", { name, exact: true }),
+      ).toBeEnabled();
+      await confirm
+        .getByRole("button", { name: "Отмена", exact: true })
+        .click();
+      await expect(action).toBeVisible();
+    }
+
     await panel.getByRole("button", { name: /Планирование недели/ }).click();
-    await expect(transcript.getByText(/поддерживаемый файл WAV/)).toBeVisible();
+    await expect(
+      transcript.getByText(/WAV PCM 16 бит, моно или стерео, от 8 до 48 кГц/),
+    ).toBeVisible();
     const retry = transcript.getByRole("button", {
       name: "Повторить",
-      exact: true,
-    });
-    const remove = transcript.getByRole("button", {
-      name: "Удалить встречу",
       exact: true,
     });
     await expect(retry).toBeEnabled();
@@ -101,8 +128,14 @@ for (const width of [390, 1024, 1200, 1440]) {
       panel.getByText("Записей пока нет.", { exact: true }),
     ).toBeVisible();
     await expect(
+      panel.getByText(
+        "Запись созвона: один файл или по файлу на участника. Расшифровка делается на этом компьютере.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(
       panel.getByRole("button", { name: "Импортировать запись", exact: true }),
-    ).toHaveCount(2);
+    ).toHaveCount(1);
     await shot(page, {
       path: info.outputPath(`meetings-empty-${width}.png`),
       animations: "disabled",

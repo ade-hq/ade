@@ -9,7 +9,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Meetings_meeting as Meeting } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { demoMeetings } from "./demo";
+import { demoMeetings, hasDemoMeetings } from "./demo";
 import { meetingError } from "./errors";
 import { MeetingImport } from "./MeetingImport";
 import "./meetings.css";
@@ -41,7 +41,10 @@ export function MeetingsPanel(props: {
   projectId: string;
   open: boolean;
 }) {
-  const demo = props.client ? undefined : demoMeetings();
+  const demo =
+    !props.client && hasDemoMeetings(props.projectId)
+      ? demoMeetings()
+      : undefined;
   const [catalogue, setCatalogue] = createSignal<Catalogue | null>(
     demo?.catalogue ?? null,
   );
@@ -190,11 +193,13 @@ export function MeetingsPanel(props: {
       <header class="meetings-header">
         <div>
           <h3 id={titleId}>{text.title}</h3>
-          <Show when={!props.client}>
+          <Show when={demo}>
             <p class="muted">{text.demo}</p>
           </Show>
         </div>
-        <ImportButton />
+        <Show when={(catalogue()?.meetings.length ?? 0) > 0}>
+          <ImportButton />
+        </Show>
       </header>
 
       <Show when={failure()}>
@@ -225,6 +230,7 @@ export function MeetingsPanel(props: {
               fallback={
                 <div class="meetings-empty">
                   <p>{text.empty}</p>
+                  <p class="muted">{text.emptyHint}</p>
                   <ImportButton />
                 </div>
               }
@@ -308,7 +314,7 @@ export function MeetingsPanel(props: {
                           <Show
                             when={confirm()}
                             fallback={
-                              <div>
+                              <div class="meeting-action-row">
                                 <Show when={item().status === "failed"}>
                                   <button
                                     type="button"
@@ -324,7 +330,7 @@ export function MeetingsPanel(props: {
                                 <Show when={item().audio_present}>
                                   <button
                                     type="button"
-                                    class="ov-button quiet"
+                                    class="meeting-delete"
                                     disabled={busy()}
                                     onClick={() => setConfirm("audio")}
                                   >
@@ -334,7 +340,7 @@ export function MeetingsPanel(props: {
                                 <Show when={item().transcript_present}>
                                   <button
                                     type="button"
-                                    class="ov-button quiet"
+                                    class="meeting-delete"
                                     disabled={busy()}
                                     onClick={() => setConfirm("transcript")}
                                   >
@@ -343,7 +349,7 @@ export function MeetingsPanel(props: {
                                 </Show>
                                 <button
                                   type="button"
-                                  class="ov-button quiet"
+                                  class="meeting-delete"
                                   disabled={busy()}
                                   onClick={() => setConfirm("meeting")}
                                 >
@@ -361,7 +367,7 @@ export function MeetingsPanel(props: {
                                 <p>{text.confirmRemove[target()]}</p>
                                 <button
                                   type="button"
-                                  class="danger"
+                                  class="meeting-delete"
                                   disabled={busy()}
                                   onClick={() => void manage(target())}
                                 >

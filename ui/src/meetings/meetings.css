@@ -6,7 +6,6 @@
 
 .meetings-header,
 .meeting-meta,
-.meeting-actions > div,
 .meeting-import footer {
   display: flex;
   align-items: center;
@@ -136,6 +135,27 @@
   gap: var(--space-2);
   padding-block-end: var(--space-3);
   border-block-end: 1px solid var(--border);
+}
+
+.meeting-action-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.meeting-delete {
+  min-inline-size: min-content;
+  padding-inline: var(--space-2);
+  overflow-wrap: normal;
+}
+
+.meeting-delete:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--danger);
+}
+
+.meeting-delete:not(:disabled):hover {
+  background: color-mix(in srgb, var(--danger) 18%, var(--surface));
 }
 
 .meeting-import {
