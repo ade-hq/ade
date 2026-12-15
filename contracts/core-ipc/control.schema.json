@@ -324,10 +324,15 @@
       "unevaluatedProperties": false
     },
     "terminal_send_response": {
-      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "$ref": "envelope.schema.json#/$defs/error_response_v1",
       "properties": {
-        "result": {
-          "$ref": "common.schema.json#/$defs/control_terminal_send_result"
+        "error": {
+          "properties": {
+            "code": { "const": "unsupported" },
+            "details": {
+              "properties": { "what": { "const": "terminal.send" } }
+            }
+          }
         }
       }
     },
