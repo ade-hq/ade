@@ -7,14 +7,15 @@ import {
   onSettled,
 } from "solid-js";
 import { newOpId } from "../ipc/client";
-import type { Common_TaskBoardPatch } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   assigneeKey,
   assigneeName,
   boardAssignees,
+  boardDraft,
+  boardEditPatch,
   boardError,
-  boardStatus,
+  boardLabels,
   columns,
   type Assignee,
   type BoardStatus,
@@ -32,19 +33,11 @@ export function BoardTaskForm(props: {
   onSaved: (key: string) => void;
 }) {
   const original = props.task;
-  const initial = {
-    title: original?.title ?? "",
-    body: original?.request?.body ?? "",
-    parent: original?.parentId ?? "",
-    status: original ? boardStatus(original) : ("backlog" as const),
-    labels: original?.board?.labels ?? [],
-    assignees: original?.board?.assignees ?? [],
-    pullRequest: original?.board?.pull_request_url ?? "",
-  };
+  const initial = boardDraft(original);
   const [title, setTitle] = createSignal(initial.title);
   const [body, setBody] = createSignal(initial.body);
   const [status, setStatus] = createSignal<BoardStatus>(initial.status);
-  const [labels, setLabels] = createSignal(initial.labels.join("\n"));
+  const [labels, setLabels] = createSignal(initial.labels);
   const [parent, setParent] = createSignal(initial.parent);
   const [pullRequest, setPullRequest] = createSignal(initial.pullRequest);
   const [assignees, setAssignees] = createSignal<Assignee[]>([
@@ -102,48 +95,32 @@ export function BoardTaskForm(props: {
     if (!actions || !title().trim() || busy()) return;
     setBusy(true);
     setError("");
-    const nextLabels = [
-      ...new Set(
-        labels()
-          .split(/\r?\n/u)
-          .map((label) => label.trim())
-          .filter(Boolean),
-      ),
-    ];
-    const nextTitle = title().trim();
-    const nextLink = pullRequest().trim();
-    const move = status() !== initial.status;
     try {
       if (!original) {
+        const link = pullRequest().trim();
         const key = await actions.create({
-          title: nextTitle,
+          title: title().trim(),
           body: body(),
           parent_id: parent() || undefined,
           board: {
             status: status(),
-            labels: nextLabels,
+            labels: boardLabels(labels()),
             assignees: assignees(),
-            ...(nextLink ? { pull_request_url: nextLink } : {}),
+            ...(link ? { pull_request_url: link } : {}),
           },
         });
         props.onSaved(key);
         return;
       }
-      const board: Common_TaskBoardPatch = {};
-      if (move) board.status = status();
-      if (JSON.stringify(assignees()) !== JSON.stringify(initial.assignees))
-        board.assignees = assignees();
-      if (JSON.stringify(nextLabels) !== JSON.stringify(initial.labels))
-        board.labels = nextLabels;
-      if (nextLink !== initial.pullRequest)
-        board.pull_request_url = nextLink || null;
-      const patch = {
-        ...(move ? { board_before_id: null } : {}),
-        ...(Object.keys(board).length ? { board } : {}),
-        ...(nextTitle !== initial.title ? { title: nextTitle } : {}),
-        ...(body() !== initial.body ? { body: body() } : {}),
-        ...(parent() !== initial.parent ? { parent_id: parent() || null } : {}),
-      };
+      const patch = boardEditPatch(initial, {
+        title: title(),
+        body: body(),
+        parent: parent(),
+        status: status(),
+        labels: labels(),
+        pullRequest: pullRequest(),
+        assignees: assignees(),
+      });
       if (Object.keys(patch).length) await actions.update(original.id, patch);
       props.onSaved(original.id);
     } catch (error) {

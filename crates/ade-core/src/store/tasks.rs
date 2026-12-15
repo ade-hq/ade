@@ -659,7 +659,7 @@ fn summary(
         title: row.get("title")?,
         kind: from_text(row, "kind")?,
         board: Some(from_json(row, "board")?),
-        comment_count: Some(row.get("comment_count")?),
+        comment_count: Some(unsigned(row.get("comment_count")?)?),
         state,
         step,
         status: if state == TaskState::Closed {
