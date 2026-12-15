@@ -8,11 +8,7 @@ import { OverviewSourceContext } from "../overview/overview-source";
 import { NoData } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import {
-  dimensionsIn,
-  periods,
-  type UsagePlace,
-} from "./address";
+import { dimensionsIn, periods, type UsagePlace } from "./address";
 import { ModelsView } from "./ModelsView";
 import { Choice, ResourceChoice, ScopeBar, createTableWidth } from "./parts";
 import { SpendView } from "./SpendView";
