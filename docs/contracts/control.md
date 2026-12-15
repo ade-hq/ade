@@ -472,6 +472,8 @@ Codex's `notify` callback reports a turn's end. The TUI can then start a queued 
 
 No ADE component may write a message, mailbox notice or handover request into an agent's terminal input line. This applies to typing, paste, synthetic submissions, file pointers and writes through a proxy or another process. Waiting for the owner to stop typing, for the tab to lose focus or for it to reach rest is never a delivery path. The PTY input path carries explicit owner input and emulator protocol replies. Lifecycle controls have their own authorization and carry no message data.
 
+Event: on 2026-12-16 at 05:2x +07, the owner reported that an agent's message was inserted into his terminal while he was typing and was submitted together with his unfinished draft.
+
 Roles, duty sessions and other callers with the mail grants use `mail.send` (tasks 3, 7.3). The core stores the message before any notification. A client may wake through a qualified native inbox or a dedicated structured turn protocol (adapters 6.6). Otherwise the message stays queued until an authorized inbox read or wait. A caller outside ADE uses the existing project session and mail grants. The legacy `terminal.send` wire name stays reserved and unsupported, with no CLI command or approval flow.
 
 A new generation's explicit launch brief travels through the vendor launch interface (6.4). A message to a running role uses mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
