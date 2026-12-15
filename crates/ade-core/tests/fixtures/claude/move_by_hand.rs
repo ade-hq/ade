@@ -585,6 +585,38 @@ impl Setup {
 }
 
 #[test]
+fn a_verified_claude_limit_prompt_moves_automatically() {
+    let Some((mut fixture, _)) = moving_with_resolve_hook(120_000, None) else {
+        return;
+    };
+    let source = fixture.account();
+    let (target, _) = fixture.mv_account("claude-second", "none");
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    ok(fixture.write(
+        "account.project.set",
+        json!({
+            "project_id":fixture.project,"auto_move":true,"allowed":[{"account_id":target}],
+        }),
+    ));
+    fixture.mv_at_limit(&first);
+    let id = poll("automatic Claude move", || {
+        fixture.mv_row(
+            "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+            [],
+        )
+    });
+    let moved = fixture.mv_wait(&id, "verifying");
+    assert_eq!(moved["from_account_id"], source);
+    assert_eq!(moved["to_account_id"], target);
+    assert_eq!(
+        moved["evidence"]["signal"],
+        "claude_stop_failure_rate_limit"
+    );
+}
+
+#[test]
 fn a_session_at_the_limit_prompt_moves_to_another_account() {
     let Some(mut setup) = at_limit() else { return };
     let (tab, id) = (setup.tab(), Fixture::mv_session(&setup.first));

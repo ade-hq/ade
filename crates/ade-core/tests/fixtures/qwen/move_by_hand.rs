@@ -184,6 +184,10 @@ struct Setup {
 
 /// The source and the target are made by ADE, or adopted from the owner.
 fn at_limit(source_adopted: bool, target_adopted: bool) -> Setup {
+    at_limit_with_settings(source_adopted, target_adopted, false)
+}
+
+fn at_limit_with_settings(source_adopted: bool, target_adopted: bool, auto_move: bool) -> Setup {
     let (mut fixture, launches) = fixture();
     let account = |fixture: &mut Fixture, adopted: bool, name: &str| {
         if adopted {
@@ -218,6 +222,15 @@ fn at_limit(source_adopted: bool, target_adopted: bool) -> Setup {
         runtime,
         id,
     };
+    if auto_move {
+        ok(setup.fixture.write(
+            "account.project.set",
+            json!({
+                "project_id":setup.fixture.project,"auto_move":true,
+                "allowed":[{"account_id":setup.target}],
+            }),
+        ));
+    }
     // The session's record is written as the first turn ends: the 402 is in it.
     let record = setup.record();
     fs::create_dir_all(record.parent().unwrap()).unwrap();
@@ -315,6 +328,29 @@ impl Setup {
         assert_eq!(self.launches.lock().unwrap().len(), 1);
         reason
     }
+}
+
+#[test]
+fn a_verified_qwen_limit_prompt_moves_automatically() {
+    let mut setup = at_limit_with_settings(false, false, true);
+    let id = poll("automatic Qwen move", || {
+        setup
+            .fixture
+            .db()
+            .query_row(
+                "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .map(Value::from)
+    });
+    let moved = setup.fixture.qw_wait(&id, "verifying");
+    assert_eq!(moved["evidence"]["signal"], "qwen_quota_exhausted");
+    assert_eq!(moved["to_account_id"], setup.target);
+    let record = setup.record();
+    setup.resumed(setup.generation() + 1, &record);
+    assert_eq!(setup.fixture.qw_wait(&id, "done")["outcome"], "moved");
 }
 
 #[test]
