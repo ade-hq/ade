@@ -1865,3 +1865,13 @@ From a role terminal, `ade settings list`, `ade settings explain terminal_screen
 `ade settings set terminal_screen_reader true` and
 `ade settings reset terminal_screen_reader` use this contract. Add `--json`
 for structured output. Theme settings added by ADE-204 use the same registry.
+
+## 21. Private meeting imports (ADE-214)
+
+The local owner peer can import recordings for a registered project from the desktop. The phone, remote carriers and delegated agent and CLI seats have no meeting grants. The schema is `meetings.schema.json`.
+
+- `meeting.list` returns the project's meeting metadata and current roster, host support, whether an import occupies the host, and the bytes missing from the local model and engine cache. It returns no source paths or transcript text.
+- `meeting.import` accepts a client-generated UUIDv7, title, calendar date, consent confirmation, retention choice, and one to eight absolute WAV paths on the host. A single mixed track has no roster ID. Separate tracks each take a distinct current project roster ID. The core snapshots the chosen names and uses the shared start at time zero. It sorts overlapping segments by time and track number. A repeated import ID addresses the original record while it exists.
+- The host runs one cancellable job at a time. It copies supported 16-bit PCM WAV (8–48 kHz, mono or stereo, up to 60 minutes per file and 512 MiB combined) into private storage. Linux x86-64 and ARM64 run the upstream CPU whisper.cpp CLI with the multilingual Tiny model, four threads at most, and a 45-minute deadline for the job. The first import shows the expected download size. The pinned, checksum-verified runtime cache is independent of the meeting data.
+- `meeting.get` returns one meeting and up to 60 segments at a time, with offsets in milliseconds, track numbers, speaker snapshots and a next offset. The owner sees importing, processing, failed or ready. Mixed audio uses one label. A roster assignment records the uploader's mapping of files to people.
+- Project meeting data is private to the host user in ADE's data directory. The core removes its source copies before reporting ready unless the owner chose to keep them. A failure or cancellation removes staging copies and partial transcripts. Core startup cleans up interrupted imports. `meeting.cancel` requests cancellation, and `meeting.delete` removes the audio copy, transcript or entire settled meeting. Deletion leaves the original files selected for import in place. The transcript stays out of project files, agent context, logs and the event journal.

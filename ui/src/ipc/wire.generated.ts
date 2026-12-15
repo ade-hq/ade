@@ -860,6 +860,67 @@ export type Wire = {
       result: Common_merge_receipt_result;
       idempotent: true;
     };
+    "meeting.list": {
+      args: {
+        project_id: Common_Uuid7;
+      };
+      result: {
+        meetings: Meetings_meeting[];
+        roster: Meetings_speaker[];
+        supported: boolean;
+        importing: boolean;
+        download_bytes: number;
+      };
+      idempotent: false;
+    };
+    "meeting.import": {
+      args: {
+        project_id: Common_Uuid7;
+        meeting_id: Common_Uuid7;
+        title: string;
+        date: string;
+        consent: boolean;
+        keep_audio: boolean;
+        tracks: {
+          path: string;
+          member_id: Common_Uuid7 | null;
+        }[];
+      };
+      result: {
+        meeting: Meetings_meeting;
+      };
+      idempotent: false;
+    };
+    "meeting.get": {
+      args: {
+        project_id: Common_Uuid7;
+        meeting_id: Common_Uuid7;
+        offset?: number;
+      };
+      result: {
+        meeting: Meetings_meeting;
+        segments: Meetings_segment[];
+        next_offset: number | null;
+      };
+      idempotent: false;
+    };
+    "meeting.cancel": {
+      args: {
+        project_id: Common_Uuid7;
+        meeting_id: Common_Uuid7;
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
+    "meeting.delete": {
+      args: {
+        project_id: Common_Uuid7;
+        meeting_id: Common_Uuid7;
+        target: "audio" | "transcript" | "meeting";
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -2181,6 +2242,43 @@ export type Common_merge_record_args = {
   }[];
   accept_unverified?: boolean;
 } & (unknown | unknown);
+
+export type Meetings_meeting = {
+  id: Common_Uuid7;
+  title: string;
+  date: string;
+  source: "mixed" | "participant_tracks";
+  track_count: number;
+  status: "importing" | "processing" | "failed" | "ready";
+  keep_audio: boolean;
+  audio_present: boolean;
+  transcript_present: boolean;
+  segment_count: number;
+  failure:
+    | (
+        | "invalid_audio"
+        | "storage"
+        | "download"
+        | "engine"
+        | "timeout"
+        | "cancelled"
+        | "interrupted"
+      )
+    | null;
+};
+
+export type Meetings_speaker = {
+  member_id: Common_Uuid7;
+  name: string;
+};
+
+export type Meetings_segment = {
+  track: number;
+  speaker: Meetings_speaker | null;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+};
 
 export type Session_hello = {
   t: "hello";

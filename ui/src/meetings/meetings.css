@@ -1,0 +1,214 @@
+.meetings {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.meetings-header,
+.meeting-meta,
+.meeting-actions > div,
+.meeting-import footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.meetings-header {
+  justify-content: space-between;
+}
+
+.meetings :is(h3, h4, h5, p),
+.meeting-import :is(h3, p) {
+  margin: 0;
+}
+
+.meetings h3,
+.meeting-record h4 {
+  font-size: var(--text-lg);
+}
+
+.meetings-body {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.meetings-list,
+.meeting-segments,
+.meeting-selected-tracks {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meetings-list {
+  align-content: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.meetings-list button {
+  display: grid;
+  gap: var(--space-1);
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.meetings-list button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--surface));
+}
+
+.meetings-list button > span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.meetings-status[data-status="ready"] {
+  color: var(--ok);
+}
+
+.meetings-status[data-status="failed"] {
+  color: var(--danger);
+}
+
+.meeting-record,
+.meetings-empty {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  min-inline-size: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.meeting-record header {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.meeting-meta,
+.meeting-actions > p {
+  font-size: var(--text-sm);
+}
+
+.meeting-segments li {
+  display: grid;
+  gap: var(--space-1);
+  padding-block: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.meeting-segments li p {
+  margin-block-start: var(--space-1);
+  white-space: pre-wrap;
+}
+
+.meeting-time {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.meeting-actions {
+  display: grid;
+  gap: var(--space-2);
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.meeting-import {
+  inline-size: min(37rem, calc(100% - 2rem));
+  max-block-size: calc(100% - 2rem);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-dialog);
+}
+
+.meeting-import::backdrop {
+  background: var(--overlay);
+}
+
+.meeting-import form,
+.meeting-import-fields,
+.meeting-import label,
+.meeting-selected-tracks li {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.meeting-import form {
+  gap: var(--space-3);
+}
+
+.meeting-import :is(input:not([type="checkbox"]), select) {
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.meeting-import form > button {
+  justify-self: start;
+}
+
+.meeting-selected-tracks {
+  gap: var(--space-3);
+}
+
+.meeting-selected-tracks li {
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.meeting-import label.meeting-checkbox {
+  display: flex;
+  align-items: start;
+}
+
+.meeting-checkbox input {
+  accent-color: var(--accent);
+}
+
+.meeting-import footer {
+  justify-content: flex-end;
+}
+
+@media (min-width: 34rem) {
+  .meeting-import-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(10rem, auto);
+  }
+
+  .meeting-segments li {
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+}
+
+@media (min-width: 78rem) {
+  .meetings-body {
+    grid-template-columns: minmax(11rem, 1fr) minmax(0, 2.3fr);
+  }
+}

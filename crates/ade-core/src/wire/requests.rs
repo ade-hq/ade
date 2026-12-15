@@ -5,7 +5,8 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, projects, remote, session, settings, tasks, telemetry, terminals, usage, worktrees,
+    lan, meetings, projects, remote, session, settings, tasks, telemetry, terminals, usage,
+    worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +60,11 @@ macro_rules! requests {
 }
 
 requests! {
+    MeetingList(Call<meetings::ProjectArgs>) => "meeting.list", "meetings", "list_request";
+    MeetingImport(Call<meetings::Import>) => "meeting.import", "meetings", "import_request";
+    MeetingGet(Call<meetings::Selection>) => "meeting.get", "meetings", "get_request";
+    MeetingCancel(Call<meetings::Selection>) => "meeting.cancel", "meetings", "cancel_request";
+    MeetingDelete(Call<meetings::Remove>) => "meeting.delete", "meetings", "delete_request";
     ControlContext(Call<EmptyArgs>) => "control.context", "control", "context_request";
     ControlApprovalWait(Call<control::ApprovalWaitArgs>) => "control.approval.wait", "control", "approval_wait_request";
     ControlApprovalList(Call<control::ApprovalListArgs>) => "control.approval.list", "control", "approval_list_request";

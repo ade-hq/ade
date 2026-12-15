@@ -22,6 +22,7 @@ mod decoder;
 pub mod envelope;
 pub mod events;
 pub mod lan;
+pub mod meetings;
 pub mod projects;
 pub mod remote;
 pub mod requests;

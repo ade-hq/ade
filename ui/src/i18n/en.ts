@@ -1147,6 +1147,7 @@ export const en = {
       code: "Code",
       worktree: "Worktree",
       ci: "CI",
+      meetings: "Meetings",
       settings: "Settings",
     },
     placeholder: {
@@ -1154,7 +1155,106 @@ export const en = {
       code: "Project files and changes will appear here.",
       worktree: "Project worktrees and actions will appear here.",
       ci: "Project CI runs will appear here.",
+      meetings: "Imported recordings will appear here.",
       settings: "Project settings will appear here.",
+    },
+  },
+
+  meetings: {
+    title: "Meetings",
+    import: "Import recording",
+    demo: "Sample recordings",
+    recordings: "Meeting recordings",
+    loading: "Loading meetings…",
+    empty: "No recordings imported yet.",
+    retry: "Retry",
+    name: "Meeting title",
+    date: "Meeting date",
+    source: "Recording layout",
+    mixed: "Mixed recording",
+    mixedSpeaker: "Mixed track",
+    participants: "One track per participant",
+    tracks: (count: number) => `Participant tracks (${count})`,
+    choose: "Choose WAV files",
+    member: "Roster member",
+    selectMember: "Select a member",
+    mixedHelp: "One recording appears as a single track.",
+    tracksHelp:
+      "Select the roster member for each file. Tracks start at the same time.",
+    wav: "16-bit PCM WAV, up to 8 files, 60 minutes per track and 512 MiB total.",
+    download: (size: string) =>
+      `First import downloads up to ${size} MiB for local transcription.`,
+    consent:
+      "Everyone recorded agreed to the recording and its use in this import.",
+    keepAudio: "Keep ADE’s copy of the audio after transcription",
+    privacy:
+      "Only you can open this transcript on this computer. ADE deletes its audio copy after transcription by default.",
+    start: "Start transcription",
+    cancel: "Cancel",
+    cancelJob: "Cancel import",
+    transcript: "Transcript",
+    more: "More transcript",
+    noSpeech: "No speech detected.",
+    noAudio: "No audio copy in ADE.",
+    keptAudio: "Audio copy kept on this computer.",
+    deletedTranscript: "Transcript deleted.",
+    updateCore: "Update the desktop core to use meeting imports.",
+    requestFailed: "Could not complete the meeting request.",
+    status: {
+      importing: "Importing",
+      processing: "Transcribing locally",
+      failed: "Failed",
+      ready: "Ready",
+    },
+    failure: {
+      invalid_audio:
+        "This recording could not be opened as a supported WAV file.",
+      storage: "ADE could not save or remove its meeting files.",
+      download:
+        "Could not download or verify the local transcription files. You can import again.",
+      engine:
+        "Local transcription failed. Check the recording and import it again.",
+      timeout: "Transcription reached the 45-minute limit.",
+      cancelled: "Import cancelled. ADE removed its audio copy.",
+      interrupted:
+        "The host stopped during import. ADE removed its audio copy.",
+    },
+    refusal: {
+      title: "Enter a meeting title of up to 120 characters.",
+      date: "Enter a valid meeting date.",
+      consent: "Confirm that everyone recorded agreed.",
+      track_count: "Choose between one and eight recording files.",
+      audio_path: "Choose a different WAV file for each track.",
+      roster:
+        "Choose a different project roster member for each participant track.",
+      busy: "An import is already running on this computer.",
+      missing: "This project or meeting is no longer available.",
+      storage: "Could not access private meeting storage.",
+      full: "This project has 100 meetings. Delete one to import another.",
+      unsupported: "Local transcription is available on 64-bit Linux hosts.",
+    },
+    remove: {
+      audio: "Delete audio",
+      transcript: "Delete transcript",
+      meeting: "Delete meeting",
+    },
+    confirmRemove: {
+      audio:
+        "Delete ADE’s copy of the recording? Your original file stays where you selected it.",
+      transcript: "Delete this transcript?",
+      meeting: "Delete this meeting and its audio and transcript from ADE?",
+    },
+    sample: {
+      daily: "Release readiness daily",
+      planning: "Weekly planning",
+      pm: "Project lead",
+      lead: "Developer",
+      lines: [
+        "The desktop build is ready for review. What is still open for the phone layout?",
+        "The settings menu is done. I’m checking the project list at narrow widths today.",
+        "Please share the screenshots here before we hand the build off.",
+        "I’ll add the screenshots after the browser checks finish.",
+      ],
     },
   },
 

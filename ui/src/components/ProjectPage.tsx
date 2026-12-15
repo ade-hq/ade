@@ -13,6 +13,8 @@ import {
   singleAgentMode,
   type Project,
 } from "../data/projects-source";
+import { desktopWindow } from "../desktop";
+import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
@@ -51,6 +53,8 @@ export function ProjectPage(props: {
   const projectId = props.project.id;
   // On the real source the Worktree and Settings tabs act through the core.
   const core = useContext(ProjectsSourceContext).core;
+  const meetings =
+    !props.project.sandbox && (!core || desktopWindow() !== null);
   if (core && !props.project.sandbox)
     syncDeployPreference(core, () => (props.active ? projectId : null));
   // Single-agent mode shows the one agent and nothing of a team (adapters.md 9).
@@ -67,6 +71,7 @@ export function ProjectPage(props: {
     () => [
       ...(single() ? (["tasks", "agents"] as const) : []),
       ...(core ? [] : (["terminals"] as const)),
+      ...(meetings ? [] : (["meetings"] as const)),
     ],
   );
   // The team panels hand over how to open a task or an agent in them.
@@ -222,6 +227,35 @@ export function ProjectPage(props: {
         <TabSlot tab="ci" tabs={tabs}>
           <CiTab project={props.project} ci={ci?.()} />
         </TabSlot>
+        <Show when={meetings}>
+          <TabSlot tab="meetings" tabs={tabs}>
+            <Show
+              when={core}
+              fallback={
+                <MeetingsPanel
+                  projectId={projectId}
+                  open={props.active && tabs.selected() === "meetings"}
+                />
+              }
+            >
+              {(actions) => (
+                <Show
+                  when={actions().terminalClient()}
+                  keyed
+                  fallback={<p role="status">{strings.meetings.loading}</p>}
+                >
+                  {(client) => (
+                    <MeetingsPanel
+                      client={client}
+                      projectId={projectId}
+                      open={props.active && tabs.selected() === "meetings"}
+                    />
+                  )}
+                </Show>
+              )}
+            </Show>
+          </TabSlot>
+        </Show>
         <TabSlot tab="settings" tabs={tabs}>
           <SettingsTab
             project={props.project}

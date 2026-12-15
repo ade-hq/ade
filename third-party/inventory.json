@@ -2,6 +2,61 @@
   "$comment": "The component and skill licence inventory (homes.md S11-h). scripts/check-inventory.mjs checks it against the pins in the source, the lock files, THIRD-PARTY.md and the notices; edit it together with the pin it names.",
   "components": [
     {
+      "id": "whisper-cpp",
+      "name": "whisper.cpp",
+      "version": "b5907",
+      "licence": "MIT",
+      "delivery": "fetched",
+      "mention": "whisper.cpp b5907",
+      "notice": "third-party/notices/whisper.md",
+      "noticeContains": [
+        "https://github.com/ggml-org/whisper.cpp/releases/tag/b5907",
+        "The ggml authors"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-core/src/meetings/engine.rs",
+          "pattern": "const WHISPER_BUILD: &str = \"([^\"]+)\"",
+          "value": "b5907"
+        },
+        {
+          "file": "crates/ade-core/src/meetings/engine.rs",
+          "pattern": "const LINUX_X64: Artifact = Artifact \\{[\\s\\S]*?hash: \"([^\"]+)\"",
+          "value": "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd"
+        },
+        {
+          "file": "crates/ade-core/src/meetings/engine.rs",
+          "pattern": "const LINUX_ARM64: Artifact = Artifact \\{[\\s\\S]*?hash: \"([^\"]+)\"",
+          "value": "da2e86ac058e1db0281167355428665b82c0d92e4506d186a3894bec55ceefef"
+        }
+      ]
+    },
+    {
+      "id": "whisper-tiny",
+      "name": "Whisper Tiny",
+      "version": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "licence": "MIT",
+      "delivery": "fetched",
+      "mention": "Whisper Tiny",
+      "notice": "third-party/notices/whisper.md",
+      "noticeContains": [
+        "OpenAI",
+        "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-core/src/meetings/engine.rs",
+          "pattern": "const MODEL_REVISION: &str = \"([^\"]+)\"",
+          "value": "5359861c739e955e79d9a303bcbc70fb988958b1"
+        },
+        {
+          "file": "crates/ade-core/src/meetings/engine.rs",
+          "pattern": "const MODEL_HASH: &str = \"([^\"]+)\"",
+          "value": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
+        }
+      ]
+    },
+    {
       "id": "node",
       "name": "Node.js",
       "version": "24.24.0",

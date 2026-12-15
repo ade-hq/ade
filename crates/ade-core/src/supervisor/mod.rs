@@ -153,6 +153,7 @@ pub(crate) struct Service {
     pub(crate) remote: crate::remote::Remote,
     pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) accounts: crate::accounts::Registry,
+    pub(crate) meetings: crate::meetings::Meetings,
     pub(crate) note_submit: Duration,
     pub(crate) handover_build: Duration,
     pub(crate) worker_ended_quiet_ms: i64,
@@ -248,6 +249,7 @@ impl Service {
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
         let remote = crate::remote::Remote::open(&platform.paths.dirs().state);
         let notifications = crate::notifications::Notifications::open(&platform.paths.dirs().state);
+        let meetings = crate::meetings::Meetings::new(platform.paths.clone());
         let client_icons = crate::accounts::icons::load(
             &platform
                 .paths
@@ -299,6 +301,7 @@ impl Service {
             lan,
             remote,
             notifications,
+            meetings,
             accounts: crate::accounts::Registry::default(),
             usage: crate::usage::Usage::load(),
             handover_confirm_default: Default::default(),
@@ -486,6 +489,9 @@ impl Service {
     }
 
     fn open(self: &Arc<Self>) {
+        if self.meetings.recover().is_err() {
+            self.trace("meeting.recovery_failed");
+        }
         crate::projects::create::fault::point("store_before_open");
         self.trace("store.open");
         if self.usage.rates_invalid {
@@ -1066,6 +1072,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.lan.shutdown();
     let remote = service.remote.shutdown();
     service.pty.begin_stop();
+    service.meetings.stop();
     // A running installer is stopped, and its staged script removed, before the process ends.
     service.accounts.installs.begin_stop();
     let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
@@ -1098,13 +1105,18 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         .await
         .map_err(|_| StartError::internal())?;
         let installing = service.clone();
-        let idle = tokio::task::spawn_blocking(move || {
-            installing.accounts.installs.wait_idle(INSTALL_STOP_BOUND)
-        })
-        .await
-        .map_err(|_| StartError::internal())?;
+        let (idle, meeting) = tokio::join!(
+            tokio::task::spawn_blocking(move || {
+                installing.accounts.installs.wait_idle(INSTALL_STOP_BOUND)
+            }),
+            tokio::time::timeout(INSTALL_STOP_BOUND, service.meetings.wait_idle()),
+        );
+        let idle = idle.map_err(|_| StartError::internal())?;
         if !idle {
             service.trace("account.install.stop_timeout");
+        }
+        if meeting.is_err() {
+            service.trace("meeting.stop_timeout");
         }
         service.hub.shutdown();
         let _ = tokio::time::timeout(Duration::from_secs(1), async {

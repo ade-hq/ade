@@ -596,6 +596,18 @@ impl Service {
             op,
             grants::coarse(caller, principal, op, request, call.control),
         )?;
+        if matches!(
+            request,
+            Request::MeetingList(_)
+                | Request::MeetingImport(_)
+                | Request::MeetingGet(_)
+                | Request::MeetingCancel(_)
+                | Request::MeetingDelete(_)
+        ) && (principal.kind != PrincipalKind::Owner
+            || principal.via != crate::wire::common::AuthScheme::Peer)
+        {
+            return Err(grants::denied(caller.seat(), op, "owner_only"));
+        }
         let local_close = matches!(
             request,
             Request::CorePrepareWindowClose(_) | Request::CoreCancelWindowClose(_)
@@ -677,6 +689,11 @@ impl Service {
         }
 
         let result = match request {
+            Request::MeetingList(_)
+            | Request::MeetingImport(_)
+            | Request::MeetingGet(_)
+            | Request::MeetingCancel(_)
+            | Request::MeetingDelete(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
                 close_behavior: call
                     .features

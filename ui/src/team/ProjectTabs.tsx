@@ -18,6 +18,7 @@ import {
   GearIcon,
   GridIcon,
   LoopIcon,
+  MeetingsIcon,
   TasksIcon,
   TerminalIcon,
 } from "./icons";
@@ -67,9 +68,16 @@ export const projectTabRegistry = {
     },
     { id: "ci", titleKey: "ci", order: 6, hideable: true, icon: LoopIcon },
     {
+      id: "meetings",
+      titleKey: "meetings",
+      order: 7,
+      hideable: true,
+      icon: MeetingsIcon,
+    },
+    {
       id: "settings",
       titleKey: "settings",
-      order: 7,
+      order: 8,
       hideable: false,
       icon: GearIcon,
     },
