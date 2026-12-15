@@ -1635,7 +1635,11 @@ fn publish_project(service: &Service, store: &Store, project: Option<&str>) {
     }
 }
 
-fn scoped_receipt(receipt: &Receipt, row: &TerminalRecord, task: Option<String>) -> Receipt {
+pub(super) fn scoped_receipt(
+    receipt: &Receipt,
+    row: &TerminalRecord,
+    task: Option<String>,
+) -> Receipt {
     let mut request = receipt.request.clone();
     request.target = Some(OperationTarget {
         kind: "terminal".into(),
@@ -1651,7 +1655,7 @@ fn scoped_receipt(receipt: &Receipt, row: &TerminalRecord, task: Option<String>)
     Receipt { request }
 }
 
-fn progress(phase: &str) -> OperationProgress {
+pub(super) fn progress(phase: &str) -> OperationProgress {
     OperationProgress {
         phase: Some(phase.into()),
         plan: None,
@@ -1661,7 +1665,7 @@ fn progress(phase: &str) -> OperationProgress {
     }
 }
 
-fn settle(
+pub(super) fn settle(
     store: &mut Store,
     receipt: &Receipt,
     progress: &OperationProgress,
@@ -1679,7 +1683,7 @@ fn settle(
         .map_err(store_failure)
 }
 
-fn publish_receipt(service: &Service, store: &Store, receipt: &Receipt) -> Result<()> {
+pub(super) fn publish_receipt(service: &Service, store: &Store, receipt: &Receipt) -> Result<()> {
     if let OperationLookup::Found(record) = store
         .operation(receipt.request.op_id, now())
         .map_err(store_failure)?

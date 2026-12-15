@@ -42,12 +42,14 @@ impl Manager {
         ) {
             return Rest::NeedsOwner;
         }
+        if session.moving().is_some() || process.writer.handover_held() {
+            return Rest::Working;
+        }
         let last_write = process.writer.last_write();
         if drafted(last_write, adapter.last_turn()) {
             return Rest::DraftPossible;
         }
-        if session.moving().is_some()
-            || !process.writer.resting_since(last_write)
+        if !process.writer.resting_since(last_write)
             || adapter.binding.session.verification != AdapterVerification::Verified
             || !adapter.confirmed_idle(last_write)
         {

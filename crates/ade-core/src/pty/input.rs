@@ -308,12 +308,13 @@ impl Writer {
                 item
             };
             let mut len = item.data.len();
-            let mut result = write(input, &item.data, &self.last_write);
+            let activity = (!is_focus_report(&item.data)).then_some(&self.last_write);
+            let mut result = write(input, &item.data, activity);
             if let Some((pause, tail)) = &item.then {
                 len += tail.len();
                 if result.is_ok() {
                     std::thread::sleep(*pause);
-                    result = write(input, tail, &self.last_write);
+                    result = write(input, tail, Some(&self.last_write));
                 }
             }
             if let Err(cause) = &result {
@@ -350,7 +351,15 @@ pub(super) fn handover_conflict() -> Failure {
     )
 }
 
-fn write(input: &mut dyn PtyInput, data: &[u8], last_write: &AtomicI64) -> Result {
+/// A focus report reaches the client without changing its draft or idle evidence.
+pub(super) fn is_focus_report(data: &[u8]) -> bool {
+    let mut reports = data.chunks_exact(3);
+    !data.is_empty()
+        && reports.remainder().is_empty()
+        && reports.all(|report| matches!(report, b"\x1b[I" | b"\x1b[O"))
+}
+
+fn write(input: &mut dyn PtyInput, data: &[u8], last_write: Option<&AtomicI64>) -> Result {
     let mut written = 0;
     let mut deadline = Instant::now() + NO_PROGRESS;
     while written < data.len() {
@@ -366,7 +375,9 @@ fn write(input: &mut dyn PtyInput, data: &[u8], last_write: &AtomicI64) -> Resul
         match input.write(&data[written..], remaining.min(SLICE)) {
             Ok(0) => {}
             Ok(count) => {
-                last_write.store(crate::supervisor::now(), Ordering::Release);
+                if let Some(last_write) = last_write {
+                    last_write.store(crate::supervisor::now(), Ordering::Release);
+                }
                 written += count;
                 deadline = Instant::now() + NO_PROGRESS;
             }

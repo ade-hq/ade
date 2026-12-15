@@ -10,6 +10,7 @@ mod output;
 mod read;
 mod rest;
 mod screen;
+pub(crate) mod send;
 pub(crate) use screen::HISTORY;
 mod typed;
 mod wait;
@@ -1016,8 +1017,9 @@ impl Manager {
             }
         }
         let _pass = enter(fence, principal)?;
+        let focus = input::is_focus_report(&data);
         let completion = reserved.submit(data)?;
-        if let Some(agent) = &process.agent {
+        if !focus && let Some(agent) = &process.agent {
             agent.input();
         }
         Ok(completion)

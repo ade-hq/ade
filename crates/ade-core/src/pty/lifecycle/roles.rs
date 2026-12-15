@@ -990,6 +990,7 @@ impl Manager {
                 .end(&service.hub, StreamEndReason::Closed, session.ring.head());
             crate::tasks::publish(service, store, since);
             crate::handover::remove_role_packs(store, id);
+            super::super::send::remove_role_messages(row.cwd_canonical.as_path(), id);
             self.sessions
                 .lock()
                 .expect("PTY manager poisoned")

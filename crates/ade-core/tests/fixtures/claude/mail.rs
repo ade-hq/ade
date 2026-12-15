@@ -262,6 +262,92 @@ fn terminal_send_refuses_a_running_turn_without_typing() {
 }
 
 #[test]
+fn terminal_send_refuses_a_dialog_and_an_unsent_draft() {
+    let mut tab = Tab::start();
+    let terminal = tab.launch["terminal"].clone();
+    let args = json!({"terminal_id":terminal["id"],"text":TEXT});
+    tab.report("PermissionRequest", json!({}));
+    let details = failed(
+        tab.fixture.write("terminal.send", args.clone()),
+        "not_idle",
+        false,
+    );
+    assert_eq!(details["reason"], "needs_owner");
+    tab.nothing_is_typed();
+    assert!(tab.received.lock().unwrap().is_empty());
+
+    tab.report("Stop", json!({}));
+    tab.report("idle_prompt", json!({}));
+    tab.type_keys("unfinished draft");
+    let details = failed(tab.fixture.write("terminal.send", args), "not_idle", false);
+    assert_eq!(details["reason"], "draft_possible");
+    tab.nothing_is_typed();
+    assert_eq!(*tab.received.lock().unwrap(), b"unfinished draft");
+}
+
+#[test]
+fn terminal_send_refuses_clients_without_claude_idle_evidence() {
+    let mut fixture = mail_fixture(Arc::default());
+    fs::create_dir_all(&fixture.bin).unwrap();
+    for (client, program, version) in [
+        ("codex", "codex", "codex-cli 0.175.0\n"),
+        ("qwen_code", "qwen", "qwen 0.29.9\n"),
+        ("antigravity", "agy", "1.5.28\n"),
+    ] {
+        let home = fixture.account_home.with_file_name(program);
+        fs::create_dir(&home).unwrap();
+        let executable = fixture.bin.join(program);
+        fs::write(&executable, "").unwrap();
+        let (input, received) = channel();
+        fixture.machine.register_program(
+            executable,
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process.write_out(version.as_bytes()).unwrap();
+                } else if args == ["usage", "--json"] {
+                    process
+                        .write_out(include_bytes!("../antigravity/usage/recorded.json"))
+                        .unwrap();
+                } else if !args.is_empty() && args != ["app-server"] {
+                    while let Ok(event) = process.next_event(true, BOUND) {
+                        match event {
+                            Event::Input(bytes) => {
+                                let _ = input.send(bytes);
+                            }
+                            Event::Tick | Event::Resize(_) => {}
+                            _ => break,
+                        }
+                    }
+                }
+            }),
+        );
+        let account = ok(fixture.write(
+            "account.register",
+            json!({"client":client,"path":home,"kind":"subscription","label":program}),
+        ))["account"]["id"]
+            .clone();
+        let mut args = fixture.start_args();
+        args["role"] = json!({"key":program,"title":program});
+        args["client"] = json!(client);
+        args["account_id"] = account;
+        let started = ok(fixture.write("agent.start", args));
+        let details = failed(
+            fixture.write(
+                "terminal.send",
+                json!({"terminal_id":started["terminal"]["id"],"text":TEXT}),
+            ),
+            "not_idle",
+            false,
+        );
+        assert_eq!(details["reason"], "no_source", "{client}");
+        assert!(
+            received.recv_timeout(Duration::from_millis(400)).is_err(),
+            "{client}"
+        );
+    }
+}
+
+#[test]
 fn one_nudge_covers_five_messages_and_only_its_own_prompt_proves_it() {
     let mut tab = Tab::start();
     for _ in 0..5 {

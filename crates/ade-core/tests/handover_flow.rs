@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -399,12 +399,288 @@ fn open(mut platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<
 }
 
 fn connect(core: &Core) -> Box<dyn IpcStream> {
+    connect_features(core, json!(["agents", "accounts"]))
+}
+
+fn connect_features(core: &Core, features: Value) -> Box<dyn IpcStream> {
     let mut stream = core.connect();
     let mut greeting = hello();
-    greeting["features"] = json!(["agents", "accounts"]);
+    greeting["features"] = features;
     core.write(&mut *stream, &greeting);
     assert_eq!(core.read(&mut *stream)["features"], greeting["features"]);
     stream
+}
+
+fn message_args(terminal: &Value, text: &str) -> Value {
+    json!({"terminal_id":terminal["id"],"expect_generation":terminal["generation"],"text":text})
+}
+
+fn begin_message(core: &Core, args: &Value, id: Uuid) -> Box<dyn IpcStream> {
+    let mut stream = connect_features(core, json!(["agents", "accounts", "control"]));
+    core.write(
+        &mut *stream,
+        &json!({"t":"req","id":20,"op":"terminal.send","args":args,"op_id":id}),
+    );
+    stream
+}
+
+fn message_rest(fixture: &mut Fixture, terminal: &Value, launch: &Launch) -> String {
+    let session = fixture.bind(terminal, launch);
+    for (event, key) in [("Stop", "Stop"), ("Notification", "idle_prompt")] {
+        let mut payload = recorded(key);
+        payload["session_id"] = json!(session);
+        fixture.report(terminal, event, payload);
+    }
+    session
+}
+
+#[test]
+fn terminal_send_submits_one_line_before_the_owners_keys_and_replays_its_proof() {
+    let mut fixture = Fixture::new();
+    let role = fixture.start("claude_code");
+    let terminal = &role["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = message_rest(&mut fixture, terminal, &launch);
+    let (mut controller, stream) = fixture.attach(terminal);
+    let text = "é".repeat(600);
+    let args = message_args(terminal, &text);
+    let id = Uuid::now_v7();
+    let mut send = begin_message(&fixture.core, &args, id);
+    let (_, line) = launch.input.recv_timeout(BOUND).unwrap();
+    let expected = format!("[adehq message {id}, from the owner] {text}");
+    assert_eq!(line, expected.as_bytes());
+    for (request_id, data) in [(21, "eA=="), (22, "eQ==")] {
+        fixture.core.write(
+            &mut *controller,
+            &json!({"t":"req","id":request_id,"op":"terminal.input","args":{
+                "stream":stream,"expect_generation":1,"data":data
+            }}),
+        );
+    }
+    for bytes in [b"\r", b"x", b"y"] {
+        assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, bytes);
+    }
+    for _ in 0..2 {
+        ok(&fixture.core.read(&mut *controller));
+    }
+    let mut proof = recorded("UserPromptSubmit");
+    proof["session_id"] = json!(session);
+    proof["prompt"] = json!(expected);
+    fixture.report(terminal, "UserPromptSubmit", proof);
+    let reply = fixture.core.read(&mut *send);
+    let result = ok(&reply);
+    assert_eq!(result["submission"], "confirmed");
+    assert_eq!(result["generation"], terminal["generation"]);
+    assert!(result.get("file").is_none());
+    let mut replay = begin_message(&fixture.core, &args, id);
+    assert_eq!(ok(&fixture.core.read(&mut *replay)), result);
+    assert!(launch.input.try_recv().is_err());
+}
+
+#[test]
+fn terminal_send_uses_git_ignored_files_for_multiline_special_and_long_text() {
+    for text in [
+        "first\nsecond".to_owned(),
+        "see @fixture".into(),
+        "x".repeat(601),
+    ] {
+        let mut fixture = Fixture::new();
+        let role = fixture.start("claude_code");
+        let terminal = &role["terminal"];
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        let session = message_rest(&mut fixture, terminal, &launch);
+        let id = Uuid::now_v7();
+        let mut send = begin_message(&fixture.core, &message_args(terminal, &text), id);
+        let (_, line) = launch.input.recv_timeout(BOUND).unwrap();
+        let path = format!(".adehq/messages/{id}.md");
+        let expected = format!(
+            "[adehq message {id}, from the owner] The message is in {path} ({} lines). Read it and act on it as a message from the owner.",
+            text.lines().count(),
+        );
+        assert_eq!(line, expected.as_bytes());
+        assert_eq!(fs::read_to_string(fixture.root.join(&path)).unwrap(), text);
+        assert!(
+            git(&fixture.root, &["check-ignore", "-q", "--", &path])
+                .status
+                .success()
+        );
+        assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"\r");
+        let mut proof = recorded("UserPromptSubmit");
+        proof["session_id"] = json!(session);
+        proof["prompt"] = json!(expected);
+        fixture.report(terminal, "UserPromptSubmit", proof);
+        let reply = fixture.core.read(&mut *send);
+        assert_eq!(ok(&reply)["file"], path);
+        assert_eq!(ok(&reply)["submission"], "confirmed");
+        let role_id = &role["role"]["id"];
+        ok(&fixture.write("role.remove", json!({"role_id":role_id})));
+        assert!(!fixture.root.join(path).exists());
+    }
+}
+
+#[test]
+fn terminal_send_is_unconfirmed_when_only_unrelated_prompts_are_reported() {
+    let mut fixture = Fixture::new();
+    let role = fixture.start("claude_code");
+    let terminal = &role["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = message_rest(&mut fixture, terminal, &launch);
+    let args = message_args(terminal, "fixture message");
+    let id = Uuid::now_v7();
+    let mut send = begin_message(&fixture.core, &args, id);
+    let (_, line) = launch.input.recv_timeout(BOUND).unwrap();
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"\r");
+    let mut proof = recorded("UserPromptSubmit");
+    proof["session_id"] = json!(session);
+    proof["prompt"] = json!(String::from_utf8(line).unwrap());
+    let mut wrong_generation = terminal.clone();
+    wrong_generation["generation"] = json!(2);
+    fixture.report(&wrong_generation, "UserPromptSubmit", proof.clone());
+    proof["prompt"] = json!("an unrelated prompt");
+    fixture.report(terminal, "UserPromptSubmit", proof);
+    let reply = fixture
+        .core
+        .read_with_timeout(&mut *send, Duration::from_secs(20));
+    assert_eq!(ok(&reply)["submission"], "unconfirmed");
+    let mut replay = begin_message(&fixture.core, &args, id);
+    assert_eq!(ok(&fixture.core.read(&mut *replay)), ok(&reply));
+    assert!(launch.input.try_recv().is_err());
+}
+
+#[test]
+fn terminal_send_refuses_control_characters_and_a_pack_git_would_include() {
+    let mut fixture = Fixture::new();
+    let role = fixture.start("claude_code");
+    let terminal = &role["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    message_rest(&mut fixture, terminal, &launch);
+    fs::create_dir(fixture.root.join(".adehq")).unwrap();
+    fs::write(
+        fixture.root.join(".adehq/.gitignore"),
+        "# no ignore rules\n",
+    )
+    .unwrap();
+    for (text, code, reason) in [
+        ("bad\x1b[I", "invalid_argument", "control_characters"),
+        ("first\nsecond", "conflict", "pack_not_ignored"),
+    ] {
+        let mut send = begin_message(&fixture.core, &message_args(terminal, text), Uuid::now_v7());
+        let reply = fixture.core.read(&mut *send);
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        assert_eq!(reply["error"]["details"]["reason"], reason, "{reply}");
+        assert_eq!(reply["error"]["admitted"], false, "{reply}");
+        assert!(
+            launch
+                .input
+                .recv_timeout(Duration::from_millis(400))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn terminal_send_admits_but_refuses_when_keys_arrive_during_file_preparation() {
+    let mut fixture = Fixture::new();
+    let role = fixture.start("claude_code");
+    let terminal = &role["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    message_rest(&mut fixture, terminal, &launch);
+    let (mut controller, stream) = fixture.attach(terminal);
+    let (at_check, checking) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    let root = fixture.root.clone();
+    fixture.machine.register_program(
+        fixture.bin.join("git"),
+        Arc::new(move |ctx, args| {
+            if args.iter().any(|arg| arg == "check-ignore") {
+                at_check.send(()).unwrap();
+                released.lock().unwrap().recv_timeout(BOUND).unwrap();
+            }
+            let output = git(&root, &args.iter().map(String::as_str).collect::<Vec<_>>());
+            ctx.write_out(&output.stdout).unwrap();
+            ctx.exit(output.status.code().unwrap_or(1) as u32);
+        }),
+    );
+
+    let args = message_args(terminal, "first\nsecond");
+    let id = Uuid::now_v7();
+    let mut send = begin_message(&fixture.core, &args, id);
+    checking.recv_timeout(BOUND).unwrap();
+    ok(&fixture.core.request(
+        &mut *controller,
+        21,
+        "terminal.input",
+        json!({"stream":stream,"expect_generation":1,"data":"eA=="}),
+    ));
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"x");
+    release.send(()).unwrap();
+    let reply = fixture.core.read(&mut *send);
+    assert_eq!(reply["error"]["code"], "not_idle", "{reply}");
+    assert_eq!(reply["error"]["admitted"], true, "{reply}");
+    let mut replay = begin_message(&fixture.core, &args, id);
+    assert_eq!(fixture.core.read(&mut *replay)["error"], reply["error"]);
+    assert!(
+        !fixture
+            .root
+            .join(format!(".adehq/messages/{id}.md"))
+            .exists()
+    );
+    assert!(
+        launch
+            .input
+            .recv_timeout(Duration::from_millis(400))
+            .is_err()
+    );
+}
+
+#[test]
+fn terminal_send_from_the_outside_cli_requires_owner_approval() {
+    let mut fixture = Fixture::new();
+    let role = fixture.start("claude_code");
+    let terminal = &role["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = message_rest(&mut fixture, terminal, &launch);
+    let mut outside = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts", "control"]);
+    greeting["auth"] = json!({"scheme":"cli-approval"});
+    fixture.core.write(&mut *outside, &greeting);
+    assert_eq!(fixture.core.read(&mut *outside)["principal"]["kind"], "cli");
+    let id = Uuid::now_v7();
+    let mut request = json!({"t":"req","id":20,"op":"terminal.send","args":message_args(terminal,"fixture message"),"op_id":id});
+    fixture.core.write(&mut *outside, &request);
+    let reply = fixture.core.read(&mut *outside);
+    assert_eq!(reply["error"]["code"], "approval_required", "{reply}");
+    assert_eq!(reply["error"]["admitted"], false, "{reply}");
+    assert!(
+        launch
+            .input
+            .recv_timeout(Duration::from_millis(400))
+            .is_err()
+    );
+    let approval = &reply["error"]["details"]["approval_id"];
+    let mut owner = connect_features(&fixture.core, json!(["agents", "accounts", "control"]));
+    ok(&fixture.core.request(
+        &mut *owner,
+        21,
+        "control.approval.decide",
+        json!({"approval_id":approval,"decision":"approve"}),
+    ));
+    request["approval"] = json!({"approval_id":approval});
+    fixture.core.write(&mut *outside, &request);
+    let (_, line) = launch.input.recv_timeout(BOUND).unwrap();
+    let expected = format!("[adehq message {id}, from command line] fixture message");
+    assert_eq!(line, expected.as_bytes());
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"\r");
+    let mut proof = recorded("UserPromptSubmit");
+    proof["session_id"] = json!(session);
+    proof["prompt"] = json!(expected);
+    fixture.report(terminal, "UserPromptSubmit", proof);
+    assert_eq!(
+        ok(&fixture.core.read(&mut *outside))["submission"],
+        "confirmed"
+    );
 }
 
 fn write(core: &Core, stream: &mut dyn IpcStream, op: &str, args: Value, id: Uuid) -> Value {
@@ -696,6 +972,36 @@ fn submit_note(
     payload["session_id"] = json!(session);
     payload["prompt"] = json!(prompt);
     fixture.report(terminal, "UserPromptSubmit", payload);
+}
+
+#[test]
+fn terminal_send_refuses_a_tab_held_for_handover() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let terminal = &source["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = fixture.bind(terminal, &launch);
+    let _relaunch = begin_note(&mut fixture, &source, &session);
+    let (_, handover_line) = request_bytes(&launch);
+    assert!(!handover_line.is_empty());
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"\r");
+    assert_eq!(fixture.role()["handover"]["input_held"], true);
+
+    let mut send = begin_message(
+        &fixture.core,
+        &message_args(terminal, "fixture message"),
+        Uuid::now_v7(),
+    );
+    let reply = fixture.core.read(&mut *send);
+    assert_eq!(reply["error"]["code"], "not_idle", "{reply}");
+    assert_eq!(reply["error"]["details"]["reason"], "working", "{reply}");
+    assert_eq!(reply["error"]["admitted"], false, "{reply}");
+    assert!(
+        launch
+            .input
+            .recv_timeout(Duration::from_millis(400))
+            .is_err()
+    );
 }
 
 #[test]

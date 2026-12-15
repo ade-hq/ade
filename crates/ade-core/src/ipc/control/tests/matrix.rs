@@ -321,8 +321,8 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                         | "role.reap"
                         | "worktree.create"
                         | "worktree.remove"
-                        | "control.session.open" => None,
-                        "terminal.send" => Some(ErrorCode::Unsupported),
+                        | "control.session.open"
+                        | "terminal.send" => None,
                         _ => panic!("Missing approval admission contract for {op}"),
                     },
                     b'a' | b'R' => None, // Receipt ownership is checked before target scope.

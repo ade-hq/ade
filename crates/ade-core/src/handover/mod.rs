@@ -27,6 +27,7 @@ use crate::{
 };
 
 pub use files::{FILE_LIMIT, PACK_LIMIT, PackPaths, prune_packs, read_pack, remove_pack};
+pub(crate) use files::{directory, ensure_directory, pack_not_ignored, prepare_ignored};
 pub(crate) use files::{read_text, remove_role_packs};
 pub(crate) use filter::FILTER_MARKERS;
 pub use filter::filter;

@@ -24,6 +24,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   role reap [ROLE...] [--dry-run] [--remove-worktree]
   terminal list | read TAB [--lines N]
   terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
+  terminal send ROLE --text-file FILE|- [--wait-rest SECONDS]
   dialogue ROLE [--limit N]
   worktree list
   worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
@@ -93,6 +94,7 @@ pub(super) enum Command {
     TerminalList,
     TerminalRead(String, Option<u16>),
     TerminalWait(Wait),
+    TerminalSend(super::terminals::Send),
     Dialogue(String, Option<u16>),
     WorktreeList,
     WorktreeWrite(worktrees::Write),
@@ -121,6 +123,7 @@ impl Command {
                 | Self::TerminalList
                 | Self::TerminalRead(..)
                 | Self::TerminalWait(_)
+                | Self::TerminalSend(_)
                 | Self::Dialogue(..)
                 | Self::WorktreeList
                 | Self::WorktreeWrite(_)
@@ -206,6 +209,9 @@ impl Args {
                     timeout.take(),
                 )?)
             }
+            ["terminal", "send", role, rest @ ..] if key(role) => {
+                Command::TerminalSend(super::terminals::Send::parse(role, rest)?)
+            }
             ["dialogue", role] if key(role) => {
                 Command::Dialogue((*role).into(), count(limit.take(), "--limit", 200)?)
             }
@@ -278,6 +284,7 @@ impl Args {
                 _ => matches!(
                     &command,
                     Command::WorktreeWrite(_)
+                        | Command::TerminalSend(_)
                         | Command::RoleWrite(
                             roles::Write::Start { .. }
                                 | roles::Write::Relaunch { .. }

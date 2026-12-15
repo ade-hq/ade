@@ -48,7 +48,7 @@ pub(crate) fn digest(files: &Files) -> String {
         .collect()
 }
 
-pub(super) fn directory(path: &Path) -> io::Result<()> {
+pub(crate) fn directory(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.is_dir() && !is_link(&metadata) {
         Ok(())
@@ -57,7 +57,7 @@ pub(super) fn directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn ensure_directory(path: &Path) -> io::Result<()> {
+pub(crate) fn ensure_directory(path: &Path) -> io::Result<()> {
     match fs::create_dir(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => directory(path),
@@ -87,10 +87,10 @@ pub struct PackPaths {
     pub state: PathBuf,
 }
 
-fn pack_not_ignored() -> Error<ErrorCode> {
+pub(crate) fn pack_not_ignored() -> Error<ErrorCode> {
     error(
         ErrorCode::Conflict,
-        "Git does not ignore the handover folder",
+        "Git does not ignore the ADE folder",
         false,
         serde_json::json!({"reason": "pack_not_ignored"}),
     )
@@ -105,36 +105,8 @@ impl PackPaths {
         id: Uuid,
         deadline: Instant,
     ) -> Result<Self, Error<ErrorCode>> {
-        let git = ReadGit {
-            runner,
-            root,
-            deadline,
-        };
-        let tracked = git
-            .required(&["ls-files", "-z", "--", ".adehq"])
-            .map_err(|_| pack_not_ignored())?;
-        if !tracked.is_empty() {
-            return Err(pack_not_ignored());
-        }
-        ensure_directory(&root.join(".adehq")).map_err(|_| pack_not_ignored())?;
-        let ignore = root.join(".adehq/.gitignore");
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&ignore)
-        {
-            Ok(mut file) => file.write_all(b"*\n").map_err(|_| pack_not_ignored())?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                regular(root, Path::new(".adehq/.gitignore")).map_err(|_| pack_not_ignored())?;
-            }
-            Err(_) => return Err(pack_not_ignored()),
-        }
         let relative = format!(".adehq/handover/{id}");
-        let main = format!("{relative}/handover.md");
-        let ignored = git.run(&["check-ignore", "-q", "--", &main]);
-        if !ignored.is_ok_and(|output| output.exit_code() == Some(0)) {
-            return Err(pack_not_ignored());
-        }
+        prepare_ignored(runner, root, &format!("{relative}/handover.md"), deadline)?;
         Ok(Self {
             pack: root.join(relative),
             state: state.join("handovers").join(id.to_string()),
@@ -195,6 +167,45 @@ impl PackPaths {
     pub fn remove_state(&self) -> io::Result<()> {
         remove_pack(&self.state)
     }
+}
+
+/// Install the shared ADE ignore rule for an untracked folder and verify the
+/// exact path, because a repository may override an ignore rule.
+pub(crate) fn prepare_ignored(
+    runner: &GitRunner,
+    root: &Path,
+    relative: &str,
+    deadline: Instant,
+) -> Result<(), Error<ErrorCode>> {
+    let git = ReadGit {
+        runner,
+        root,
+        deadline,
+    };
+    let tracked = git
+        .required(&["ls-files", "-z", "--", ".adehq"])
+        .map_err(|_| pack_not_ignored())?;
+    if !tracked.is_empty() {
+        return Err(pack_not_ignored());
+    }
+    ensure_directory(&root.join(".adehq")).map_err(|_| pack_not_ignored())?;
+    let ignore = root.join(".adehq/.gitignore");
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&ignore)
+    {
+        Ok(mut file) => file.write_all(b"*\n").map_err(|_| pack_not_ignored())?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            regular(root, Path::new(".adehq/.gitignore")).map_err(|_| pack_not_ignored())?;
+        }
+        Err(_) => return Err(pack_not_ignored()),
+    }
+    let ignored = git.run(&["check-ignore", "-q", "--", relative]);
+    if !ignored.is_ok_and(|output| output.exit_code() == Some(0)) {
+        return Err(pack_not_ignored());
+    }
+    Ok(())
 }
 
 pub(crate) fn read_text(dir: &Path, name: &str, limit: usize) -> io::Result<String> {

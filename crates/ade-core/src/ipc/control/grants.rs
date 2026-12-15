@@ -398,7 +398,7 @@ pub(crate) fn check_role_mutation(
         return Ok(());
     }
     let principal = current_set(store, principal)?;
-    if let Some(scope @ (b'P' | b'T')) = cell(principal.set, op) {
+    if let Some(scope @ (b'P' | b'T' | b'L')) = cell(principal.set, op) {
         if role_target(store, &principal, op, scope, role)? {
             return Ok(());
         }
@@ -455,9 +455,6 @@ pub(in crate::ipc) fn scope(
     }
     let out = || denied(caller.seat(), op, "outside_scope");
     let scope = cell(caller.seat(), scoped_op(op, request)).ok_or_else(out)?;
-    if scope == b'?' && matches!(request, Request::TerminalSend(_)) {
-        return Err(super::super::dispatch::unsupported(op));
-    }
     if matches!(scope, b'R' | b'a' | b'?') || op == "control.context" {
         return Ok(());
     }
@@ -1044,6 +1041,7 @@ pub(in crate::ipc) fn context(
                     | "terminal.list"
                     | "terminal.read"
                     | "terminal.wait"
+                    | "terminal.send"
                     | "worktree.list"
                     | "usage.limits"
                     | "usage.spend"

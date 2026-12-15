@@ -1,18 +1,18 @@
 //! Types one line into a role tab at rest and watches for the prompt report
-//! that proves it (control.md 7.2, steps 3 and 4). The mail nudge uses it, and
-//! `terminal.send` will.
+//! that proves it (control.md 7.2, steps 3 and 4). Used by mail and terminal.send.
 
 use std::{
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
 
 use crate::{
     claude::Generation,
     wire::agents::{AdapterReportSource, ReportArgs},
+};
+use tokio::{
+    sync::Notify,
+    time::{Instant, timeout_at},
 };
 
 use super::{Manager, rest::Rest};
@@ -27,18 +27,26 @@ pub(crate) struct Submission {
     generation: u64,
     marker: String,
     source: bool,
-    confirmed: AtomicBool,
+    confirmed_at: OnceLock<Instant>,
+    reported: Notify,
 }
 
 impl Submission {
     /// The generation reported a prompt that holds the marker.
     pub(crate) fn confirmed(&self) -> bool {
-        self.confirmed.load(Ordering::Acquire)
+        self.confirmed_at.get().is_some()
     }
 
     /// Whether this generation reports prompts at all.
     pub(crate) fn has_source(&self) -> bool {
         self.source
+    }
+
+    pub(super) async fn wait(&self, deadline: Instant) -> bool {
+        if !self.confirmed() {
+            let _ = timeout_at(deadline, self.reported.notified()).await;
+        }
+        self.confirmed_at.get().is_some_and(|at| *at <= deadline)
     }
 }
 
@@ -56,20 +64,33 @@ impl Manager {
         line: &str,
         marker: String,
     ) -> Option<Arc<Submission>> {
-        let process = self
-            .get(terminal)?
-            .running()
-            .filter(|process| process.generation == adapter.generation)?;
         // Input that arrives after this judgement refuses the line below.
         let Rest::Ready { last_write, .. } = self.role_rest(terminal, adapter) else {
             return None;
         };
+        self.type_line_since(terminal, adapter, last_write, line, marker)
+    }
+
+    /// Queue against the stamp observed at rest, including across send admission.
+    pub(super) fn type_line_since(
+        &self,
+        terminal: &str,
+        adapter: &Generation,
+        last_write: Option<i64>,
+        line: &str,
+        marker: String,
+    ) -> Option<Arc<Submission>> {
+        let process = self
+            .get(terminal)?
+            .running()
+            .filter(|process| process.generation == adapter.generation)?;
         let submission = Arc::new(Submission {
             terminal: terminal.into(),
-            generation: adapter.generation,
+            generation: process.generation,
             marker,
             source: adapter.reports_enabled(),
-            confirmed: AtomicBool::new(false),
+            confirmed_at: OnceLock::new(),
+            reported: Notify::new(),
         });
         {
             let mut submissions = self.submissions.lock().expect("PTY submissions poisoned");
@@ -113,7 +134,8 @@ impl Manager {
                 && submission.generation == report.generation
                 && prompt.contains(&submission.marker)
             {
-                submission.confirmed.store(true, Ordering::Release);
+                let _ = submission.confirmed_at.set(Instant::now());
+                submission.reported.notify_one();
             }
         }
     }

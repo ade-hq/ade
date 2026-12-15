@@ -115,6 +115,9 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         Command::TerminalWait(wait) => {
             return terminals::wait(client, scope, wait, args.json).await;
         }
+        Command::TerminalSend(send) => {
+            return send.execute(client, scope, args.op_id, args.json).await;
+        }
         Command::Dialogue(key, limit) => {
             let role = role(client, &scope, key).await?;
             tab_label = role["key"].as_str().map(str::to_owned);

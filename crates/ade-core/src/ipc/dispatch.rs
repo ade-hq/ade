@@ -92,6 +92,7 @@ enum Execution {
     Reply(JsonObject),
     Replied,
     Input(InputCompletion),
+    TerminalSend(Box<crate::pty::send::Send>),
     TerminalWait(TerminalWait),
     ApprovalWait(approvals::Wait),
     EventWait(crate::tasks::wait::EventWait),
@@ -140,6 +141,7 @@ impl Call {
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
+                | Request::TerminalSend(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
@@ -414,6 +416,16 @@ impl Service {
                 });
                 return;
             }
+            Ok(Execution::TerminalSend(send)) => {
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let _active = active;
+                    let result = send.finish(&service).await;
+                    service.finish_call(connection, id, trace, result.map(Some));
+                });
+                return;
+            }
             Ok(Execution::ApprovalWait(wait)) => {
                 let service = self.clone();
                 let trace = call.trace;
@@ -673,6 +685,7 @@ impl Service {
                     | Request::RoleRemove(_)
                     | Request::WorktreeCreate(_)
                     | Request::WorktreeRemove(_)
+                    | Request::TerminalSend(_)
                     | Request::ControlSessionOpen(_)
             )
         {
@@ -1084,7 +1097,21 @@ impl Service {
                     &approval,
                 )?)
             }
-            Request::TerminalSend(_) => return Err(unsupported(op)),
+            Request::TerminalSend(call) => {
+                use crate::pty::send::{Send, Start};
+                return Send::prepare(
+                    self,
+                    receipt.as_ref().ok_or_else(internal)?,
+                    &call.args,
+                    call.approval
+                        .as_ref()
+                        .map(|approval| approval.approval_id.as_str()),
+                )
+                .map(|start| match start {
+                    Start::Replay(result) => Execution::Reply(result),
+                    Start::Pending(send) => Execution::TerminalSend(send),
+                });
+            }
             request => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 dispatch_module(
