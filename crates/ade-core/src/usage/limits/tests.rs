@@ -983,6 +983,7 @@ fn forecast_does_not_mix_observations_across_a_reset() {
         (AS_OF, 10.0, reset),
     ]);
     assert_eq!(forecast["verdict"], "not_enough_data");
+    assert_eq!(forecast["boundary"], "reset");
     assert!(forecast.get("rate_pp_per_hour").is_none());
 }
 

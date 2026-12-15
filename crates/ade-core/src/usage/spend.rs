@@ -3,10 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use chrono::{Months, NaiveDate};
+
 use super::{Fail, client_rank, rates::RateTable};
 use crate::wire::accounts::AccountClient;
 use crate::{
-    store::{AccountScope, LaunchRow, LedgerFilter, LedgerRow, Store},
+    store::{AccountScope, LaunchRow, LedgerFilter, LedgerRow, Store, USAGE_LIFETIME},
     supervisor::timestamp,
     wire::{
         agents::AdapterTokens,
@@ -14,9 +16,10 @@ use crate::{
             UsageCharges, UsageChargesReason, UsageChargesState, UsageCoverage,
             UsageCoverageClient, UsageCurrency, UsageDimension, UsageEquivalent,
             UsageEquivalentState, UsageIntake, UsageKind, UsageKindSource, UsageModelKind,
-            UsageModelMeasures, UsageModelRow, UsageModelsArgs, UsageModelsResult, UsageOutcomes,
-            UsageOutcomesReason, UsageOutcomesState, UsagePeriod, UsageSpendArgs, UsageSpendKey,
-            UsageSpendResult, UsageSpendRow, UsageSpendTotals,
+            UsageModelMeasures, UsageModelRow, UsageModelsArgs, UsageModelsResult,
+            UsageMonthCoverage, UsageOutcomes, UsageOutcomesReason, UsageOutcomesState,
+            UsagePeriod, UsageSpendArgs, UsageSpendKey, UsageSpendResult, UsageSpendRow,
+            UsageSpendTotals,
         },
     },
 };
@@ -159,10 +162,27 @@ impl Acc {
     }
 }
 
-/// The period's bucket hours: `to` is the start of the hour after `as_of` (usage.md 3.1).
+/// The period's bucket hours. The current hour counts in either kind of period (usage.md 3.1).
 pub(super) fn period_bounds(period: UsagePeriod, as_of: i64) -> (i64, i64) {
     let to = as_of.div_euclid(HOUR_MS) * HOUR_MS + HOUR_MS;
-    (to - period.hours() * HOUR_MS, to)
+    match period {
+        UsagePeriod::Day => (to - 24 * HOUR_MS, to),
+        UsagePeriod::Week => (to - 168 * HOUR_MS, to),
+        UsagePeriod::Month => (to - 720 * HOUR_MS, to),
+        UsagePeriod::Calendar(month) => {
+            let midnight = |date: NaiveDate| {
+                date.and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp_millis()
+            };
+            let next = month
+                .0
+                .checked_add_months(Months::new(1))
+                .expect("four-digit month");
+            (midnight(month.0), to.min(midnight(next)))
+        }
+    }
 }
 
 pub(super) fn intake(_client: AccountClient) -> UsageIntake {
@@ -376,6 +396,14 @@ pub(super) fn spend(
         account_id,
     )?;
     let (from, to) = period_bounds(args.period, as_of);
+    if from >= to {
+        return Err(Fail::InvalidPeriod(
+            "A future calendar month has no usage period",
+        ));
+    }
+    let calendar = matches!(args.period, UsagePeriod::Calendar(_));
+    let cutoff = as_of - USAGE_LIFETIME;
+    let retained_from = from.max((cutoff + HOUR_MS - 1).div_euclid(HOUR_MS) * HOUR_MS);
     let filter = LedgerFilter {
         project_id: filter_args.project_id.as_deref(),
         role_id: filter_args.role_id.as_deref(),
@@ -386,7 +414,11 @@ pub(super) fn spend(
             Some(Some(id)) => AccountScope::One(id),
         },
     };
-    let ledger = store.ledger(from, to, &filter)?;
+    let ledger = if calendar && retained_from >= to {
+        Vec::new()
+    } else {
+        store.ledger(if calendar { retained_from } else { from }, to, &filter)?
+    };
     let launches = store.launches(from, to, &filter)?;
     let in_scope = |row: &&LedgerRow| {
         filter_args
@@ -500,6 +532,11 @@ pub(super) fn spend(
         rows,
         unallocated,
         coverage: coverage(&launches, &ledger, &clients, filter_args.model.is_some()),
+        month_coverage: calendar.then(|| UsageMonthCoverage {
+            retained_from: (retained_from < to).then(|| timestamp(retained_from)),
+            first_recorded_hour: total.hours.first().copied().map(timestamp),
+            last_recorded_hour: total.hours.last().copied().map(timestamp),
+        }),
         rates: table.entries_for(&named),
     })
 }

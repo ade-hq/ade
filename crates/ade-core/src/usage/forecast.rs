@@ -1,0 +1,193 @@
+//! Sampling and projecting provider limit readings within one window cycle.
+
+use serde_json::Number;
+
+use crate::{
+    supervisor::timestamp,
+    wire::{
+        accounts::{AccountLimitReading, AccountLimitWindow, parse_limit_timestamp},
+        usage::{
+            UsageForecast, UsageForecastBoundary as Boundary, UsageForecastEstimate,
+            UsageForecastUncertainty as Uncertainty, UsageForecastVerdict as Verdict,
+        },
+    },
+};
+
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+const SAMPLE_INTERVAL: i64 = 5 * MINUTE;
+const MIN_SPAN: i64 = 30 * MINUTE;
+const MAX_GAP: i64 = 2 * HOUR;
+const HISTORY_SPAN: i64 = 24 * HOUR;
+const MAX_SAMPLES: usize = 512;
+
+fn observed_at(reading: &AccountLimitReading) -> Option<i64> {
+    parse_limit_timestamp(&reading.read_at)
+}
+
+fn percent(window: &AccountLimitWindow) -> Option<f64> {
+    window
+        .used_percent
+        .as_ref()
+        .and_then(Number::as_f64)
+        .filter(|used| (0.0..=100.0).contains(used))
+}
+
+fn reset_at(window: &AccountLimitWindow) -> Option<i64> {
+    window.resets_at.as_deref().and_then(parse_limit_timestamp)
+}
+
+fn boundary(
+    older: &AccountLimitReading,
+    newer: &AccountLimitReading,
+    name: &str,
+) -> Option<Boundary> {
+    let window = |reading: &AccountLimitReading| {
+        reading
+            .windows
+            .iter()
+            .position(|window| window.name == name)
+    };
+    let (Some(old_at), Some(new_at)) = (observed_at(older), observed_at(newer)) else {
+        return Some(Boundary::Gap);
+    };
+    let (Some(old), Some(new)) = (window(older), window(newer)) else {
+        return Some(Boundary::Gap);
+    };
+    let (old, new) = (&older.windows[old], &newer.windows[new]);
+    if reset_at(old).is_some_and(|end| end <= new_at && reset_at(new) != Some(end)) {
+        return Some(Boundary::Reset);
+    }
+    let (Some(old_percent), Some(new_percent)) = (percent(old), percent(new)) else {
+        return Some(Boundary::Gap);
+    };
+    if !(0..=MAX_GAP).contains(&new_at.saturating_sub(old_at)) {
+        return Some(Boundary::Gap);
+    }
+    (older.source != newer.source
+        || old.window_minutes != new.window_minutes
+        || reset_at(old) != reset_at(new)
+        || new_percent < old_percent
+        || old.reached
+        || old_percent >= 100.0)
+        .then_some(Boundary::Discontinuity)
+}
+
+/// The current reading remains in its original slot. Keep snapshots of earlier
+/// readings and both sides of a break so downsampling cannot hide a reset or gap.
+pub(crate) fn sample(
+    history: &mut Vec<AccountLimitReading>,
+    previous: Option<&AccountLimitReading>,
+    current: &AccountLimitReading,
+) {
+    let Some(at) = observed_at(current) else {
+        return;
+    };
+    history.retain(|reading| {
+        observed_at(reading)
+            .is_some_and(|time| (at.saturating_sub(HISTORY_SPAN)..at).contains(&time))
+    });
+    let last = history.last().and_then(observed_at);
+    let broke = previous.is_some_and(|prev| {
+        prev.windows
+            .iter()
+            .chain(&current.windows)
+            .any(|window| boundary(prev, current, &window.name).is_some())
+    });
+    if let Some((prev, prev_at)) = previous.zip(previous.and_then(observed_at))
+        && (at.saturating_sub(HISTORY_SPAN)..at).contains(&prev_at)
+        && last.is_none_or(|last| last < prev_at)
+        && (last.is_none() || broke)
+    {
+        history.push(prev.clone());
+    }
+    if broke || last.is_none_or(|last| at - last >= SAMPLE_INTERVAL) {
+        history.push(current.clone());
+    }
+    if history.len() > MAX_SAMPLES {
+        history.drain(..history.len() - MAX_SAMPLES);
+    }
+}
+
+pub(super) fn project(
+    history: &[AccountLimitReading],
+    reading: &AccountLimitReading,
+    window: &AccountLimitWindow,
+    as_of: i64,
+) -> UsageForecast {
+    let mut result = UsageForecast {
+        verdict: Verdict::NotEnoughData,
+        boundary: None,
+        estimate: None,
+    };
+    let (Some(at), Some(reset), Some(used)) =
+        (observed_at(reading), reset_at(window), percent(window))
+    else {
+        return result;
+    };
+    if at > as_of || reset <= as_of || used >= 100.0 || window.reached {
+        return result;
+    }
+
+    let mut adjacent = reading;
+    let mut selected = (at, used);
+    let mut intervals = 0;
+    let mut slowest = f64::INFINITY;
+    let mut fastest = 0.0_f64;
+    for sample in history.iter().rev() {
+        if observed_at(sample) == Some(at) {
+            continue;
+        }
+        if let Some(boundary) = boundary(sample, adjacent, &window.name) {
+            result.boundary = Some(boundary);
+            break;
+        }
+        adjacent = sample;
+        let Some((time, consumed)) = observed_at(sample).zip(
+            sample
+                .windows
+                .iter()
+                .find(|candidate| candidate.name == window.name)
+                .and_then(percent),
+        ) else {
+            break;
+        };
+        if time < at.saturating_sub(HISTORY_SPAN) {
+            break;
+        }
+        if selected.0 - time >= SAMPLE_INTERVAL {
+            let rate = (selected.1 - consumed) / (selected.0 - time) as f64;
+            slowest = slowest.min(rate);
+            fastest = fastest.max(rate);
+            intervals += 1;
+            selected = (time, consumed);
+        }
+    }
+
+    let span = at - selected.0;
+    if intervals < 2 || span < MIN_SPAN {
+        return result;
+    }
+    let per_ms = (used - selected.1) / span as f64;
+    let remaining = 100.0 - used;
+    let threshold = remaining / (reset - at) as f64;
+    let runs_out = (per_ms > threshold)
+        .then(|| at + (remaining / per_ms).ceil() as i64)
+        .filter(|end| *end < reset);
+    result.verdict = if runs_out.is_some() {
+        Verdict::RunsOutBeforeReset
+    } else {
+        Verdict::LastsUntilReset
+    };
+    result.estimate = Some(UsageForecastEstimate {
+        rate_pp_per_hour: Number::from_f64(per_ms * HOUR as f64).expect("finite quota rate"),
+        sample_span_ms: span,
+        runs_out_at: runs_out.map(timestamp),
+        uncertainty: if slowest <= threshold && fastest > threshold {
+            Uncertainty::Variable
+        } else {
+            Uncertainty::Approximate
+        },
+    });
+    result
+}

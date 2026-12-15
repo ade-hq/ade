@@ -280,9 +280,30 @@ function demoLedger(): DemoLedger {
         "claude_code",
         "fresh",
         [
-          window("five_hour", "five_hour", 62, { reset: 95 * MINUTE }),
-          window("seven_day", "week", 41, { reset: 3 * DAY }),
-          window("spend_limit", "other", null, null),
+          {
+            ...window("five_hour", "five_hour", 62, { reset: 95 * MINUTE }),
+            forecast: {
+              verdict: "runs_out_before_reset",
+              rate_pp_per_hour: 40,
+              sample_span_ms: 45 * MINUTE,
+              runs_out_at: time(55 * MINUTE),
+              uncertainty: "approximate",
+            },
+          },
+          {
+            ...window("seven_day", "week", 41, { reset: 3 * DAY }),
+            forecast: {
+              verdict: "lasts_until_reset",
+              rate_pp_per_hour: 0,
+              sample_span_ms: HOUR,
+              runs_out_at: null,
+              uncertainty: "approximate",
+            },
+          },
+          {
+            ...window("spend_limit", "other", null, null),
+            forecast: { verdict: "not_enough_data" },
+          },
         ],
         "five_hour",
         "unknown",

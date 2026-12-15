@@ -49,6 +49,20 @@ import { createFormatters } from "./formatters";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
+const utcMonth = new Intl.DateTimeFormat(locale, {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const utcHour = new Intl.DateTimeFormat(locale, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+});
+const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -2700,6 +2714,17 @@ export const en = {
       load: "System load",
     } satisfies Record<ResourcePart, string>,
     periodLabel: "Period",
+    calendarMonth: "Month",
+    monthName: (month: string) =>
+      utcMonth.format(new Date(`${month}-01T00:00:00Z`)),
+    monthCoverage: {
+      outsideRetention: "This month is outside the usage retention period.",
+      retainedFrom: (start: string) =>
+        `Usage retained from ${utcHour.format(new Date(start))} UTC.`,
+      observed: (first: string, last: string) =>
+        `First and last recorded hours: ${utcHour.format(new Date(first))} – ${utcHour.format(new Date(last))} UTC.`,
+      empty: "No usage recorded for this month.",
+    },
     periods: {
       "24h": "24h",
       "7d": "7d",
@@ -2717,6 +2742,19 @@ export const en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      forecast: {
+        lasts_until_reset: "Lasts until reset",
+        runs_out_before_reset: "Runs out before reset",
+        not_enough_data: "Not enough data",
+        rate: (rate: number) => `${burnRate.format(rate)} pp/h`,
+        span: (minutes: number) => `${numbers.format(minutes)} min of readings`,
+        runsOutAt: (time: string) => `Runs out ${at(time)}`,
+        approximate: "Estimate at the observed rate",
+        variable: "Estimate uncertain: rate varied",
+        reset: "Reset between readings",
+        gap: "Gap between readings",
+        discontinuity: "Readings changed",
+      },
       updated: (time: string) => `updated ${moment(time)}`,
       listLabel: "Account limits",
       columns: {

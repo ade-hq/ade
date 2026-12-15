@@ -340,7 +340,15 @@ export function createCoreUsageSource(
         subscribe: ({ filter }) => ledgerTopics(filter?.project_id),
         ask: (client, asked) => client.request("usage.spend", asked),
         rule: createLedgerRule,
-        next: (result) => delayUntil(result.as_of, result.to),
+        next: (result) => {
+          // An archived month has already ended. Its retention boundary can
+          // still move as hours age out of the ledger.
+          if (result.month_coverage && result.to <= result.as_of) {
+            const hour = 3_600_000;
+            return hour - (Date.parse(result.as_of) % hour) + 1;
+          }
+          return delayUntil(result.as_of, result.to);
+        },
       }),
     watchModels: (args) =>
       watch<ModelsArgs, ModelsResult>({

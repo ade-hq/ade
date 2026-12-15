@@ -44,6 +44,7 @@ function WindowRing(props: {
       resetsAt={ring().resetsAt}
       note={ring().note}
       end={ring().end}
+      forecast={props.window.forecast}
     />
   );
 }

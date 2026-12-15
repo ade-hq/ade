@@ -22,7 +22,7 @@ import {
   createLanding,
   firstRows,
 } from "./parts";
-import type { Dimension, Period } from "./address";
+import type { Dimension } from "./address";
 import {
   clientName,
   detailOf,
@@ -35,11 +35,13 @@ import {
 import {
   UsageSourceContext,
   type Rate,
+  type SpendArgs,
   type SpendResult,
   type SpendRow,
 } from "./usage-source";
 
 const text = strings.usage.spend;
+type Period = SpendArgs["period"];
 
 /** The most rows the core gives; the rest are one row that does not open. */
 const allRows = 1_000;
@@ -495,6 +497,39 @@ function Unallocated(props: RowsProps & { wide: boolean }) {
 const hasRows = (result: SpendResult) =>
   result.rows.length > 0 || result.unallocated.length > 0;
 
+function MonthCoverage(props: { result: SpendResult }) {
+  const text = strings.usage.monthCoverage;
+  return (
+    <Show when={props.result.month_coverage}>
+      {(coverage) => {
+        const retained = () => coverage().retained_from;
+        const observed = () => {
+          const { first_recorded_hour: first, last_recorded_hour: last } =
+            coverage();
+          return first && last ? text.observed(first, last) : text.empty;
+        };
+        return (
+          <div class="muted usage-month-coverage">
+            <Show
+              when={retained()}
+              fallback={<span>{text.outsideRetention}</span>}
+            >
+              {(from) => (
+                <>
+                  <Show when={from() > props.result.from}>
+                    <span>{text.retainedFrom(from())}</span>
+                  </Show>
+                  <span>{observed()}</span>
+                </>
+              )}
+            </Show>
+          </div>
+        );
+      }}
+    </Show>
+  );
+}
+
 export function SpendView(props: {
   scope: string | null;
   period: Period;
@@ -571,6 +606,7 @@ export function SpendView(props: {
           });
           return (
             <>
+              <MonthCoverage result={result()} />
               <Show
                 when={hasRows(result())}
                 fallback={

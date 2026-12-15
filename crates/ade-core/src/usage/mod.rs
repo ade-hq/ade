@@ -3,8 +3,10 @@
 
 use std::sync::{Arc, Weak};
 
+use serde_json::json;
+
 use crate::{
-    ipc::{internal, not_found, object},
+    ipc::{error, internal, not_found, object},
     store::{Store, StoreError, UsageCommit},
     supervisor::{Service, now},
     wire::{
@@ -13,7 +15,8 @@ use crate::{
         common::{Error, ErrorCode},
         events::SubscriptionData,
         usage::{
-            UsageLimitsArgs, UsageLimitsResult, UsageModelsArgs, UsageSpendArgs, UsageSpendResult,
+            UsageLimitsArgs, UsageLimitsResult, UsageModelsArgs, UsagePeriod, UsageSpendArgs,
+            UsageSpendResult,
         },
     },
 };
@@ -21,6 +24,7 @@ use crate::{
 pub(crate) mod events;
 #[cfg(test)]
 mod fixture;
+pub(crate) mod forecast;
 mod limits;
 mod outcomes;
 pub(crate) mod rates;
@@ -31,6 +35,7 @@ mod spend;
 pub(crate) enum Fail {
     Store,
     NotFound(&'static str, String),
+    InvalidPeriod(&'static str),
 }
 
 impl From<StoreError> for Fail {
@@ -44,6 +49,12 @@ impl Fail {
         match self {
             Self::Store => internal(),
             Self::NotFound(kind, id) => not_found(kind, id),
+            Self::InvalidPeriod(message) => error(
+                ErrorCode::InvalidArgument,
+                message,
+                false,
+                json!({"pointer": "/args/period"}),
+            ),
         }
     }
 }
@@ -116,6 +127,9 @@ impl Service {
         args: &UsageModelsArgs,
         tasks: bool,
     ) -> Result<JsonObject, Error<ErrorCode>> {
+        if matches!(args.period, UsagePeriod::Calendar(_)) {
+            return Err(Fail::InvalidPeriod("Model usage requires a rolling period").into_error());
+        }
         let handle = self.store_handle().ok_or_else(internal)?;
         let store = handle.lock().expect("store poisoned");
         let as_of = now();

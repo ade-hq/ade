@@ -1,5 +1,6 @@
 //! Protocol types for the optional usage feature (usage.md 5).
 
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
@@ -22,15 +23,34 @@ pub enum UsagePeriod {
     Week,
     #[serde(rename = "30d")]
     Month,
+    #[serde(untagged)]
+    Calendar(CalendarMonth),
 }
 
-impl UsagePeriod {
-    pub fn hours(self) -> i64 {
-        match self {
-            Self::Day => 24,
-            Self::Week => 168,
-            Self::Month => 720,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CalendarMonth(pub NaiveDate);
+
+impl TryFrom<String> for CalendarMonth {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        const INVALID: &str = "expected a calendar month in YYYY-MM form";
+        if text.len() != 7 {
+            return Err(INVALID);
         }
+        let month =
+            NaiveDate::parse_from_str(&format!("{text}-01"), "%Y-%m-%d").map_err(|_| INVALID)?;
+        if month.year() < 1 || month.format("%Y-%m").to_string() != text {
+            return Err(INVALID);
+        }
+        Ok(Self(month))
+    }
+}
+
+impl From<CalendarMonth> for String {
+    fn from(month: CalendarMonth) -> Self {
+        month.0.format("%Y-%m").to_string()
     }
 }
 
@@ -54,6 +74,20 @@ wire_enum!(UsageWindowState {
     Current,
     Reset,
     Ended
+});
+wire_enum!(UsageForecastVerdict {
+    LastsUntilReset,
+    RunsOutBeforeReset,
+    NotEnoughData
+});
+wire_enum!(UsageForecastUncertainty {
+    Approximate,
+    Variable
+});
+wire_enum!(UsageForecastBoundary {
+    Reset,
+    Gap,
+    Discontinuity
 });
 wire_enum!(UsageNoneWhy {
     SignedOut,
@@ -140,6 +174,25 @@ pub struct UsageLimitWindow {
     pub ends_at: Option<Timestamp>,
     pub ends_by: UsageEndsBy,
     pub state: UsageWindowState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageForecast {
+    pub verdict: UsageForecastVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<UsageForecastBoundary>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<UsageForecastEstimate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageForecastEstimate {
+    pub rate_pp_per_hour: Number,
+    pub sample_span_ms: i64,
+    pub runs_out_at: Option<Timestamp>,
+    pub uncertainty: UsageForecastUncertainty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,7 +431,16 @@ pub struct UsageSpendResult {
     pub rows: Vec<UsageSpendRow>,
     pub unallocated: Vec<UsageSpendRow>,
     pub coverage: UsageCoverage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month_coverage: Option<UsageMonthCoverage>,
     pub rates: Vec<UsageRate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageMonthCoverage {
+    pub retained_from: Option<Timestamp>,
+    pub first_recorded_hour: Option<Timestamp>,
+    pub last_recorded_hour: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

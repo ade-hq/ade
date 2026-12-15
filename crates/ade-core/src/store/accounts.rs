@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     supervisor::timestamp,
+    usage::forecast,
     wire::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
@@ -39,7 +40,8 @@ impl AccountRecord {
     }
 }
 
-const ACCOUNTS: &str = "SELECT a.*, r.reading, r.read_at FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id";
+const ACCOUNTS: &str = "SELECT a.*, json_remove(r.reading, '$.history') AS reading, r.read_at
+                        FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id";
 
 // A failure is stored in the existing reading slot as an empty, unknown read,
 // with a reason understood by newer cores. Keep it out of Account.limits.
@@ -49,9 +51,32 @@ struct StoredLimits {
     reading: AccountLimitReading,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<UsageNoneWhy>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<AccountLimitReading>,
+}
+
+fn limit_history(
+    connection: &Connection,
+    id: &str,
+) -> Result<Vec<AccountLimitReading>, StoreError> {
+    Ok(read_one(
+        connection,
+        "SELECT json_extract(reading, '$.history') AS history FROM account_readings WHERE account_id = ?1",
+        [id],
+        |row| optional_json(row, "history"),
+    )?
+    .flatten()
+    .unwrap_or_default())
 }
 
 impl Store {
+    pub(crate) fn account_limit_history(
+        &self,
+        id: &str,
+    ) -> Result<Vec<AccountLimitReading>, StoreError> {
+        limit_history(&self.connection, id)
+    }
+
     pub(crate) fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
         read_many(
             &self.connection,
@@ -145,10 +170,12 @@ impl Store {
         let tx = self.connection.transaction()?;
         let id = &row.account.id;
         if let Some(reading) = stored {
+            let mut history = limit_history(&tx, id)?;
+            forecast::sample(&mut history, row.account.limits.as_ref(), &reading);
             tx.execute(
                 "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT (account_id) DO UPDATE SET reading = excluded.reading, read_at = excluded.read_at",
-                params![id, to_json(&StoredLimits { reading, failure })?, at],
+                params![id, to_json(&StoredLimits { reading, failure, history })?, at],
             )?;
         } else {
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;

@@ -55,6 +55,29 @@
   gap: var(--space-2) var(--space-3);
 }
 
+.usage-spend-periods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.usage-month-select {
+  max-inline-size: 100%;
+}
+
+.usage-month-coverage,
+.usage-forecast {
+  display: grid;
+  gap: 0.125rem;
+  font-size: var(--text-xs);
+  overflow-wrap: normal;
+}
+
+.usage-forecast {
+  margin-block-start: 0.25rem;
+}
+
 .usage-choice {
   justify-self: start;
 }

@@ -5,7 +5,9 @@
 // reset beside them (ringLine). Behind a countdown the exact reset stays in
 // the tooltip and is what a screen reader reads.
 import { Show, createMemo, createSignal, onCleanup } from "solid-js";
+import type { Common_UsageForecast } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { Forecast } from "../usage/Forecast";
 import { ringLevel, ringLine, type Ring } from "./limit-rings";
 import { noValue } from "./parts";
 
@@ -30,7 +32,9 @@ function ResetMark() {
   );
 }
 
-export function LimitRing(props: Ring) {
+export function LimitRing(
+  props: Ring & { forecast?: Common_UsageForecast | undefined },
+) {
   // The time left moves on by the minute while the card is open.
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => setNow(Date.now()), minute);
@@ -103,6 +107,7 @@ export function LimitRing(props: Ring) {
           )}
         </Show>
       </div>
+      <Forecast forecast={props.forecast} compact />
     </div>
   );
 }

@@ -3,12 +3,12 @@
 // (docs/contracts/usage.md 6.1). Switching one replaces the entry, so back
 // leaves the section as it does elsewhere; a reload finds the same view.
 import { createSignal, onSettled, type Accessor } from "solid-js";
-import type { SpendArgs } from "./usage-source";
+import type { ModelsArgs, SpendArgs } from "./usage-source";
 
 export const resourceParts = ["spend", "models", "load"] as const;
 export type ResourcePart = (typeof resourceParts)[number];
 export const periods = ["24h", "7d", "30d"] as const;
-export type Period = SpendArgs["period"];
+export type Period = ModelsArgs["period"];
 export const dimensions = ["project", "account", "model", "role"] as const;
 export type Dimension = SpendArgs["by"];
 
@@ -19,6 +19,7 @@ export interface UsagePlace {
   /** The project the view is narrowed to; null for all of them. */
   scope: string | null;
   period: Period;
+  month?: string;
   /** Null when the address names none: the view has its own default. */
   by: Dimension | null;
 }
@@ -39,10 +40,12 @@ function known<T extends string>(
 
 export function readUsagePlace(search: string): UsagePlace {
   const query = new URLSearchParams(search);
+  const period = query.get(params.period);
   return {
     part: known(resourceParts, query.get(params.part)) ?? "spend",
     scope: query.get(params.scope) || null,
-    period: known(periods, query.get(params.period)) ?? defaultPeriod,
+    period: known(periods, period) ?? defaultPeriod,
+    ...(period !== null && isCalendarMonth(period) ? { month: period } : {}),
     by: known(dimensions, query.get(params.by)),
   };
 }
@@ -55,8 +58,35 @@ export function writeUsagePlace(url: URL, place: UsagePlace): void {
   };
   set(params.part, place.part === "spend" ? null : place.part);
   set(params.scope, place.scope);
-  set(params.period, place.period === defaultPeriod ? null : place.period);
+  set(
+    params.period,
+    place.month ?? (place.period === defaultPeriod ? null : place.period),
+  );
   set(params.by, place.by);
+}
+
+const retentionMs = 400 * 24 * 3_600_000;
+const hourMs = 3_600_000;
+
+export function isCalendarMonth(value: string): boolean {
+  return /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
+export function calendarMonths(now: number): string[] {
+  const month = new Date(now);
+  const oldest = new Date(now - retentionMs).toISOString().slice(0, 7);
+  month.setUTCDate(1);
+  const months: string[] = [];
+  for (;;) {
+    const key = month.toISOString().slice(0, 7);
+    months.push(key);
+    if (key === oldest) return months;
+    month.setUTCMonth(month.getUTCMonth() - 1);
+  }
+}
+
+export function retainedUsageHour(now: number): number {
+  return Math.ceil((now - retentionMs) / hourMs) * hourMs;
 }
 
 /**

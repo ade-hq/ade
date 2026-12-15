@@ -96,11 +96,11 @@ The `headline` is the `name` of the `current` window that ranks highest: a `reac
 
 #### 2.3.1 Burn history and forecast
 
-ADE retains up to 24 hours of locally stored account readings. Each sample carries the observed timestamp, source, window name, provider percent and explicit reset when supplied. The store retains readings at least five minutes apart and starts a new segment at a reset, source change, decreasing percent, missing window or missing percent. A failed read and a gap over two hours also break continuity. A cleared account reading drops its history. Upgrading starts from the latest stored reading. History is local to the account, including activity outside ADE that is already reflected in the provider reading. ADE estimates burn by subtracting provider percentages within one window cycle. It cannot measure usage across a reset or through a gap.
+ADE retains up to 512 local account readings from the last 24 hours in the account's reading record. It samples the reads ADE already receives. Each snapshot carries the observed timestamp, source, window names, provider percentages and explicit resets when supplied. The store retains readings at five-minute spacing or longer, and preserves both sides of a break. A reset, source change, decreasing percent, missing window, missing percent, failed read or gap over two hours breaks continuity. A cleared account reading drops its history. Upgrading starts from the latest stored reading. History includes activity outside ADE when the provider includes that activity in its reading. ADE estimates burn by subtracting provider percentages within one window cycle. The estimate covers the sampled segment only.
 
 A fresh, current window may carry `forecast`. Its `verdict` is `lasts_until_reset`, `runs_out_before_reset` or `not_enough_data`. To estimate, the core requires at least three observations spanning at least 30 minutes in the latest uninterrupted segment and the same explicit future reset in each. A reset inferred from window length, a missing percentage, or a reached window gives `not_enough_data`. For a stale or ended window the field is absent. A reading available only in memory has no persisted samples.
 
-An estimate carries `rate_pp_per_hour` (percentage points per hour), `sample_span_ms` and `runs_out_at` (UTC timestamp, null for zero burn or exhaustion beyond the reset). It projects from the last sample. Exhaustion at the reset counts as lasting until reset. `uncertainty` is `approximate` for every estimate and `variable` when the intervals' rates disagree on whether the quota lasts to the reset. These values describe past observations under a constant-rate assumption. They never change a launch gate.
+An estimate carries `rate_pp_per_hour` (percentage points per hour), `sample_span_ms` and `runs_out_at` (UTC timestamp, null for zero burn or exhaustion at or beyond the reset). It projects from the last sample. Exhaustion at the reset counts as lasting until reset. `uncertainty` is `approximate`, or `variable` when the sample intervals' rates disagree on whether the quota lasts to the reset. Either estimate or `not_enough_data` can carry `boundary` when there is evidence of a `reset`, a `gap` or another `discontinuity` just before the sampled segment. These values describe past observations under a constant-rate assumption. They never change a launch gate.
 
 ### 2.4 Relations and order
 
@@ -277,7 +277,7 @@ accounts 3.4 stores `AccountSpendCap` for S4 to enforce, and S10-h waits for tha
 
 - on `usage.changed` whose `first_hour` to `last_hour` meets the period (`first_hour < to` and `last_hour ≥ from`);
 - on `terminal.added`, and on a `terminal.updated` of a role tab with a `generation` the view has not seen: a launch enters the coverage of 3.6;
-- at `to`, the next UTC hour: the period rolls, buckets older than the new `from` drop out and launches that ended before it leave the coverage, even when no new bucket arrives.
+- at the next UTC hour. The rolling periods move their start and end. A current calendar month moves its end within the month, and an archived month updates its retention boundary. The selected calendar month stays fixed.
 
 A rename alone does not trigger a request; labels refresh with the next one.
 
@@ -361,7 +361,7 @@ Reads: `accounts`, `account_readings`, `claude_usage_probe_blocks`, `projects`, 
 
 ### 5.4 `usage.spend`
 
-Args: `period`, `by`, `filter` (optional), `limit` (optional, 1 to 1,000, default 1,000). Result: `as_of`, `period`, `from`, `to`, `by`, `total`, `rows`, `unallocated`, `coverage` and `rates` (3.1 to 3.6).
+Args: `period`, `by`, `filter` (optional), `limit` (optional, 1 to 1,000, default 1,000). Result: `as_of`, `period`, `from`, `to`, `by`, `total`, `rows`, `unallocated`, `coverage` and `rates` (3.1 to 3.6). A calendar month adds `month_coverage`. A future calendar month gives `invalid_argument` at `/args/period`.
 
 Reads: `usage_buckets`, `projects`, `accounts` (removed included, for labels), `roles` (removed included), `generations` and `terminals` (coverage), and the rate table of 5.11.
 
@@ -391,6 +391,19 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
   "UsageWindowClass": { "description": "usage.md 2.3.", "enum": ["five_hour", "week", "other"] },
   "UsageRateId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,99}$" },
   "UsageRateIds": { "description": "Rate entries that priced at least one bucket of a row, in id order (usage.md 3.4).", "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/UsageRateId" } },
+  "UsageForecast": { "oneOf": [
+    { "type": "object", "required": ["verdict"], "properties": {
+      "verdict": { "const": "not_enough_data" }, "boundary": { "enum": ["reset", "gap", "discontinuity"] }
+    }, "additionalProperties": false },
+    { "type": "object", "required": ["verdict", "rate_pp_per_hour", "sample_span_ms", "runs_out_at", "uncertainty"], "properties": {
+      "verdict": { "enum": ["lasts_until_reset", "runs_out_before_reset"] },
+      "boundary": { "enum": ["reset", "gap", "discontinuity"] },
+      "rate_pp_per_hour": { "type": "number", "minimum": 0 },
+      "sample_span_ms": { "type": "integer", "minimum": 1800000 },
+      "runs_out_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "uncertainty": { "enum": ["approximate", "variable"] }
+    }, "additionalProperties": false }
+  ] },
   "UsageLimitWindow": {
     "description": "A window of the stored reading as stored, with its class, its end and whether that end has passed (usage.md 2.3).",
     "type": "object",
@@ -404,7 +417,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "window_minutes": { "type": ["integer", "null"], "minimum": 1 },
       "ends_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
       "ends_by": { "description": "reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.", "enum": ["reset", "length", "none"] },
-      "state": { "enum": ["current", "reset", "ended"] }
+      "state": { "enum": ["current", "reset", "ended"] },
+      "forecast": { "$ref": "#/$defs/UsageForecast" }
     }
   },
   "UsageLimitsReading": {
@@ -612,11 +626,21 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
     "dependentRequired": { "model": ["client"] },
     "additionalProperties": false
   },
+  "UsageSpendPeriod": { "oneOf": [{ "$ref": "#/$defs/UsagePeriod" }, { "type": "string", "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$" }] },
+  "UsageMonthCoverage": {
+    "type": "object",
+    "required": ["retained_from", "first_recorded_hour", "last_recorded_hour"],
+    "properties": {
+      "retained_from": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "first_recorded_hour": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "last_recorded_hour": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+    }
+  },
   "usage_spend_args": {
     "type": "object",
     "required": ["period", "by"],
     "properties": {
-      "period": { "$ref": "#/$defs/UsagePeriod" },
+      "period": { "$ref": "#/$defs/UsageSpendPeriod" },
       "by": { "$ref": "#/$defs/UsageDimension" },
       "filter": { "$ref": "#/$defs/UsageSpendFilter" },
       "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1000 }
@@ -628,7 +652,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
     "required": ["as_of", "period", "from", "to", "by", "total", "rows", "unallocated", "coverage", "rates"],
     "properties": {
       "as_of": { "$ref": "#/$defs/Timestamp" },
-      "period": { "$ref": "#/$defs/UsagePeriod" },
+      "period": { "$ref": "#/$defs/UsageSpendPeriod" },
       "from": { "$ref": "#/$defs/Timestamp" },
       "to": { "$ref": "#/$defs/Timestamp" },
       "by": { "$ref": "#/$defs/UsageDimension" },
@@ -636,6 +660,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "rows": { "description": "At most limit rows, then the rest row.", "type": "array", "maxItems": 1001, "items": { "$ref": "#/$defs/UsageSpendRow" } },
       "unallocated": { "type": "array", "items": { "$ref": "#/$defs/UsageSpendRow" } },
       "coverage": { "$ref": "#/$defs/UsageCoverage" },
+      "month_coverage": { "$ref": "#/$defs/UsageMonthCoverage" },
       "rates": { "type": "array", "items": { "$ref": "#/$defs/UsageRate" } }
     }
   },
@@ -979,7 +1004,7 @@ A loader that finds the file invalid at run time (a build that skipped the test)
 
 - Rail «Лимиты» (`section=limits`): the global view of section 2.
 - Rail «Ресурсы» (`section=resources`): a switch of three parts, «Расход», «Модели» and «Нагрузка» (`view=spend|models|load`, default `spend`). «Нагрузка» is the machine load card and its breakdown that the overview already shows (the `machine` topic, core-ipc 7.1, 7.3); it adds no wire.
-- Address parameters beside `section`, so a reload and the back gesture keep the view: `scope=<project id>` (a project's scope, from the overview's links), `period=24h|7d|30d` (default `7d`), `by=project|account|model|role` (default `project`, or `role` within a scope; `model` within the scope of a single-agent project). The open row's detail is not in the address; back closes the section as for other sections.
+- Address parameters beside `section`, so a reload and the back gesture keep the view: `scope=<project id>` (a project's scope, from the overview's links), `period=24h|7d|30d` (default `7d`, or `YYYY-MM` for Spend), `by=project|account|model|role` (default `project`, or `role` within a scope, or `model` within the scope of a single-agent project). The open row's detail stays in the current view state. Back closes the section as for other sections.
 - Project overview: the existing cards read the new operations (6.4). Their links open the rail sections with the project's `scope`.
 
 The demo source keeps working: the stand and the developer's demo data get matching demo data for the three operations, and the worst case set (6.6).
@@ -990,6 +1015,8 @@ At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); 
 
 Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; the completeness line of 2.2; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
+A window's detail shows the forecast verdict and any rate, sample span, estimated exhaustion time, uncertainty and boundary that the core supplies. The overview card shows the verdict and estimated exhaustion time in each window it displays. The full estimate is in the Limits detail.
+
 At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
 The project overview's «Лимиты проекта» card (`LimitsCard`) reads `usage.limits` with the project. It previews up to three rows for the accounts whose `place` is not `other`, with «ещё N» and a control to expand the list. Each row shows the reported «5 ч» and «Неделя» windows with their percent and reset information when available. If neither class is reported, the row shows the headline window or the first reported window. A missing reading or unavailable percentage shows the text of 2.2 or 2.3. «Все лимиты» opens the rail section with the project's scope.
@@ -998,7 +1025,7 @@ The project overview's «Лимиты проекта» card (`LimitsCard`) reads
 
 «Расход» at 390 px, initial state:
 
-1. the period switch «24 ч | 7 д | 30 д»;
+1. the period switch «24 ч | 7 д | 30 д | Месяц» and a UTC month selector when «Месяц» is active. Monthly results show the available retention and recorded-hour evidence next to the breakdown switch;
 2. the total line, «68 тыс. токенов · не меньше $0,66 по ценам API» (the equivalent in the forms of 6.5), with «без чтения кэша» under it; a tap opens the four token kinds, the cache-read note and the footnote;
 3. the dimension switch «Проекты | Аккаунты | Модели | Роли» (no «Проекты» within a scope);
 4. five rows, requested with `limit: 5`, and the `rest` row as «Остальные · N»; tapping it repeats the request with `limit: 1000` and shows every row in place;

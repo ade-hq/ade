@@ -21,7 +21,7 @@ const RECEIPT_LIFETIME: Millis = 30 * DAY;
 const TERMINAL_LIFETIME: Millis = 90 * DAY;
 /// A finished account move is kept this long (accounts.md 7).
 const MOVE_LIFETIME: Millis = 90 * DAY;
-const USAGE_LIFETIME: Millis = 400 * DAY;
+pub(crate) const USAGE_LIFETIME: Millis = 400 * DAY;
 
 impl Store {
     /// Admissions of a paired device's operations pass `fence` (core IPC §4.7).

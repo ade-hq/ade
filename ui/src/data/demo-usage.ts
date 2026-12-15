@@ -3,6 +3,7 @@
 // 4.1, 4.2), so a row, its detail and the totals agree.
 import { createMemo, createSignal } from "solid-js";
 import { demoModelOutcomes } from "./demo-model-outcomes";
+import { isCalendarMonth, retainedUsageHour } from "../usage/address";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import type {
   LimitsAccount,
@@ -24,7 +25,7 @@ import {
   type DemoRole,
 } from "./demo-usage-fixtures";
 
-type Period = SpendArgs["period"];
+type Period = ModelsArgs["period"];
 type Measures = Pick<
   ModelsResult["models"][number],
   | "sessions"
@@ -57,13 +58,23 @@ const clientOrder: readonly Common_AccountClient[] = [
 ];
 const places = ["allowed", "bound", "saved", "used"] as const;
 
-function times(period: Period) {
+function times<P extends SpendArgs["period"]>(period: P) {
   const now = Date.now();
-  const to = (Math.floor(now / HOUR) + 1) * HOUR;
+  let to = (Math.floor(now / HOUR) + 1) * HOUR;
+  let from: number;
+  if (isCalendarMonth(period)) {
+    const month = new Date(`${period}-01T00:00:00Z`);
+    from = month.getTime();
+    month.setUTCMonth(month.getUTCMonth() + 1);
+    to = Math.min(to, month.getTime());
+  } else {
+    const hours = period === "24h" ? 24 : period === "30d" ? 720 : 168;
+    from = to - hours * HOUR;
+  }
   return {
     as_of: new Date(now).toISOString(),
     period,
-    from: new Date(to - periodHours[period] * HOUR).toISOString(),
+    from: new Date(from).toISOString(),
     to: new Date(to).toISOString(),
   };
 }
@@ -116,8 +127,11 @@ export function createDemoUsageSource(
     );
   }
 
-  function measure(entries: readonly DemoEntry[], period: Period): Measures {
-    const scale = periodScale[period];
+  function measure(
+    entries: readonly DemoEntry[],
+    hours: number,
+    scale: number,
+  ): Measures {
     const sum = (of: (entry: DemoEntry) => number) =>
       entries.reduce(
         (total, entry) => total + Math.round(of(entry) * scale),
@@ -144,7 +158,7 @@ export function createDemoUsageSource(
         0,
       ),
       usage_hours: Math.min(
-        periodHours[period],
+        hours,
         entries.reduce(
           (total, entry) =>
             total + Math.max(1, Math.round(entry.hours * scale)),
@@ -268,11 +282,13 @@ export function createDemoUsageSource(
   function row(
     key: SpendRow["key"],
     entries: readonly DemoEntry[],
-    period: Period,
+    hours: number,
+    scale: number,
   ): SpendRow {
     const { tokens, counted_tokens, sessions, equivalent, rate_ids } = measure(
       entries,
-      period,
+      hours,
+      scale,
     );
     return {
       key,
@@ -298,16 +314,34 @@ export function createDemoUsageSource(
     filter = {},
     limit = 1_000,
   }: SpendArgs): SpendResult {
-    const entries = ledger().entries.filter(
-      (entry) =>
-        matches(entry, filter) &&
-        (filter.model === undefined || entry.model === filter.model),
+    const range = times(period);
+    const calendar = isCalendarMonth(period);
+    const until = Date.parse(range.to);
+    const start = Date.parse(range.from);
+    const retained = Math.max(
+      start,
+      retainedUsageHour(Date.parse(range.as_of)),
     );
+    const hours = Math.max(0, (until - (calendar ? retained : start)) / HOUR);
+    const scale =
+      period === "24h" || period === "7d" || period === "30d"
+        ? periodScale[period]
+        : hours / periodHours["7d"];
+    const entries =
+      hours === 0
+        ? []
+        : ledger().entries.filter(
+            (entry) =>
+              matches(entry, filter) &&
+              (filter.model === undefined || entry.model === filter.model),
+          );
     const grouped = [
       ...groups(entries, (entry) => JSON.stringify(keyOf(entry, by))).values(),
     ].flatMap((items) => {
       const [first] = items;
-      return first ? { items, row: row(keyOf(first, by), items, period) } : [];
+      return first
+        ? { items, row: row(keyOf(first, by), items, hours, scale) }
+        : [];
     });
     const apart = (item: (typeof grouped)[number]) =>
       item.row.key.kind === "no_account" || item.row.key.kind === "no_model";
@@ -319,14 +353,15 @@ export function createDemoUsageSource(
           codePoints(labelOf(a.row.key), labelOf(b.row.key)),
       );
     const hidden = rows.slice(limit);
-    const total = row({ kind: "rest", rows: 0 }, entries, period);
+    const total = row({ kind: "rest", rows: 0 }, entries, hours, scale);
     const shown = rows.slice(0, limit).map((item) => item.row);
     if (hidden.length > 0)
       shown.push(
         row(
           { kind: "rest", rows: hidden.length },
           hidden.flatMap((item) => item.items),
-          period,
+          hours,
+          scale,
         ),
       );
     const unallocated = grouped.filter(apart).map((item) => item.row);
@@ -334,7 +369,7 @@ export function createDemoUsageSource(
       [...shown, ...unallocated].flatMap((item) => item.rate_ids),
     );
     return {
-      ...times(period),
+      ...range,
       by,
       total: {
         tokens: total.tokens,
@@ -345,6 +380,20 @@ export function createDemoUsageSource(
       rows: shown,
       unallocated,
       coverage: coverage(filter),
+      ...(calendar
+        ? {
+            month_coverage: {
+              retained_from:
+                hours > 0 ? new Date(retained).toISOString() : null,
+              first_recorded_hour: entries.length
+                ? new Date(retained).toISOString()
+                : null,
+              last_recorded_hour: entries.length
+                ? new Date(until - HOUR).toISOString()
+                : null,
+            },
+          }
+        : {}),
       rates: ledger().rates.filter((rate) => named.has(rate.id)),
     };
   }
@@ -365,14 +414,14 @@ export function createDemoUsageSource(
       ]
         .map(([key, own]) => ({
           kind: { source: "role_key" as const, key },
-          ...measure(own, period),
+          ...measure(own, periodHours[period], periodScale[period]),
         }))
         .sort((a, b) => bySample(a, b) || codePoints(a.kind.key, b.kind.key));
       return {
         client: first.client,
         model: first.model === "" ? null : first.model,
         kinds,
-        ...measure(items, period),
+        ...measure(items, periodHours[period], periodScale[period]),
       };
     });
     rows.sort(

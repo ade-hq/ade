@@ -1,13 +1,14 @@
 // «Ресурсы»: «Расход», «Модели» and «Нагрузка» under one switch
 // (docs/contracts/usage.md 6.1, 6.3). The part, the scope, the period and the
 // dimension are in the address.
-import { Match, Show, Switch, useContext } from "solid-js";
+import { For, Match, Show, Switch, useContext } from "solid-js";
 import { MachineBreakdown } from "../overview/LoadBreakdown";
 import { MachineMeters } from "../overview/LoadCard";
 import { OverviewSourceContext } from "../overview/overview-source";
 import { NoData } from "../overview/parts";
 import { strings } from "../strings";
 import {
+  calendarMonths,
   dimensionsIn,
   periods,
   resourceParts,
@@ -38,6 +39,56 @@ function MachineLoad() {
       ) : (
         <NoData text={strings.overview.load.noDataText} />
       )}
+    </div>
+  );
+}
+
+function SpendPeriods(props: {
+  place: UsagePlace;
+  onChange: (next: Partial<UsagePlace>) => void;
+}) {
+  const months = calendarMonths(Date.now());
+  const month = () => props.place.month;
+  const offered = () => {
+    const selected = month();
+    return selected && !months.includes(selected)
+      ? [...months, selected]
+      : months;
+  };
+  return (
+    <div class="usage-spend-periods">
+      <Choice<string>
+        label={text.periodLabel}
+        options={[
+          ...periods.map((id) => ({ id, label: text.periods[id] })),
+          { id: "month", label: text.calendarMonth },
+        ]}
+        value={month() ? "month" : props.place.period}
+        onChange={(period) => {
+          if (period === "month")
+            props.onChange({ month: month() ?? months[0] });
+          else {
+            const rolling = periods.find((id) => id === period);
+            if (rolling) props.onChange({ period: rolling, month: undefined });
+          }
+        }}
+      />
+      <Show when={month()}>
+        {(selected) => (
+          <select
+            class="ov-button usage-month-select"
+            aria-label={text.calendarMonth}
+            value={selected()}
+            onChange={(event) =>
+              props.onChange({ month: event.currentTarget.value })
+            }
+          >
+            <For each={offered()}>
+              {(id) => <option value={id}>{text.monthName(id)}</option>}
+            </For>
+          </select>
+        )}
+      </Show>
     </div>
   );
 }
@@ -79,12 +130,15 @@ export function ResourcesView(props: {
           value={props.place.part}
           onChange={(part) => props.onChange({ part })}
         />
-        <Show when={props.place.part !== "load"}>
+        <Show when={props.place.part === "spend"}>
+          <SpendPeriods place={props.place} onChange={props.onChange} />
+        </Show>
+        <Show when={props.place.part === "models"}>
           <Choice
             label={text.periodLabel}
             options={periods.map((id) => ({ id, label: text.periods[id] }))}
             value={props.place.period}
-            onChange={(period) => props.onChange({ period })}
+            onChange={(period) => props.onChange({ period, month: undefined })}
           />
         </Show>
       </div>
@@ -92,7 +146,7 @@ export function ResourcesView(props: {
         <Match when={props.place.part === "spend"}>
           <SpendView
             scope={props.place.scope}
-            period={props.place.period}
+            period={props.place.month ?? props.place.period}
             by={by()}
             offered={split().offered}
             onBy={(next) => props.onChange({ by: next })}

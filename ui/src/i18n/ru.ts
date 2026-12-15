@@ -50,6 +50,20 @@ import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
 const locale = "ru-RU";
+const utcMonth = new Intl.DateTimeFormat(locale, {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const utcHour = new Intl.DateTimeFormat(locale, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+});
+const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const plural = new Intl.PluralRules(locale);
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
@@ -2694,6 +2708,17 @@ export const ru: typeof en = {
       load: "Нагрузка",
     } satisfies Record<ResourcePart, string>,
     periodLabel: "Период",
+    calendarMonth: "Месяц",
+    monthName: (month: string) =>
+      utcMonth.format(new Date(`${month}-01T00:00:00Z`)),
+    monthCoverage: {
+      outsideRetention: "Данные за этот месяц уже вышли из срока хранения.",
+      retainedFrom: (start: string) =>
+        `Данные хранятся с ${utcHour.format(new Date(start))} UTC.`,
+      observed: (first: string, last: string) =>
+        `Первая и последняя запись: ${utcHour.format(new Date(first))} – ${utcHour.format(new Date(last))} UTC.`,
+      empty: "За этот месяц нет записей о расходе.",
+    },
     periods: {
       "24h": "24 ч",
       "7d": "7 д",
@@ -2711,6 +2736,19 @@ export const ru: typeof en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      forecast: {
+        lasts_until_reset: "Хватит до сброса",
+        runs_out_before_reset: "Исчерпается до сброса",
+        not_enough_data: "Мало данных",
+        rate: (rate: number) => `${burnRate.format(rate)} п. п./ч`,
+        span: (minutes: number) => `Замеры за ${numbers.format(minutes)} мин`,
+        runsOutAt: (time: string) => `Исчерпается ${at(time)}`,
+        approximate: "Оценка по текущему темпу",
+        variable: "Неточная оценка: темп менялся",
+        reset: "Между замерами был сброс",
+        gap: "Пропуск между замерами",
+        discontinuity: "Показания изменились",
+      },
       updated: (time: string) => `обновлено ${moment(time)}`,
       listLabel: "Лимиты аккаунтов",
       columns: {

@@ -2116,3 +2116,87 @@ for (const viewport of sizes) {
     });
   });
 }
+
+const forecastSizes = [
+  ...sizes,
+  { width: 1024, height: 900 },
+  { width: 1200, height: 900 },
+] as const;
+
+async function expectWholeForecastWords(forecasts: Locator) {
+  await expect(
+    await forecasts.evaluateAll((items) =>
+      items.flatMap((item) => {
+        const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+        const broken: string[] = [];
+        const range = document.createRange();
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.parentElement?.closest(".visually-hidden")) continue;
+          for (const word of (node.textContent ?? "").matchAll(/\S+/gu)) {
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            if (range.getClientRects().length > 1) broken.push(word[0]);
+          }
+        }
+        return broken;
+      }),
+    ),
+  ).toEqual([]);
+}
+
+for (const viewport of forecastSizes) {
+  test.describe(`limit forecasts and calendar usage at ${String(viewport.width)}px`, () => {
+    test.use({ viewport });
+
+    test("captures the demo forecast details, project card and calendar period", async ({
+      page,
+    }, info) => {
+      await open(page, "section=limits");
+      await opener(accountRow(page, "claude-1")).click();
+      const forecast = page.locator(".usage-account-detail [data-forecast]");
+      await expect(forecast).toHaveCount(3);
+      for (const verdict of [
+        "runs_out_before_reset",
+        "lasts_until_reset",
+        "not_enough_data",
+      ]) {
+        await expect(
+          page.locator(`.usage-account-detail [data-forecast="${verdict}"]`),
+        ).toBeInViewport();
+      }
+      await expectWholeForecastWords(forecast);
+      if (viewport.width >= 1200)
+        await expect(page.locator(".sections")).toBeVisible();
+      await capture(page, info, "limits-forecast");
+
+      await page.goto("/?project=demo-lotos");
+      if (viewport.width >= 1024)
+        await expect(page.locator("#projects")).toBeVisible();
+      const limits = page.getByRole("region", { name: "Лимиты проекта" });
+      const account = limits.locator('[data-account="demo-account-claude-1"]');
+      if (!(await account.isVisible())) {
+        await limits.getByRole("button", { name: "Показать все (5)" }).click();
+      }
+      const cardForecast = account.locator("[data-forecast]").first();
+      await expect(cardForecast).toBeVisible();
+      await expectWholeForecastWords(account.locator("[data-forecast]"));
+      await captureAt(account, info, "overview-forecast");
+
+      await open(page, "section=resources");
+      await page.getByRole("button", { name: "Месяц", exact: true }).click();
+      const month = page.getByRole("combobox", { name: "Месяц" });
+      const current = await month.inputValue();
+      expect(current).toMatch(/^\d{4}-\d{2}$/);
+      await month.selectOption({ index: 1 });
+      const previous = await month.inputValue();
+      expect(previous < current).toBe(true);
+      await expect(page).toHaveURL(new RegExp(`[?&]period=${previous}(&|$)`));
+      await page.reload();
+      await expect(month).toHaveValue(previous);
+      const coverage = page.locator(".usage-month-coverage");
+      await expect(coverage).toContainText("Первая и последняя запись");
+      await expectWholeForecastWords(coverage);
+      await capture(page, info, "spend-calendar-month");
+    });
+  });
+}

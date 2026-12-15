@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::Number;
 
-use super::{Fail, client_rank};
+use super::{Fail, client_rank, forecast};
 use crate::{
     accounts::{gate, limits as account_limits, qwen_console},
     store::{AccountRecord, Store, StoreError, WeightRow, weighted_sums},
@@ -151,6 +151,7 @@ pub(super) fn window_view(
         ends_at: ends_at.map(timestamp),
         ends_by,
         state,
+        forecast: None,
     }
 }
 
@@ -268,7 +269,30 @@ pub(super) fn reading_view(
             .flatten();
         return Ok((UsageLimitsReading::None { why, checked_at }, Vec::new()));
     };
-    Ok(render_reading(reading, as_of, fresh_ms))
+    let (mut view, changes) = render_reading(reading, as_of, fresh_ms);
+    if let UsageLimitsReading::Fresh(body) = &mut view
+        && body
+            .windows
+            .iter()
+            .any(|window| window.state == UsageWindowState::Current)
+    {
+        let history = store.account_limit_history(&row.account.id)?;
+        add_forecasts(body, reading, &history, as_of);
+    }
+    Ok((view, changes))
+}
+
+fn add_forecasts(
+    body: &mut UsageReadingWindows,
+    reading: &AccountLimitReading,
+    history: &[AccountLimitReading],
+    as_of: i64,
+) {
+    for (view, window) in body.windows.iter_mut().zip(&reading.windows) {
+        if view.state == UsageWindowState::Current {
+            view.forecast = Some(forecast::project(history, reading, window, as_of));
+        }
+    }
 }
 
 fn render_reading(
@@ -462,7 +486,12 @@ pub(super) fn compute(
                 changes.extend(deadline);
                 match display {
                     qwen_console::Display::Month(month) => {
-                        render_reading(&month, as_of, qwen_console::FRESH_MS)
+                        let (mut view, changes) =
+                            render_reading(&month, as_of, qwen_console::FRESH_MS);
+                        if let UsageLimitsReading::Fresh(body) = &mut view {
+                            add_forecasts(body, &month, &[], as_of);
+                        }
+                        (view, changes)
                     }
                     qwen_console::Display::Missing(why) if reading.is_none() => (
                         UsageLimitsReading::None {

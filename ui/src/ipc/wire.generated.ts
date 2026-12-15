@@ -1699,7 +1699,7 @@ export type Common_usage_limits_result = {
 };
 
 export type Common_usage_spend_args = {
-  period: Common_UsagePeriod;
+  period: Common_UsageSpendPeriod;
   by: Common_UsageDimension;
   filter?: Common_UsageSpendFilter;
   limit?: number;
@@ -1707,7 +1707,7 @@ export type Common_usage_spend_args = {
 
 export type Common_usage_spend_result = {
   as_of: Common_Timestamp;
-  period: Common_UsagePeriod;
+  period: Common_UsageSpendPeriod;
   from: Common_Timestamp;
   to: Common_Timestamp;
   by: Common_UsageDimension;
@@ -1716,6 +1716,7 @@ export type Common_usage_spend_result = {
   unallocated: Common_UsageSpendRow[];
   coverage: Common_UsageCoverage;
   rates: Common_UsageRate[];
+  month_coverage?: Common_UsageMonthCoverage;
 };
 
 export type Common_usage_models_args = {
@@ -3135,7 +3136,7 @@ export type Common_UsageLimitsAccount = {
   projects: Common_UsageLimitsProject[];
 };
 
-export type Common_UsagePeriod = "24h" | "7d" | "30d";
+export type Common_UsageSpendPeriod = Common_UsagePeriod | string;
 
 export type Common_UsageDimension = "project" | "account" | "model" | "role";
 
@@ -3191,6 +3192,14 @@ export type Common_UsageRate = {
     output: number;
   };
 };
+
+export type Common_UsageMonthCoverage = {
+  retained_from: Common_Timestamp | null;
+  first_recorded_hour: Common_Timestamp | null;
+  last_recorded_hour: Common_Timestamp | null;
+};
+
+export type Common_UsagePeriod = "24h" | "7d" | "30d";
 
 export type Common_UsageModelRow = {
   client: Common_AccountClient;
@@ -5156,6 +5165,7 @@ export type Common_UsageLimitWindow = {
   ends_at: Common_Timestamp | null;
   ends_by: "reset" | "length" | "none";
   state: "current" | "reset" | "ended";
+  forecast?: Common_UsageForecast;
 };
 
 export type Common_UsageKind = {
@@ -5318,6 +5328,20 @@ export type Common_AdapterHandoverInstructionFile = {
 };
 
 export type Common_UsageWindowClass = "five_hour" | "week" | "other";
+
+export type Common_UsageForecast =
+  | {
+      verdict: "not_enough_data";
+      boundary?: "reset" | "gap" | "discontinuity";
+    }
+  | {
+      verdict: "lasts_until_reset" | "runs_out_before_reset";
+      boundary?: "reset" | "gap" | "discontinuity";
+      rate_pp_per_hour: number;
+      sample_span_ms: number;
+      runs_out_at: Common_Timestamp | null;
+      uncertainty: "approximate" | "variable";
+    };
 
 export type Common_AccountMoveSkip = {
   account_id: Common_Uuid7;

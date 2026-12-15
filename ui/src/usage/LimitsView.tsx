@@ -27,6 +27,7 @@ import {
   focusRow,
 } from "./parts";
 import type { UsagePlace } from "./address";
+import { Forecast } from "./Forecast";
 import { readBar } from "./refresh";
 import {
   classWindow,
@@ -166,10 +167,13 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                     <span class="usage-window-name">
                       {windowName(window, current().windows)}
                     </span>
-                    <WindowValue
-                      window={window}
-                      muted={current().state === "stale"}
-                    />
+                    <div>
+                      <WindowValue
+                        window={window}
+                        muted={current().state === "stale"}
+                      />
+                      <Forecast forecast={window.forecast} />
+                    </div>
                   </li>
                 )}
               </For>
