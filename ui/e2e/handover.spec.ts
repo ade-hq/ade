@@ -8,6 +8,7 @@ import type {
   Common_Account,
   Common_AdapterHandover,
   Common_AdapterHandoverFile,
+  Common_AdapterHandoverNotePreview,
   Common_AdapterHandoverPart,
   Common_Project,
   Common_Terminal,
@@ -340,6 +341,7 @@ type Setup = FixtureBuild & {
   files: Common_AdapterHandoverFile[];
   handovers: Record<string, Common_AdapterHandover>;
   handoverId: string;
+  excerptOnly: boolean;
 };
 
 function handoverBridge({
@@ -352,6 +354,7 @@ function handoverBridge({
   files,
   handovers: initialHandovers,
   handoverId,
+  excerptOnly,
   build,
   desktop,
 }: Setup) {
@@ -541,20 +544,29 @@ function handoverBridge({
             : { available: false, via: null, reasons: ["unverified"] };
     const running = terminal.state === "running";
     const turn = agent.state === "running";
+    let note: Common_AdapterHandoverNotePreview = {
+      possible_after_wait: false,
+      eligible_now: false,
+    };
+    if (excerptOnly) {
+      note = {
+        ...note,
+        reason: "no_note_transport",
+        reason_now: "no_note_transport",
+      };
+    } else if (running) {
+      note = {
+        possible_after_wait: true,
+        eligible_now: !turn,
+        ...(turn ? { reason_now: "not_idle" } : {}),
+      };
+    } else {
+      note = { ...note, reason: "not_running" };
+    }
     return {
       estimate: true,
       resume: { checked: [], deferred: [], ...resume },
-      note: running
-        ? {
-            possible_after_wait: true,
-            eligible_now: !turn,
-            ...(turn ? { reason_now: "not_idle" } : {}),
-          }
-        : {
-            possible_after_wait: false,
-            eligible_now: false,
-            reason: "not_running",
-          },
+      note,
       confirm_default: client !== agent.client,
       parts,
     };
@@ -936,6 +948,7 @@ async function start(
   options: {
     terminals?: Common_Terminal[];
     handovers?: Record<string, Common_AdapterHandover>;
+    excerptOnly?: boolean;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -950,6 +963,7 @@ async function start(
     files,
     handovers: options.handovers ?? {},
     handoverId,
+    excerptOnly: options.excerptOnly ?? false,
   });
 }
 
@@ -994,10 +1008,22 @@ async function fitsWidth(page: Page, width: number) {
  * an element shot ends where the window does (review B5). For a desktop shot
  * the window grows to the element's bottom and gets its size back after.
  */
-async function capture(target: Locator | Page, path: string) {
+async function capture(
+  target: Locator | Page,
+  path: string,
+  wholePage = false,
+) {
   const size = "page" in target ? target.page().viewportSize() : null;
   if (!("page" in target) || !size || size.width < 704) {
-    await shot(target, { path, animations: "disabled" });
+    if (wholePage && "page" in target) {
+      await shot(target.page(), {
+        path,
+        animations: "disabled",
+        fullPage: true,
+      });
+    } else {
+      await shot(target, { path, animations: "disabled" });
+    }
     return;
   }
   const page = target.page();
@@ -1011,10 +1037,47 @@ async function capture(target: Locator | Page, path: string) {
       if (bottom <= height) break;
       await page.setViewportSize({ width: size.width, height: bottom + 16 });
     }
-    await shot(target, { path, animations: "disabled" });
+    await shot(wholePage ? page : target, { path, animations: "disabled" });
   } finally {
     await page.setViewportSize(size);
   }
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`excerpt-only handover explains why the note is unavailable at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, { excerptOnly: true });
+    const header = await singleAgent(page);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    const form = await openPanel(header);
+    await choose(form, "Клиент", /^Codex/);
+    const note = form.getByRole("checkbox", {
+      name: "Попросить агента написать записку перед остановкой",
+    });
+    await expect(note).toBeDisabled();
+    await expect(note).not.toBeChecked();
+    await expect(note).toHaveAccessibleDescription(
+      "агент не может получить запрос на записку",
+    );
+    await expect(
+      form.getByRole("region", { name: "Что получит новый агент" }),
+    ).toContainText(/конец разговора/i);
+    await fitsWidth(page, width);
+    await capture(
+      header,
+      info.outputPath(`handover-excerpt-${width}.png`),
+      true,
+    );
+    await form.getByRole("button", { name: "Заменить", exact: true }).click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({
+        op: "agent.relaunch",
+        args: { handover: { note: "request", confirm: true } },
+      });
+  });
 }
 
 for (const width of [390, 1440]) {
