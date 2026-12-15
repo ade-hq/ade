@@ -201,9 +201,9 @@ static FENCE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("fence pattern")
 });
 
-/// Check what a role or a session typed into `text`, `summary`, `note` and
-/// `why` fields. The owner's text is not checked, nor are titles, bodies,
-/// words, findings and reports, which hold logs, tables and quotes.
+/// Check a role's or session's mail text, task comment body, return summary,
+/// notes and reasons. Skip owner text, task descriptions, titles, words,
+/// findings and reports, which can contain logs, tables and quotes.
 pub(crate) fn refuse_future(caller: &Caller, request: &Request) -> Result<(), TaskFault> {
     if matches!(caller, Caller::Owner) {
         return Ok(());

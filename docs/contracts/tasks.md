@@ -59,7 +59,7 @@ The core sees the caller as one type: `Caller::Owner` for the window and paired 
 | `kind` | `implementation`, `critical`, `design`, `research` or `routine`: the kind of work «Модели» groups by and a later model pick reads. A review is a step of a task and has no kind. | creator; `task.update` while the task is open |
 | `words` | what a person asked for, each entry the exact text with when it was said and where. Entries are added and never edited, so an agent's summary cannot replace what the person said. | creator; `task.update` adds |
 | `body` | the brief in Markdown, up to 64 KiB: what to change, limits, acceptance | creator; `task.update` while open |
-| `parent_id` | the task this one is a part of, in the same project. Work that runs in parallel is child tasks, since a task has one holder at a time (2.1). | creator |
+| `parent_id` | the task this one is a part of, in the same project. Work that runs in parallel is child tasks, since a task has one holder at a time (2.1). `task.update` can set or clear the link. | creator, owner or planner authorized to update |
 | `worktree_id`, `branch` | the worktree the work happens in, and its branch as Git has it now | the first `work` assignment whose role works in a worktree other than the main one; `task.update` |
 | `head`, `report_id` | what the task offers (1.3): a commit, or a report when it has no commit | `task.return`; `head` also by `task.update` from a `plan` or `lead` holder |
 | `stacked_on` | the task whose unmerged work this one builds on (1.3) | creator; `task.update` by a `plan` or `lead` holder |
@@ -410,7 +410,7 @@ Only Claude Code shows rest today (control 7.1). Codex, Qwen Code and Antigravit
 
 A role may not report something as past with a clock time that has not come yet. Agents write times from memory, the time is sometimes wrong, and the next role plans with it. The core compares with its own clock when the message arrives and refuses with `future_time` (`details`: `time`, `stamp`, `pointer`), not admitted, so the agent corrects the text and sends again.
 
-Checked: `text` of `mail.send`, `summary` of `task.return`, `note` and `why` fields, when a role sends them. A session follows the rule as a role of its set does (7.3). Not checked: the owner's text, `title`, `body`, `words`, findings and reports, which hold logs, tables and quotes.
+The check covers `text` of `mail.send`, `body` of `task.comment`, `summary` of `task.return`, and `note` and `why` fields from a role. A session follows the rule as a role of its set does (7.3). The owner's text, task titles and descriptions, `words`, findings and reports are exempt.
 
 1. Left out: text inside closed «», “” or "" on one line, and Markdown code. A quote is somebody else's claim.
 2. A time is `HH:MM` from 00:00 to 23:59, with optional seconds, not touching another digit or colon.
@@ -1044,7 +1044,7 @@ The topic is for the window and the phone. Roles have no `events.subscribe` (con
 | `round_limit` | `round`, `max_rounds` | 5.2 |
 | `merge_refused` | `items`: each that fails or is pending, as `{name, task_id, reason}`, `task_id` null for the two about the whole update | 2.6, 5.5 |
 
-From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report` or `finding`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`.
+From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report` or `finding`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`, `already_archived`.
 
 ### 7.6 Schemas: `common.schema.json` additions
 

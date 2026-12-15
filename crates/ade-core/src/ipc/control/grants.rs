@@ -9,7 +9,7 @@ use crate::{
     wire::{
         JsonObject,
         agents::{AdapterRole, StartArgs},
-        common::{AuthScheme, Error, ErrorCode, Grant, Principal, Scope},
+        common::{AuthScheme, Error, ErrorCode, Grant, Principal, PrincipalKind, Scope},
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
         tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
@@ -865,6 +865,19 @@ pub(in crate::ipc) fn welcome(
             .into_iter()
             .collect();
     }
+    let solo_planner = features.tasks
+        && principal.kind == PrincipalKind::Cli
+        && principal.session.is_some()
+        && matches!(principal.set, Some(ControlSet::Pm | ControlSet::Lead))
+        && principal.project_id.as_ref().is_some_and(|project| {
+            service.store_handle().is_some_and(|store| {
+                let store = store.lock().expect("store poisoned");
+                crate::tasks::is_solo(&store, project).unwrap_or(false)
+                    && store.project(project).is_ok_and(|record| {
+                        record.is_some_and(|record| record.removed_at.is_none())
+                    })
+            })
+        });
     let mut grants: Vec<Grant> = Vec::new();
     for op in TABLE.iter().flat_map(|row| row.ops.iter().copied()) {
         if op == "agent.start with task" || !feature_enabled(features, op) {
@@ -884,6 +897,11 @@ pub(in crate::ipc) fn welcome(
             b'P' | b'M' => principal.project_id.as_ref().map(|id| Scope::Project {
                 project_id: id.clone(),
             }),
+            b'H' if op == "task.update" && solo_planner => {
+                principal.project_id.as_ref().map(|id| Scope::Project {
+                    project_id: id.clone(),
+                })
+            }
             b'T' => principal.project_id.as_ref().map(|id| Scope::Team {
                 project_id: id.clone(),
                 role_id: principal.role_id.clone(),

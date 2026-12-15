@@ -30,6 +30,7 @@ use crate::{
     },
 };
 
+mod board;
 mod mail;
 
 const BOUND: Duration = Duration::from_secs(8);
