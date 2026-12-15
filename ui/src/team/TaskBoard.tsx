@@ -679,20 +679,20 @@ export function TaskBoard(props: {
     group: string,
     lane?: () => readonly Task[],
   ) => (
-    <For each={items()}>
+    <For each={items()} keyed={(task) => task.id}>
       {(task) => (
         <TaskCard
           session={props.session}
-          task={task}
+          task={task()}
           opener={
             group && group !== "archive"
-              ? `board:${task.id}:${group}`
-              : `board:${task.id}`
+              ? `board:${task().id}:${group}`
+              : `board:${task().id}`
           }
-          childrenTasks={children().get(task.recordId ?? "") ?? []}
-          canMove={Boolean(lane && writable() && task.recordId)}
+          childrenTasks={children().get(task().recordId ?? "") ?? []}
+          canMove={Boolean(lane && writable() && task().recordId)}
           canAssign={Boolean(
-            sprintWritable() && task.recordId && !task.board?.archived_at,
+            sprintWritable() && task().recordId && !task().board?.archived_at,
           )}
           busy={busy()}
           lane={lane?.()}
@@ -1116,7 +1116,7 @@ export function TaskBoard(props: {
                   aria-labelledby={backlogHeading}
                 >
                   <header class="board-column-head">
-                    <h4 id={backlogHeading}>{sprintText.backlog}</h4>
+                    <h4 id={backlogHeading}>{sprintText.unassigned}</h4>
                     <Show when={backlog().length}>
                       <span class="count">
                         {strings.number(backlog().length)}
@@ -1125,7 +1125,7 @@ export function TaskBoard(props: {
                   </header>
                   <Show
                     when={backlog().length}
-                    fallback={<p class="muted">{sprintText.noBacklog}</p>}
+                    fallback={<p class="muted">{sprintText.noUnassigned}</p>}
                   >
                     <ol class="board-cards" aria-labelledby={backlogHeading}>
                       {cards(

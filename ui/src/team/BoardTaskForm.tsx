@@ -224,7 +224,7 @@ export function BoardTaskForm(props: {
               disabled={busy()}
               onChange={setSprint}
               options={[
-                { value: "", label: sprintText.backlog },
+                { value: "", label: sprintText.unassigned },
                 ...sprintOptions(sprints?.assignable() ?? []),
                 ...(sprint() &&
                 !sprints?.assignable().some((item) => item.id === sprint())

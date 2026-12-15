@@ -109,9 +109,18 @@
 }
 
 .sprint-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
   padding: var(--space-2);
   border: 1px solid var(--border);
   border-radius: 0.5rem;
+}
+
+.sprint-row-label {
+  flex: none;
+  font-size: var(--text-sm);
 }
 
 .sprint-backlog {

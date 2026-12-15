@@ -33,7 +33,7 @@
 }
 
 @container (max-width: 25rem) {
-  .board-heading-actions {
+  .board-heading-actions:has(> button + button) {
     flex-basis: 100%;
   }
 }

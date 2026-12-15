@@ -305,17 +305,24 @@ export function SprintHeader(props: {
 }
 
 function SprintTaskRows(props: {
-  tasks: readonly Pick<Common_SprintTask, "key" | "title">[];
+  tasks: readonly (Pick<Common_SprintTask, "key" | "title"> & {
+    label?: string;
+  })[];
 }) {
   return (
     <ul class="sprint-rows">
       <For each={props.tasks}>
         {(task) => (
-          <li class="sprint-row sprint-title" title={task.title}>
-            <span class="task-id" translate="no">
-              {task.key}
-            </span>{" "}
-            {task.title}
+          <li class="sprint-row" title={task.title}>
+            <span class="sprint-title">
+              <span class="task-id" translate="no">
+                {task.key}
+              </span>{" "}
+              {task.title}
+            </span>
+            <Show when={task.label}>
+              <span class="sprint-row-label muted">{task.label}</span>
+            </Show>
           </li>
         )}
       </For>
@@ -355,7 +362,11 @@ export function SprintCompletion(props: {
   const staying = createMemo(() =>
     props.tasks
       .filter((task) => boardStatus(task) === "done" || task.board?.archived_at)
-      .map((task) => ({ key: task.id, title: task.title })),
+      .map((task) => ({
+        key: task.id,
+        title: task.title,
+        label: task.board?.archived_at ? board.archived : board.columns.done,
+      })),
   );
   let request = 0;
   let disposed = false;
@@ -443,7 +454,7 @@ export function SprintCompletion(props: {
           value={destination()}
           disabled={busy()}
           options={[
-            { value: "", label: text.backlog },
+            { value: "", label: board.columns.backlog },
             ...sprintOptions(planned()),
             ...(!eligible()
               ? [
@@ -541,9 +552,9 @@ export function SprintOutcome(props: {
   const id = props.sprint.id;
   const [outcome, setOutcome] = createSignal(props.saved?.outcome);
   const [failed, setFailed] = createSignal(false);
-  const groups = createMemo(() => {
+  const summary = createMemo(() => {
     const saved = outcome();
-    if (!saved) return [];
+    if (!saved) return;
     const done: Common_SprintTask[] = [];
     const archived: Common_SprintTask[] = [];
     const moved = new Map<string | null, Common_SprintTask[]>();
@@ -557,17 +568,22 @@ export function SprintOutcome(props: {
         else moved.set(result.destination_id, [task]);
       }
     }
-    return [
+    const groups = [
       { title: board.columns.done, tasks: done },
       ...[...moved].map(([id, tasks]) => {
         const destination = id
           ? (props.sprints.list().find((item) => item.id === id)?.name ??
             text.missingSprint)
-          : text.backlog;
+          : board.columns.backlog;
         return { title: text.movedTo(destination), tasks };
       }),
       { title: board.archived, tasks: archived },
     ].filter((group) => group.tasks.length);
+    return {
+      groups,
+      done: done.length,
+      total: saved.tasks.length - archived.length,
+    };
   });
   const load = async () => {
     setFailed(false);
@@ -589,21 +605,16 @@ export function SprintOutcome(props: {
   return (
     <section class="sprint-panel">
       <h4>{text.outcome}</h4>
-      <Show when={outcome()}>
+      <Show when={summary()}>
         {(saved) => (
           <Show
-            when={saved().tasks.length}
+            when={saved().groups.length}
             fallback={<p class="muted">{text.noTasks}</p>}
           >
-            <p class="muted">
-              {text.progress(
-                saved().tasks.filter(
-                  (task) => outcomeOf(task, saved()).kind === "done",
-                ).length,
-                saved().tasks.length,
-              )}
-            </p>
-            <For each={groups()}>
+            <Show when={saved().total}>
+              <p class="muted">{text.progress(saved().done, saved().total)}</p>
+            </Show>
+            <For each={saved().groups}>
               {(group) => (
                 <div class="sprint-panel-body">
                   <h5 class="sprint-title" title={group.title}>

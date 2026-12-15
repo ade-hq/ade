@@ -605,7 +605,7 @@ async function capture(
   info: TestInfo,
   name: string,
   extraText = "",
-  wrappedWord = "",
+  clippedWord = "",
 ) {
   await page.evaluate(() => {
     window.scrollTo({ left: 0, top: 0, behavior: "instant" });
@@ -614,17 +614,25 @@ async function capture(
       ?.scrollTo({ left: 0, top: 0, behavior: "instant" });
   });
   const problems = await page.evaluate(
-    ({ extraText, wrappedWord }) => {
+    ({ extraText, clippedWord }) => {
       const problems: string[] = [];
       if (document.documentElement.scrollWidth > innerWidth)
         problems.push("Document scrolls sideways");
       const projectBody = document.querySelector(".project-body");
       if (
-        wrappedWord &&
+        clippedWord &&
         projectBody &&
         projectBody.scrollWidth > projectBody.clientWidth
       )
         problems.push("Project body scrolls sideways");
+      if (clippedWord) {
+        for (const card of document.querySelectorAll<HTMLElement>(
+          "[data-board-card]",
+        )) {
+          if (card.scrollWidth > card.clientWidth)
+            problems.push(`Card ${card.dataset.boardCard} scrolls sideways`);
+        }
+      }
       const nodes = document.querySelectorAll<HTMLElement>(
         ".board-card-name, .board-column h4, .board-form label, .board-comment, .board-description p" +
           extraText,
@@ -635,32 +643,17 @@ async function capture(
         while (walker.nextNode()) {
           const node = walker.currentNode;
           for (const word of (node.textContent ?? "").matchAll(/\p{L}+/gu)) {
+            if (word[0] === clippedWord) continue;
             const range = new Range();
             range.setStart(node, word.index ?? 0);
             range.setEnd(node, (word.index ?? 0) + word[0].length);
-            const rects = range.getClientRects();
-            if (word[0] === wrappedWord) {
-              const bounds = element.getBoundingClientRect();
-              if (rects.length < 2)
-                problems.push("The long sprint fixture title did not wrap");
-              if (
-                Array.from(rects).some(
-                  (rect) =>
-                    rect.left < bounds.left || rect.right > bounds.right,
-                )
-              )
-                problems.push(
-                  "The long sprint fixture title overflows its card",
-                );
-            } else if (rects.length > 1) {
-              problems.push(word[0]);
-            }
+            if (range.getClientRects().length > 1) problems.push(word[0]);
           }
         }
       }
       return problems;
     },
-    { extraText, wrappedWord },
+    { extraText, clippedWord },
   );
   expect.soft(problems).toEqual([]);
   await shot(page, {
@@ -675,7 +668,7 @@ function captureSprint(page: Page, info: TestInfo, name: string) {
     page,
     info,
     name,
-    ", .sprint-title, .sprint-goal, .sprint-panel label, .sprint-facts li, .sprint-options .dropdown-option-label",
+    ", .sprint-title, .sprint-goal, .sprint-panel label, .sprint-facts li, .sprint-options .dropdown-option-label, .sprint-row-label",
     sprintStressTitle,
   );
 }
@@ -919,6 +912,7 @@ const sprintCopy = {
     newSprint: "New sprint",
     newTask: "New task",
     progress: "1 of 3 done",
+    savedProgress: "1 of 2 done",
     search: "Search tasks",
     searchName: "Search by title or key",
     complete: "Complete sprint",
@@ -926,10 +920,12 @@ const sprintCopy = {
     changed: "The list changed. Check it before completing the sprint.",
     start: "Start sprint",
     active: "Active",
-    backlog: "Sprint backlog",
+    unassigned: "Not in a sprint",
     outcome: "Sprint outcome",
     archived: "Archived",
-    activeAlready: "Active sprint:",
+    done: "Done",
+    activeAlready: (name: string) =>
+      `You can start this after “${name}” is completed`,
     inProgress: "Payment history improvements",
     planned: "Billing and support follow-up",
     goal: "Make it easier to find refunds and explain payment changes.",
@@ -940,6 +936,7 @@ const sprintCopy = {
     newSprint: "Новый спринт",
     newTask: "Новая задача",
     progress: "Выполнено 1 из 3",
+    savedProgress: "Выполнено 1 из 2",
     search: "Поиск задач",
     searchName: "Поиск по названию или номеру",
     complete: "Завершить спринт",
@@ -947,10 +944,12 @@ const sprintCopy = {
     changed: "Список изменился. Проверьте его перед завершением.",
     start: "Начать спринт",
     active: "Активный",
-    backlog: "Бэклог спринтов",
+    unassigned: "Без спринта",
     outcome: "Итоги спринта",
     archived: "Архив",
-    activeAlready: "Активный спринт:",
+    done: "Готово",
+    activeAlready: (name: string) =>
+      `Начать можно после завершения спринта «${name}»`,
     inProgress: "Улучшения истории платежей",
     planned: "Доработки платежей и поддержки",
     goal: "Упростить поиск возвратов и объяснить изменения платежей.",
@@ -1129,14 +1128,18 @@ for (const width of [390, 1024, 1200, 1440]) {
           page.getByRole("heading", { name: copy.planned }),
         ).toBeVisible();
         await expect(
-          page.getByRole("heading", { name: copy.backlog }),
+          page.getByRole("heading", { name: copy.unassigned }),
         ).toBeVisible();
         await expect(
-          page.getByText(`${copy.activeAlready} ${copy.inProgress}`),
+          page.getByText(copy.activeAlready(copy.inProgress), { exact: true }),
         ).toBeVisible();
         await expect(
           page.getByRole("button", { name: copy.start }),
         ).toHaveCount(0);
+        const longCard = page.locator('[data-board-card="PAY-73"]');
+        await expect
+          .soft(longCard.getByRole("button", { name: /^PAY-73 / }))
+          .toHaveAccessibleName(`PAY-73 ${sprintStressTitle}`);
         await captureSprint(page, info, `sprint-${locale}-planning`);
         if (width === 390 && browserName === "chromium") {
           await page.setViewportSize({ width: 320, height: 844 });
@@ -1168,9 +1171,28 @@ for (const width of [390, 1024, 1200, 1440]) {
         ).toBeFocused();
         await chooseByKeyboard(page, copy.destination, 1);
         await expect(completion).toContainText("PAY-75");
-        await expect(completion).toContainText("PAY-74");
+        const stayLabel = (key: string) =>
+          completion
+            .getByRole("listitem")
+            .filter({ hasText: key })
+            .locator(".sprint-row-label");
+        await expect(stayLabel("PAY-74")).toHaveText(copy.done);
+        await expect(stayLabel("PAY-76")).toHaveText(copy.archived);
         await expect(finish).toBeEnabled();
-        if (width === 390) await expectCenteredSprintActions(completion);
+        if (width === 390) {
+          await expectCenteredSprintActions(completion);
+          await expect(createButtons).toHaveText([copy.newSprint]);
+          expect(
+            await createButtons.first().evaluate((button) => {
+              const heading = button
+                .closest(".board-heading")
+                ?.querySelector("h3")
+                ?.getBoundingClientRect();
+              const action = button.getBoundingClientRect();
+              return heading && action.top < heading.bottom;
+            }),
+          ).toBe(true);
+        }
         await captureSprint(page, info, `sprint-${locale}-completing`);
 
         await page.keyboard.press("Tab");
@@ -1183,11 +1205,15 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(completion.locator(".sprint-rows").last()).toContainText(
           "PAY-75",
         );
+        await expect(stayLabel("PAY-75")).toHaveText(copy.archived);
         await expect(finish).toBeFocused();
         await captureSprint(page, info, `sprint-${locale}-changed`);
         await page.keyboard.press("Enter");
         await expect(
           page.getByRole("heading", { name: copy.outcome }),
+        ).toBeVisible();
+        await expect(
+          page.getByText(copy.savedProgress, { exact: true }),
         ).toBeVisible();
         await expect(
           page.locator(".sprint-row").filter({ hasText: "PAY-75" }),
@@ -1288,9 +1314,7 @@ test("keeps a refused sprint draft and edits it in a solo project", async ({
     .locator('[data-board-card="SITE-1"]');
   await expect(member).toBeVisible();
   await member.getByRole("button", { name: "Move SITE-1" }).click();
-  await member
-    .getByRole("button", { name: "Return to sprint backlog" })
-    .click();
+  await member.getByRole("button", { name: "Remove from sprint" }).click();
   await expect(card).toBeVisible();
   await expect(member).toHaveCount(0);
 });
