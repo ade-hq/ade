@@ -1,6 +1,8 @@
 //! Core registry of external local model runtimes. ADE opens no listener and owns no daemon.
 
 mod ollama;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
 
 use std::{
     path::PathBuf,
