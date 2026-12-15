@@ -44,6 +44,15 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     until(label, () =>
       all(selector).find((item) => shown(item) && text(item).includes(label)),
     );
+  const switchProject = async (name) => {
+    await open("projects");
+    const navigation = await until(
+      "the project list or back button",
+      () => visible("#projects") ?? visible(".project-page .back"),
+    );
+    if (navigation.matches(".back")) navigation.click();
+    await openProject(name);
+  };
   const usageScope = (scope, by = null) => {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({ scope, by })) {
@@ -179,9 +188,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     { scroll: true },
   );
 
-  await open("projects");
-  if (!visible("#projects")) (await requireView(".project-page .back")).click();
-  await openProject(fixture.companion);
+  await switchProject(fixture.companion);
   await projectPanel(labels.team);
   await capture("worst-team", ".roster-table[data-live]");
   await projectPanel(labels.terminals);
@@ -198,9 +205,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await requireText(".role-view-dialogue", "Focus stays on Reset.");
   await capture("worst-role-dialogue", ".role-view-dialogue:not([hidden])");
 
-  await open("projects");
-  if (!visible("#projects")) (await requireView(".project-page .back")).click();
-  await openProject(fixture.empty);
+  await switchProject(fixture.empty);
   await projectPanel(labels.tasks);
   await capture("empty-board", ".built-in-board");
   await projectPanel(labels.team);
