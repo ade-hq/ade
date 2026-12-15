@@ -65,6 +65,19 @@ export function createSprints(actions: SprintActions) {
 
 export type ProjectSprints = ReturnType<typeof createSprints>;
 
+export function completedSprintForDoneTask(
+  sprints: ProjectSprints | undefined,
+  task: Pick<Task, "board"> | undefined,
+) {
+  const board = task?.board;
+  if (board?.status !== "done" || !board.sprint_id) return;
+  return sprints
+    ?.list()
+    .find(
+      (sprint) => sprint.id === board.sprint_id && sprint.state === "completed",
+    );
+}
+
 export function sprintOptions(sprints: readonly Common_Sprint[]) {
   return sprints.map((sprint) => ({
     value: sprint.id,

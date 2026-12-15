@@ -8,6 +8,7 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
+import { CoreError } from "../ipc/client";
 import type {
   Common_Sprint,
   Common_SprintDetails,
@@ -40,6 +41,7 @@ export function SprintEditor(props: {
   opener?: HTMLButtonElement;
   onCancel: () => void;
   onSave: (sprint: Common_Sprint) => void;
+  onAlreadyCompleted?: (id: string) => Promise<void>;
 }) {
   const today = calendarDate();
   const sprint = props.sprint;
@@ -76,13 +78,15 @@ export function SprintEditor(props: {
       props.onSave(saved);
     } catch (error) {
       setError(error);
+      if (sprint && sprintErrorReason(error) === "sprint_completed")
+        void props.onAlreadyCompleted?.(sprint.id);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <section class="sprint-panel" aria-labelledby={formId}>
+    <section class="sprint-panel sprint-editor" aria-labelledby={formId}>
       <h4 id={formId}>{sprint ? text.edit : text.new}</h4>
       <form
         class="board-form"
@@ -338,6 +342,7 @@ export function SprintCompletion(props: {
   opener?: HTMLButtonElement;
   onCancel: () => void;
   onComplete: (sprint: Common_Sprint) => void;
+  onAlreadyCompleted: (id: string) => Promise<void>;
 }) {
   const headingId = createUniqueId();
   const destinationId = createUniqueId();
@@ -346,6 +351,7 @@ export function SprintCompletion(props: {
   const [preview, setPreview] = createSignal<Common_sprint_preview_result>();
   const [loading, setLoading] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
   const [changed, setChanged] = createSignal(false);
   const [readFailed, setReadFailed] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
@@ -355,9 +361,8 @@ export function SprintCompletion(props: {
     planned().some((sprint) => sprint.id === destination()) || !destination();
   const canComplete = () =>
     props.writable &&
-    props.sprint.state === "active" &&
     Boolean(preview()) &&
-    eligible() &&
+    (retrying() || (props.sprint.state === "active" && eligible())) &&
     !busy();
   const staying = createMemo(() =>
     props.tasks
@@ -400,10 +405,12 @@ export function SprintCompletion(props: {
         target || null,
       );
       if (turn === request && !disposed) setPreview(next);
-    } catch {
+    } catch (error) {
       if (turn !== request || disposed) return;
       setReadFailed(true);
-      if (target) void props.sprints.refresh();
+      if (sprintErrorReason(error) === "sprint_not_active")
+        void props.onAlreadyCompleted(props.sprint.id);
+      else if (target) void props.sprints.refresh();
     } finally {
       if (turn === request && !disposed) setLoading(false);
     }
@@ -427,13 +434,18 @@ export function SprintCompletion(props: {
       else props.sprints.record(completed);
     } catch (error) {
       if (disposed) return;
+      const needsReplay =
+        !(error instanceof CoreError) || error.code === "op_in_progress";
+      setRetrying(needsReplay);
       const replacement = changedPreview(error, submitted);
       if (replacement) {
         setPreview(replacement);
         setChanged(true);
       } else {
         setError(error);
-        void props.sprints.refresh();
+        if (sprintErrorReason(error) === "sprint_not_active")
+          void props.onAlreadyCompleted(props.sprint.id);
+        else if (!needsReplay) void props.sprints.refresh();
       }
     } finally {
       if (!disposed) setBusy(false);
@@ -452,7 +464,7 @@ export function SprintCompletion(props: {
           label={text.destination}
           class="sprint-options"
           value={destination()}
-          disabled={busy()}
+          disabled={busy() || retrying()}
           options={[
             { value: "", label: board.columns.backlog },
             ...sprintOptions(planned()),
@@ -468,7 +480,7 @@ export function SprintCompletion(props: {
           ]}
           onChange={(id) => void load(id)}
         />
-        <Show when={!eligible()}>
+        <Show when={!eligible() && !retrying()}>
           <p class="role-error" role="alert">
             {text.destinationChanged}
           </p>

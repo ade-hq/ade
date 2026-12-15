@@ -23,7 +23,7 @@ import {
 } from "./board";
 import { TeamBack } from "./parts";
 import type { TeamSession } from "./session";
-import { sprintOptions } from "./sprints";
+import { completedSprintForDoneTask, sprintOptions } from "./sprints";
 import { isClosed, type Task } from "./team-source";
 
 const text = strings.team.board;
@@ -48,6 +48,7 @@ export function BoardTaskForm(props: {
   const [sprint, setSprint] = createSignal(
     original ? initial.sprint : (props.sprintId ?? ""),
   );
+  const completedSprint = () => completedSprintForDoneTask(sprints, props.task);
   const [assignees, setAssignees] = createSignal<Assignee[]>([
     ...initial.assignees,
   ]);
@@ -129,7 +130,7 @@ export function BoardTaskForm(props: {
         status: status(),
         labels: labels(),
         pullRequest: pullRequest(),
-        sprint: sprint(),
+        sprint: completedSprint() ? initial.sprint : sprint(),
         assignees: assignees(),
       });
       if (Object.keys(patch).length) await actions.update(original.id, patch);
@@ -213,33 +214,54 @@ export function BoardTaskForm(props: {
             />
           </div>
         </div>
-        <Show when={sprints && (sprints.assignable().length || sprint())}>
+        <Show
+          when={
+            sprints &&
+            (sprints.assignable().length || sprint() || completedSprint())
+          }
+        >
           <div class="role-field">
             <label for={ids.sprint}>{sprintText.picker}</label>
-            <Dropdown
-              id={ids.sprint}
-              label={sprintText.picker}
-              class="sprint-options"
-              value={sprint()}
-              disabled={busy()}
-              onChange={setSprint}
-              options={[
-                { value: "", label: sprintText.unassigned },
-                ...sprintOptions(sprints?.assignable() ?? []),
-                ...(sprint() &&
-                !sprints?.assignable().some((item) => item.id === sprint())
-                  ? [
-                      {
-                        value: sprint(),
-                        label:
-                          sprints?.list().find((item) => item.id === sprint())
-                            ?.name ?? sprintText.missingSprint,
-                        disabled: true,
-                      },
-                    ]
-                  : []),
-              ]}
-            />
+            <Show
+              when={completedSprint()}
+              fallback={
+                <Dropdown
+                  id={ids.sprint}
+                  label={sprintText.picker}
+                  class="sprint-options"
+                  value={sprint()}
+                  disabled={busy()}
+                  onChange={setSprint}
+                  options={[
+                    { value: "", label: sprintText.unassigned },
+                    ...sprintOptions(sprints?.assignable() ?? []),
+                    ...(sprint() &&
+                    !sprints?.assignable().some((item) => item.id === sprint())
+                      ? [
+                          {
+                            value: sprint(),
+                            label:
+                              sprints
+                                ?.list()
+                                .find((item) => item.id === sprint())?.name ??
+                              sprintText.missingSprint,
+                            disabled: true,
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              }
+            >
+              {(sprint) => (
+                <input
+                  id={ids.sprint}
+                  class="role-input"
+                  value={sprint().name}
+                  readonly
+                />
+              )}
+            </Show>
           </div>
         </Show>
         <div class="role-field">

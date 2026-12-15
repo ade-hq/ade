@@ -34,7 +34,7 @@ import {
   SprintOutcome,
   startSprintError,
 } from "./SprintPanel";
-import { sprintOptions } from "./sprints";
+import { completedSprintForDoneTask, sprintOptions } from "./sprints";
 import { outcomeLabel } from "./TaskParts";
 import type { Task } from "./team-source";
 
@@ -128,7 +128,7 @@ function TaskCard(props: {
   lane?: readonly Task[];
   onDrag: (id: string | null) => void;
   onMove: (task: Task, move: Move) => void;
-  onAssigned: (taskId: string) => void;
+  onAssigned: (taskId: string, opener: string) => void;
   onOpen: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
@@ -160,18 +160,20 @@ function TaskCard(props: {
   let menuToggle: HTMLButtonElement | undefined;
   const assign = async (destination: string | null) => {
     if (!props.session.board || !props.canAssign || assigning()) return;
+    const { id } = props.task;
+    const opener = props.opener;
     const before = document.activeElement;
     setAssigning(true);
     setAssignmentError("");
     try {
-      await props.session.board.update(props.task.id, {
+      await props.session.board.update(id, {
         board: { sprint_id: destination },
       });
       if (
         document.activeElement === document.body ||
         document.activeElement === before
       )
-        props.onAssigned(props.task.id);
+        props.onAssigned(id, opener);
     } catch (error) {
       setAssignmentError(boardError(error));
       void props.session.sprints?.refresh();
@@ -424,6 +426,7 @@ export function TaskBoard(props: {
   const [starting, setStarting] = createSignal(false);
   const [startError, setStartError] = createSignal("");
   const [completed, setCompleted] = createSignal<Common_Sprint>();
+  const [completedElsewhere, setCompletedElsewhere] = createSignal<string>();
   const [backlogLimit, setBacklogLimit] = createSignal(backlogPage);
   const backlogHeading = createUniqueId();
   let sprintOpener: HTMLButtonElement | undefined;
@@ -584,6 +587,27 @@ export function TaskBoard(props: {
     setStartError("");
     setMode(undefined);
   };
+  const refreshCompletedSprint = async (id: string) => {
+    const editing = mode();
+    await sprints?.refresh();
+    if (
+      !mounted ||
+      mode() !== editing ||
+      selected()?.id !== id ||
+      selected()?.state !== "completed"
+    )
+      return;
+    const focused = document.activeElement;
+    if (
+      focused === document.body ||
+      (focused &&
+        root?.contains(focused) &&
+        focused.closest(".sprint-editor, .sprint-completion"))
+    )
+      focusAfter(focusSprint);
+    setCompletedElsewhere(id);
+    setMode(undefined);
+  };
   const start = async () => {
     const sprint = selected();
     if (
@@ -692,20 +716,32 @@ export function TaskBoard(props: {
           childrenTasks={children().get(task().recordId ?? "") ?? []}
           canMove={Boolean(lane && writable() && task().recordId)}
           canAssign={Boolean(
-            sprintWritable() && task().recordId && !task().board?.archived_at,
+            sprintWritable() &&
+            task().recordId &&
+            !task().board?.archived_at &&
+            !completedSprintForDoneTask(sprints, task()),
           )}
           busy={busy()}
           lane={lane?.()}
           onDrag={onDrag}
           onMove={(task, target) => void move(task, target, true)}
-          onAssigned={(id) => {
+          onAssigned={(id, opener) => {
             setNotice(sprintText.assigned);
-            focusAfter(
-              () =>
+            focusAfter(() => {
+              const title = root?.querySelector<HTMLElement>(
+                `[data-opener="${CSS.escape(opener)}"]`,
+              );
+              return (
+                title
+                  ?.closest("[data-board-card]")
+                  ?.querySelector<HTMLElement>("[data-board-move]") ??
+                title ??
                 root?.querySelector<HTMLElement>(
                   `[data-board-move="${CSS.escape(id)}"]`,
-                ) ?? focusSprint(),
-            );
+                ) ??
+                focusSprint()
+              );
+            });
           }}
           onOpen={props.onOpenTask}
         />
@@ -898,6 +934,15 @@ export function TaskBoard(props: {
               />
             )}
           </Show>
+          <Show
+            when={
+              completedElsewhere() && completedElsewhere() === selected()?.id
+            }
+          >
+            <div class="sprint-panel" role="status">
+              <p class="muted">{sprintText.completedElsewhere}</p>
+            </div>
+          </Show>
           <Show when={mode() === "edit" && selected() && sprints}>
             {(model) => (
               <SprintEditor
@@ -906,6 +951,7 @@ export function TaskBoard(props: {
                 opener={sprintOpener}
                 onCancel={closeMode}
                 onSave={saveSprint}
+                onAlreadyCompleted={refreshCompletedSprint}
               />
             )}
           </Show>
@@ -920,6 +966,7 @@ export function TaskBoard(props: {
                     writable={sprintWritable()}
                     opener={sprintOpener}
                     onCancel={closeMode}
+                    onAlreadyCompleted={refreshCompletedSprint}
                     onComplete={(result) => {
                       setCompleted(result);
                       saveSprint(result);
@@ -1084,12 +1131,12 @@ export function TaskBoard(props: {
                 </Show>
                 <Show when={props.filters.view === "people"}>
                   <div class="board-groups">
-                    <For each={groups()}>
-                      {([key, group]) => (
+                    <For each={groups()} keyed={([key]) => key}>
+                      {(entry) => (
                         <section class="board-column">
-                          <h4>{group.label}</h4>
-                          <ol class="board-cards" aria-label={group.label}>
-                            {cards(() => group.tasks, key)}
+                          <h4>{entry()[1].label}</h4>
+                          <ol class="board-cards" aria-label={entry()[1].label}>
+                            {cards(() => entry()[1].tasks, entry()[0])}
                           </ol>
                         </section>
                       )}

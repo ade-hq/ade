@@ -1518,6 +1518,8 @@ export const ru: typeof en = {
       changed: "Список изменился. Проверьте его перед завершением.",
       destinationChanged: "Выберите запланированный спринт или бэклог.",
       finished: "Спринт завершён.",
+      completedElsewhere:
+        "Спринт завершили в другом сеансе. Ниже показаны его итоги.",
       unassigned: "Без спринта",
       addNamed: (name: string) => `В спринт «${name}»`,
       remove: "Убрать из спринта",

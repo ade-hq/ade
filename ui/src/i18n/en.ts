@@ -1515,6 +1515,8 @@ export const en = {
       changed: "The list changed. Check it before completing the sprint.",
       destinationChanged: "Choose a planned sprint or the backlog.",
       finished: "Sprint completed.",
+      completedElsewhere:
+        "This sprint was completed elsewhere. Its saved outcome is shown below.",
       unassigned: "Not in a sprint",
       addNamed: (name: string) => `Add to ${name}`,
       remove: "Remove from sprint",
