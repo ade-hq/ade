@@ -221,3 +221,102 @@ async fn hosted_whisper_import_transcribes_a_public_domain_recording() {
     );
     assert!(path.exists());
 }
+
+fn transcript_fixture() -> (
+    tempfile::TempDir,
+    Meetings,
+    Selection,
+    Meeting,
+    Vec<Segment>,
+) {
+    let scratch = tempfile::tempdir().unwrap();
+    let (platform, _) =
+        ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(scratch.path())).unwrap();
+    let store = Meetings::new(platform.paths);
+    let selection = Selection {
+        project_id: Uuid::now_v7().to_string(),
+        meeting_id: Uuid::now_v7().to_string(),
+        offset: None,
+    };
+    let record = Meeting {
+        id: selection.meeting_id.clone(),
+        title: "Team daily".into(),
+        date: "2026-12-15".into(),
+        source: Source::Mixed,
+        track_count: 1,
+        status: Status::Processing,
+        keep_audio: false,
+        audio_present: false,
+        transcript_present: false,
+        segment_count: 0,
+        failure: None,
+    };
+    let segments = (0..=PAGE)
+        .map(|index| Segment {
+            track: 0,
+            speaker: None,
+            start_ms: index as u64 * 1000,
+            end_ms: index as u64 * 1000 + 1000,
+            text: "Machine text".into(),
+        })
+        .collect();
+    let directory = store
+        .project(&selection.project_id)
+        .join(&selection.meeting_id);
+    store.paths.ensure_private_dir(&directory).unwrap();
+    (scratch, store, selection, record, segments)
+}
+
+#[test]
+fn transcript_view_reads_private_edits_on_every_page() {
+    let (_scratch, store, mut selection, mut record, segments) = transcript_fixture();
+    let directory = store
+        .project(&selection.project_id)
+        .join(&selection.meeting_id);
+    store.finish(&directory, &mut record, &segments).unwrap();
+    let before = fs::read(directory.join(TRANSCRIPT)).unwrap();
+    fs::write(
+        directory.join("edits.json"),
+        br#"{"speakers":{"0":"Ana"},"segments":{"60":"Edited text"}}"#,
+    )
+    .unwrap();
+
+    let first = serde_json::to_value(store.view(&selection).unwrap()).unwrap();
+    assert_eq!(first["segments"][0]["speaker_name"], "Ana");
+    assert_eq!(first["segments"][0]["text"], "Machine text");
+    assert!(first["segments"][0].get("edited_text").is_none());
+    selection.offset = Some(PAGE);
+    let second = serde_json::to_value(store.view(&selection).unwrap()).unwrap();
+    assert_eq!(second["segments"][0]["speaker_name"], "Ana");
+    assert_eq!(second["segments"][0]["text"], "Machine text");
+    assert_eq!(second["segments"][0]["edited_text"], "Edited text");
+    assert_eq!(fs::read(directory.join(TRANSCRIPT)).unwrap(), before);
+}
+
+#[test]
+fn settled_import_can_be_deleted_as_soon_as_it_reads_ready() {
+    let (_scratch, store, selection, mut record, segments) = transcript_fixture();
+    let directory = store
+        .project(&selection.project_id)
+        .join(&selection.meeting_id);
+    let (cancel, signal) = watch::channel(false);
+    store.state.lock().unwrap().active = Some(Active {
+        directory: directory.clone(),
+        cancel: Some(cancel),
+    });
+    let job = Job::new(signal, Instant::now() + JOB_LIMIT);
+    store.settle(&directory, &mut record, Ok(segments), &job);
+
+    assert_eq!(
+        store.view(&selection).unwrap().meeting.status,
+        Status::Ready
+    );
+    store
+        .delete(&Remove {
+            project_id: selection.project_id,
+            meeting_id: selection.meeting_id,
+            target: RemoveTarget::Meeting,
+        })
+        .unwrap();
+    assert!(!directory.exists());
+}
