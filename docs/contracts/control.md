@@ -2,7 +2,7 @@
 
 Task ADE-138, 2026-12-12. Contract only: no product code. The cards of section 12 build against it. It covers the surface an agent uses to run a team from inside ADE: the `ade` program, the operations it calls, who may call them, and when the owner is asked first. It extends `docs/contracts/core-ipc.md` ("core-ipc N") and uses what `adapters.md` ("adapters N"), `accounts.md` ("accounts N"), `handover.md` ("handover N"), `projects.md` ("projects N"), `usage.md` ("usage N") and `platform.md` ("platform N") already define. `tasks.md` is "tasks N".
 
-Ownership. This document owns the `ade` program, the callers other than the owner's window and phone, the operation sets, approvals, CLI sessions, the result of a launch, the rule for typing into a role tab, waiting for a tab, and reaping finished workers. The operations that already exist keep their meaning in their own contracts; this one says who may call them and what changes for those callers. `docs/contracts/tasks.md` (ADE-139) owns the task journal, role mail and receipts, and refers to the operation sets of section 4 by name (section 11).
+Ownership. This document owns the `ade` program, the callers other than the owner's window and phone, the operation sets, approvals, CLI sessions, the result of a launch, the boundary for input to a role tab, waiting for a tab, and reaping finished workers. The operations that already exist keep their meaning in their own contracts; this one says who may call them and what changes for those callers. `docs/contracts/tasks.md` (ADE-139) owns the task journal, role mail and receipts, and refers to the operation sets of section 4 by name (section 11).
 
 Words. A "role" is a seat of a project with its role tab (adapters 1.1). A "set" is one of the six operation sets of section 4. A "starter" is who started a role: another role, the CLI outside a role tab, or the owner. "Caller" is the principal of a connection. "At rest" is defined in 7.1. "Outside" means outside a role tab: the owner's shell, a script, or an agent that another program started. "My inference" marks a conclusion the cited source does not state. "Must" binds the implementation.
 
@@ -20,7 +20,7 @@ Read on main on 2026-12-12.
 | Containment | On Linux every role tab gets its own cgroup when the core has a delegated one. Without it (no systemd user manager) every tab is only a session (platform 11.7). The choice is made once per core process. | `crates/ade-platform/src/linux/process.rs` `delegated` |
 | Launch | A tab is `running` as soon as its process exists. A client that waits at its trust dialog runs no hook, so nothing on the wire says whether the brief arrived (adapters 5.3, note `hooks_pending`). | `pty/lifecycle.rs` |
 | Worktrees | `worktree.list`, `worktree.create`, `worktree.remove` with base, holder, cleanliness and merge checks. | core-ipc 4.4 |
-| Typing | One writer per generation. The handover types one line and a carriage return under a hold, and takes a `UserPromptSubmit` report as proof (handover 2.5). Everything else goes through `terminal.input`, which needs a `control` attachment and claims the tab's size. | `pty/input.rs`, `pty/handover_note.rs` |
+| Input (ADE-220 audit) | The handover note request and the Claude mailbox nudge write through the PTY. The reserved `terminal.send` request returns `unsupported`. Section 7.2 supersedes both PTY delivery paths. | `pty/lifecycle/handovers.rs`, `tasks/nudge.rs`, `pty/typed.rs`, `ipc/dispatch.rs` |
 | End of a turn | Confirmed idle for Claude Code (adapters 6.1). For Codex, an `agent-turn-complete` report after the tab's latest input (accounts 4.4). Nothing for Qwen Code and Antigravity. | `pty/mod.rs` `turn_ended`, `pty/lifecycle/gates.rs` |
 | Text of a tab | The core's emulator holds the screen and up to 1,000 lines of history (core-ipc 5.1). No operation returns it as text. `dialogue.read` returns the conversation of a role tab (adapters 13). | `pty/screen.rs` |
 | Programs | One binary answers as the core, the hook forwarder, `ade-memory` and `ade-mcp`, chosen by a flag or by the name it was started under; the names are links in `<data>/bin`. No `ade` program exists. | `crates/ade-core/src/main.rs`, `ade_memory::launcher::install_link` |
@@ -81,7 +81,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 2 | Wrong usage; nothing was sent. | Fix the command. |
 | 3 | Not allowed: `permission_denied`, `unauthenticated`, `capability_revoked`, `session_expired`. | Ask the role whose set allows it. |
 | 4 | `ade terminal wait` ended with no event. | Wait again. |
-| 5 | The outcome is unknown or unconfirmed: a launch whose brief is not confirmed (6.4), a stop that left possible survivors, a message without proof (7.2), a lost answer. | Look before repeating. |
+| 5 | The outcome is unknown or unconfirmed: a launch whose brief is not confirmed (6.4), a stop that left possible survivors, mail whose delivery wait expired (tasks 9.1), a lost answer. | Look before repeating. |
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
 | 7 | No usable core: not running, too old, without role control (3.3), or the socket is blocked. | Tell the owner. |
 
@@ -89,7 +89,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 
 When the connection breaks after a request with an `op_id`, `ade` reconnects and sends the same request with the same `op_id` (core-ipc 2.8) for up to 30 s, then exits 5. Every writing command prints its `op_id` on standard error before it sends the request. Event: the agent's client ends the command at its time limit while the core is still starting the worker, and the answer never reaches anybody.
 
-Exit 5 names its case on the first line, and with `--json` in `outcome`: `unknown` (the answer is lost), `unverified` (6.4), `survivors` (the stop) or `unconfirmed` (7.2). `unknown` is resolved before anything else, with the caller that sent the request, since only that caller gets the answer (6.1):
+Exit 5 names its case on the first line, and with `--json` in `outcome`: `unknown` (the answer is lost), `unverified` (6.4), `survivors` (the stop) or `unconfirmed` (tasks 9.1). `unknown` is resolved before anything else, with the caller that sent the request, since only that caller gets the answer (6.1):
 
 | `ade operation <op_id>` | Meaning | Next |
 | --- | --- | --- |
@@ -123,7 +123,6 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade role keep <role> [--until <time> \| --off]` | `role.keep` |
 | `ade role reap <role>… [--dry-run] [--remove-worktree]`, without a role from CT-8 on | `role.reap`, then `worktree.remove` per reaped role |
 | `ade terminal list`, `ade terminal read <tab> [--lines <n>]` | `terminal.list`, `terminal.read` |
-| `ade terminal send <role> --text-file <file\|-> [--wait-rest <seconds>]` | `terminal.wait` for `at_rest` with `--wait-rest`, then `terminal.send` |
 | `ade terminal wait <tab>… [--until <conditions>] [--after <time>] [--timeout <seconds>]` | `terminal.wait`, repeated until the timeout |
 | `ade dialogue <role> [--limit <n>]` | `dialogue.read` |
 | `ade worktree list` | `worktree.list` |
@@ -292,7 +291,6 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `usage.limits`, `usage.spend`, `usage.models` | P | P | P | P | P | P | all |
 | `terminal.read`, `dialogue.read` | P | P | P | S | S | S | all |
 | `terminal.wait` | P | P | P | L | L | no | all |
-| `terminal.send` | P | P | P | L | L | no | ask |
 | `agent.start` * | P | T | no | no | no | no | ask |
 | `agent.relaunch` * | P | T | P | no | no | no | ask |
 | `agent.stop`, `role.remove` | P | T | no | no | no | no | ask |
@@ -303,7 +301,7 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 
 - `worker` and `reviewer` read only their own tab and dialogue. Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
 - `lead` creates only `worker` and `reviewer` roles, and starts again only roles of its team.
-- `duty` brings roles back after a limit or a crash (`agent.relaunch`), reaps and sends. It starts nobody and touches no worktree.
+- `duty` brings roles back after a limit or a crash (`agent.relaunch`) and reaps. Duty sessions send messages through `mail.send` with the grants in tasks 7.3. The set starts nobody and touches no worktree.
 - `agent` is the single agent of a project (adapters 9). It reads.
 - A request for `usage.*` by a role or a session must name its own project (`project_id` or `filter.project_id`); without one it is `permission_denied`, `outside_scope`.
 
@@ -315,7 +313,7 @@ Everything not in 4.3 stays with the owner's window and phone, among it: `projec
 
 New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`.
 
-A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains the eight operations above plus `role.keep`, `role.reap`, `terminal.read`, `terminal.send` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
+A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the eight above, `role.keep`, `role.reap`, `terminal.read` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
 
 The ADE-228 implementation adds `role.set_sandbox` to the operation matrix and the paired phone grants when it wires up the setter. Its matrix grants are P for `pm` and T for `lead`, restricted to workers and reviewers under 4.1. Duty, workers, reviewers, agents and outside callers without a session have no grant for the setter. The window and paired phone act under the owner's authority.
 
@@ -420,7 +418,6 @@ The family is `control` (`control.schema.json`). Definitions are `control_<name>
 | `role.keep` | write | role | by value | `{role_id, keep: true, until?}` or `{role_id, keep: false}` | `{role}` | `not_found` |
 | `role.reap` | write | project | by value | section 8 | section 8 | `not_found`, `invalid_argument` |
 | `terminal.read` | read | terminal | none needed | `{terminal_id, lines?}` (1 to 2,000, default 100) | `{terminal, seq, screen, lines, truncated}` | `not_found`, `conflict` (`state: "closed"`) |
-| `terminal.send` | input | role tab | `op_id` | 7.2 | 7.2 | 7.2 |
 | `terminal.wait` | read | terminals | none needed | 7.3 | 7.3 | 7.3 |
 
 - `control.context`: `project` is `{id, key, name, path, default_branch, agent_mode}`, or null for a caller outside without a session; `role` is the caller's `AdapterRole` or null; `operations` lists the names of 4.3 the caller may use, each with `ask: true` where every call needs approval. An operation whose card has not landed is left out.
@@ -476,7 +473,7 @@ If the answer to the start itself is lost, the command exits 5 with `unknown` an
 
 Event: a lead starts a worker in a project this account never opened, takes the started process for a working agent, and waits an hour for its report. Second event: it takes silence for a failure and starts a second worker in the same checkout. The screen is for the lead to read; ADE draws no conclusion from it (rule 4) and answers no trust dialog (adapters 5.3). The owner answers it in the tab, or beforehand: Claude Code keeps the answer per repository ("In a worktree, it uses the main checkout's root", [permissions](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust)), so accepting it once in the project folder with that account covers the worktrees of every later task.
 
-## 7. Typing into a role tab and waiting for it
+## 7. Role tab state and message delivery
 
 ### 7.1 At rest
 
@@ -484,36 +481,23 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 
 | Client | Evidence |
 | --- | --- |
-| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the later of the generation's last `UserPromptSubmit` report and its last `Stop` report. This is the rule "Eligible now" of handover 2.5. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
+| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the later of the generation's last `UserPromptSubmit` report and its last `Stop` report. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
 | Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
 
-Input counts as a possible unsent draft only when it came after both reports. Keys typed during a turn, such as the answer to a permission dialog or Esc, are not a draft once that turn ended; a line typed after the turn ended still blocks. Event: the owner allows one command in a worker's dialog, and the worker could never be reached again until somebody prompted it by hand.
+Input counts as a possible unsent draft only when it came after both reports. Keys typed during a turn, such as the answer to a permission dialog or Esc, are not a draft once that turn ended; a line typed after the turn ended still blocks. The stop and reap checks use this evidence. For example, a worker can finish a turn after the owner answers a permission dialog.
 
-Focus reports (`ESC [ I`, `ESC [ O`) do not count as input here and no longer clear confirmed idle. Event: the owner opens a finished worker's tab to look at it, the client has asked for focus reports, and the lead can no longer reach the worker. A focus report types nothing. Mouse reports and keys count as before.
+The adapter classifies focus, mouse and keyboard input for the idle check in adapters 6.1. An idle or draft check governs lifecycle operations only. It grants no permission to deliver a message.
 
-Why Codex has no row. Its `notify` program runs after a turn ([legacy_notify.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs)) and says nothing about what the screen shows next. When a turn ends, the TUI may start a queued follow-up or open a question of its own, such as the one about carrying out a plan ([turn_runtime.rs](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272)), and such a dialog is drawn once and then waits in silence. A quiet tab after the report is therefore no proof, and text with a carriage return would answer the dialog. Codex gets a row when its adapter can show, for the current generation and its root thread, that the prompt is empty and no dialog waits. That needs the bound session and the trusted hooks of adapters O-2, and tests with a queued, a modal and an interrupted turn. Until then nothing is typed into a Codex tab and none is removed while it runs.
+Codex's `notify` callback reports a turn's end. The TUI can then start a queued follow-up or open a dialog. A quiet tab is insufficient evidence for a lifecycle operation requiring rest. [Codex notify source](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs), [Codex TUI turn handling](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272).
 
-### 7.2 `terminal.send`
+### 7.2 Message delivery
 
-`{terminal_id, expect_generation?, text}` with an `op_id`. `text` is 1 to 16,384 bytes without control characters other than line feed and tab (`invalid_argument`, `reason: "control_characters"`; event: text copied from a log carries an escape sequence that acts as keys). The operation does not wait for the tab: `ade terminal send --wait-rest` waits with `terminal.wait` first, and again when the tab became busy in between. `not_idle` from this operation always means that nothing was typed. It may come admitted (step 3), and then its `op_id` is spent, because a retry returns the stored refusal; `ade` waits for rest again and sends with a new `op_id` until `--wait-rest` is over.
+No ADE component may write a message, mailbox notice or handover request into an agent's terminal input line. This applies to typing, paste, synthetic submissions, file pointers and writes through a proxy or another process. Waiting for the owner to stop typing, for the tab to lose focus or for it to reach rest is never a delivery path. The PTY input path carries explicit owner input and emulator protocol replies. Lifecycle controls have their own authorization and carry no message data.
 
-Steps:
+Roles, duty sessions and other callers with the mail grants use `mail.send` (tasks 3, 7.3). The core stores the message before any notification. A client may wake through a qualified native inbox or a dedicated structured turn protocol (adapters 6.6). Otherwise the message stays queued until an authorized inbox read or wait. A caller outside ADE uses the existing project session and mail grants. The legacy `terminal.send` wire name stays reserved and unsupported, with no CLI command or approval flow.
 
-1. The target is a running role tab, `expect_generation` fits, and the tab is at rest. Otherwise `not_found`, `terminal_not_running`, `generation_mismatch`, `conflict` (`state: "not_a_role_tab"`) or `not_idle`, nothing typed and nothing admitted.
-2. Compose one line that begins `[adehq message <op_id>, from <sender>]`. The sender is `<title> (<key>)` for a role, `command line session <name>`, `command line` for a caller outside without a session, or `the owner` for the window and the phone. Event: the receiving agent takes a colleague's message for the owner's word.
-   - A text of at most 600 characters on one line, in which no word starts with `@`, `/`, `!`, `#` or `$`, follows on the same line.
-   - Any other text goes to `.adehq/messages/<op_id>.md` in the tab's working folder, kept out of Git as the handover pack is (handover 2.2, `conflict` with `reason: "pack_not_ignored"` otherwise), and the line says: `The message is in .adehq/messages/<op_id>.md (<n> lines). Read it and act on it as a message from <sender>.`
-3. Admit. Then, under the writer's lock and only if no input arrived since the check, queue one item: the line, a pause of 300 ms, a carriage return. Input that arrives meanwhile waits behind it, so the owner's keys are neither lost nor mixed in. If input did arrive, the operation fails with `not_idle`, admitted, nothing typed.
-4. Watch for proof for 15 s: a `UserPromptSubmit` report of the generation whose `prompt` contains `[adehq message <op_id>`.
-
-Result: `{terminal_id, generation, sent_at, submission, file?}`. `submission` is `confirmed` or `unconfirmed` (no such report within 15 s). `ade` exits 5 for `unconfirmed` and says not to send again. A core that dies after admission leaves the operation `interrupted`, which is also exit 5.
-
-Why a file for longer text. Claude Code collapses a paste of "more than 800 characters or more than three lines" and shows it to Claude "marked as text you pasted from somewhere else rather than typed" ([terminal configuration](https://code.claude.com/docs/en/terminal-config#how-claude-treats-pasted-text)), and the same page advises a file for large inputs. A message from the lead would then weigh less than a typed one. `@` opens the file suggestions, and `/` and `!` at the start switch the prompt's mode ([interactive mode](https://code.claude.com/docs/en/interactive-mode#quick-commands)), where the carriage return could accept a suggestion instead of sending.
-
-The core deletes a message file when the role is removed, and `worktree.remove` already leaves everything under `.adehq/` out of its ignored files (core-ipc 16.6). A role started without a brief has finished no turn and is not at rest, so the first instruction belongs in `--brief`. Roles on the other clients get more work through `ade role relaunch --resume --brief`, or `--new` where the session cannot be resumed, as with Codex today (adapters 5.2).
-
-Writing to an agent in the middle of a turn is not offered: the text could land in a dialog. Mail that waits for the tab is ADE-139's (section 11).
+A new generation's explicit launch brief travels through the vendor launch interface (6.4). A message to a running role uses mail. A handover can use a qualified structured note request or build the pack from its excerpt (handover 2.5).
 
 ### 7.3 `terminal.wait`
 
@@ -528,7 +512,7 @@ Writing to an agent in the middle of a turn is not offered: the text could land 
 | `needs_owner` | the state is `waiting_approval` or `at_limit` | as adapters 6 reports them |
 | `ended` | the generation is over: the process ended, the tab was closed, or a newer generation runs | all |
 
-`turn_ended` is the display state and an invitation to look: a client's hook may still continue the turn, and a Codex tab may show a dialog. Nothing is typed or removed on it. `at_rest` is the one for that. With `after`, `turn_ended`, `at_rest` and `needs_owner` count only evidence later than that time. Event: a lead sends a message and waits, and the end of the previous turn answers at once. `ade terminal send` prints `sent_at` for this.
+`turn_ended` is the display state and an invitation to look: a client's hook may still continue the turn, and a Codex tab may show a dialog. Reap may require `at_rest` (section 8). With `after`, `turn_ended`, `at_rest` and `needs_owner` count only evidence later than that time. A mail sender waits for the message id through `event.wait` (tasks 4.1).
 
 Result: `{met: [{terminal_id, generation, condition, at}], tabs, as_of}`, with `met` empty when the time is over. `tabs` has one entry per watched tab: `terminal_id`, `generation`, `state`, `agent_state`, `launch` (6.4), `at_rest` (true, false, or null where the client has no evidence), `last_error` and `limit`. Errors: `not_found` or `permission_denied` for a tab, `invalid_argument` for an empty or too long list, `unsupported` (`what: "at_rest"`) when `until` is only `at_rest` and no watched client has evidence for it, `too_many_requests` above 256 waits in the core.
 
@@ -679,9 +663,9 @@ What changes in other contracts, each with the card that does it:
 | core-ipc | section 18; pointers in 2.1, 2.9, 3.1 and 3.2 | this task |
 | core-ipc 4.2 | `core.status` carries `control` (3.3) | CT-2 |
 | adapters 2.1, 8 | `control` on `agent.start`, `AdapterRole.control`, the private folder for every client | CT-1, CT-2 |
-| adapters 6.1 | focus reports do not clear confirmed idle; `terminal.send` joins the operations that need it | CT-6 |
+| adapters 6.6 | Qualify client delivery outside the terminal input path | CT-6 follow-ups |
 | adapters 9 | switching to a team is `project.set_agent_mode` | CT-1 |
-| handover 2.5 | the draft rule ignores focus reports | CT-6 |
+| handover 2.5 | Use a structured note request or the excerpt | CT-6 follow-ups |
 | platform 1.5 | `ProcessTree::contains` | CT-2 |
 
 ## 10. In the window
@@ -704,7 +688,7 @@ With `docs/contracts/tasks.md` (ADE-139), read as a draft on 2026-12-12. That co
 | --- | --- |
 | who is calling: `Caller::Role {role_id, terminal_id, generation, seat}` is filled by CT-2 from the capability; a third value, `Caller::Cli {project_id?, seat?, session?}`, stands for callers outside, with the three fields only for a session | what a known caller may do with a task |
 | `terminal.wait`: a fact about a tab now, with no memory | `event.wait`: stored facts such as a return, a verdict, a CI result or mail, and the record `worker_ended` with its quiet time |
-| `terminal.send`: one text for a tab at rest, with proof that it was submitted | `mail.send`: a stored message that waits for its reader and is confirmed by the reader's own call. The line that tells a role to read its mail is typed by the function behind steps 3 and 4 of 7.2, which CT-6 and that contract's mail card share: the first to land writes it, and either needs `pty/rest.rs` of CT-9. That the line was submitted is not yet that the mail was read; the reader's own call says that. Between roles, mail is the normal way; `terminal.send` serves callers outside and roles that do not read mail. |
+| Messages from roles and duty sessions | `mail.send` stores the message (tasks 3). A native wake can signal the inbox. The recipient reads and acknowledges the stored message. |
 | `role.reap`, also after a closed task (section 8) | the facts it uses: which tasks a role worked on, its open assignment, the close |
 | `started_by`: who started a role | which task a role works on and who dispatched it; the member `task` of `agent.start`, which `ade role start --task <KEY> --for work\|review` passes |
 | approvals of one request by the owner | review, CI and merge receipts |
@@ -758,12 +742,12 @@ Tests that create or remove worktrees use an ordinary temporary repository, regi
 | CT-4 | Approvals, consents and sessions in the core: section 5, `control.session.*`, the topic, the notice; `ade session open` and the approval wait of every command. | `crates/ade-core/src/control/{approvals,sessions,consent}.rs` (new), `pty/lifecycle/roles.rs` (the check at admission), `notifications/*`, `cli/approval.rs` (new) | 1,100-1,500 | CT-3 | Exit code 6, and 3 for an expired session. Every row of 5.1 asks, and the same request by the owner does not. The same request twice gives one approval. Approve, then the request runs once; a second use is `used`; other arguments are `mismatch`. While a start without an account is pending, the test changes in turn the role's saved account, the project's list, the client's default and the account's `overage`: each gives `terms_changed` and no process. The same change during the wait of a relaunch leaves the old generation running. An account on the project's list without a consent asks; with one it does not; after the account turns `possible` it asks again. The card's second button consents and approves at once, and the start then runs without a second card, also for a caller without a session. A relaunch that is a move to a metered account is `metered_target` and asks nobody. A request that fails its own check asks nobody. Denied: the repeat within 10 minutes gives no new card. `--session` with the key of another project is exit 2 and sends nothing; without `--project` it finds the session's. A session works after a core restart, is refused after its end and after its time, and its proof is in no receipt, trace or event. A second opening of a name shows `replaces`, and its approval ends the first proof. |
 | CT-7 | Window: section 10, on demo data and then on the core. | `ui/src/overview/*`, `ui/src/core/*`, `ui/src/i18n/{ru,en}.ts`, `ui/e2e/*` | 800-1,100 | CT-1 for demo data, CT-4 and CT-9 for the core | Screenshots at 390 × 844 and 1440 × 900 in Chromium and WebKit of each approval reason, a long brief, ten pending approvals, an unverified launch, the sessions and consents empty and full, and Settings without role control. A browser spec approves one request and denies another on the sandbox project's core. Keyboard reachable with visible focus. |
 | CT-5 | Writing commands: `role start`, `relaunch`, `stop`, `remove`, `keep`, `reap` with named roles, `worktree create` and `remove`; `role.reap` with `role_ids` in the core. | `cli/{roles,worktrees}.rs` (new), `pty/lifecycle/reap.rs` (new) | 1,000-1,300 | CT-9, CT-4 | Exit code 5 for an unverified launch, for a stop with survivors `possible`, and for a lost answer: a core killed after it admitted `role start` gets the same `op_id` again and the command prints the stored outcome, and without a core it exits 5 after 30 s with `unknown` and the `op_id`. The command killed before and after admission: `ade operation` gives `not_found` and `succeeded`, and the same command with `--op-id` leaves exactly one generation each time. In the temporary repository a lead's tab creates a worktree, starts a Claude Code fixture in it with a brief, gets `brief_running`, names it in `reap` after its report, and removes the worktree; each step is an `ade` command run inside the tab. `worktree create` without `--base` starts at the project's default branch, asks for `--base` when there is none, and refuses `--base` with `--existing-branch`. An external worktree is chosen by its id for a start, and for a removal that asks the owner. A worktree with ignored files is refused with its digest, asks the owner with `--accept-ignored`, and asks again when a file was added meanwhile. A stop for generation 1 leaves generation 2 running. `reap` without a role is `unsupported`. Named: a standing role with the set `worker` is kept, an idle author that nobody names stays, a running Codex role is `no_source` and goes after `role stop`, and input between the check and the stop keeps the role. A worker's tab is refused for every writing command. |
-| CT-6 | Typing for Claude Code: focus reports (7.1), `terminal.send` and its command. | `pty/input.rs`, `pty/send.rs` (new), `pty/rest.rs`, `agents/claude.rs`, `cli/terminals.rs` | 600-850 | CT-9; a recording of a Claude Code tab, which the lead schedules | Exit code 5 for `unconfirmed`. Recorded first: a focus report on an idle tab; a typed line of 600 characters and a pointer line, each submitted and reported as one prompt. Tests: a draft, a dialog, a running turn, a held tab and a Codex tab each refuse with their reason and type nothing. Keys sent during the 300 ms arrive after the carriage return, in order. A text with a line break, with `@` and with 601 characters each go to a file Git ignores. `--wait-rest` after an admitted `not_idle` sends once, under a new `op_id`. |
+| CT-6 | Replace PTY message delivery with stored mail and qualified client transports (7.2, adapters 6.6, tasks 3.3, handover 2.5). | See the follow-up cards in adapters 6.6. | Per card | Mail, wait and inbox | Typing a draft in the window or phone and receiving mail leaves the draft, selection and submit state intact. Check the idle and active turn cases, dialog, restart, unsupported version and lost acknowledgment. |
 | CT-8 | Reaping by the journal: without `role_ids`, and after a closed task, whether `task.close` or `merge.record` closed it (section 8). | `pty/lifecycle/reap.rs`, the close function of tasks card S3-T2 | 300-450 | CT-5, S3-T2; S3-T5 for the close by merge | A closed task removes its ended worker and its reviewer at rest. Kept, each with its reason in the trace: an idle author whose task is in review, the same author when a second task it helped on closes, a standing designer whose own task was just closed, a worker the owner started, one with another open task, one with `keep`, one in the middle of a turn, and every lead. The same list through `ade role reap` without a role. A failed stop does not undo the close. The case of `merge.record` is added with S3-T5 if that lands later. |
 
 ### 12.2 Order, and the first worker started from outside
 
-The order of acceptance is CT-1, CT-2, CT-3, then CT-9 and CT-4 side by side, CT-7, CT-5. With these seven, 7,100 to 9,600 lines, a lead that still runs outside ADE can start its first worker in it. CT-6 may land any time after CT-9 and is not needed for that. CT-8 comes after the task journal (S3-T1, S3-T2), so it belongs to the stage in which the whole team moves.
+The order of acceptance is CT-1, CT-2, CT-3, then CT-9 and CT-4 side by side, CT-7, CT-5. With these seven, 7,100 to 9,600 lines, a lead that still runs outside ADE can start its first worker in it. Remove the existing PTY delivery paths before the first live run that exercises ADE mail or handover. Client wake support ships per qualified adapter. CT-8 comes after the task journal (S3-T1, S3-T2), so it belongs to the stage in which the whole team moves.
 
 The first worker uses one configuration, and the steps below are its acceptance run: Linux with role control offered (3.3), Claude Code with its sandbox off, which is its default, and a subscription account registered in ADE under the label the outside pick uses. Pick, mail and full access stay outside.
 
@@ -813,9 +797,9 @@ A configuration that cannot call ADE. If `ade context` in the worker's tab exits
 | # | Risk | What happens and what ADE does |
 | --- | --- | --- |
 | R1 | A client's sandbox blocks the socket. | `ade` exits 7 and says so (2.3). The role works, and cannot call ADE. |
-| R2 | Claude Code changes how its prompt treats fast text. | `submission` becomes `unconfirmed`, which the sender sees. |
+| R2 | A client changes its wake protocol or turns it off. | The adapter drops wake capability. Queued mail remains available to the recipient. |
 | R3 | The owner has never said whether a subscription can spend past its plan, so its `overage` stays `unknown` (accounts 1.4). | Each start asks until the owner says `none` for the account or consents for the project (5.4). |
-| R4 | The owner types half a reply into a worker's tab and leaves it. | The tab is never at rest, `send` says `draft_possible`, and the lead uses `relaunch`. |
+| R4 | The owner leaves a draft in a worker's tab. | Mail reaches it through a qualified client transport or stays queued. The draft can still block a stop that requires rest. |
 | R5 | ADE's own window, started by an agent from its tab, is treated as that role (3.3). | It shows `capability_required`. The owner starts it from the desktop. |
 | R6 | Every worktree with build output asks the owner before it is removed (5.1). | The worker deletes its build output before it returns the task. If that is not enough in practice, a list of harmless folders per project is a change of core-ipc 4.4.5 and the owner's decision. |
 
@@ -824,6 +808,5 @@ A configuration that cannot call ADE. If `ade context` in the worker's tab exits
 | O-1 | Roles whose client must keep its sandbox. | Offer the same operations as an ADE tool server later: Claude Code's "local MCP servers run outside the sandbox" ([sandboxing](https://code.claude.com/docs/en/sandboxing#tools-and-programs-that-run-outside-the-sandbox)). Rule 1 makes that a second client with no new rules. Decide after the full-access card. |
 | O-2 | How an agent learns that `ade` exists. | The brief names the commands for now; a section in the homes ADE writes (homes 2) can carry it later. |
 | O-3 | Reaping on a timer, for roles that never had a task. | Leave it out; a named `ade role reap` covers them. |
-| O-4 | Which characters in a short message really change what Claude Code does. `@` opens the file suggestions; for `/`, `!`, `#` and `$` after ADE's prefix there is no evidence yet. | CT-6's recording includes a line with each. Keep only the ones that change something (7.2, step 2). |
 | O-5 | The capability is proven with ADE's fixtures, not with a real client. | Add to CT-3 or the run of 12.2: `ade context` as a tool command of an npm-installed client, the file's mode, its end with the generation, the same with filtered variables, and `/usr/bin/ade --version` from the installed RPM, which proves the script's mode and target. |
-| O-6 | A `UserPromptSubmit` that nobody typed: Claude Code also sends it when a background subagent reports back or a scheduled task fires ([hooks](https://code.claude.com/docs/en/hooks#userpromptsubmit)), so a draft typed before it would pass the draft rule of 7.1. | CT-6's recording checks whether `idle_prompt` still comes with a draft in the prompt. If it does, the rule counts only reports whose text was typed or sent by ADE. |
+| O-6 | Claude Code can report `UserPromptSubmit` for scheduled tasks and other client events. A report alone cannot establish that the owner submitted or cleared a draft. | Keep lifecycle checks conservative and qualify the source before relaxing any stop or reap admission. [Claude hooks](https://code.claude.com/docs/en/hooks#userpromptsubmit) |
