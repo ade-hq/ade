@@ -1,3 +1,5 @@
+#[path = "fixtures/task_board_v15.rs"]
+mod task_board_v15;
 #[path = "fixtures/task_store.rs"]
 mod task_store;
 
@@ -122,22 +124,7 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     let db = paths.dirs().state.join("ade.sqlite3");
     let legacy = Connection::open(&db).unwrap();
     task_store::legacy_schema(&legacy, 15);
-    legacy
-        .execute_batch(include_str!("fixtures/tasks-v9.sql"))
-        .unwrap();
-    legacy.execute_batch(
-        r#"INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,parent_id,created_by,
-                            created_at,opened_at,updated_at,closed_at)
-         VALUES ('parent','p','SHOP-1','Ongoing','implementation','open','worker',NULL,'{}',1,1,2,NULL),
-                ('child','p','SHOP-2','Finished','routine','closed','pm','parent','{}',1,1,3,3);
-         INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
-         VALUES ('claimed','parent','worker','work',1,'{}',2);
-         INSERT INTO task_events (n,task_id,project_id,kind,by_actor,at,data)
-         VALUES (7,'parent','p','created','{}',1,'{}'),
-                (8,'parent','p','dispatched','{}',2,'{"assignment_id":"claimed"}'),
-                (9,'child','p','created','{}',1,'{}'),
-                (11,'child','p','closed','{}',3,'{}');"#,
-    ).unwrap();
+    task_board_v15::populate(&legacy);
     let query = "SELECT * FROM tasks ORDER BY id";
     let tasks = rows(&legacy, query);
     let unchanged = [
@@ -153,8 +140,27 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
     assert_eq!(status.schema_version, Some(16));
-    let backup = Connection::open(status.last_backup.unwrap()).unwrap();
+    let backup_path = status.last_backup.unwrap();
+    let backup =
+        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     let current = Connection::open(db).unwrap();
+    let backup_name = Path::new(&backup_path)
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(
+        rows(
+            &current,
+            "SELECT path, from_version, to_version FROM backups"
+        ),
+        vec![vec![
+            Value::Text(backup_name.into()),
+            Value::Integer(15),
+            Value::Integer(16)
+        ]]
+    );
     assert_eq!(
         rows(&backup, "PRAGMA user_version"),
         vec![vec![Value::Integer(15)]]

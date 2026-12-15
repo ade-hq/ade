@@ -23,7 +23,7 @@ use crate::{
 const SECOND: Duration = Duration::from_secs(1);
 const LEASE: Millis = 600_000;
 
-fn principal(core: &Core, caller: &Caller) -> Principal {
+pub(super) fn principal(core: &Core, caller: &Caller) -> Principal {
     let mut principal = Principal {
         kind: PrincipalKind::Owner,
         via: AuthScheme::OwnerCredential,
@@ -962,7 +962,12 @@ fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_
 }
 
 /// A session with `seat` that can open a connection with the returned proof.
-fn approved_session(db: &Connection, project: &str, name: &str, seat: &str) -> (Caller, String) {
+pub(super) fn approved_session(
+    db: &Connection,
+    project: &str,
+    name: &str,
+    seat: &str,
+) -> (Caller, String) {
     // The wire carries a proof as base64.
     let proof = STANDARD.encode(format!("fixture-proof-{name}"));
     db.execute(
@@ -977,11 +982,7 @@ fn approved_session(db: &Connection, project: &str, name: &str, seat: &str) -> (
         ],
     )
     .unwrap();
-    let seat = if seat == "pm" {
-        ControlSet::Pm
-    } else {
-        ControlSet::Lead
-    };
+    let seat = serde_json::from_value(json!(seat)).unwrap();
     let caller = Caller::Cli {
         project_id: Some(project.into()),
         seat: Some(seat),
@@ -991,7 +992,7 @@ fn approved_session(db: &Connection, project: &str, name: &str, seat: &str) -> (
 }
 
 /// A real connection of a command line session.
-async fn cli(core: &Core, proof: &str) -> Client {
+pub(super) async fn cli(core: &Core, proof: &str) -> Client {
     core.connect(
         Authentication::LocalPeer {
             pid: Some(std::process::id()),

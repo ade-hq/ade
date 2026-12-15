@@ -653,6 +653,13 @@ fn filename(path: &Path) -> Result<&str, StoreError> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/fixtures/task_board_v15.rs"]
+mod task_board_v15;
+#[cfg(test)]
+#[path = "../../tests/fixtures/task_store.rs"]
+mod task_store_fixture;
+
+#[cfg(test)]
 mod tests {
     use ade_platform::{
         HostOs,
@@ -662,6 +669,148 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn migrated_v15_tasks_list_and_journal_decode_through_the_store() {
+        use serde_json::{json, to_value};
+
+        use super::task_board_v15::{self as fixture, ASSIGNMENT, CLOSED, OPEN, PROJECT, WORKER};
+        use crate::wire::tasks::{
+            TaskActor, TaskAssignmentState, TaskBoard, TaskBoardStatus, TaskCurrentHolder,
+            TaskEventsArgs, TaskHolder, TaskListArgs, TaskListArgsState, TaskOutcome, TaskPurpose,
+            TaskRef, TaskState, TaskStatus, TaskStep,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        paths.ensure_private_dir(&paths.dirs().state).unwrap();
+        let db = paths.dirs().state.join(DATABASE);
+        let legacy = Connection::open(&db).unwrap();
+        task_store_fixture::legacy_schema(&legacy, 15);
+        fixture::populate(&legacy);
+        drop(legacy);
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        let load = |id: &str| {
+            store
+                .task(&TaskRef::Id { task_id: id.into() })
+                .unwrap()
+                .unwrap()
+        };
+        let open = load(OPEN);
+        let closed = load(CLOSED);
+        let planner = TaskActor::Cli {
+            session: "shop-planner".into(),
+        };
+
+        assert_eq!(open.created_by, planner);
+        assert_eq!(open.summary.state, TaskState::Open);
+        assert_eq!(open.summary.step, TaskStep::Worker);
+        assert_eq!(open.summary.status, TaskStatus::Waiting);
+        assert_eq!(open.summary.board, Some(TaskBoard::default()));
+        assert_eq!(open.close, None);
+        let holder = TaskHolder::Role {
+            role_id: WORKER.into(),
+        };
+        assert_eq!(
+            open.summary.holder,
+            Some(TaskCurrentHolder {
+                assignment_id: ASSIGNMENT.into(),
+                holder: holder.clone(),
+                purpose: TaskPurpose::Work,
+            })
+        );
+        let assignments = store.task_assignments(OPEN).unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].id, ASSIGNMENT);
+        assert_eq!(assignments[0].holder, holder);
+        assert_eq!(assignments[0].state, TaskAssignmentState::Open);
+        assert_eq!(assignments[0].by, planner);
+
+        assert_eq!(closed.created_by, TaskActor::Owner);
+        assert_eq!(closed.summary.state, TaskState::Closed);
+        assert_eq!(closed.summary.step, TaskStep::Pm);
+        assert_eq!(closed.summary.status, TaskStatus::Closed);
+        assert_eq!(closed.summary.parent_id.as_deref(), Some(OPEN));
+        assert_eq!(closed.summary.outcome, Some(TaskOutcome::Abandoned));
+        assert_eq!(closed.summary.holder, None);
+        assert_eq!(
+            closed.summary.board,
+            Some(TaskBoard {
+                status: TaskBoardStatus::Done,
+                ..TaskBoard::default()
+            })
+        );
+        assert_eq!(to_value(&closed.close).unwrap(), fixture::close());
+        assert_eq!(
+            to_value(store.task_policy(PROJECT).unwrap()).unwrap(),
+            fixture::policy()
+        );
+
+        let list = store
+            .task_list(&TaskListArgs {
+                project_id: PROJECT.into(),
+                state: Some(TaskListArgsState::All),
+                board: None,
+                parent_id: None,
+                holder: None,
+                before: None,
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(list.tasks, [open.summary, closed.summary]);
+        assert_eq!(list.next, None);
+
+        let created = "2026-01-01T00:00:01.000Z";
+        for (id, by, expected) in [
+            (
+                OPEN,
+                planner,
+                [
+                    (
+                        8,
+                        "dispatched",
+                        "2026-01-01T00:00:02.000Z",
+                        json!({"assignment_id":ASSIGNMENT}),
+                    ),
+                    (7, "created", created, json!({})),
+                ],
+            ),
+            (
+                CLOSED,
+                TaskActor::Owner,
+                [
+                    (
+                        11,
+                        "closed",
+                        "2026-01-01T00:00:03.000Z",
+                        json!({"note":"Duplicate request"}),
+                    ),
+                    (9, "created", created, json!({})),
+                ],
+            ),
+        ] {
+            let journal = store
+                .task_events(&TaskEventsArgs {
+                    task_id: id.into(),
+                    before_n: None,
+                    limit: None,
+                })
+                .unwrap();
+            assert_eq!(journal.next, None);
+            assert_eq!(journal.events.len(), expected.len());
+            for (event, (n, kind, at, data)) in journal.events.iter().zip(expected) {
+                assert_eq!(
+                    to_value(event).unwrap(),
+                    json!({
+                        "n":n,"task_id":id,"project_id":PROJECT,"kind":kind,"by":by,"at":at,"data":data
+                    })
+                );
+            }
+        }
+    }
 
     #[test]
     fn migrates_v14_client_accounts_and_generation_launches() {

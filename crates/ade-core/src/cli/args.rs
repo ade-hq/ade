@@ -37,7 +37,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
     [--parent KEY|none] [--stacked-on KEY|none] [--max-rounds N]
   task comment KEY --body FILE | archive KEY
     Board fields for create/update: [--board-status STATUS] [--position N]
-      [--assignees LIST] [--labels JSON_ARRAY] [--sprint UUID|none]
+      [--assignees LIST|none] [--labels JSON_ARRAY] [--sprint UUID|none]
   task dispatch [KEY] --to ROLE|session:NAME --for lead|work|review [--note TEXT]
     [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY]
   task return [KEY] --ready|--blocked|--declined --summary TEXT [--head COMMIT] [--report FILE]

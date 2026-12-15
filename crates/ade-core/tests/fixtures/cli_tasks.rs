@@ -190,6 +190,18 @@ fn solo_board_commands_use_the_project_journal_without_a_remote() {
     assert_eq!(&filtered["tasks"][0]["id"], id);
     let excluded = read_json(&run(&["task", "list", "--label", "different"]).stdout);
     assert_eq!(excluded["tasks"], json!([]));
+    let same_id_role = person.replacen("person:", "role:", 1);
+    let absent_person = format!("person:{}", Uuid::now_v7());
+    let absent_sprint = Uuid::now_v7().to_string();
+    for (flag, value) in [
+        ("--board-status", "backlog"),
+        ("--assignee", same_id_role.as_str()),
+        ("--assignee", absent_person.as_str()),
+        ("--sprint", absent_sprint.as_str()),
+    ] {
+        let excluded = read_json(&run(&["task", "list", flag, value]).stdout);
+        assert_eq!(excluded["tasks"], json!([]), "{flag} {value}");
+    }
 
     let archived = read_json(&run(&["task", "archive", key]).stdout);
     assert!(archived["task"]["board"]["archived_at"].is_string());
@@ -201,6 +213,35 @@ fn solo_board_commands_use_the_project_journal_without_a_remote() {
     assert_eq!(active["tasks"], json!([]));
     let archived = read_json(&run(&["task", "list", "--archived"]).stdout);
     assert_eq!(&archived["tasks"][0]["id"], id);
+
+    let second = read_json(
+        &run(&[
+            "task",
+            "create",
+            "--kind",
+            "routine",
+            "--title",
+            "Second draft",
+        ])
+        .stdout,
+    );
+    let keys = |archive_filter: &[&str]| {
+        let mut args = vec!["task", "list"];
+        args.extend_from_slice(archive_filter);
+        let listed = read_json(&run(&args).stdout);
+        let mut keys: Vec<_> = listed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["key"].as_str().unwrap().to_owned())
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(second["task"]["key"], "ALPHA-2");
+    assert_eq!(keys(&["--active"]), ["ALPHA-2"]);
+    assert_eq!(keys(&["--archived"]), ["ALPHA-1"]);
+    assert_eq!(keys(&[]), ["ALPHA-1", "ALPHA-2"]);
 
     let history = owner.call("task.events", json!({"task_id":id}), None);
     let events = history["events"].as_array().unwrap();

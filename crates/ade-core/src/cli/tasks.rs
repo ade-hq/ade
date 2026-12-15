@@ -238,7 +238,7 @@ impl Command {
                 strings(&mut patch, &options, &[("--board-status", "status")]);
                 number(&mut patch, &options, "--position", "position")?;
                 if let Some(assignees) = options.value("--assignees") {
-                    let assignees = if assignees.is_empty() {
+                    let assignees = if assignees == "none" {
                         Vec::new()
                     } else {
                         assignees
