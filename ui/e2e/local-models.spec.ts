@@ -221,7 +221,10 @@ function bridge(setup: FixtureBuild & { catalogue: View["catalogue"] }) {
 }
 
 async function capture(page: Page, info: TestInfo, name: string) {
-  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    window.scrollTo(0, 0);
+  });
   const width = page.viewportSize()?.width;
   const path = (suffix = "") =>
     info.outputPath(
