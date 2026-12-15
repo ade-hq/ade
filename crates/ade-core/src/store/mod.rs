@@ -36,8 +36,8 @@ pub use moves::{CarriedFile, Departure, MoveRecord};
 pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub use restoration::restore;
 pub(crate) use usage::{
-    AccountScope, ClosedUsageTask, LaunchRow, LedgerFilter, LedgerRow, TaskModelEvidence,
-    UsageCommit, UsageSink, WeightRow, weighted_sums,
+    AccountName, AccountScope, ClosedUsageTask, LaunchRow, LedgerFilter, LedgerRow,
+    TaskModelEvidence, UsageCommit, UsageSink, WeightRow, weighted_sums,
 };
 #[cfg(test)]
 pub(crate) use usage::{launches_sql, ledger_sql};

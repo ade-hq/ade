@@ -16,7 +16,14 @@ export const periods = ["24h", "7d", "30d"] as const;
 export type Period = ModelsArgs["period"];
 export const dimensions = ["project", "account", "model", "role"] as const;
 export type Dimension = SpendArgs["by"];
-const breakdowns = [...dimensions, "matrix", "task-kind"] as const;
+export const breakdowns = [
+  "project",
+  "account",
+  "matrix",
+  "model",
+  "task-kind",
+  "role",
+] as const;
 export type SpendBreakdown = (typeof breakdowns)[number];
 
 export const defaultPeriod: Period = "7d";

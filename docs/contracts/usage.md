@@ -1027,7 +1027,7 @@ The project overview's «Лимиты проекта» card (`LimitsCard`) reads
 
 1. the period switch «24 ч | 7 д | 30 д | Месяц» and a dropdown styled like the period pills when «Месяц» is active. A note names the UTC month boundaries. The retention boundary and first and last recorded hours display in local time next to the breakdown switch;
 2. the total line, «68 тыс. токенов · не меньше $0,66 по ценам API» (the equivalent in the forms of 6.5), with «без чтения кэша» under it; a tap opens the four token kinds, the cache-read note and the footnote;
-3. the breakdown switch «Проекты | Аккаунты | Модели | Роли | Матрица | Виды задач» (no «Проекты» or «Матрица» within a scope);
+3. the breakdown switch «Проекты | Аккаунты | Матрица | Модели | Виды задач | Роли» (no «Проекты» or «Матрица» within a scope);
 4. five rows, requested with `limit: 5`, and the `rest` row as «Остальные · N»; tapping it repeats the request with `limit: 1000` and shows every row in place;
 5. one line «Без привязки · N токенов» when unallocated rows exist, which opens them;
 6. one line «Не записано: N запусков» when a launch in scope has no usage, which opens the coverage lines of 3.6.

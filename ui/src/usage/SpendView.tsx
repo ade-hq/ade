@@ -23,7 +23,7 @@ import {
   createLanding,
   firstRows,
 } from "./parts";
-import type { Dimension, SpendBreakdown } from "./address";
+import { breakdowns, type Dimension, type SpendBreakdown } from "./address";
 import {
   clientName,
   detailOf,
@@ -601,13 +601,19 @@ export function SpendView(props: {
       </Show>
       <Choice<SpendBreakdown>
         label={strings.usage.byLabel}
-        options={[
-          ...props.offered.map((id) => ({ id, label: strings.usage.by[id] })),
-          ...(props.scope === null
-            ? [{ id: "matrix" as const, label: strings.usage.matrix.option }]
-            : []),
-          { id: "task-kind", label: strings.usage.matrix.taskKinds },
-        ]}
+        options={breakdowns.flatMap<{ id: SpendBreakdown; label: string }>(
+          (id) => {
+            if (id === "matrix")
+              return props.scope === null
+                ? [{ id, label: strings.usage.matrix.option }]
+                : [];
+            if (id === "task-kind")
+              return [{ id, label: strings.usage.matrix.taskKinds }];
+            return props.offered.includes(id)
+              ? [{ id, label: strings.usage.by[id] }]
+              : [];
+          },
+        )}
         value={props.by}
         onChange={props.onBy}
       />

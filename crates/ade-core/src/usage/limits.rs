@@ -431,7 +431,7 @@ pub(super) fn compute(
     let projects = store.projects(false)?;
     let hour = as_of.div_euclid(HOUR_MS) * HOUR_MS;
 
-    let mut allowed: HashMap<(&str, String), usize> = HashMap::new();
+    let mut allowed = HashMap::<(&str, String), _>::new();
     let mut preferred_clients = HashSet::new();
     let mut share_limits: HashMap<&str, Option<u8>> = HashMap::new();
     for project in &projects {
