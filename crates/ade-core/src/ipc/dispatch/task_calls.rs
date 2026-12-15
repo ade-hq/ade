@@ -156,6 +156,14 @@ impl Service {
         ) {
             return self.dispatch_mail(caller, principal, call, request, &mut effects.written);
         }
+        if matches!(request, Request::TaskUpdate(request)
+            if request.args.head.is_some() && request.args.board_before_id.is_some())
+        {
+            return Err(tasks::invalid(
+                "/args/board_before_id",
+                "Move the task separately from updating its commit",
+            ));
+        }
         if matches!(
             request,
             Request::TaskDispatch(_)
@@ -374,12 +382,21 @@ impl Service {
                         task_id: request.args.task_id.clone(),
                     },
                 )?;
-                let journal = record::update(&store, caller, &mut task, &request.args, now())?;
+                let at = now();
+                let mut args = request.args.clone();
+                let neighbors = board::place(&store, caller, &task, &mut args, at)?;
+                let journal = record::update(&store, caller, &mut task, &args, at)?;
                 let result = record::result(&task, None);
-                let change = journal
-                    .as_ref()
-                    .map(|entry| Change::UpdateTask(&task, entry));
-                self.complete_task(&mut store, receipt, &result, change.as_slice())
+                let changes: Vec<_> = neighbors
+                    .iter()
+                    .map(|(task, entry)| Change::UpdateTask(task, entry))
+                    .chain(
+                        journal
+                            .as_ref()
+                            .map(|entry| Change::UpdateTask(&task, entry)),
+                    )
+                    .collect();
+                self.complete_task(&mut store, receipt, &result, &changes)
             }
             Request::TaskComment(_) | Request::TaskArchive(_) => {
                 let receipt = receipt.ok_or_else(internal)?;

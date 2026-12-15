@@ -16,8 +16,8 @@ use super::{
 use crate::{
     supervisor::timestamp,
     wire::tasks::{
-        TaskActor, TaskAssignment, TaskAssignmentState, TaskCiState, TaskClose, TaskContinues,
-        TaskCurrentHolder, TaskEvent, TaskEventData, TaskEventKind, TaskEventsArgs,
+        TaskActor, TaskAssignment, TaskAssignmentState, TaskBoardStatus, TaskCiState, TaskClose,
+        TaskContinues, TaskCurrentHolder, TaskEvent, TaskEventData, TaskEventKind, TaskEventsArgs,
         TaskEventsResult, TaskHolder, TaskListArgs, TaskListArgsState, TaskListResult, TaskMail,
         TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
         TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
@@ -60,7 +60,9 @@ const HOLDER_COLUMNS: &str =
           json_extract(r.subject, '$.head') = t.head OR
           json_extract(r.subject, '$.sha256') = (SELECT sha256 FROM task_reports WHERE id = t.report_id)
       ) FROM review_receipts r WHERE r.task_id = t.id AND r.at >= t.opened_at
-      ORDER BY r.round DESC LIMIT 1) AS approved";
+      ORDER BY r.round DESC LIMIT 1) AS approved,
+     (SELECT count(*) FROM task_events e WHERE e.task_id = t.id AND e.kind = 'updated'
+         AND json_type(e.data, '$.comment') = 'text') AS comment_count";
 
 #[derive(Debug, Clone)]
 pub struct TaskRecord {
@@ -256,6 +258,23 @@ impl Store {
             self.with_task_ci(task)?;
         }
         Ok(TaskListResult { tasks, next })
+    }
+
+    pub(crate) fn task_board_positions(
+        &self,
+        project: &str,
+        status: TaskBoardStatus,
+        except: &str,
+    ) -> Result<Vec<(String, u32)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT id, json_extract(board, '$.position') AS position FROM tasks
+             WHERE project_id = ?1 AND json_extract(board, '$.status') = ?2 AND id != ?3
+                 AND json_extract(board, '$.archived_at') IS NULL
+             ORDER BY position, id",
+            params![project, enum_text(status)?, except],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
     }
 
     fn with_task_ci(&self, summary: &mut TaskSummary) -> Result<(), StoreError> {
@@ -640,6 +659,7 @@ fn summary(
         title: row.get("title")?,
         kind: from_text(row, "kind")?,
         board: Some(from_json(row, "board")?),
+        comment_count: Some(row.get("comment_count")?),
         state,
         step,
         status: if state == TaskState::Closed {

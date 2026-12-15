@@ -116,7 +116,7 @@ The open assignments of a task form one chain. The PM holds the task for `plan`,
 | `work` | any role without another open `work` or `review` | lead, PM, owner | `worker` |
 | `review` | any role that 5.2 accepts, usually with the set `reviewer` | lead, PM, owner | `review` |
 
-A small team without a lead works the same way: the PM hands `work` and `review` out itself. In single-agent mode (adapters 9), [built-in board operations](task-board.md) work through IPC and the CLI. Execution operations still require a team project and return `conflict` with `details.reason: "single_agent_project"` otherwise.
+A small team without a lead works the same way: the PM hands `work` and `review` out itself. In single-agent mode (adapters 9), [built-in board operations](task-board.md) work in the Tasks tab, through IPC and through the CLI. Execution operations still require a team project and return `conflict` with `details.reason: "single_agent_project"` otherwise.
 
 ### 2.2 Operations
 

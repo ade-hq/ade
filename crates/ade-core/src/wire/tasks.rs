@@ -411,6 +411,8 @@ pub struct TaskSummary {
     pub status: TaskStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<TaskBoard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_count: Option<u64>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub holder: Option<TaskCurrentHolder>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -444,8 +446,14 @@ wire_enum!(TaskBoardStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskBoardAssignee {
-    Person { id: Uuid7 },
-    Role { id: Uuid7 },
+    Person {
+        id: Uuid7,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    Role {
+        id: Uuid7,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,6 +464,8 @@ pub struct TaskBoard {
     pub labels: Vec<String>,
     pub sprint_id: Option<Uuid7>,
     pub archived_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request_url: Option<String>,
 }
 
 impl Default for TaskBoard {
@@ -467,6 +477,7 @@ impl Default for TaskBoard {
             labels: Vec::new(),
             sprint_id: None,
             archived_at: None,
+            pull_request_url: None,
         }
     }
 }
@@ -488,6 +499,12 @@ pub struct TaskBoardPatch {
         deserialize_with = "present_nullable"
     )]
     pub sprint_id: Option<Option<Uuid7>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pull_request_url: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1278,6 +1295,12 @@ pub struct TaskUpdateArgs {
     pub task_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<TaskBoardPatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub board_before_id: Option<Option<Uuid7>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

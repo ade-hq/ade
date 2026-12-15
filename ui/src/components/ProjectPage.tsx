@@ -59,7 +59,7 @@ export function ProjectPage(props: {
     (core ? desktopWindow() !== null : hasDemoMeetings(projectId));
   if (core && !props.project.sandbox)
     syncDeployPreference(core, () => (props.active ? projectId : null));
-  // Single-agent mode shows the one agent and nothing of a team (adapters.md 9).
+  // Single-agent mode puts the agent on Overview and keeps the project board.
   const single = () => singleAgentMode(props.project, Boolean(core));
   // The task journal supplies the team's tasks and questions.
   const team = createProjectTeam(() => projectId);
@@ -71,7 +71,7 @@ export function ProjectPage(props: {
     () => props.navigation.tab(projectId),
     (tab) => props.navigation.selectTab(projectId, tab),
     () => [
-      ...(single() ? (["tasks", "agents"] as const) : []),
+      ...(single() ? (["agents"] as const) : []),
       ...(core ? [] : (["terminals"] as const)),
       ...(meetings ? [] : (["meetings"] as const)),
     ],
@@ -163,39 +163,38 @@ export function ProjectPage(props: {
           />
         </div>
 
-        <Show when={!single()}>
-          <TeamPanels
-            projectId={props.project.id}
-            active={props.active}
-            team={team}
-            ids={tabs.ids}
-            selected={tabs.selected()}
-            onTab={(tab) => tabs.select(tab)}
-            onLink={(open) => (openTeam = open)}
-            agentsLive={
-              terminals && roster ? (
-                <CoreRoster
+        <TeamPanels
+          projectId={props.project.id}
+          active={props.active}
+          single={single()}
+          team={team}
+          ids={tabs.ids}
+          selected={tabs.selected()}
+          onTab={(tab) => tabs.select(tab)}
+          onLink={(open) => (openTeam = open)}
+          agentsLive={
+            terminals && roster ? (
+              <CoreRoster
+                controls={terminals}
+                roster={roster}
+                onOpen={openTerminal}
+                taskOf={(roleId) => roleTask(team.settled(), roleId)}
+              />
+            ) : undefined
+          }
+          agentsLaunch={
+            terminals ? (
+              <Show when={terminals.roleAvailable() && !terminals.roleTab()}>
+                <StartForm
                   controls={terminals}
-                  roster={roster}
-                  onOpen={openTerminal}
-                  taskOf={(roleId) => roleTask(team.settled(), roleId)}
+                  open={props.active && tabs.selected() === "agents"}
+                  onTerminals={() => tabs.select("terminals")}
+                  onStarted={() => tabs.select("terminals")}
                 />
-              ) : undefined
-            }
-            agentsLaunch={
-              terminals ? (
-                <Show when={terminals.roleAvailable() && !terminals.roleTab()}>
-                  <StartForm
-                    controls={terminals}
-                    open={props.active && tabs.selected() === "agents"}
-                    onTerminals={() => tabs.select("terminals")}
-                    onStarted={() => tabs.select("terminals")}
-                  />
-                </Show>
-              ) : undefined
-            }
-          />
-        </Show>
+              </Show>
+            ) : undefined
+          }
+        />
         <Show when={terminals}>
           {(controls) => (
             <TabSlot tab="terminals" tabs={tabs}>

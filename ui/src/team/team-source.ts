@@ -4,6 +4,13 @@
 // (`core-team-source.ts`), which maps the task journal onto these types.
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
+import type {
+  Common_TaskBoard,
+  Common_TaskEvent,
+  Common_task_create_args,
+  Common_task_events_result,
+  Common_task_update_args,
+} from "../ipc/wire.generated";
 
 /** The path every task takes, in order. */
 export const taskSteps = ["pm", "lead", "worker", "review", "merge"] as const;
@@ -364,6 +371,12 @@ export interface CloseRecord {
 
 export interface Task {
   id: string;
+  recordId?: string;
+  parentId?: string | null;
+  board?: Common_TaskBoard;
+  commentCount?: number;
+  activity?: readonly Common_TaskEvent[];
+  olderActivity?: number | null;
   title: string;
   step: TaskStep;
   status: TaskStatus;
@@ -547,6 +560,7 @@ export interface Team {
   questions?: OwnerQuestion[];
   /** Names of parties that are no agent on this team: the core's roles. */
   names?: Record<Party, string>;
+  boardRoles?: readonly string[];
   /** The team comes from the core: its roles are «Агенты», not `agents`. */
   live?: boolean;
   /** The core's roles on the project, the removed ones left out. */
@@ -562,14 +576,33 @@ export interface Team {
 export type TeamChange =
   | { kind: "task"; task: Task }
   | { kind: "questions"; questions: OwnerQuestion[] }
-  | { kind: "names"; names: Record<Party, string>; roles?: number }
+  | {
+      kind: "names";
+      names: Record<Party, string>;
+      roles?: number;
+      boardRoles?: readonly string[];
+    }
   | { kind: "ready"; ready: boolean };
+
+export interface BoardActions {
+  create(
+    args: Omit<Common_task_create_args, "project_id" | "kind">,
+  ): Promise<string>;
+  update(
+    key: string,
+    args: Omit<Common_task_update_args, "task_id">,
+  ): Promise<void>;
+  comment(key: string, body: string): Promise<void>;
+  archive(key: string): Promise<void>;
+  history(key: string, before: number): Promise<Common_task_events_result>;
+}
 
 /**
  * What the owner does to a live team (tasks.md 9.2): each resolves once
  * the core took it, and its effect comes back as a change.
  */
 export interface TeamLink {
+  board?: BoardActions;
   /** Changes from now on; returns the way to stop them. */
   watch(apply: (change: TeamChange) => void): () => void;
   /** Read the whole record of a task opened on screen. */

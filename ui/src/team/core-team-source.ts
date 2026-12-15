@@ -14,11 +14,15 @@
 // is sent again by the owner, to the holder the window shows then. The
 // team's size follows the `roles` topic when the connection carries it.
 import { createEffect, createRoot, untrack } from "solid-js";
-import { prepareOperation, type CoreClient } from "../ipc/client";
+import {
+  CoreError,
+  newOpId,
+  prepareOperation,
+  type CoreClient,
+} from "../ipc/client";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
   Common_TaskCiRequirement,
-  Common_TaskEvent,
   Common_TaskMail,
   Common_TaskMailTo,
   Common_TaskMergeCheck,
@@ -129,6 +133,7 @@ interface Feed {
    * applied: a summary read before it is older and is dropped.
    */
   summaries: Map<string, number>;
+  boardWrites: Map<string, string>;
   /**
    * Changes of what an open task's record shows, per task id: its summary,
    * its mail, the tasks below it in its stack. A record read before one of
@@ -184,6 +189,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         named: new Set(),
         names: {},
         summaries: new Map(),
+        boardWrites: new Map(),
         changes: new Map(),
         epoch: 0,
         synced: -1,
@@ -373,7 +379,11 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   async function readNames(
     client: CoreClient,
     feed: Feed,
-  ): Promise<{ names: Record<Party, string>; roles?: number }> {
+  ): Promise<{
+    names: Record<Party, string>;
+    roles?: number;
+    boardRoles?: readonly string[];
+  }> {
     try {
       const { roles } = await client.request("role.list", {
         project_id: feed.projectId,
@@ -385,18 +395,20 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       }
       // The topic's roles are newer than a list read before its last event.
       const live = untrack(() => liveRoles(feed));
+      const active = live ?? roles.filter((role) => role.removed_at === null);
       return {
         names: { ...feed.names },
-        roles:
-          live?.length ??
-          roles.filter((role) => role.removed_at === null).length,
+        roles: active.length,
+        boardRoles: active.map((role) => role.id),
       };
     } catch {
       // Without the roles a holder shows as an unknown agent.
       const live = untrack(() => liveRoles(feed));
       return {
         names: { ...feed.names },
-        ...(live ? { roles: live.length } : {}),
+        ...(live
+          ? { roles: live.length, boardRoles: live.map((role) => role.id) }
+          : {}),
       };
     }
   }
@@ -410,11 +422,10 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     const { task: detail } = await client.request("task.get", {
       task: { task_id: id },
     });
-    const [events, mail, check] = await Promise.all([
+    const [journal, mail, check] = await Promise.all([
       client
         .request("task.events", { task_id: id, limit: EVENTS })
-        .then((result) => result.events)
-        .catch((): Common_TaskEvent[] => []),
+        .catch(() => undefined),
       client
         .request("mail.list", {
           project_id: feed.projectId,
@@ -437,9 +448,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     remember(feed, detail);
     const task = detailTask(
       detail,
-      { events, mail, check, required: feed.required },
+      {
+        events: journal?.events ?? [],
+        olderActivity: journal?.next,
+        mail,
+        check,
+        required: feed.required,
+      },
       keysOf(feed),
     );
+    if (!journal) task.activity = undefined;
     feed.ended.set(id, task.holderEnded ?? null);
     return task;
   }
@@ -476,12 +494,14 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     if (epoch !== feed.epoch) return;
     feed.required = required;
     emit(feed, { kind: "names", ...names });
-    for (const summary of tasks) {
+    const fresh = tasks.filter(
+      (summary) => feed.summaries.get(summary.id) === seen.get(summary.id),
+    );
+    for (const summary of fresh) remember(feed, summary);
+    for (const summary of fresh) {
       // Only a newer summary of this task stands in for its row: one that a
       // `task.updated` brought while the list was read, already applied on
       // this connection. Mail and other tasks' changes never do.
-      if (feed.summaries.get(summary.id) !== seen.get(summary.id)) continue;
-      remember(feed, summary);
       emit(feed, { kind: "task", task: row(feed, summary) });
     }
     // The keys of the tasks just listed are known now, those created while
@@ -606,6 +626,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
             kind: "names",
             names: { ...feed.names },
             roles: roles.length,
+            boardRoles: roles.map((role) => role.id),
           });
         },
       );
@@ -630,6 +651,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       accounts: [],
       questions,
       names: names.names,
+      boardRoles: names.boardRoles,
       ...(names.roles === undefined ? {} : { roles: names.roles }),
       live: true,
       ready: ready(feed),
@@ -658,9 +680,73 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     return id;
   }
 
+  async function boardWrite<
+    K extends "task.create" | "task.update" | "task.comment" | "task.archive",
+  >(feed: Feed, op: K, args: Args<K>): Promise<string> {
+    const client = untrack(core.currentClient);
+    if (!client || !offersTasks(client) || !ready(feed))
+      throw new CoreNotReady("disconnected");
+    const fingerprint = JSON.stringify([op, args]);
+    const pending = feed.boardWrites.get(fingerprint);
+    const operation = prepareOperation(op, args, pending ?? newOpId());
+    feed.boardWrites.set(fingerprint, operation.opId);
+    const epoch = feed.epoch;
+    const seen = new Map(feed.summaries);
+    try {
+      const { task } = await operation.attempt(client);
+      feed.boardWrites.delete(fingerprint);
+      if (
+        epoch === feed.epoch &&
+        !pending &&
+        seen.get(task.id) === feed.summaries.get(task.id)
+      ) {
+        changed(feed, task.id);
+        remember(feed, task);
+        emit(feed, { kind: "task", task: row(feed, task) });
+      }
+      if (feed.opened.has(task.id)) refreshDetail(feed, task.id);
+      return task.key;
+    } catch (error) {
+      if (error instanceof CoreError) feed.boardWrites.delete(fingerprint);
+      throw error;
+    }
+  }
+
   function link(projectId: string): TeamLink {
     const feed = feedOf(projectId);
     return {
+      board: {
+        create: (args) =>
+          boardWrite(feed, "task.create", {
+            ...args,
+            project_id: projectId,
+            kind: "implementation",
+          }),
+        async update(key, args) {
+          await boardWrite(feed, "task.update", {
+            ...args,
+            task_id: idOf(feed, key),
+          });
+        },
+        async comment(key, body) {
+          await boardWrite(feed, "task.comment", {
+            task_id: idOf(feed, key),
+            body,
+          });
+        },
+        async archive(key) {
+          await boardWrite(feed, "task.archive", { task_id: idOf(feed, key) });
+        },
+        async history(key, before) {
+          const client = untrack(core.currentClient);
+          if (!client || !ready(feed)) throw new CoreNotReady("disconnected");
+          return client.request("task.events", {
+            task_id: idOf(feed, key),
+            before_n: before,
+            limit: EVENTS,
+          });
+        },
+      },
       watch(apply) {
         feed.watchers.add(apply);
         feed.stop ??= follow(feed);

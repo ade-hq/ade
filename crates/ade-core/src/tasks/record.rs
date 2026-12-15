@@ -175,6 +175,7 @@ pub(crate) fn create(
                     .map_or(TaskStep::Pm, |current| step(current.purpose)),
                 status,
                 board: Some(board),
+                comment_count: Some(0),
                 holder,
                 parent_id: args.parent_id.clone(),
                 worktree_id: None,
@@ -286,7 +287,9 @@ pub(crate) fn update(
             json!({"holder": task.summary.holder.as_ref().map(|current| &current.holder)}),
         ));
     }
-    require_open(task)?;
+    if !board::placement_only(args) {
+        require_open(task)?;
+    }
     let mut fields = Vec::new();
     let summary = &mut task.summary;
     let mut board_change = None;
@@ -295,6 +298,11 @@ pub(crate) fn update(
         let mut updated = current.clone();
         board::apply(store, &summary.project_id, &mut updated, patch)?;
         if *current != updated {
+            if current.status != updated.status {
+                fields.push("board.status".into());
+            } else if current.position != updated.position {
+                fields.push("board.position".into());
+            }
             board_change = Some(updated.clone());
             replace(current, updated, "board", &mut fields);
         }

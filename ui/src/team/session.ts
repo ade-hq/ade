@@ -67,6 +67,7 @@ export function isExhausted(account: Pick<Account, "fiveHour" | "week">) {
 
 export interface TeamSession {
   team: Team;
+  board?: TeamLink["board"];
   /** Terminal lines already played per agent; reopening does not replay. */
   seen: Map<string, number>;
   agent(id: Party | null): Agent | undefined;
@@ -301,6 +302,7 @@ export function createTeamSession(
 
   return {
     team,
+    board: link?.board,
     seen: new Map(),
     agent: findAny,
     task: (id) => (id ? team.tasks.find((task) => task.id === id) : undefined),
@@ -770,6 +772,10 @@ function demoClose(
 function rowFields(task: Task): Partial<Task> {
   return {
     title: task.title,
+    recordId: task.recordId,
+    parentId: task.parentId,
+    board: task.board,
+    commentCount: task.commentCount,
     step: task.step,
     status: task.status,
     holder: task.holder,
@@ -807,6 +813,7 @@ function apply(draft: SessionState, change: TeamChange) {
     case "names":
       draft.names = change.names;
       if (change.roles !== undefined) draft.roles = change.roles;
+      if (change.boardRoles) draft.boardRoles = change.boardRoles;
       return;
     case "ready":
       draft.ready = change.ready;
