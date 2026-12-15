@@ -21,7 +21,7 @@ Read on main on 2026-12-12.
 | Launch | A tab is `running` as soon as its process exists. A client that waits at its trust dialog runs no hook, so nothing on the wire says whether the brief arrived (adapters 5.3, note `hooks_pending`). | `pty/lifecycle.rs` |
 | Worktrees | `worktree.list`, `worktree.create`, `worktree.remove` with base, holder, cleanliness and merge checks. | core-ipc 4.4 |
 | Input (ADE-220 audit) | The handover note request and the Claude mailbox nudge write through the PTY. The reserved `terminal.send` request returns `unsupported`. Section 7.2 supersedes both PTY delivery paths. | `pty/lifecycle/handovers.rs`, `tasks/nudge.rs`, `pty/typed.rs`, `ipc/dispatch.rs` |
-| End of a turn | Confirmed idle for Claude Code (adapters 6.1). For Codex, an `agent-turn-complete` report after the tab's latest input (accounts 4.4). Nothing for Qwen Code and Antigravity. | `pty/mod.rs` `turn_ended`, `pty/lifecycle/gates.rs` |
+| End of a turn | Confirmed idle for Claude Code (adapters 6.1). For Codex, an `agent-turn-complete` report after the tab's latest input (accounts 4.4). Qwen Code and Antigravity CLI `Stop` hooks report `waiting_input` as defined in adapters 6.4 and 6.5. These reports trigger the applicable lifecycle checks in 7.1 and tasks 2.2. | `pty/mod.rs` `turn_ended`, `pty/lifecycle/gates.rs` |
 | Text of a tab | The core's emulator holds the screen and up to 1,000 lines of history (core-ipc 5.1). No operation returns it as text. `dialogue.read` returns the conversation of a role tab (adapters 13). | `pty/screen.rs` |
 | Programs | One binary answers as the core, the hook forwarder, `ade-memory` and `ade-mcp`, chosen by a flag or by the name it was started under; the names are links in `<data>/bin`. No `ade` program exists. | `crates/ade-core/src/main.rs`, `ade_memory::launcher::install_link` |
 
@@ -81,7 +81,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 2 | Wrong usage; nothing was sent. | Fix the command. |
 | 3 | Not allowed: `permission_denied`, `unauthenticated`, `capability_revoked`, `session_expired`. | Ask the role whose set allows it. |
 | 4 | `ade terminal wait` ended with no event. | Wait again. |
-| 5 | The outcome is unknown or unconfirmed: a launch whose brief is not confirmed (6.4), a stop that left possible survivors, mail whose delivery wait expired (tasks 9.1), a lost answer. | Look before repeating. |
+| 5 | The operation is pending, unknown or unconfirmed. This covers a pending return stop, a stop with possible survivors, an unconfirmed launch brief (6.4), a mail delivery wait that expired (tasks 9.1), or a lost answer. | Look before repeating. |
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
 | 7 | No usable core: not running, too old, without role control (3.3), or the socket is blocked. | Tell the owner. |
 
@@ -138,7 +138,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 
 `ade worktree remove` first runs without a digest. When ignored files would be deleted, the core refuses with `worktree_has_ignored`, and the command prints the groups, the count, the digest and the line to run next, with `--accept-ignored <digest>`. The owner then agrees to those files (5.1), as core-ipc 4.4.5 asks. A worker that deletes its build output before it returns the task saves that question.
 
-`ade role stop` sends the generation that `role.list` shows, or the one named with `--generation`, so a stop written for one launch never ends the next. It exits 0 only when the tab's `survivors` is `none`, which is the proof that nothing of that generation runs any more; with `possible` it exits 5.
+`ade role stop` sends the generation that `role.list` shows, or the one named with `--generation`, so a stop written for one launch never ends the next. If the return stop is deferred, the response is `adapter_stop_result.outcome: "pending"` and the command exits 5. The command also exits 5 with `survivors: possible`. Exit 0 proves that generation ended and has `survivors: none`.
 
 `--timeout` and the wait for an approval default to 540 s, below the ten minutes that cap a foreground Bash command in Claude Code ([tools reference](https://code.claude.com/docs/en/tools-reference#timeout-and-output-limits)).
 
@@ -354,7 +354,7 @@ Event for the terms: a lead starts a worker without naming an account, the card 
 
 Approvals live in the core's memory. A restart ends the role tabs that asked, and a caller from outside asks again.
 
-A queued `task.dispatch` applies this flow before resume admission. The core uses the original dispatcher's identity and request for the approval and checks the same terms again before spawn. While approval is pending the queue stays visible and no assignment is given to the recipient. The approval decision advances or refuses the queued launch without another dispatch from the lead (tasks 2.2).
+A queued `task.dispatch` applies this flow before resume admission. The core uses the original dispatcher's identity and request for the approval and checks the same terms again before spawn. While approval is pending the queue stays visible and no assignment is given to the recipient. The approval decision advances or refuses the queued launch without another dispatch from the lead. After restart, ask for any required approval again under the original dispatcher's identity (tasks 6.2).
 
 ### 5.3 What the owner sees
 
@@ -493,7 +493,7 @@ The adapter classifies focus, mouse and keyboard input for the idle check in ada
 
 Codex's `notify` callback reports a turn's end. The TUI can then start a queued follow-up or open a dialog. A quiet tab is insufficient evidence for a lifecycle operation requiring rest. [Codex notify source](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs), [Codex TUI turn handling](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272).
 
-The pending lifecycle stop after a returned task or submitted verdict follows tasks 2.2. The lead can request it through `agent.stop` with its existing grant and draft check. The owner can confirm **Stop now** from the tab. A client turn-end report is a retry trigger for this stop. The rest conditions for `terminal.wait`, reap and handover keep the evidence defined above.
+The pending lifecycle stop after a returned task or submitted verdict follows tasks 2.2. The lead can request it through `agent.stop` with its existing grant and the input check in tasks 2.2. The owner can confirm **Stop now** from the tab. A turn-end report retries the stop. To clear owner input the core needs evidence that the turn processing it has ended, with confirmed idle on Claude Code. The rest conditions for `terminal.wait`, reap and handover keep the evidence defined above.
 
 ### 7.2 Message delivery
 
