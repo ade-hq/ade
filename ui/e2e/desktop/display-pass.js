@@ -105,6 +105,16 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   }
 
   await openProject(fixture.sandbox);
+  if (width === 390) {
+    for (const selector of [".app-header.topbar", ".project-head"]) {
+      const style = getComputedStyle(await requireView(selector));
+      if (
+        style.position !== "sticky" ||
+        !style.backgroundColor.startsWith("rgb(")
+      )
+        throw new Error(`${selector} must be sticky with an opaque background`);
+    }
+  }
   if (width >= 1024 && !visible("#projects"))
     throw new Error("the project list is closed at desktop width");
   if (width >= 1200 && !visible(".workspace > .sections"))
@@ -149,6 +159,17 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   const allTasks = lang === "ru" ? "Все задачи" : "All tasks";
   (await requireText('[role="option"]', allTasks)).click();
   await openTaskRow(fixture.worst.key, fixture.worst.title);
+  if (width === 390) {
+    const title = await requireView(".task-detail h3[data-view-title]");
+    const style = getComputedStyle(title);
+    if (
+      style.overflowWrap !== "normal" ||
+      style.wordBreak !== "normal" ||
+      style.textOverflow !== "ellipsis" ||
+      title.scrollWidth <= title.clientWidth
+    )
+      throw new Error("the long task title must wrap at words and ellipsize");
+  }
   await capture("worst-task", ".task-detail");
   for (const part of ["messages", "review", "checks", "merge"]) {
     await until(part, () => taskPart(`task-${part}`));
@@ -166,7 +187,9 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     ),
   );
   limit.click();
-  await capture("full-role-terminal", ".role-view-terminal .terminal-screen");
+  await capture("full-role-terminal", ".role-view-terminal .terminal-screen", {
+    scroll: width === 390,
+  });
   await capture("full-role-sandbox-limit-state", ".project-terminals");
 
   await open("agents");
@@ -199,11 +222,18 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   (
     await requireView(`button[data-terminal="${fixture.dialogueTerminal}"]`)
   ).click();
-  await capture("worst-role-terminal", ".role-view-terminal .terminal-screen");
+  const roleTitle = await requireView(".role-tab-title h5");
+  if (roleTitle.getAttribute("title") !== text(roleTitle))
+    throw new Error("the full role tab title is unavailable");
+  await capture("worst-role-terminal", ".role-view-terminal .terminal-screen", {
+    scroll: width === 390,
+  });
   const dialogue = await requireView(".role-views button:nth-of-type(2)");
   dialogue.click();
   await requireText(".role-view-dialogue", "Focus stays on Reset.");
-  await capture("worst-role-dialogue", ".role-view-dialogue:not([hidden])");
+  await capture("worst-role-dialogue", ".role-view-dialogue:not([hidden])", {
+    scroll: width === 390,
+  });
 
   await switchProject(fixture.empty);
   await projectPanel(labels.tasks);
@@ -225,6 +255,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await requireView(".usage [data-usage-row]");
   await capture("full-spend", '.usage[data-usage="spend"]');
   usageScope(null, "matrix");
+  await requireView(".usage-matrix tbody tr");
   await capture("worst-spend", '.usage[data-usage="spend"]');
   usageScope(fixture.emptyId);
   await requireText(".usage-scope", fixture.empty);

@@ -454,9 +454,10 @@
 
 .agent-row-name {
   min-inline-size: 0;
+  overflow: hidden;
   font-weight: 650;
   line-height: 1.35;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
 }
 
 .agent-row > .agent-row-name {
@@ -567,6 +568,13 @@
   font-size: var(--text-xl);
   line-height: 1.25;
   overflow-wrap: anywhere;
+}
+
+.task-detail .team-view-head h3 {
+  min-inline-size: 0;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
 }
 
 .team-facts {

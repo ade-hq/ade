@@ -695,7 +695,9 @@ export function RoleTabHeader(props: {
         </Show>
         <div class="role-tab-who">
           <div class="role-tab-title">
-            <h5 id={heading}>{props.terminal.title}</h5>
+            <h5 id={heading} title={props.terminal.title}>
+              {props.terminal.title}
+            </h5>
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox

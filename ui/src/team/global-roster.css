@@ -30,9 +30,18 @@
   min-inline-size: 0;
 }
 
-.global-roster :is(.global-roster-group, .global-roster-teamless) h3 {
+.global-roster
+  :is(
+    .global-roster-group h3,
+    .global-roster-teamless h3,
+    .global-roster-failed-name,
+    .global-roster-teamless-name,
+    .agent-row-task
+  ) {
   min-inline-size: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
 }
 
 /* A row is a link to its project; it keeps the frame the roster's button
@@ -64,9 +73,7 @@
 }
 
 .global-roster-failed-name {
-  min-inline-size: 0;
   font-weight: 650;
-  overflow-wrap: anywhere;
 }
 
 .global-roster-failed-reason {
@@ -102,8 +109,6 @@
 
 .global-roster-teamless-name {
   flex: 0 1 auto;
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
 }
 
 .global-roster-teamless-list .muted {
@@ -115,24 +120,19 @@
    a long name is cut to its line (whole in its title). */
 @container (min-width: 52rem) {
   .global-roster :is(.global-roster-group h3, .global-roster-teamless-name) {
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
-    overflow-wrap: normal;
   }
 
   .global-roster .roster-item {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* An account label such as «Claude, основной» or «Выберем при запуске»
-     (about 8.5rem) stays whole at 1440 px: the account column is at least
-     9rem and takes its room from the task and the model, whose long values
-     still end in an ellipsis. */
+  /* Give names and account labels 9rem each before distributing free space.
+     All four long text fields keep their full values in their titles. */
   .global-roster :is(.roster-columns, .agent-row) {
     grid-template-columns:
-      2.5rem minmax(6rem, 0.8fr) minmax(9rem, 1.3fr) minmax(9rem, 0.85fr)
-      minmax(7rem, 0.8fr) minmax(7rem, 1.25fr) 1.25rem;
+      2.5rem minmax(9rem, 1.1fr) minmax(9rem, 1.3fr) minmax(9rem, 0.85fr)
+      minmax(7rem, 0.8fr) minmax(7rem, 1fr) 1.25rem;
   }
 
   .global-roster .roster-columns {

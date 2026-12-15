@@ -540,7 +540,7 @@ function TaskBody(props: {
         <p class="task-id" translate="no">
           {props.task.id}
         </p>
-        <h3 id={titleId} tabindex="-1" data-view-title>
+        <h3 id={titleId} tabindex="-1" data-view-title title={props.task.title}>
           {props.task.title}
         </h3>
         <Show when={!solo()}>

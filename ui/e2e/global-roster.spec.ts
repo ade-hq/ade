@@ -866,6 +866,9 @@ for (const { width, height } of [
 
       const first = row(page, `${longRoleName} 1`, longProject.name);
       const name = first.locator(".agent-row-name");
+      await expect(
+        group(page, longProject.name).getByRole("heading", { level: 3 }),
+      ).toHaveAttribute("title", longProject.name);
       await expect(name).toHaveAttribute("title", `${longRoleName} 1`);
       await expect(first.locator(".agent-row-account")).toHaveAttribute(
         "title",
@@ -878,8 +881,21 @@ for (const { width, height } of [
       const cut = await name.evaluate(
         (element) => element.scrollWidth > element.clientWidth + 1,
       );
-      // Cut to its line on a wide screen, whole on a phone.
       expect(cut).toBe(!phone);
+      if (phone) {
+        await expect(name).toHaveCSS("overflow-wrap", "normal");
+        await expect(name).toHaveCSS("word-break", "normal");
+      } else {
+        expect(
+          await name.evaluate(
+            (element) =>
+              element.getBoundingClientRect().width /
+              Number.parseFloat(
+                getComputedStyle(document.documentElement).fontSize,
+              ),
+          ),
+        ).toBeGreaterThanOrEqual(9);
+      }
       expect(await horizontalOverflow(page)).toEqual([]);
       if (!phone) await expectOneLinePerRole(page);
       await capture(page, info, "core-worst");

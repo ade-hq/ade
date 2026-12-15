@@ -455,6 +455,9 @@ for (const width of [390, 1440]) {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await expect(
+      header.getByRole("heading", { level: 5, name: terminal.title }),
+    ).toHaveAttribute("title", terminal.title);
+    await expect(
       header.getByText("Claude Code", { exact: true }),
     ).toBeVisible();
     const shown = await mark(header.locator(".role-tab-title"));
@@ -573,6 +576,9 @@ test("an icon the core serves replaces the shipped mark", async ({ page }) => {
     { terminals: [terminal], icons: [ownIcon] },
   );
   const header = page.getByRole("region", { name: "Агент", exact: true });
+  await expect(
+    header.getByRole("heading", { level: 5, name: terminal.title }),
+  ).toHaveAttribute("title", terminal.title);
   // ADE-98: the owner's icon, vendor artwork made for a light page, sits on
   // a light plate.
   const lightPlate = await token(page, "--text");

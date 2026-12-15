@@ -812,6 +812,9 @@ for (const width of [390, 1024, 1200, 1440]) {
         await page.keyboard.press("Escape");
       }
       await card.getByRole("button", { name: /^PAY-1 / }).click();
+      const title = page.getByRole("heading", { level: 3, name: main.title });
+      await expect(title).toHaveAttribute("title", main.title);
+      await expect(title).toHaveCSS("overflow-wrap", "normal");
       await expect(
         page.getByText("Support asked to show the refund date."),
       ).toBeVisible();

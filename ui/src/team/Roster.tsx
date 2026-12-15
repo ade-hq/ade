@@ -63,7 +63,7 @@ function AgentRow(props: {
       onClick={() => props.onOpen(props.agent.id, props.opener)}
     >
       <AgentMark agent={props.agent} />
-      <span id={nameId} class="agent-row-name">
+      <span id={nameId} class="agent-row-name" title={props.agent.name}>
         {props.agent.name}
       </span>
       <span id={detailsId} class="agent-row-details">
@@ -452,7 +452,11 @@ function RemovedRoles(props: {
                   onClick={() => props.onOpen(entry.agent.id, opener)}
                 >
                   <AgentMark agent={entry.agent} />
-                  <span id={nameId} class="agent-row-name">
+                  <span
+                    id={nameId}
+                    class="agent-row-name"
+                    title={entry.agent.name}
+                  >
                     {entry.agent.name}
                   </span>
                   <span id={detailsId} class="agent-row-details">

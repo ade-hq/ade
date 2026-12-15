@@ -400,11 +400,13 @@
           if (
             !nameBox ||
             !roleBox ||
+            name.getAttribute("title") !== text(name) ||
+            getComputedStyle(name).overflowWrap !== "normal" ||
             nameBox.bottom > roleBox.top + 1 ||
             Math.abs(nameBox.left - roleBox.left) > 1
           )
             throw new Error(
-              `the name and role line are out of order or alignment for ${text(name)}`,
+              `the name and role line are misaligned or the full name is unavailable for ${text(name)}`,
             );
         }
       }
@@ -515,6 +517,9 @@
         if (width >= 1440) {
           await document.fonts.ready;
           for (const row of [...team, ...alpha]) {
+            const name = row.querySelector(".agent-row-name");
+            if (name?.getAttribute("title") !== nameOf(row))
+              throw new Error(`the full name of ${nameOf(row)} is unavailable`);
             const tops = all(
               ".agent-row-name, .agent-row-model, .agent-row-account, .agent-row-state, .agent-row-task",
               row,
@@ -586,7 +591,9 @@
   async function openTaskRow(key, title) {
     const heading = () => {
       const found = taskView()?.querySelector("h3[data-view-title]");
-      return text(found) === title ? found : null;
+      return text(found) === title && found?.getAttribute("title") === title
+        ? found
+        : null;
     };
     if (heading()) return;
     const row = await until(`the row of ${key}`, () => taskRow(key));

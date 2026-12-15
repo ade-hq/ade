@@ -634,12 +634,13 @@ article.project-page > .back {
     );
   }
 
-  /* The desktop window's own frame too, whose bar is otherwise relative. */
-  .app-header,
-  .topbar[data-own-frame] {
+  .app-header.topbar {
     position: sticky;
     z-index: 22;
     inset-block-start: 0;
+    background-color: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .project-head {
@@ -649,9 +650,7 @@ article.project-page > .back {
     margin-inline: calc(-1 * clamp(var(--space-4), 1.6vw, var(--space-6)));
     padding: var(--space-2) clamp(var(--space-4), 1.6vw, var(--space-6));
     border-block-end: 1px solid var(--glass-edge);
-    background-color: var(--glass-bar);
-    -webkit-backdrop-filter: blur(20px) saturate(1.6);
-    backdrop-filter: blur(20px) saturate(1.6);
+    background-color: var(--surface);
   }
 }
 

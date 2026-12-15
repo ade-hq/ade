@@ -133,7 +133,7 @@ function RoleRow(props: {
         {agentShort(props.terminal.title)}
       </span>
       <span class="agent-row-identity">
-        <span id={nameId} class="agent-row-name">
+        <span id={nameId} class="agent-row-name" title={props.terminal.title}>
           {props.terminal.title}
         </span>
         <RosterRole roleId={agent().role_id} id={controlId} />
@@ -244,7 +244,7 @@ function WaitingRow(props: {
         {agentShort(props.role.title)}
       </span>
       <span class="agent-row-identity">
-        <span id={nameId} class="agent-row-name">
+        <span id={nameId} class="agent-row-name" title={props.role.title}>
           {props.role.title}
         </span>
         <RosterRole roleId={props.role.id} />
