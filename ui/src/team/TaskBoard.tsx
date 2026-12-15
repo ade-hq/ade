@@ -38,6 +38,13 @@ export interface BoardFilters {
 }
 
 const noAssignee = "unassigned";
+const pageSize = 50;
+
+export type BoardLimits = Partial<Record<BoardStatus, number>>;
+
+function revealLimit(items: readonly Task[], matches: (task: Task) => boolean) {
+  return Math.ceil((items.findIndex(matches) + 1) / pageSize) * pageSize;
+}
 
 export function AssigneeAvatars(props: {
   session: TeamSession;
@@ -217,8 +224,12 @@ function TaskCard(props: {
           }
         >
           <div class="board-chips">
-            <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
-            <Show when={problem()}>
+            <Show
+              when={problem()}
+              fallback={
+                <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
+              }
+            >
               {(label) => <Badge tone="danger">{label()}</Badge>}
             </Show>
           </div>
@@ -300,6 +311,9 @@ export function TaskBoard(props: {
   single: boolean;
   session: TeamSession;
   filters: BoardFilters;
+  limits: BoardLimits;
+  opener: string | null;
+  onLimit: (column: BoardStatus, limit: number) => void;
   onFilter: (patch: Partial<BoardFilters>) => void;
   onOpenTask: (taskId: string, opener: string) => void;
   onCreate: (opener: string) => void;
@@ -334,7 +348,7 @@ export function TaskBoard(props: {
   );
   const children = createMemo(() => {
     const byParent = new Map<string, Task[]>();
-    for (const task of active()) {
+    for (const task of tasks()) {
       if (!task.parentId) continue;
       const list = byParent.get(task.parentId);
       if (list) list.push(task);
@@ -342,6 +356,8 @@ export function TaskBoard(props: {
     }
     return byParent;
   });
+  const columnItems = (column: BoardStatus) =>
+    visible().filter((task) => boardStatus(task) === column);
   const visible = createMemo(() => {
     const { assignee, label, query } = props.filters;
     const term = query.trim().toLocaleLowerCase(strings.locale);
@@ -421,12 +437,25 @@ export function TaskBoard(props: {
       if (restoreFocus && mounted) {
         onSettled(() => {
           requestAnimationFrame(() => {
-            const control = root?.querySelector<HTMLElement>(
-              `[data-board-move="${CSS.escape(task.id)}"]`,
-            );
-            (
-              control ?? root?.querySelector<HTMLElement>("[data-view-title]")
-            )?.focus();
+            if (!mounted) return;
+            const current = props.session.task(task.id);
+            if (current) {
+              const column = boardStatus(current);
+              const limit = revealLimit(
+                columnItems(column),
+                (item) => item.id === task.id,
+              );
+              if (limit > (props.limits[column] ?? pageSize))
+                props.onLimit(column, limit);
+            }
+            onSettled(() => {
+              const control = root?.querySelector<HTMLElement>(
+                `[data-board-move="${CSS.escape(task.id)}"]`,
+              );
+              (
+                control ?? root?.querySelector<HTMLElement>("[data-view-title]")
+              )?.focus();
+            });
           });
         });
       }
@@ -467,25 +496,7 @@ export function TaskBoard(props: {
       ref={(element) => (root = element)}
     >
       <div class="team-section-head board-heading">
-        <h3
-          id={titleId}
-          tabindex="-1"
-          data-view-title
-          onKeyDown={(event) => {
-            if (
-              event.key !== "Tab" ||
-              event.shiftKey ||
-              props.filters.view !== "board"
-            )
-              return;
-            const card = root?.querySelector<HTMLElement>(
-              '[data-column="in_progress"] .board-card-title',
-            );
-            if (!card) return;
-            event.preventDefault();
-            card.focus();
-          }}
-        >
+        <h3 id={titleId} tabindex="-1" data-view-title>
           {strings.team.tasks.title}
         </h3>
         <span class="count">{strings.number(shown().length)}</span>
@@ -597,9 +608,19 @@ export function TaskBoard(props: {
             <For each={columns}>
               {(column) => {
                 const heading = createUniqueId();
-                const items = createMemo(() =>
-                  visible().filter((task) => boardStatus(task) === column),
+                const items = createMemo(() => columnItems(column));
+                const limit = createMemo(() =>
+                  Math.max(
+                    props.limits[column] ?? pageSize,
+                    props.opener
+                      ? revealLimit(
+                          items(),
+                          (task) => `board:${task.id}` === props.opener,
+                        )
+                      : 0,
+                  ),
                 );
+                const page = createMemo(() => items().slice(0, limit()));
                 return (
                   <section
                     class="board-column"
@@ -639,8 +660,28 @@ export function TaskBoard(props: {
                       </span>
                     </header>
                     <ol class="board-cards" aria-labelledby={heading}>
-                      {cards(items, "", () => lanes()[column])}
+                      {cards(page, "", () => lanes()[column])}
                     </ol>
+                    <Show when={items().length > limit()}>
+                      <button
+                        type="button"
+                        class="quiet board-show-more"
+                        onClick={() => {
+                          const next = items()[limit()];
+                          props.onLimit(column, limit() + pageSize);
+                          if (next)
+                            onSettled(() =>
+                              root
+                                ?.querySelector<HTMLElement>(
+                                  `[data-opener="${CSS.escape(`board:${next.id}`)}"]`,
+                                )
+                                ?.focus(),
+                            );
+                        }}
+                      >
+                        {text.showMore}
+                      </button>
+                    </Show>
                     <Show when={!items().length}>
                       <p class="board-column-empty muted">{text.emptyColumn}</p>
                     </Show>

@@ -90,10 +90,8 @@ for (const width of [390, 1440]) {
         [
           "Tasks",
           "See all items waiting for you in Tasks",
-          page
-            .getByRole("list", { name: "In progress" })
-            .getByRole("button")
-            .first(),
+          // The demo board is read-only, so its first control is the view selector.
+          page.getByRole("button", { name: "Board", exact: true }),
         ],
         [
           "Agents",

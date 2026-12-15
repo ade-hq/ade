@@ -25,7 +25,7 @@ import type { ProjectTab, TabIds } from "./ProjectTabs";
 import { Roster } from "./Roster";
 import type { TeamSession } from "./session";
 import { NewBoardTask } from "./BoardTaskForm";
-import { TaskBoard, type BoardFilters } from "./TaskBoard";
+import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
 import { TaskDetail } from "./TaskDetail";
 import "./team.css";
 import "./board.css";
@@ -171,6 +171,7 @@ function TabArea(props: {
     assignee: "",
     label: "",
   });
+  const [limits, setLimits] = createSignal<BoardLimits>({});
   const taskId = createMemo(() => {
     const current = view();
     return current.kind === "task" ? current.id : null;
@@ -232,6 +233,11 @@ function TabArea(props: {
           single={props.single}
           session={props.session}
           filters={filters()}
+          limits={limits()}
+          opener={props.nav.top(props.tab).opener}
+          onLimit={(column, limit) =>
+            setLimits((old) => ({ ...old, [column]: limit }))
+          }
           onFilter={(patch) =>
             setFilters((previous) => ({ ...previous, ...patch }))
           }

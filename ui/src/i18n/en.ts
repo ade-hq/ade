@@ -1419,6 +1419,7 @@ export const en = {
       post: "Post comment",
       activity: "Activity",
       older: "Load older activity",
+      showMore: "Show more",
       historyFailed: "Couldn’t load activity.",
       archive: "Archive task",
       archivePrompt: "Archive this task?",

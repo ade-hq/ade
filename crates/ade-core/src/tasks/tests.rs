@@ -2931,7 +2931,16 @@ fn board_placement_keeps_tied_cards_in_order_and_preserves_the_holder() {
             )
             .await;
         let mut lane = result(&listed)["tasks"].as_array().unwrap().clone();
-        lane.sort_by_key(|task| task["board"]["position"].as_u64().unwrap());
+        let position = |task: &Value| task["board"]["position"].as_u64().unwrap();
+        lane.sort_by(|a, b| {
+            position(a)
+                .cmp(&position(b))
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
+        assert!(
+            lane.windows(2)
+                .all(|pair| position(&pair[0]) < position(&pair[1]))
+        );
         assert_eq!(
             lane.iter().map(|task| &task["id"]).collect::<Vec<_>>(),
             [&first["id"], &moving["id"], &second["id"]],

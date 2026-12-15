@@ -26,6 +26,7 @@ pub struct TaskMutation {
     pub(crate) writes: Vec<TaskWrite>,
     pub(crate) events: Vec<TaskJournalEntry>,
     pub(crate) notices: Vec<Notice>,
+    pub(crate) board_ranks: Vec<(String, u32, Millis)>,
 }
 
 #[derive(Debug)]
@@ -146,8 +147,16 @@ pub(in crate::store) fn apply(
         }
     }
     write_record(connection, task)?;
+    for (id, rank, at) in &mutation.board_ranks {
+        write_board_rank(connection, id, &task.summary.project_id, *rank, *at)?;
+    }
     for (index, entry) in mutation.events.iter().enumerate() {
-        let sequence = append_event(connection, &task.summary, entry)?;
+        let sequence = append_event(
+            connection,
+            &task.summary.id,
+            &task.summary.project_id,
+            entry,
+        )?;
         for notice in mutation
             .notices
             .iter()
@@ -163,6 +172,40 @@ pub(in crate::store) fn apply(
             )?;
         }
     }
+    Ok(())
+}
+
+fn write_board_rank(
+    connection: &Connection,
+    id: &str,
+    project: &str,
+    position: u32,
+    at: Millis,
+) -> Result<(), StoreError> {
+    let board: TaskBoard = read_one(
+        connection,
+        "UPDATE tasks SET board = json_set(board, '$.position', ?3),
+             updated_at = max(updated_at, ?4)
+         WHERE id = ?1 AND project_id = ?2 RETURNING board",
+        params![id, project, position, at],
+        |row| from_json(row, "board"),
+    )?
+    .ok_or(StoreError::InvalidData("missing board placement neighbor"))?;
+    append_event(
+        connection,
+        id,
+        project,
+        &TaskJournalEntry {
+            kind: TaskEventKind::Updated,
+            by: TaskActor::Core,
+            at,
+            data: TaskEventData {
+                board: Some(board),
+                fields: Some(vec!["board.position".into()]),
+                ..Default::default()
+            },
+        },
+    )?;
     Ok(())
 }
 

@@ -133,11 +133,11 @@
 
 .board-card {
   gap: var(--space-1);
-  padding: 0 var(--space-3) var(--space-2);
+  padding: var(--space-2) var(--space-3);
 }
 
-.board-card:has(> .board-card-head:only-child) {
-  padding-block-end: 0;
+.board-show-more {
+  justify-self: start;
 }
 
 .board-card-head {
@@ -147,6 +147,8 @@
 }
 
 .board-card-title {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-inline-size: 0;
   min-block-size: var(--touch-target);

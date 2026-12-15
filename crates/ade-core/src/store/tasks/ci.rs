@@ -198,7 +198,8 @@ fn publishable_ci(
             if event.is_none() {
                 append_event(
                     tx,
-                    &task,
+                    &task.id,
+                    &task.project_id,
                     &TaskJournalEntry {
                         kind: TaskEventKind::CiUpdated,
                         by: TaskActor::Core,

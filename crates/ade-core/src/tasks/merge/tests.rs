@@ -547,6 +547,17 @@ fn merge_uses_only_fresh_integration_ci_and_keeps_the_first_failed_attempt() {
 fn merge_stack_uses_the_last_head_and_closes_members_in_order() {
     run(async {
         let repo = Repo::new().await;
+        let anchor = repo
+            .call(
+                &repo.pm,
+                "task.create",
+                json!({
+                    "project_id":repo.project,"kind":"routine","title":"Done anchor",
+                    "board":{"status":"done","position":2_147_483_647},
+                }),
+            )
+            .unwrap();
+        let anchor = anchor["task"]["id"].as_str().unwrap();
         repo.commit("first.txt", "first", "first");
         let (first, first_head) = repo.task(None);
         repo.review(&first, &first_head, "approve", "Read first.txt");
@@ -600,9 +611,13 @@ fn merge_stack_uses_the_last_head_and_closes_members_in_order() {
         );
         assert_eq!(result["tasks"][0]["id"], first);
         assert_eq!(result["tasks"][1]["id"], second);
+        assert_eq!(repo.detail(anchor)["board"]["position"], 0);
+        assert_eq!(result["tasks"][0]["board"]["position"], 1024);
+        assert_eq!(result["tasks"][1]["board"]["position"], 2048);
         for id in [&first, &second] {
             let detail = repo.detail(id);
             assert_eq!(detail["outcome"], "merged");
+            assert_eq!(detail["board"]["status"], "done");
             assert_eq!(detail["close"]["gate"]["head"], second_head);
             assert_eq!(detail["close"]["first_gate"], "pass");
             let result = repo
@@ -616,6 +631,10 @@ fn merge_stack_uses_the_last_head_and_closes_members_in_order() {
                 .collect::<Vec<_>>();
             assert_eq!(closes.len(), 1);
             assert_eq!(closes[0]["kind"], "merged");
+            assert_eq!(
+                closes[0]["data"]["fields"],
+                json!(["board.status", "board.position"])
+            );
             assert_eq!(
                 closes[0]["data"]["receipt_id"],
                 replacement["receipt"]["id"]

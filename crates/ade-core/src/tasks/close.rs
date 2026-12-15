@@ -1,7 +1,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{TaskFault, caller_holder, chain, independence, invalid, record, reviews};
+use super::{TaskFault, board, caller_holder, chain, independence, invalid, record, reviews};
 use crate::{
     ipc::{Caller, error, internal},
     store::{
@@ -34,7 +34,14 @@ pub(crate) fn close(
     merge: Option<MergeEvidence>,
     at: Millis,
 ) -> Result<TaskMutation, TaskFault> {
-    close_with_receipt(store, caller, task, args, merge, None, at)
+    let mut mutation = close_with_receipt(store, caller, task, args, merge, None, at)?;
+    board::follow_execution(
+        store,
+        [(task, &mut mutation)],
+        board::ExecutionMove::Closed,
+        at,
+    )?;
+    Ok(mutation)
 }
 
 pub(crate) fn close_with_receipt(
@@ -657,5 +664,11 @@ pub(crate) fn reopen(
             .writes
             .push(TaskWrite::Assign(Box::new(assignment)));
     }
+    board::follow_execution(
+        store,
+        [(task, &mut mutation)],
+        board::ExecutionMove::Reopened,
+        at,
+    )?;
     Ok(mutation)
 }

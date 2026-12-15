@@ -19,6 +19,8 @@ A board move leaves execution state, step, handoff ownership and receipts to the
 
 For ordered placement, `task.update` takes `board.status` and `board_before_id`. The anchor must be an active task in the destination column. A null anchor appends to the column. The core chooses the position and, when ranks are adjacent or equal, renumbers the destination tasks in the same transaction while preserving their relative order. The active, execution-closed cards can be moved with this placement alone. A board patch clears its pull request link with `pull_request_url: null`.
 
+Starting a work assignment moves an active Backlog or To do card to the end of In progress and preserves any placement already in In progress or Done. Closing a task with any outcome appends its active card to Done if it is in another column. Reopening moves an active Done card to the end of In progress. Each move uses the same placement rule as an ordered board move. It commits with the execution change and operation receipt, and the execution journal entry names the board fields that changed. Archived cards keep their board placement. An already assigned task keeps its stored column until a qualifying execution transition or a manual move.
+
 Schema 16 adds board fields to `tasks`. A version 15 store gets a verified backup through the standard migration path. Legacy open tasks start in Backlog and legacy closed tasks start in Done, with position 0 and empty labels and assignees. Existing journal entries retain their IDs and payloads. Recovery uses the version 15 backup with the prior core and discards writes made after that backup.
 
 ## Team and tracker contract

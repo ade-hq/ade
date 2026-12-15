@@ -1,7 +1,9 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{TaskFault, caller_holder, denied, invalid, missing, record, require_planner, reviews};
+use super::{
+    TaskFault, board, caller_holder, denied, invalid, missing, record, require_planner, reviews,
+};
 use crate::{
     ipc::{Caller, error, internal},
     store::{
@@ -448,6 +450,14 @@ pub(crate) fn dispatch(
         mutation
             .writes
             .insert(0, TaskWrite::SameMaker(Box::new(exception), None));
+    }
+    if purpose == TaskPurpose::Work {
+        board::follow_execution(
+            store,
+            [(task, &mut mutation)],
+            board::ExecutionMove::WorkStarted,
+            at,
+        )?;
     }
     Ok(DispatchPlan {
         mutation,
