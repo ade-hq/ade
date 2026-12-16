@@ -1073,7 +1073,20 @@ mod tests {
         let status = store.status().unwrap();
         assert_eq!(status.schema_version, Some(18));
         assert!(!status.last_backup_missing);
-        let backup_path = PathBuf::from(status.last_backup.unwrap());
+        let latest_backup = PathBuf::from(status.last_backup.unwrap());
+        assert!(matches!(
+            verify_backup(&latest_backup, Some(SCHEMA_VERSION - 1)).unwrap(),
+            Verdict::Valid
+        ));
+        let original_backup: String = store
+            .connection
+            .query_row(
+                "SELECT path FROM backups WHERE from_version = 16 AND to_version = 17",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let backup_path = state.join(BACKUPS).join(original_backup);
         assert!(matches!(
             verify_backup(&backup_path, Some(17)).unwrap(),
             Verdict::Valid
