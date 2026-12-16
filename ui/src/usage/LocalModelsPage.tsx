@@ -21,7 +21,7 @@ import type {
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { installing, ManagedOllama } from "./ManagedOllama";
+import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
 
 const text = strings.localModels;
@@ -380,6 +380,7 @@ export function LocalModelsPage(props: { title: string }) {
   const [selected, select] = createSignal<string>();
   const [prompt, setPrompt] = createSignal("");
   const [confirm, setConfirm] = createSignal<string>();
+  const [enginesExpanded, setEnginesExpanded] = createSignal(false);
 
   const connected = () => view()?.state === "connected";
   const managed = () => view()?.managed;
@@ -392,6 +393,18 @@ export function LocalModelsPage(props: { title: string }) {
       Boolean(managed()?.transition) ||
       installing(managed()?.install),
   );
+  const enginesNeedAttention = createMemo(() => {
+    const engine = managed();
+    return Boolean(
+      working() ||
+      view()?.models.length ||
+      view()?.problem ||
+      job()?.problem ||
+      engine?.staged_version ||
+      engine?.process.state === "crashed" ||
+      managedFailure(engine),
+    );
+  });
   const polling = createMemo(
     () => working() || managed()?.process.state === "running",
   );
@@ -506,6 +519,9 @@ export function LocalModelsPage(props: { title: string }) {
           {props.title}
         </h2>
       </div>
+      <Show when={actionFailure() ?? pollFailure()}>
+        {(problem) => <ErrorMessage error={problem().cause} />}
+      </Show>
       <Show
         when={
           view()?.reviewed_catalogue?.length ||
@@ -520,8 +536,20 @@ export function LocalModelsPage(props: { title: string }) {
           exclusions={view()?.licence_exclusions}
         />
       </Show>
-      <details class="card local-models-engines">
-        <summary id="local-models-runtime">{text.simpleEngines}</summary>
+      <details
+        class="card local-models-engines"
+        open={enginesNeedAttention() || enginesExpanded()}
+      >
+        <summary
+          id="local-models-runtime"
+          aria-disabled={enginesNeedAttention() ? "true" : undefined}
+          onClick={(event) => {
+            event.preventDefault();
+            if (!enginesNeedAttention()) setEnginesExpanded((open) => !open);
+          }}
+        >
+          {text.simpleEngines}
+        </summary>
         <div class="local-models-engine-content">
           <section aria-labelledby="local-models-runtime">
             <Show when={managed()}>
@@ -609,9 +637,6 @@ export function LocalModelsPage(props: { title: string }) {
             </Show>
             <Show when={view()?.problem}>
               {(problem) => <p role="alert">{problemText(problem())}</p>}
-            </Show>
-            <Show when={actionFailure() ?? pollFailure()}>
-              {(problem) => <ErrorMessage error={problem().cause} />}
             </Show>
           </section>
 

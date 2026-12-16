@@ -53,6 +53,8 @@ function bridge(
     catalogue: typeof catalogue;
     reviewedCatalogue: typeof reviewedCatalogue;
     licenceExclusions: typeof licenceExclusions;
+    failFirstLoad?: boolean;
+    activeInstall?: NonNullable<View["managed"]>["install"];
     reviewedHardware?: Pick<
       View,
       "gpu_memory" | "reviewed_fit" | "vram_available_bytes"
@@ -102,7 +104,7 @@ function bridge(
     can_rollback: false,
     process: { state: "stopped" },
     transition: null,
-    install: null,
+    install: setup.activeInstall ?? null,
     failure: null,
   };
   const local: View = {
@@ -144,6 +146,7 @@ function bridge(
   };
   let checks = 0;
   let cancelRefused = false;
+  let refuseRefresh = setup.failFirstLoad ?? false;
   function modelAction(args: Args<"local_models.action">): View {
     switch (args.action) {
       case "install_managed":
@@ -309,10 +312,16 @@ function bridge(
               });
             } else if (frame.t === "req") {
               const handler = handlers[frame.op];
-              const refused =
+              const refreshRefused =
+                refuseRefresh &&
+                frame.op === "local_models.action" &&
+                frame.args.action === "refresh";
+              if (refreshRefused) refuseRefresh = false;
+              const cancelRequested =
                 frame.op === "local_models.action" &&
                 frame.args.action === "cancel";
-              if (refused) cancelRefused = true;
+              if (cancelRequested) cancelRefused = true;
+              const refused = refreshRefused || cancelRequested;
               send(
                 handler && !refused
                   ? {
@@ -329,9 +338,11 @@ function bridge(
                       ev: 1,
                       error: {
                         code: refused ? "conflict" : "unsupported",
-                        message: refused
-                          ? "Cancel rejected in fixture"
-                          : "Unsupported in this fixture",
+                        message: refreshRefused
+                          ? "First refresh rejected in fixture"
+                          : cancelRequested
+                            ? "Cancel rejected in fixture"
+                            : "Unsupported in this fixture",
                         retryable: false,
                         admitted: false,
                         details: {},
@@ -498,6 +509,9 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
     });
     await all.click();
     await expect(rows).toHaveCount(16);
+    await expect(
+      summaries.getByText(`${engine} vLLM`, { exact: true }),
+    ).toHaveCount(3);
     await expect(rows.last()).toContainText("GLM-5.3-Flash");
     await catalogue
       .getByRole("button", {
@@ -593,13 +607,15 @@ async function captureManaged(
   await expect(engine.getByRole("status")).toHaveText(
     ru ? "Запущена" : "Running",
   );
+  await capture(page, info, `${language}-managed-ready`, rail);
+  await page.locator(".local-models-library > summary").click();
   await expect(
     page
       .locator('[data-usage="local-models"]')
       .getByRole("button", { name: ru ? "Скачать" : "Download", exact: true })
       .first(),
   ).toBeEnabled();
-  await capture(page, info, `${language}-managed-ready`, rail);
+  await page.locator(".local-models-library > summary").click();
   if (ru && page.viewportSize()?.width === 390) {
     await engine
       .getByText("Хранилище и удаление Ollama", { exact: true })
@@ -622,6 +638,54 @@ async function captureManaged(
     );
   }
 }
+
+test("Local models shows a failed first load above Simple engines", async ({
+  page,
+}) => {
+  await page.setViewportSize(sizes[0]);
+  await addCoreBridge(page, bridge, {
+    catalogue,
+    reviewedCatalogue,
+    licenceExclusions,
+    failFirstLoad: true,
+  });
+  await page.goto("/?section=local-models");
+  const pageBody = page.locator('[data-usage="local-models"]');
+  const error = pageBody.locator(".usage-head + [role=alert]");
+  await expect(error).toBeVisible();
+  await expect(error).toContainText("First refresh rejected in fixture");
+  const engines = pageBody.locator(".local-models-engines");
+  await expect(engines).toHaveJSProperty("open", false);
+  await engines.locator(":scope > summary").click();
+  await engines.getByRole("button", { name: "Проверить снова" }).click();
+  await expect(error).toHaveCount(0);
+  await expect(
+    pageBody.getByRole("region", { name: "Каталог моделей" }),
+  ).toBeVisible();
+});
+
+test("Simple engines opens for an install started before visiting Local models", async ({
+  page,
+}) => {
+  await page.setViewportSize(sizes[0]);
+  await addCoreBridge(page, bridge, {
+    catalogue,
+    reviewedCatalogue,
+    licenceExclusions,
+    activeInstall: {
+      phase: "downloading",
+      downloaded_bytes: 764_000_000,
+      total_bytes: 1_681_162_041,
+      failure: null,
+    },
+  });
+  await page.goto("/?section=local-models");
+  const engines = page.locator(".local-models-engines");
+  await expect(engines).toHaveJSProperty("open", true);
+  await expect(engines.getByRole("progressbar")).toBeVisible();
+  await engines.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(engines).toHaveJSProperty("open", false);
+});
 
 test("reviewed catalogue explains fit on two 24 GiB GPUs", async ({
   page,
