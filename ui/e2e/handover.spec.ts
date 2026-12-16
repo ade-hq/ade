@@ -1024,9 +1024,9 @@ for (const width of [390, 1440]) {
     await start(page, width, { terminals: [idle, sandboxTerminal] });
     const header = await singleAgent(page);
     const form = await openPanel(header);
-    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
     const fresh = form.getByRole("radio", {
-      name: "Новый сеанс с передачей контекста",
+      name: "Новая сессия с передачей контекста",
     });
     const receives = form.getByRole("region", {
       name: "Что получит новый агент",
@@ -1042,7 +1042,7 @@ for (const width of [390, 1440]) {
         "Первый ответ на новой модели перечитает весь разговор без кэша",
       ),
     ).toBeVisible();
-    await expect(receives).toContainText("Контекст остаётся в сеансе");
+    await expect(receives).toContainText("Контекст остаётся в сессии");
     await fitsWidth(page, width);
     await expect(submit).toBeEnabled();
     await capture(header, info.outputPath(`handover-case-a-${width}.png`));
@@ -1052,7 +1052,7 @@ for (const width of [390, 1440]) {
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(resume).toBeChecked();
     await expect(
-      form.getByText("Сеанс переедет на другой аккаунт, как при переносе"),
+      form.getByText("Сессия переедет на другой аккаунт, как при переносе"),
     ).toBeVisible();
     await expect(
       form.getByText(
@@ -1066,7 +1066,7 @@ for (const width of [390, 1440]) {
     await choose(form, "Клиент", /^Codex/);
     await expect(resume).toBeDisabled();
     await expect(resume).toHaveAccessibleDescription(
-      "Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+      "Сессию другого клиента продолжить нельзя: новый агент получит контекст файлом.",
     );
     await expect(fresh).toBeChecked();
     await expect(
@@ -1133,10 +1133,10 @@ for (const width of [390, 1440]) {
     const stopNow = form.getByRole("radio", {
       name: "Остановить и применить сейчас",
     });
-    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
 
     await form
-      .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
       .check();
     await expect(wait).toBeChecked();
     // Stopping at once while the agent works leaves no room for its note.
@@ -1156,7 +1156,7 @@ for (const width of [390, 1440]) {
     await choose(form, "Клиент", /^Codex/);
     await expect(resume).toBeDisabled();
     await expect(resume).toHaveAccessibleDescription(
-      "Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом.",
+      "Сессию другого клиента продолжить нельзя: новый агент получит контекст файлом.",
     );
     await expect(
       form.getByRole("button", { name: "Заменить", exact: true }),
@@ -1179,7 +1179,7 @@ for (const width of [390, 1440]) {
       sandboxForm.getByRole("combobox", { name: "Модель" }),
     ).toHaveCount(0);
     await sandboxForm
-      .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
       .check();
     await expect(
       sandboxForm.getByRole("checkbox", {
@@ -1449,7 +1449,7 @@ for (const width of [390, 1440]) {
     const header = await singleAgent(page);
     const form = await openPanel(header);
     const submit = form.getByRole("button", { name: "Заменить", exact: true });
-    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
     await expect(resume).toBeChecked();
     await expect(submit).toBeEnabled();
 
@@ -1459,7 +1459,7 @@ for (const width of [390, 1440]) {
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(submit).toBeDisabled();
     await expect(submit).toHaveAccessibleDescription(
-      "ADE ещё собирает, что получит новый агент.",
+      "adehq ещё собирает, что получит новый агент.",
     );
     expect(await requests(page)).toEqual([]);
 
@@ -1467,7 +1467,7 @@ for (const width of [390, 1440]) {
     await expect(submit).toBeEnabled();
     await expect(resume).toBeChecked();
     await expect(
-      form.getByText("Сеанс переедет на другой аккаунт, как при переносе"),
+      form.getByText("Сессия переедет на другой аккаунт, как при переносе"),
     ).toBeVisible();
     await submit.click();
     await expect
@@ -1491,7 +1491,7 @@ for (const width of [390, 1440]) {
     const header = await singleAgent(page);
     const form = await openPanel(header);
     const submit = form.getByRole("button", { name: "Заменить", exact: true });
-    const resume = form.getByRole("radio", { name: "Продолжить этот сеанс" });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
     const retry = form.getByRole("button", { name: "Повторить запрос" });
     await expect(resume).toBeChecked();
     await expect(submit).toBeEnabled();
@@ -1505,7 +1505,7 @@ for (const width of [390, 1440]) {
     await expect(retry).toBeVisible();
     await expect(submit).toBeDisabled();
     await expect(submit).toHaveAccessibleDescription(
-      "Заменить нельзя, пока ADE не соберёт, что получит новый агент: повторите запрос.",
+      "Заменить нельзя, пока adehq не соберёт, что получит новый агент: повторите запрос.",
     );
     // Without the answer continuing reads as unavailable, so the section
     // says what is missing.
@@ -1527,7 +1527,7 @@ for (const width of [390, 1440]) {
     await expect(retry).toHaveCount(0);
     await expect(resume).toBeChecked();
     await expect(
-      form.getByText("Сеанс переедет на другой аккаунт, как при переносе"),
+      form.getByText("Сессия переедет на другой аккаунт, как при переносе"),
     ).toBeVisible();
     await submit.click();
     await expect
@@ -1590,7 +1590,7 @@ for (const width of [390, 1440]) {
     });
     await expect(
       pack.getByText(
-        "Файлы изменились, ADE собрал их заново. Проверьте ещё раз.",
+        "Файлы изменились, adehq собрал их заново. Проверьте ещё раз.",
       ),
     ).toBeVisible();
     await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
@@ -1666,11 +1666,11 @@ for (const width of [390, 1440]) {
     const form = header.getByRole("form", { name: "Заменить агента" });
     await expect(form.getByRole("combobox", { name: "Клиент" })).toBeFocused();
     await form
-      .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
       .focus();
     await page.keyboard.press("Space");
     await expect(
-      form.getByRole("radio", { name: "Новый сеанс с передачей контекста" }),
+      form.getByRole("radio", { name: "Новая сессия с передачей контекста" }),
     ).toBeChecked();
     // The note's checkbox takes focus once the core's estimate has arrived.
     await expect(
@@ -1726,7 +1726,7 @@ for (const width of [390, 1440]) {
 
 // ADE-191 B1: a handover that failed while ADE shut down says so in the
 // handover's words, not with the shared «Ядро останавливается».
-test("a handover failed by an ADE restart names ADE, not the core", async ({
+test("a handover failed by an adehq restart names adehq, not the core", async ({
   page,
 }) => {
   await start(page, 1440, {
@@ -1742,7 +1742,7 @@ test("a handover failed by an ADE restart names ADE, not the core", async ({
   const header = await singleAgent(page);
   const result = header.locator(".handover-result");
   await expect(result).toContainText(
-    "Передача не удалась на шаге «запуск нового агента»: ADE перезапускался.",
+    "Передача не удалась на шаге «запуск нового агента»: adehq перезапускался.",
   );
   await expect(result).not.toContainText(/ядр/i);
 });
@@ -1757,7 +1757,7 @@ test("the estimated pack keeps the keyboard inside it on a phone", async ({
   const form = await openPanel(header);
   // The pack is shown for a new session; continuing keeps the context.
   await form
-    .getByRole("radio", { name: "Новый сеанс с передачей контекста" })
+    .getByRole("radio", { name: "Новая сессия с передачей контекста" })
     .check();
   const show = form
     .getByRole("region", { name: "Что получит новый агент" })

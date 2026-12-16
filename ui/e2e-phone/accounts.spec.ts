@@ -313,7 +313,7 @@ test("hands over selected Rulesync files and retries a second handover after a r
         .fill(before.source);
       await choices.getByRole("button", { name: "Найти источник" }).click();
       await choices
-        .getByRole("radio", { name: "Передать выбранное ADE" })
+        .getByRole("radio", { name: "Передать выбранное adehq" })
         .check();
       const preview = choices.getByRole("button", { name: "Посмотреть файлы" });
       await preview.click();
@@ -332,10 +332,10 @@ test("hands over selected Rulesync files and retries a second handover after a r
     await expect(retained).not.toBeChecked();
     await selected.check();
     const confirm = choices.getByRole("checkbox", {
-      name: "Выбранные файлы и записи будет обновлять только ADE",
+      name: "Выбранные файлы и записи будет обновлять только adehq",
     });
     const handover = choices.getByRole("button", {
-      name: "Передать выбранное ADE",
+      name: "Передать выбранное adehq",
     });
     await expect(confirm).not.toBeChecked();
     await expect(handover).toBeDisabled();
@@ -1228,7 +1228,9 @@ for (const { name, program, variable, command } of signInClients) {
       data: { home, change: "complete-sign-in" },
     });
     expect(callback.ok()).toBe(true);
-    await expect(tab.locator(".terminal-status")).toHaveText("Сеанс завершён");
+    await expect(tab.locator(".terminal-status")).toHaveText(
+      "Сессия завершена",
+    );
     await expect(
       item.getByText("Вход выполнен", { exact: true }),
     ).toBeVisible();

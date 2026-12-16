@@ -68,7 +68,7 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   const stop = closeBehavior.getByRole("radio", { name: "Stop all agents" });
   await expect(keep).toBeChecked();
   await expect(stop).toHaveAccessibleDescription(
-    "The phone reconnects when you open ADE on the computer.",
+    "The phone reconnects when you open adehq on the computer.",
   );
   await stop.check();
   await expect(stop).toBeEnabled();

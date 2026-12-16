@@ -909,7 +909,7 @@
       );
       if (reported() === "ended") {
         await more();
-        await press("Новый сеанс", header());
+        await press("Новая сессия", header());
         await until(
           "the new session",
           () => reported() === "waiting_input",
@@ -1023,8 +1023,8 @@
       },
     );
     await separately(
-      `«Новый сеанс» asks first while the agent works at ${width}px`,
-      () => asksFirst("Новый сеанс", "Да, новый сеанс"),
+      `«Новая сессия» asks first while the agent works at ${width}px`,
+      () => asksFirst("Новая сессия", "Да, новая сессия"),
     );
     await separately(
       `«Продолжить» asks first while the agent works at ${width}px`,
@@ -2568,7 +2568,7 @@
         "the ended session",
         () =>
           text(terminalPanel().querySelector(".terminal-status")) ===
-          "Сеанс завершён",
+          "Сессия завершена",
       );
       await press("Запустить снова", terminalPanel());
       terminalPanel().scrollIntoView({ block: "start" });

@@ -791,7 +791,7 @@ for (const width of [390, 1440]) {
       const retry = dialogue.getByRole("button", { name: "Повторить" });
       if (noRecord) {
         const status = dialogue.getByRole("status");
-        await expect(status).toHaveText("Записи сеанса пока нет.");
+        await expect(status).toHaveText("Записи сессии пока нет.");
         await expect(status).toHaveClass(/\bmuted\b/);
         await expect(status).toBeInViewport();
         await expect(error).toHaveCount(0);

@@ -1,7 +1,7 @@
 /** VT transcript for the demo session. The fake never launches a shell. */
 export const startup = [
   "\x1b[1;38;5;141mADE\x1b[0m  \x1b[38;5;250m/demo\x1b[0m\r\n",
-  "\x1b[2mДемонстрационный сеанс\x1b[0m\r\n\r\n",
+  "\x1b[2mДемонстрационная сессия\x1b[0m\r\n\r\n",
   "\x1b[38;5;114m✓\x1b[0m Проект открыт\r\n",
   "\x1b[38;5;114m✓\x1b[0m Терминал готов\r\n\r\n",
 ].join("");

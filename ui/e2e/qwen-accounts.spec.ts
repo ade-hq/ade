@@ -619,20 +619,22 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
-    await dialog.getByRole("radio", { name: "Добавить слой ADE" }).check();
+    await dialog.getByRole("radio", { name: "Добавить слой adehq" }).check();
     await expect(dialog.locator("pre")).toContainText("inputRoots");
     await shot(dialog, {
       path: info.outputPath(`generator-layer-${width}.png`),
       animations: "disabled",
     });
-    await dialog.getByRole("button", { name: "Добавить слой ADE" }).click();
+    await dialog.getByRole("button", { name: "Добавить слой adehq" }).click();
     await expect(
       dialog.getByRole("button", { name: "Отключить слой" }),
     ).toBeVisible();
     await dialog.getByRole("button", { name: "Отключить слой" }).click();
     await expect(dialog.getByText("Слой отключён.")).toBeVisible();
 
-    await dialog.getByRole("radio", { name: "Передать выбранное ADE" }).check();
+    await dialog
+      .getByRole("radio", { name: "Передать выбранное adehq" })
+      .check();
     await dialog.getByRole("button", { name: "Посмотреть файлы" }).click();
     const rule = dialog.getByRole("checkbox", { name: /QWEN.md/ });
     await expect(rule).not.toBeChecked();
@@ -641,7 +643,7 @@ for (const width of [390, 1440]) {
     ).toBeDisabled();
     await rule.check();
     const handover = dialog.getByRole("button", {
-      name: "Передать выбранное ADE",
+      name: "Передать выбранное adehq",
     });
     await expect(handover).toBeDisabled();
     await noSideScroll(page, width);
@@ -651,7 +653,7 @@ for (const width of [390, 1440]) {
     });
     await dialog
       .getByRole("checkbox", {
-        name: "Выбранные файлы и записи будет обновлять только ADE",
+        name: "Выбранные файлы и записи будет обновлять только adehq",
       })
       .check();
     await handover.click();

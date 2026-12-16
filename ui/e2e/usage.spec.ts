@@ -1588,7 +1588,7 @@ async function qwenWindowRow(page: Page) {
   });
   const row = page.locator(`[data-account="${qwenId}"]`);
   await expect(row).toContainText("чтобы обновлялись лимиты");
-  await expect(row).toContainText("рабочий стол «ADE Qwen»");
+  await expect(row).toContainText("выделенный рабочий стол Qwen");
   await expect(row).toContainText("Оно вернётся, если нужно войти снова.");
   return row;
 }

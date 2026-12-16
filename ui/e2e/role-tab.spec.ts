@@ -537,50 +537,74 @@ const subscription: Common_Account = {
   updated_at: at,
 };
 
-for (const width of [390, 1024, 1200, 1440]) {
+const projectAccountsWidths = [390, 1024, 1200, 1440];
+
+async function openProjectAccounts(page: Page, width: number) {
+  const accounts = [
+    subscription,
+    {
+      ...subscription,
+      id: secondAccountId,
+      label: "Резервная подписка",
+      is_default: false,
+      limit_ceiling_percent: 50,
+    },
+  ];
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await addCoreBridge(page, coreBridge, {
+    project,
+    terminal,
+    epoch,
+    at,
+    accounts,
+    projectSettings: {
+      project_id: projectId,
+      auto_move: false,
+      allowed: [
+        { account_id: accountId, client: "claude_code", spend_cap: null },
+      ],
+    } satisfies Common_AccountProjectSettings,
+  });
+  await page.goto(`/?project=${projectId}&tab=settings`);
+}
+
+async function showProjectAccounts(block: Locator, note: string) {
+  await block.page().evaluate(() => document.fonts.ready);
+  await block.evaluate((element) =>
+    element.scrollIntoView({ block: "center" }),
+  );
+  await expect(block.getByText(note, { exact: true })).toBeInViewport({
+    ratio: 1,
+  });
+}
+
+for (const width of projectAccountsWidths) {
   test(`project accounts can be ordered and saved at ${width}px`, async ({
     page,
   }, info) => {
-    const accounts = [
-      subscription,
-      {
-        ...subscription,
-        id: secondAccountId,
-        label: "Резервная подписка",
-        is_default: false,
-        limit_ceiling_percent: 50,
-      },
-    ];
     const viewport = { width, height: width === 390 ? 844 : 900 };
-    await page.setViewportSize(viewport);
-    await addCoreBridge(page, coreBridge, {
-      project,
-      terminal,
-      epoch,
-      at,
-      accounts,
-      projectSettings: {
-        project_id: projectId,
-        auto_move: false,
-        allowed: [
-          { account_id: accountId, client: "claude_code", spend_cap: null },
-        ],
-      } satisfies Common_AccountProjectSettings,
-    });
-    await page.goto(`/?project=${projectId}&tab=settings`);
+    await openProjectAccounts(page, width);
     const block = page.getByRole("region", { name: "Аккаунты проекта" });
     const autoMove = block.getByRole("switch", {
-      name: "Автоматически переносить сеансы",
+      name: "Автоматически переносить сессии",
     });
+    const note =
+      "При подтверждённом лимите переносит сессию на другую подписку из списка выше без доплат.";
     await expect(autoMove).toBeEnabled();
+    await expect(autoMove).toHaveAccessibleDescription(note);
+    await expect(
+      block.getByText(
+        "При запуске из проекта adehq предпочитает первый аккаунт каждого клиента в списке.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     await expect(autoMove).not.toBeChecked();
     if (width !== 390) {
       await expect(
         page.getByRole("navigation", { name: "Проекты" }),
       ).toBeVisible();
     }
-    await page.evaluate(() => document.fonts.ready);
-    await autoMove.scrollIntoViewIfNeeded();
+    await showProjectAccounts(block, note);
     await shot(page, {
       path: info.outputPath(`auto-move-off-${width}.png`),
       animations: "disabled",
@@ -652,6 +676,35 @@ for (const width of [390, 1024, 1200, 1440]) {
     });
   });
 }
+
+test.describe("English project accounts copy", () => {
+  test.use({ locale: "en-US" });
+
+  for (const width of projectAccountsWidths) {
+    test(`Settings accounts wording at ${width}px`, async ({ page }, info) => {
+      await openProjectAccounts(page, width);
+      const block = page.getByRole("region", { name: "Project accounts" });
+      const autoMove = block.getByRole("switch", {
+        name: "Automatically move sessions",
+      });
+      const note =
+        "At a verified limit, adehq moves the session to another subscription from the list above at no extra cost.";
+      await expect(autoMove).toBeEnabled();
+      await expect(autoMove).toHaveAccessibleDescription(note);
+      await expect(
+        block.getByText(
+          "adehq prefers the first account for each client in the list when starting from this project.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await showProjectAccounts(block, note);
+      await shot(page, {
+        path: info.outputPath(`ade-237-project-accounts-en-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+});
 
 // ADE-167: «Доля проекта» is a select that saves at once; the saved accounts
 // go back unchanged.
@@ -725,7 +778,7 @@ for (const width of [390, 1440]) {
     await header.getByRole("button", { name: "Ещё действия" }).click();
     await expect(resume).toBeDisabled();
     await expect(resume).toHaveAccessibleDescription(
-      "Сеанс занят. ADE ещё не убедился, что прежний процесс агента завершён.",
+      "Сессия занята. adehq ещё не убедился, что прежний процесс агента завершён.",
     );
     await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
     await expect(
@@ -739,7 +792,7 @@ for (const width of [390, 1440]) {
       header.getByRole("button", { name: "Остановить" }),
     ).toBeDisabled();
     await expect(
-      header.getByRole("button", { name: "Новый сеанс" }),
+      header.getByRole("button", { name: "Новая сессия" }),
     ).toBeEnabled();
     await expect(
       page.getByRole("button", { name: "Завершить терминал" }),
@@ -818,7 +871,7 @@ test.describe("role menu during a state change", () => {
   const scenarios = [
     {
       name: "asks before a new session while Resume becomes available",
-      action: "Новый сеанс",
+      action: "Новая сессия",
       before: working,
       after: resumable,
       outcome: "confirm",
@@ -832,7 +885,7 @@ test.describe("role menu during a state change", () => {
     },
     {
       name: "starts a new session without asking when the agent exits",
-      action: "Новый сеанс",
+      action: "Новая сессия",
       before: resumable,
       after: terminal,
       outcome: "relaunch",
@@ -887,7 +940,7 @@ test.describe("role menu during a state change", () => {
         await more.click();
         if (scenario.before === working) {
           await expect(resume).toHaveAccessibleDescription(
-            "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
+            "Сессия ещё не записана: Claude Code сохраняет её после первого сообщения.",
           );
         } else {
           await expect(resume).toBeEnabled();
@@ -917,7 +970,7 @@ test.describe("role menu during a state change", () => {
             );
             await expect(resume).toBeDisabled();
             await expect(resume).toHaveAccessibleDescription(
-              "Сеанс занят. ADE ещё не убедился, что прежний процесс агента завершён.",
+              "Сессия занята. adehq ещё не убедился, что прежний процесс агента завершён.",
             );
           }
           // An outside scroll notification used to place a shorter panel again.
@@ -934,7 +987,7 @@ test.describe("role menu during a state change", () => {
 
         if (scenario.outcome === "confirm") {
           await expect(
-            confirm.getByRole("button", { name: "Да, новый сеанс" }),
+            confirm.getByRole("button", { name: "Да, новая сессия" }),
           ).toBeFocused();
         } else {
           await expect(confirm).toHaveCount(0);
@@ -1056,7 +1109,7 @@ test.describe("starting a stopped role", () => {
         menu.getByRole("button", { name: "Продолжить" }),
       ).toBeEnabled();
       await expect(
-        menu.getByRole("button", { name: "Новый сеанс" }),
+        menu.getByRole("button", { name: "Новая сессия" }),
       ).toBeEnabled();
       await more.click();
       await expect(menu).toBeHidden();
@@ -1161,7 +1214,7 @@ test.describe("starting a stopped role", () => {
       // The core's estimate lets the session go on on the other account
       // (handover.md 1.3, case B), which the panel then sends.
       await expect(
-        form.getByRole("radio", { name: "Продолжить этот сеанс" }),
+        form.getByRole("radio", { name: "Продолжить эту сессию" }),
       ).toBeChecked();
       await form.getByRole("button", { name: "Заменить", exact: true }).click();
       await expect
@@ -1228,7 +1281,7 @@ test.describe("starting a stopped role", () => {
       await expect(
         page.getByRole("alert").filter({
           hasText:
-            "Аккаунт дошёл до потолка, заданного для подписки: новые сеансы на нём не запускаются до сброса лимита",
+            "Аккаунт дошёл до потолка, заданного для подписки: новые сессии на нём не запускаются до сброса лимита",
         }),
       ).toBeVisible();
       await expect(header.locator(".role-tab-state")).toHaveAttribute(
@@ -1379,7 +1432,7 @@ test.describe("limit gates", () => {
       ).toBeVisible();
       await expect(shares).toHaveCount(2);
       await expect(
-        block.getByText(/Доля включает и расход этого аккаунта вне ADE/),
+        block.getByText(/Доля включает и расход этого аккаунта вне adehq/),
       ).toBeVisible();
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
@@ -1509,7 +1562,7 @@ test.describe("account move", () => {
         "Максимальное",
       );
       await expect(
-        form.getByRole("radio", { name: "Продолжить этот сеанс" }),
+        form.getByRole("radio", { name: "Продолжить эту сессию" }),
       ).toBeChecked();
       await replaceNow();
       await expect(page.getByRole("alert")).toBeVisible();
@@ -1787,7 +1840,7 @@ test.describe("account move", () => {
       ).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(
-        header.getByText("Сеанс перенесён на «Третья подписка»."),
+        header.getByText("Сессия перенесена на «Третья подписка»."),
       ).toBeVisible({ timeout: 5000 });
       await expect(moveForm).toHaveCount(0);
       expect(
@@ -1833,7 +1886,7 @@ test.describe("account move", () => {
         header.getByRole("button", { name: "Перенести на другой аккаунт" }),
       ).toBeDisabled();
       await expect(
-        header.getByText(/Сеанс сам продолжит работу после сброса лимита/),
+        header.getByText(/Сессия сама продолжит работу после сброса лимита/),
       ).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
@@ -1868,7 +1921,7 @@ test.describe("account move", () => {
         name: "Перенести на другой аккаунт",
       });
       await expect(move).toBeDisabled();
-      await expect(move).toHaveAccessibleDescription("Файл сеанса недоступен.");
+      await expect(move).toHaveAccessibleDescription("Файл сессии недоступен.");
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(`role-tab-move-no-file-${width}.png`),
@@ -2018,7 +2071,7 @@ test.describe("account move", () => {
         .click();
       await header.getByRole("button", { name: "Да, перенести" }).click();
       await expect(
-        header.getByText("Сеанс перенесён на «Резервный Qwen»."),
+        header.getByText("Сессия перенесена на «Резервный Qwen»."),
       ).toBeVisible({ timeout: 5000 });
       expect(
         await page.evaluate(
@@ -2147,7 +2200,7 @@ test.describe("account move", () => {
     });
     await expect(action).toBeDisabled();
     await expect(action).toHaveAccessibleDescription(
-      "Доступно, когда сеанс остановился на лимите.",
+      "Доступно, когда сессия остановилась на лимите.",
     );
   });
 
@@ -2216,7 +2269,7 @@ test.describe("account move", () => {
     // While it runs, the line says the terminal takes no input.
     await expect(header.getByText(/ввод в терминал закрыт/)).toBeVisible();
     await expect(
-      header.getByText("Сеанс перенесён на «Резервная подписка»."),
+      header.getByText("Сессия перенесена на «Резервная подписка»."),
     ).toBeVisible({ timeout: 8000 });
     expect(
       await page.evaluate(() =>

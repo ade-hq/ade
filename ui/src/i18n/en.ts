@@ -1,3 +1,4 @@
+import { appName } from "./app-name";
 import type { ProjectState, WorktreeState } from "../data/projects-source";
 import type {
   AgentRole,
@@ -103,7 +104,7 @@ const phaseNames: Partial<Record<string, string>> = {
 
 export const en = {
   locale,
-  appName: "adehq",
+  appName,
   documentTitle: (project: string | null) =>
     project ? `${project} | adehq` : "Projects | adehq",
   skipToPage: "Skip to the project",
@@ -123,7 +124,7 @@ export const en = {
     },
     phone: {
       keep: "The phone stays connected.",
-      stop: "The phone reconnects when you open ADE on the computer.",
+      stop: `The phone reconnects when you open ${appName} on the computer.`,
       ask: "The phone stays connected if you keep the agents running.",
     },
     remember: "Remember my choice",
@@ -140,7 +141,7 @@ export const en = {
     leaveWorking: "Leave running",
     attention: "Waiting for you",
     notifications: "Notifications",
-    summary: "Agents after reopening ADE",
+    summary: `Agents after reopening ${appName}`,
     summaryCount: ({
       continued,
       interrupted,
@@ -171,7 +172,7 @@ export const en = {
         .filter(Boolean)
         .join(" · "),
     startedNew: (client: string) =>
-      `Started a new session: ADE cannot resume sessions with this version of ${client}`,
+      `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
     unavailable: "Could not restore the session",
     dismissSummary: "Dismiss summary",
@@ -274,7 +275,7 @@ export const en = {
       confirmRemove: "Yes, remove the sandbox",
       removing: "Removing the sandbox",
       inspectPaths: (paths: string) =>
-        `ADE could not verify these sandbox paths. Inspect ${paths}.`,
+        `${appName} could not verify these sandbox paths. Inspect ${paths}.`,
       roles: "Sandbox roles",
       client: "ade-replay",
     },
@@ -442,7 +443,7 @@ export const en = {
     menu: "Replace agent…",
     title: "Replace agent",
     busy: "A handover is running. Wait for it to end or stop the agent.",
-    disconnected: "No connection to ADE: wait until it is back.",
+    disconnected: `No connection to ${appName}: wait until it is back.`,
     asking: "Answer the question below.",
     inputHeld: "Handover in progress: input is closed for now",
     client: "Client",
@@ -466,7 +467,7 @@ export const en = {
     stopNow: "Stop and apply now",
     note: "Agent's note",
     askNote: "Ask the agent to write a note before it stops",
-    noteWaiting: "ADE is still checking whether a note can be asked for.",
+    noteWaiting: `${appName} is still checking whether a note can be asked for.`,
     noteFailed:
       "Could not check whether a note can be asked for: press “Ask again”.",
     confirmFirst: "Show what the new agent gets before it starts",
@@ -477,16 +478,15 @@ export const en = {
     estimate: "Estimate: built before the stop and without the note",
     stays: "The context stays in the session",
     loading: "Building…",
-    estimating: "ADE is still gathering what the new agent gets.",
+    estimating: `${appName} is still gathering what the new agent gets.`,
     previewFailed: "Could not gather what the new agent gets. Ask again.",
-    estimateFailed:
-      "Replacing waits until ADE gathers what the new agent gets: ask again.",
+    estimateFailed: `Replacing waits until ${appName} gathers what the new agent gets: ask again.`,
     retryEstimate: "Ask again",
     show: "Show",
     back: "Back",
     packTitle: "Files for the new agent",
     packUnreadable: "The files could not be read.",
-    packGone: "These files are gone: ADE keeps a role's last three handovers.",
+    packGone: `These files are gone: ${appName} keeps a role's last three handovers.`,
     submit: "Replace",
     lines: {
       cache:
@@ -506,8 +506,7 @@ export const en = {
       pending: "The agent has not confirmed its session yet.",
       unverified: "The session is not confirmed.",
       missing: "The session file is unavailable.",
-      lease_held:
-        "The session is busy: ADE has not yet confirmed that the agent's previous process ended.",
+      lease_held: `The session is busy: ${appName} has not yet confirmed that the agent's previous process ended.`,
       other_client:
         "Another client's session cannot be continued: the new agent gets the context as a file.",
       not_found: "The account was not found.",
@@ -687,8 +686,7 @@ export const en = {
       rebuild: "Build again",
       changed:
         "The files changed after they were built. Build them again and check them once more.",
-      rebuilt:
-        "The files changed, and ADE built them again. Check them once more.",
+      rebuilt: `The files changed, and ${appName} built them again. Check them once more.`,
     },
     result: {
       done: (names: readonly string[], more: number, size: string) => {
@@ -739,23 +737,23 @@ export const en = {
       codes: {
         interrupted: "the handover was interrupted",
         not_idle: "the agent did not pause in time",
-        internal: "an internal error of ADE",
+        internal: `an internal error of ${appName}`,
         conflict: "the role changed meanwhile",
         client_not_installed: "the client is not installed",
         no_account: "the client has no account",
         account_unusable: "the account cannot be used",
         spawn_failed: "the new agent did not start",
-        core_unreachable: "ADE did not answer",
-        connection_closed: "the connection to ADE dropped",
-        not_connected: "there was no connection to ADE",
-        unsupported: "this version of ADE cannot do that",
-        not_ready: "ADE was still starting",
-        store_unavailable: "ADE's data was unavailable",
-        shutting_down: "ADE was restarting",
-        invalid_argument: "ADE did not accept the handover's data",
-        unauthenticated: "ADE did not recognise this device",
+        core_unreachable: `${appName} did not answer`,
+        connection_closed: `the connection to ${appName} dropped`,
+        not_connected: `there was no connection to ${appName}`,
+        unsupported: `this version of ${appName} cannot do that`,
+        not_ready: `${appName} was still starting`,
+        store_unavailable: `${appName}'s data was unavailable`,
+        shutting_down: `${appName} was restarting`,
+        invalid_argument: `${appName} did not accept the handover's data`,
+        unauthenticated: `${appName} did not recognise this device`,
       } as Partial<Record<string, string>>,
-      unknown: (code: string) => `ADE answered with error ${code}`,
+      unknown: (code: string) => `${appName} answered with error ${code}`,
     },
     vendors: {
       claude_code: "Anthropic",
@@ -769,22 +767,20 @@ export const en = {
         "Git in this repository does not ignore the .adehq folder, so the files for the new agent could end up in a commit. The handover did not start.",
       notConfirming: "The handover no longer waits for a check.",
       shared: {
-        core_unreachable: "ADE is not answering. Try again in a minute.",
-        connection_closed:
-          "The connection to ADE dropped. Try again once it is back.",
-        not_connected: "No connection to ADE. Try again once it is back.",
-        unsupported: "This version of ADE cannot do that.",
-        not_ready: "ADE is still starting. Try again in a minute.",
-        store_unavailable:
-          "ADE's data is unavailable right now. Try again later.",
-        shutting_down: "ADE is restarting. Try again in a minute.",
-        invalid_argument: "ADE did not accept this data.",
-        timeout: "ADE did not answer in time. Try again.",
-        internal: "An internal error of ADE.",
-        interrupted: "An ADE restart interrupted this. Try again.",
-        unauthenticated: "ADE did not recognise this device.",
+        core_unreachable: `${appName} is not answering. Try again in a minute.`,
+        connection_closed: `The connection to ${appName} dropped. Try again once it is back.`,
+        not_connected: `No connection to ${appName}. Try again once it is back.`,
+        unsupported: `This version of ${appName} cannot do that.`,
+        not_ready: `${appName} is still starting. Try again in a minute.`,
+        store_unavailable: `${appName}'s data is unavailable right now. Try again later.`,
+        shutting_down: `${appName} is restarting. Try again in a minute.`,
+        invalid_argument: `${appName} did not accept this data.`,
+        timeout: `${appName} did not answer in time. Try again.`,
+        internal: `An internal error of ${appName}.`,
+        interrupted: `An ${appName} restart interrupted this. Try again.`,
+        unauthenticated: `${appName} did not recognise this device.`,
       } as Partial<Record<string, string>>,
-      unknown: (code: string) => `ADE answered with error ${code}.`,
+      unknown: (code: string) => `${appName} answered with error ${code}.`,
     },
     size: (bytes: number) =>
       bytes < 1024
@@ -863,8 +859,7 @@ export const en = {
       missing: "The session file is unavailable.",
       notWritten:
         "The session is not saved yet: Claude Code writes it after the first message.",
-      leaseHeld:
-        "The session is held. ADE has not yet confirmed that the agent's previous process exited.",
+      leaseHeld: `The session is held. ${appName} has not yet confirmed that the agent's previous process exited.`,
       removeConfirm:
         "Remove the role and close its tab? The client keeps the session history.",
       confirmRunning: "Interrupt the working agent?",
@@ -878,16 +873,14 @@ export const en = {
       moveBlocked: (role: string) =>
         `${role} is at its limit. No eligible account for an automatic move.`,
       moveTo: "Account",
-      moveBillingWarning:
-        "ADE could not verify subscription billing. This move may incur API charges.",
+      moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
       moveNotAtLimit: "Available when the session has stopped at its limit.",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
-      moveCodexTrustPending:
-        "Open Codex on the target account and approve ADE hooks with /hooks, then retry.",
+      moveCodexTrustPending: `Open Codex on the target account and approve ${appName} hooks with /hooks, then retry.`,
       moveSkipped: {
         home: "This account's folder is not available.",
         signed_out: "This account is signed out.",
@@ -1021,10 +1014,8 @@ export const en = {
       error: "Error",
       truncated: "The text is cut.",
       reasons: {
-        session_pending:
-          "The agent's session is not confirmed yet, so ADE does not read its record. A Codex role stays in this state for now: ADE cannot confirm a Codex session yet. Talk to the agent in the terminal.",
-        session_unverified:
-          "ADE cannot confirm that this is the session it started: the agent changed it from inside. The record is not read and the conversation goes on in the terminal. A new session brings the dialogue back.",
+        session_pending: `The agent's session is not confirmed yet, so ${appName} does not read its record. A Codex role stays in this state for now: ${appName} cannot confirm a Codex session yet. Talk to the agent in the terminal.`,
+        session_unverified: `${appName} cannot confirm that this is the session it started: the agent changed it from inside. The record is not read and the conversation goes on in the terminal. A new session brings the dialogue back.`,
         unsupported_client:
           "The dialogue of this agent is not read yet: use the terminal.",
         file_missing:
@@ -1180,7 +1171,7 @@ export const en = {
       "Use one file for the call or one per participant. Transcription runs on this computer.",
     retry: "Retry",
     retryFiles: "Select the recording files again.",
-    desktopImport: "Open the ADE desktop app to import recordings.",
+    desktopImport: `Open the ${appName} desktop app to import recordings.`,
     name: "Meeting title",
     date: "Meeting date",
     time: "Meeting time",
@@ -1204,9 +1195,8 @@ export const en = {
       `First import downloads up to ${size} MiB for local transcription.`,
     consent:
       "Everyone recorded agreed to the recording and its use in this import.",
-    keepAudio: "Keep ADE’s copy of the audio after transcription",
-    privacy:
-      "Only you can open this transcript on this computer. ADE deletes its audio copy after transcription by default.",
+    keepAudio: `Keep ${appName}’s copy of the audio after transcription`,
+    privacy: `Only you can open this transcript on this computer. ${appName} deletes its audio copy after transcription by default.`,
     start: "Start transcription",
     cancel: "Cancel",
     cancelJob: "Cancel import",
@@ -1221,7 +1211,7 @@ export const en = {
     saveEdit: "Save",
     more: "More transcript",
     noSpeech: "No speech detected.",
-    noAudio: "No audio copy in ADE.",
+    noAudio: `No audio copy in ${appName}.`,
     deletedTranscript: "Transcript deleted.",
     updateCore: "Update the desktop core to use meeting recordings.",
     requestFailed: "Could not complete the meeting request.",
@@ -1234,13 +1224,12 @@ export const en = {
     failure: {
       invalid_audio:
         "Could not read the recording. Use 16-bit PCM WAV, mono or stereo, at 8 to 48 kHz. Up to 60 minutes per file and 512 MiB total.",
-      storage: "ADE could not save or remove its meeting files.",
+      storage: `${appName} could not save or remove its meeting files.`,
       download: "Could not download or verify the local transcription files.",
       engine: "Local transcription failed while processing the recording.",
       timeout: "Transcription reached the 45-minute limit.",
-      cancelled: "Import cancelled. ADE removed its audio copy.",
-      interrupted:
-        "The host stopped during import. ADE removed its audio copy.",
+      cancelled: `Import cancelled. ${appName} removed its audio copy.`,
+      interrupted: `The host stopped during import. ${appName} removed its audio copy.`,
     },
     refusal: {
       title: "Enter a meeting title of up to 120 characters.",
@@ -1273,10 +1262,9 @@ export const en = {
       meeting: "Delete meeting",
     },
     confirmRemove: {
-      audio:
-        "Delete ADE’s copy of the recording? Your original file stays where you selected it.",
+      audio: `Delete ${appName}’s copy of the recording? Your original file stays where you selected it.`,
       transcript: "Delete this transcript?",
-      meeting: "Delete this meeting and its audio and transcript from ADE?",
+      meeting: `Delete this meeting and its audio and transcript from ${appName}?`,
     },
     sample: {
       daily: "Release readiness daily",
@@ -1473,7 +1461,7 @@ export const en = {
         reopened: "Reopened",
         regression: "Reopened for a regression",
       },
-      system: "ADE",
+      system: appName,
       taskArchived: "Archived task",
       taskMoved: "Moved task",
       reordered: "Changed position",
@@ -3215,7 +3203,7 @@ export const en = {
       qwenPhone:
         "Open the Qwen window in adehq on your computer. Sign in and leave it open so your limits keep updating.",
       qwenBackground:
-        "After you sign in, the window moves to the ADE Qwen desktop or is hidden. It comes back if you need to sign in again.",
+        "After you sign in, the window moves to the dedicated Qwen desktop or is hidden. It comes back if you need to sign in again.",
       qwenOpenFailed: "Could not open the Qwen window. Try again.",
       qwenMac: "The Qwen window requires macOS 14 or later.",
       /** Beside "Refresh" that can bring nothing. */
@@ -3620,21 +3608,18 @@ export const en = {
       title: "Who updates this folder?",
       question: "Choose who updates the rules and skills",
       keep: "Keep my setup",
-      layer: "Add the ADE layer",
-      handover: "Hand selected files to ADE",
+      layer: `Add the ${appName} layer`,
+      handover: `Hand selected files to ${appName}`,
       afterRegister:
         "Your current setup stays in charge. Open the account details to change how rules and skills are updated.",
-      keepNote:
-        "Your current tool keeps updating this folder. ADE leaves its files alone.",
+      keepNote: `Your current tool keeps updating this folder. ${appName} leaves its files alone.`,
       source: "Rulesync source",
       otherFolder: "Folder that contains your Rulesync configuration",
       findSource: "Find source",
-      layerNote:
-        "Your Rulesync still updates the client folders. It reads ADE’s skills and rules on its next run. Your own items win when the names match.",
+      layerNote: `Your Rulesync still updates the client folders. It reads ${appName}’s skills and rules on its next run. Your own items win when the names match.`,
       layerAssumes: (file: string, folder: string) =>
         `This applies when your Rulesync uses ${file} and starts in ${folder}.`,
-      manual:
-        "Build the ADE layer, then add the inputRoots setting to the configuration your Rulesync uses.",
+      manual: `Build the ${appName} layer, then add the inputRoots setting to the configuration your Rulesync uses.`,
       blockers: {
         roots:
           "The configuration needs an explicit list of absolute input paths.",
@@ -3642,9 +3627,8 @@ export const en = {
           "This folder has more than one possible base configuration.",
         local_file: "A local configuration file already exists.",
         global: "A configuration file sets global mode.",
-        version:
-          "ADE could not verify that your Rulesync supports this setting.",
-        layer_named: "The configuration already names the ADE layer.",
+        version: `${appName} could not verify that your Rulesync supports this setting.`,
+        layer_named: `The configuration already names the ${appName} layer.`,
       },
       layerState: {
         written:
@@ -3671,8 +3655,7 @@ export const en = {
         "If you turn the layer off, files it already generated may stay until your Rulesync removes them or you delete them.",
       prepare: "Build layer and show setting",
       disable: "Turn off layer",
-      handoverNote:
-        "Choose the files or entries ADE should update. ADE reads your Rulesync source where it is.",
+      handoverNote: `Choose the files or entries ${appName} should update. ${appName} reads your Rulesync source where it is.`,
       preview: "Review files",
       noTargets: "There are no matching files to hand over.",
       scope: {
@@ -3683,24 +3666,22 @@ export const en = {
       kind: { file: "File", dir: "Skill folder", key: "Settings entry" },
       bytes: (size: number) => `${size} bytes`,
       blocked: "Leave with the current writer",
-      same: "ADE produces the same content",
-      differs: "ADE produces different content",
+      same: `${appName} produces the same content`,
+      differs: `${appName} produces different content`,
       leftOut: "Items left with your Rulesync",
-      stopFirst:
-        "Before confirming, stop your Rulesync and any scheduled runs from updating the selected entries. ADE cannot stop them for you.",
-      confirm: "Only ADE will update the selected entries",
-      saved:
-        "Handover saved. ADE can update the selected entries when projection is available.",
+      stopFirst: `Before confirming, stop your Rulesync and any scheduled runs from updating the selected entries. ${appName} cannot stop them for you.`,
+      confirm: `Only ${appName} will update the selected entries`,
+      saved: `Handover saved. ${appName} can update the selected entries when projection is available.`,
       working: "Reading the setup…",
       changed: "The setup changed. Review the files again before confirming.",
-      failed: "ADE could not prepare this change.",
+      failed: `${appName} could not prepare this change.`,
     },
     ceiling: {
       title: "Subscription ceiling",
       percent: "Subscription ceiling (%)",
       none: "No ceiling",
       hint: "Leave empty for no ceiling.",
-      note: "When the subscription's use in any limit window reaches the ceiling, ADE starts no new sessions on it and stops running ones at the end of their turn. Raise or clear the ceiling to lift it.",
+      note: `When the subscription's use in any limit window reaches the ceiling, ${appName} starts no new sessions on it and stops running ones at the end of their turn. Raise or clear the ceiling to lift it.`,
     },
     /** ADE-75: the gates' state (accounts.md 4.4). */
     gate: {
@@ -3726,11 +3707,9 @@ export const en = {
     },
     project: {
       title: "Project accounts",
-      order:
-        "The first account for each client is preferred when starting from this project.",
+      order: `${appName} prefers the first account for each client in the list when starting from this project.`,
       autoMove: "Automatically move sessions",
-      autoMoveNote:
-        "At a verified limit, move to an allowed subscription that cannot incur extra charges.",
+      autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription from the list above at no extra cost.`,
       share: "Project share",
       shareChanged: (share: string) => `Project share: ${share}.`,
       preferred: "Preferred accounts",
@@ -3739,8 +3718,7 @@ export const en = {
       accountingNote:
         "At its share, the project starts no new sessions on the account and its running ones stop at the end of their turn. Other projects keep running.",
       shares: "Current project share",
-      sharesNote:
-        "A share includes use of the account outside ADE, divided between projects in proportion to their use in ADE.",
+      sharesNote: `A share includes use of the account outside ${appName}, divided between projects in proportion to their use in ${appName}.`,
       allLimits: "All limits",
       empty: "No preferred accounts.",
       loading: "Loading project accounts…",
@@ -3761,7 +3739,7 @@ export const en = {
       periods: { day: "per day", week: "per week", month: "per month" },
       capSummary: (amount: number, currency: string, period: string) =>
         `Spend cap · ${amount} minor units of ${currency} ${period}`,
-      capNote: "ADE saves spend caps for later enforcement.",
+      capNote: `${appName} saves spend caps for later enforcement.`,
       changed:
         "Project accounts changed elsewhere. Cancel and reopen editing to load the latest settings.",
       save: "Save project accounts",

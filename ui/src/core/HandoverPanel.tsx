@@ -318,7 +318,7 @@ export function HandoverPanel(props: {
     return shown.state === "ready" ? shown.preview : undefined;
   };
 
-  // «Продолжить этот сеанс»: what the core says, or the header's own check
+  // «Продолжить эту сессию»: what the core says, or the header's own check
   // while the core has not answered.
   const resumeAvailable = () => {
     const answer = preview();

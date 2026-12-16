@@ -190,7 +190,7 @@ test("one button starts Claude Code, whose fresh session is not written yet", as
   await expect(
     roleHeader(agent).getByRole("button", { name: "Продолжить" }),
   ).toHaveAccessibleDescription(
-    "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
+    "Сессия ещё не записана: Claude Code сохраняет её после первого сообщения.",
   );
 });
 
@@ -247,7 +247,7 @@ async function workingAgent(
   if ((await state.getAttribute("data-state")) === "ended") {
     await openMore(agent);
     await roleHeader(agent)
-      .getByRole("button", { name: "Новый сеанс" })
+      .getByRole("button", { name: "Новая сессия" })
       .click();
     await expect(state).toHaveAttribute("data-state", "waiting_input", {
       timeout: 20_000,
@@ -308,22 +308,22 @@ test("«Остановить» asks first while the agent works", async ({
   await expect(roleState(agent)).toHaveText("Остановлен", { timeout: 20_000 });
   // A stopped agent starts again at once, in the same tab, without a question.
   await openMore(agent);
-  await header.getByRole("button", { name: "Новый сеанс" }).click();
+  await header.getByRole("button", { name: "Новая сессия" }).click();
   await expect(question(agent)).toHaveCount(0);
   await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
   await shots(page, agent, info, "single-agent-waiting");
 });
 
-test("«Новый сеанс» asks first while the agent works", async ({
+test("«Новая сессия» asks first while the agent works", async ({
   page,
   request,
 }) => {
   const agent = await workingAgent(page, request);
-  const fresh = roleHeader(agent).getByRole("button", { name: "Новый сеанс" });
+  const fresh = roleHeader(agent).getByRole("button", { name: "Новая сессия" });
   await openMore(agent);
   await fresh.click();
   await expect(
-    question(agent).getByRole("button", { name: "Да, новый сеанс" }),
+    question(agent).getByRole("button", { name: "Да, новая сессия" }),
   ).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(question(agent)).toHaveCount(0);
@@ -333,7 +333,7 @@ test("«Новый сеанс» asks first while the agent works", async ({
   await openMore(agent);
   await fresh.click();
   await question(agent)
-    .getByRole("button", { name: "Да, новый сеанс" })
+    .getByRole("button", { name: "Да, новая сессия" })
     .click();
   await expect
     .poll(async () => (await agentState(request)).generation, {
@@ -378,9 +378,9 @@ test("a question asked before a restart from another connection sends nothing", 
   const agent = await workingAgent(page, request);
   const header = roleHeader(agent);
   await openMore(agent);
-  await header.getByRole("button", { name: "Новый сеанс" }).click();
+  await header.getByRole("button", { name: "Новая сессия" }).click();
   const yes = question(agent).getByRole("button", {
-    name: "Да, новый сеанс",
+    name: "Да, новая сессия",
   });
   await expect(yes).toBeFocused();
 

@@ -136,7 +136,7 @@ const why: Record<string, string> = {
   standing_role: "Новая постоянная роль",
   external_worktree: "Папка вне раскладки adehq",
   ignored_files: "В папке есть игнорируемые файлы",
-  cli_write: "Запрос из командной строки без сеанса",
+  cli_write: "Запрос из командной строки без сессии",
   cli_session: "Доступ из командной строки на неделю",
 };
 
@@ -147,8 +147,8 @@ const tags: Record<string, string> = {
   standing_role: "постоянная роль",
   external_worktree: "папка вне adehq",
   ignored_files: "игнорируемые файлы",
-  cli_write: "без сеанса",
-  cli_session: "сеанс на неделю",
+  cli_write: "без сессии",
+  cli_session: "сессия на неделю",
 };
 
 /** Nothing of an element is cut off on its line. */
@@ -640,16 +640,16 @@ for (const width of widths) {
       animations: "disabled",
     });
     const end = page.getByRole("button", {
-      name: "Завершить сеанс «night-lead»",
+      name: "Завершить сессию «night-lead»",
     });
     await tabTo(page, end);
     await page.keyboard.press("Enter");
     await expect(list.locator(".control-item")).toHaveCount(1);
     await expect(
-      page.getByRole("button", { name: "Завершить сеанс «site-pm»" }),
+      page.getByRole("button", { name: "Завершить сессию «site-pm»" }),
     ).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page.getByText("Открытых сеансов нет.")).toBeVisible();
+    await expect(page.getByText("Открытых сессий нет.")).toBeVisible();
     expect(await writes(page)).toEqual([
       { op: "control.session.end", args: { name: "night-lead" } },
       { op: "control.session.end", args: { name: "site-pm" } },
@@ -767,7 +767,7 @@ for (const width of widths) {
     const cause = page.locator(".control-unavailable");
     await expect(cause).toHaveAttribute("data-control-cause", "no_containment");
     await expect(cause).toHaveText(
-      "Управление ролями из командной строки и подтверждённые сеансы здесь недоступны. Запускайте роли и управляйте ими в окне adehq.",
+      "Управление ролями из командной строки и подтверждённые сессии здесь недоступны. Запускайте роли и управляйте ими в окне adehq.",
     );
     await expect(page.locator(".control-list")).toHaveCount(0);
     await noSideScroll(page, width);

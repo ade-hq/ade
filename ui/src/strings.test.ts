@@ -60,6 +60,29 @@ test("Russian and English have the same catalog keys and leaf types", () => {
   expect(keys(catalogs.en).sort()).toEqual(keys(catalogs.ru).sort());
 });
 
+function copyMatching(catalog: object, pattern: RegExp, path = ""): string[] {
+  return Object.entries(catalog).flatMap(([key, entry]: [string, unknown]) => {
+    const name = `${path}${key}`;
+    if (typeof entry === "object" && entry !== null) {
+      return copyMatching(entry, pattern, `${name}.`);
+    }
+    // Formatter source includes the copy in every branch without inventing inputs.
+    const copy = typeof entry === "function" ? entry.toString() : entry;
+    return typeof copy === "string" && pattern.test(copy) ? [name] : [];
+  });
+}
+
+test("Russian session copy uses «сессия» throughout", () => {
+  expect(copyMatching(catalogs.ru, /сеанс/iu)).toEqual([]);
+});
+
+test("English and Russian copy use the current product name", () => {
+  expect({
+    en: copyMatching(catalogs.en, /\bADE\b/u),
+    ru: copyMatching(catalogs.ru, /\bADE\b/u),
+  }).toEqual({ en: [], ru: [] });
+});
+
 test("regional settings select Russian or English and fall back to English", () => {
   expect(systemLanguage("ru-RU")).toBe("ru");
   expect(systemLanguage("en-GB")).toBe("en");

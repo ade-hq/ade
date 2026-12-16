@@ -73,7 +73,7 @@ for (const [width, height] of [
     await item(approved).locator(".approval-row").click();
     // «Почему спрашивает» names both reasons in one sentence.
     await expect(item(approved)).toContainText(
-      "Запрос из командной строки без сеанса, доступ из командной строки на неделю",
+      "Запрос из командной строки без сессии, доступ из командной строки на неделю",
     );
     await page.evaluate(() => document.fonts.ready);
     await card.screenshot({
