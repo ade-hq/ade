@@ -341,12 +341,14 @@ for (const locale of ["ru", "en"] as const) {
         },
       );
       const planView = page.locator(".preview-plan");
-      await expect(
-        planView.getByRole("heading", { name: t.accounts }),
-      ).toBeVisible();
+      const accountsHeading = planView.getByRole("heading", {
+        name: t.accounts,
+        exact: true,
+      });
+      await expect(accountsHeading).toBeVisible();
       if (width >= 1024) await expect(page.locator("#projects")).toBeVisible();
       if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
-      await planView.locator("h3").evaluate((element) => {
+      await accountsHeading.evaluate((element) => {
         element.scrollIntoView({ block: "start" });
       });
       await capture(page, info, `project-${locale}-${width}`);
@@ -384,7 +386,7 @@ for (const locale of ["ru", "en"] as const) {
         await expect(
           planView.locator('[data-preview-account="Claude Code 1"]'),
         ).toHaveText(t.current);
-        await planView.locator("h3").evaluate((element) => {
+        await accountsHeading.evaluate((element) => {
           element.scrollIntoView({ block: "start" });
         });
         await capture(page, info, `review-role-${locale}-1440`);
