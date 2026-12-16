@@ -412,7 +412,9 @@ function RoleTaskLine(props: { task: RoleTask }) {
       <span class="roster-task-key" translate="no">
         {props.task.key}
       </span>{" "}
-      <span class="roster-task-title">{props.task.title}</span>
+      <span class="roster-task-title" title={props.task.title}>
+        {props.task.title}
+      </span>
       <Show when={props.task.more > 0}>
         <span class="muted"> {text.roster.moreTasks(props.task.more)}</span>
       </Show>

@@ -29,6 +29,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           terminals: "Терминалы",
           models: "Модели",
           settings: "Настройки",
+          pm: "ПМ",
           holder: "Сейчас у",
           boardAssignees: "Исполнители на доске",
           unassigned: "Не назначены",
@@ -40,6 +41,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           terminals: "Terminals",
           models: "Models",
           settings: "Settings",
+          pm: "PM",
           holder: "Currently with",
           boardAssignees: "Board assignees",
           unassigned: "None on the board",
@@ -284,11 +286,14 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     const chip = fullTeam.querySelector(
       '.role-control[data-set="pm"] .role-set',
     );
-    return (
-      chip &&
-      text(chip) ===
-        text(chip.closest(".agent-row").querySelector(".agent-row-name"))
-    );
+    if (!chip) return false;
+    const visibleLabel = [...chip.childNodes]
+      .filter((node) => node.nodeType === Node.TEXT_NODE)
+      .map((node) => node.textContent)
+      .join("")
+      .trim();
+    const title = chip.closest(".agent-row").querySelector(".agent-row-name");
+    return visibleLabel === labels.pm && text(title) === labels.pm;
   });
   for (const row of rows) {
     const identity = row.querySelector(".agent-row-name");

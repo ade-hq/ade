@@ -2269,10 +2269,18 @@ textarea.role-input {
 
 /* The live roster shows folders and keeps role names readable with both rails open. */
 @container (min-width: 52rem) {
+  .roster-table[data-live] .roster-columns {
+    margin-inline-end: 0;
+  }
+
+  .roster-table[data-live] .roster-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .roster-table[data-live] :is(.roster-columns, .agent-row) {
     grid-template-columns:
-      2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(4.5rem, 0.7fr)
-      minmax(7.25rem, 0.8fr) minmax(4.5rem, 0.7fr) 1.25rem;
+      2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(5.5rem, 0.7fr)
+      minmax(7.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
   }
 
   .roster-table[data-live] .roster-task {
