@@ -669,31 +669,30 @@ export function TaskBoard(props: {
       setBusy(false);
       if (restoreFocus && mounted) {
         onSettled(() => {
-          requestAnimationFrame(() => {
-            if (!mounted) return;
-            const current = props.session.task(task.id);
-            if (current) {
-              const column = boardStatus(current);
-              const limit = revealLimit(
-                columnItems(column),
-                (item) => item.id === task.id,
-              );
-              if (limit > (props.limits[column] ?? pageSize))
-                props.onLimit(column, limit);
-            }
-            onSettled(() => {
-              const currentFocus = document.activeElement;
-              if (
-                !mounted ||
-                (currentFocus !== document.body &&
-                  (currentFocus !== focused || !source?.contains(currentFocus)))
-              )
-                return;
-              const control = root?.querySelector<HTMLElement>(moveSelector);
-              (
-                control ?? root?.querySelector<HTMLElement>("[data-view-title]")
-              )?.focus();
-            });
+          if (!mounted) return;
+          const current = props.session.task(task.id);
+          if (current) {
+            const column = boardStatus(current);
+            const limit = revealLimit(
+              columnItems(column),
+              (item) => item.id === task.id,
+            );
+            if (limit > (props.limits[column] ?? pageSize))
+              props.onLimit(column, limit);
+          }
+          // The expanded column commits before we look for its move button.
+          onSettled(() => {
+            const currentFocus = document.activeElement;
+            if (
+              !mounted ||
+              (currentFocus !== document.body &&
+                (currentFocus !== focused || !source?.contains(currentFocus)))
+            )
+              return;
+            const control = root?.querySelector<HTMLElement>(moveSelector);
+            (
+              control ?? root?.querySelector<HTMLElement>("[data-view-title]")
+            )?.focus();
           });
         });
       }
