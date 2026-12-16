@@ -908,10 +908,22 @@ for (const state of ["running", "exited"] as const) {
       "data-state",
       state === "exited" ? "ended" : "running",
     );
-    // The ended role's terminal can be below the dialogue at desktop width.
-    // xterm pauses rendering, including accessibility updates, offscreen.
-    await terminals.locator(".xterm-screen").scrollIntoViewIfNeeded();
-    await expect(output).toContainText("ADE65 working 1");
+    if (state === "exited") {
+      await expect(
+        terminals.getByRole("status").filter({
+          hasText: /^Агент остановлен в \d{2}:\d{2}$/,
+        }),
+      ).toBeVisible();
+      await expect(terminals.locator(".xterm")).toHaveCount(0);
+      await terminals.getByRole("button", { name: "Показать вывод" }).click();
+      await expect(
+        terminals.getByRole("region", { name: "Запись терминала" }),
+      ).toContainText("ADE65 working 1");
+    } else {
+      // xterm pauses rendering, including accessibility updates, offscreen.
+      await terminals.locator(".xterm-screen").scrollIntoViewIfNeeded();
+      await expect(output).toContainText("ADE65 working 1");
+    }
     const after = await request.post("/_phone-e2e/agent/state");
     expect(after.ok()).toBe(true);
     expect(await after.json()).toEqual(originalRole);
