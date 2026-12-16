@@ -188,8 +188,10 @@ impl Admission {
 }
 
 /// The latest reset among the reached windows, when every one has a known end.
-/// Whether ADE's adapter finds the session's transcript now, under the home
-/// the resume would use: the cached flag only says it once did.
+/// Whether ADE's adapter finds the session's transcript now where the resume
+/// would look: the account's launch home and, for Qwen Code, the runtime
+/// folder a launch on the account gets (accounts.md 3.2). The cached flag only
+/// says it once did.
 fn transcript_visible(
     service: &Service,
     store: &Store,
@@ -205,12 +207,16 @@ fn transcript_visible(
         .transpose()
         .map_err(store_failure)?
         .flatten();
-    let account_home = account
-        .filter(|record| {
-            record.account.home.location != crate::wire::accounts::HomeLocation::ClientDefault
-        })
-        .and_then(|record| record.account.home.canonical_path.map(PathBuf::from));
-    let env = super::super::terminal_environment(service)?;
+    let mut env = super::super::terminal_environment(service)?;
+    let account_home = match &account {
+        Some(record) => {
+            if binding.client == AccountClient::QwenCode {
+                service.set_qwen_runtime(&mut env, &record.account)?;
+            }
+            crate::agents::claude::launch_home(&record.account)?
+        }
+        None => None,
+    };
     let home = resume_home(
         binding.client,
         &env,
@@ -890,14 +896,15 @@ impl Manager {
                 && args.authority != RecoveryAuthority::Outside
             {
                 // Cutover: the owner attests that the outside launcher and its
-                // crash watch are off and every process it started for the
-                // role has exited, which ADE cannot see itself; ADE's adapter
+                // crash watch are off, the launches they had already started
+                // have finished and every process they started for the role
+                // has exited, none of which ADE can see itself; ADE's adapter
                 // sees the session's transcript now, and no ADE generation
                 // holds it.
                 if !args.outside_drained {
                     return Err(busy(
                         "outside_not_drained",
-                        "Turn the outside launcher and its crash watch off and let every process it started for this role exit first",
+                        "Turn the outside launcher and its crash watch off, wait until the launches they already started have finished, and let every process they started for this role exit first",
                     ));
                 }
                 let binding = verified_binding(&role)?;
