@@ -935,3 +935,37 @@ fn relaunch_refuses_a_plain_qwen_home_before_admission() {
     let tab = setup.tab();
     assert_eq!(setup.fixture.qw_tab(&tab)["state"], "running");
 }
+
+/// recovery.md, one recovery authority (ADE-274): taking a Qwen session back
+/// from an outside launcher looks for its record where the resume would, in
+/// the runtime folder every created home shares, not in the account's home.
+#[test]
+fn a_qwen_session_in_the_shared_runtime_is_taken_back_from_outside() {
+    let mut setup = at_limit(false, false);
+    let (tab, generation) = (setup.tab(), setup.generation());
+    let record = setup.record();
+    assert!(record.starts_with(setup.fixture.qw_runtime()));
+    assert!(!record.starts_with(&setup.source_home));
+    poll("a resumable session", || {
+        let listed = setup.fixture.qw_tab(&tab);
+        (listed["agent"]["session"]["resumable"] == true).then_some(())
+    });
+    let role = setup.first["role"]["id"].clone();
+    ok(setup.fixture.write(
+        "agent.stop",
+        json!({"role_id":role,"expect_generation":generation}),
+    ));
+    let policy = |authority: &str, revision: u64, drained: bool| {
+        json!({"role_id":role,"on_reboot":true,"on_reset":true,"on_crash":true,
+               "authority":authority,"expect_revision":revision,"outside_drained":drained})
+    };
+    let outside = ok(setup
+        .fixture
+        .read("role.recovery.set", policy("outside", 0, false)));
+    assert_eq!(outside["role"]["recovery"]["authority"], "outside");
+    let back = ok(setup
+        .fixture
+        .read("role.recovery.set", policy("ade", 1, true)));
+    assert_eq!(back["role"]["recovery"]["authority"], "ade");
+    assert_eq!(back["role"]["recovery"]["revision"], 2);
+}
