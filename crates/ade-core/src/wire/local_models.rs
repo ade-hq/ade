@@ -119,6 +119,8 @@ pub struct ReviewedModel {
     pub name: String,
     pub model: CatalogueSource,
     pub variant: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     pub context_tokens: u32,
     pub profiles: Vec<FitProfile>,
     pub packages: Vec<CataloguePackage>,

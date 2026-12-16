@@ -3032,7 +3032,7 @@ export const en = {
     },
   },
   localModels: {
-    engines: "Engines",
+    simpleEngines: "Simple engines",
     runtimeName: "Ollama",
     external: "External Ollama",
     managed: {
@@ -3103,7 +3103,7 @@ export const en = {
     installed: "Installed models",
     empty: "No local models installed. Choose one from the catalogue below.",
     catalogue: "Model catalogue",
-    reviewedDownload: "Downloads will be available with the llama.cpp engine",
+    reviewedEngine: (engine: string) => `Engine: ${engine}`,
     reviewedFit: {
       unknown: "Hardware compatibility unknown",
       fits: "Fits this computer",

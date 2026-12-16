@@ -3645,6 +3645,7 @@ export type Local_models_reviewed_model = {
   name: string;
   model: Local_models_catalogue_source;
   variant: string;
+  engine?: string;
   context_tokens: number;
   profiles: Local_models_fit_profile[];
   packages: Local_models_catalogue_package[];
