@@ -297,6 +297,8 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `role.keep`, `role.reap` | P | T | P | no | no | no | ask |
 | `worktree.create` | P | P | no | no | no | no | ask |
 | `worktree.remove` * | P | P | no | no | no | no | ask |
+| `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
+| `pick.history` | P | P | P | P | P | P | no |
 | `control.session.open` | no | no | no | no | no | no | ask |
 
 - `worker` and `reviewer` read only their own tab and dialogue. Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
@@ -314,6 +316,11 @@ Everything not in 4.3 stays with the owner's window and phone, among it: `projec
 New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`.
 
 A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the eight above, `role.keep`, `role.reap`, `terminal.read` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
+
+The [pick contract](pick.md#policy-holds-and-exceptions-operations) adds local-owner-only
+`pick.policy.get` and `pick.policy.replace`, plus the operations in §4.3 for auditing choices,
+managing timed holds and recording dated owner words. Those operations also accept the local
+owner. A PM's hold management and exception recording are scoped to its own project.
 
 The ADE-228 implementation adds `role.set_sandbox` to the operation matrix and the paired phone grants when it wires up the setter. Its matrix grants are P for `pm` and T for `lead`, restricted to workers and reviewers under 4.1. Duty, workers, reviewers, agents and outside callers without a session have no grant for the setter. The window and paired phone act under the owner's authority.
 
@@ -705,7 +712,7 @@ A standing role of another area that hands out work gets the set `lead` from the
 
 Text of a mail message follows 2.4: `ade mail send --text-file <file|->`. Short values such as `--why`, `--note` and `--summary` may be arguments.
 
-The task journal, mail and receipts are in [the tasks contract](tasks.md). [The role recovery contract](recovery.md) owns unattended resume and the outside duty lease (R6). Native account and model selection (R4 and R5), native compaction and reread (R7), and launches with full access (S12-fa, ADE-123) have their own cards. ADE launches each client with the permissions its configuration gives it until S12-fa lands.
+The task journal, mail and receipts are in [the tasks contract](tasks.md). [The role recovery contract](recovery.md) owns unattended resume and the outside duty lease (R6). [The pick contract](pick.md) owns native account and model selection (R4 and R5) for routed starts. Native compaction and reread (R7) and launches with full access (S12-fa, ADE-123) have their own cards. ADE launches each client with the permissions its configuration gives it until S12-fa lands.
 
 ## 12. Cards
 
