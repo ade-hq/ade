@@ -1,0 +1,93 @@
+name: Strata package qualification
+
+on:
+  push:
+    branches: ["full/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-strata-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Select Strata package changes
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      package: ${{ steps.selection.outputs.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Compare the full ref with its main merge base, even when its head was already pushed.
+      - name: Check Strata package paths
+        id: selection
+        shell: bash
+        run: |
+          paths=(
+            .github/workflows/strata-packages.yml
+            .cargo/config.toml
+            Cargo.lock
+            Cargo.toml
+            rust-toolchain.toml
+            crates/ade-core/Cargo.toml
+            crates/ade-core/src/homes/provision/archive.rs
+            crates/ade-core/src/runtime_packages/install.rs
+            crates/ade-core/src/runtime_packages/mod.rs
+            crates/ade-core/src/runtime_packages/strata.rs
+            crates/ade-core/src/runtime_packages/strata
+            crates/ade-core/src/runtime_packages/strata-weights.json
+            crates/ade-platform
+            docs/contracts/local-models.md
+            third-party/notices/strata.md
+          )
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'package=true' >> "$GITHUB_OUTPUT"
+          elif git diff --quiet origin/main...HEAD -- "${paths[@]}"; then
+            echo 'package=false' >> "$GITHUB_OUTPUT"
+          else
+            [[ $? == 1 ]]
+            echo 'package=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  native:
+    name: Strata packages (${{ matrix.profile }})
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.package == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            profile: linux-x86_64
+          - os: macos-15
+            profile: macos-arm64
+          - os: windows-2025
+            profile: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Verify staged packages without initializing a GPU
+        env:
+          ADE_STRATA_PROFILE: ${{ matrix.profile }}
+        run: cargo test --locked -p ade-core --lib hosted_strata_packages_stage_select_rollback_and_relocate -- --ignored --nocapture

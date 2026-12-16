@@ -428,3 +428,6 @@ fn read_small(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Failure> {
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests;
