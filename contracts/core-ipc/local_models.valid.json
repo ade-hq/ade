@@ -176,7 +176,6 @@
           "problem": null,
           "ram_available_bytes": null,
           "vram_available_bytes": null,
-          "using_managed": false,
           "managed": {
             "pin_version": "0.40.22",
             "download_bytes": 1681162041,

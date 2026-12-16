@@ -26,6 +26,7 @@ const inputs = [
   "package.json",
   "crates/ade-core/src/homes/provision/pins.rs",
   "crates/ade-core/src/homes/rulesync.rs",
+  "crates/ade-core/src/local_models/managed.rs",
   "crates/ade-core/runtime",
   "crates/ade-memory/src/bundled.rs",
   "crates/ade-memory/runtime",
