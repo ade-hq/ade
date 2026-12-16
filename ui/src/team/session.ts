@@ -359,7 +359,7 @@ export function createTeamSession(
           to: question.from,
           kind: "answer",
           text: body,
-          delivery: { state: "delivered", reach: "nudge" },
+          delivery: { state: "delivered", reach: "on_read" },
         });
         const open = (draft.questions ?? []).some(
           (item) => item.taskId === task.id,
@@ -379,11 +379,7 @@ export function createTeamSession(
       }
       const holder = find(task.holder);
       const reach: NonNullable<TaskMessage["delivery"]>["reach"] =
-        holder && blockedStates.includes(holder.state)
-          ? "stopped"
-          : holder?.client === "claude"
-            ? "nudge"
-            : "on_read";
+        holder && blockedStates.includes(holder.state) ? "stopped" : "on_read";
       changeTask(taskId, (draft) => {
         draft.messages.push({
           id: `owner-${String(draft.messages.length + 1)}`,

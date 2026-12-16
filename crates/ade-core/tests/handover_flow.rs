@@ -17,7 +17,7 @@ use std::{
 use ade_platform::{
     BaseEnvironment, BootId, Environment, ExactSurvivor, IpcStream, KillOutcome, LaunchSpec,
     PipedChild, PipedStdio, Platform, PlatformError, ProcessIdentity, ProcessSupervisor, PtyChild,
-    PtyOutput, PtySize, PtySystem, RecordedTree, ShellInfo, Shells, Survivors, UserId,
+    PtyInput, PtyOutput, PtySize, PtySystem, RecordedTree, ShellInfo, Shells, Survivors, UserId,
     fake::{self, Event, FakeConfig, FakeHandle, ProcCtx},
 };
 use rusqlite::{Connection, params};
@@ -102,6 +102,29 @@ struct Launch {
 struct FixturePty {
     inner: Arc<dyn PtySystem>,
     fail: Arc<AtomicBool>,
+    backpressure: Arc<InputBackpressure>,
+}
+
+#[derive(Default)]
+struct InputBackpressure {
+    blocked: AtomicBool,
+    writing: AtomicBool,
+}
+
+struct FixtureInput {
+    inner: Box<dyn PtyInput>,
+    backpressure: Arc<InputBackpressure>,
+}
+
+impl PtyInput for FixtureInput {
+    fn write(&mut self, bytes: &[u8], wait: Duration) -> Result<usize, PlatformError> {
+        if self.backpressure.blocked.load(Ordering::Acquire) {
+            self.backpressure.writing.store(true, Ordering::Release);
+            thread::sleep(wait);
+            return Ok(0);
+        }
+        self.inner.write(bytes, wait)
+    }
 }
 
 impl PtySystem for FixturePty {
@@ -117,7 +140,12 @@ impl PtySystem for FixturePty {
                 detail: String::new(),
             });
         }
-        self.inner.spawn(spec, size, output)
+        let mut child = self.inner.spawn(spec, size, output)?;
+        child.input = Box::new(FixtureInput {
+            inner: child.input,
+            backpressure: self.backpressure.clone(),
+        });
+        Ok(child)
     }
 }
 
@@ -131,6 +159,7 @@ struct Fixture {
     db: Connection,
     launch: mpsc::Receiver<Launch>,
     fail_spawn: Arc<AtomicBool>,
+    backpressure: Arc<InputBackpressure>,
     project: Value,
     _temp: TempDir,
 }
@@ -140,9 +169,11 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let (mut platform, machine) = fake::platform(FakeConfig::new(temp.path())).unwrap();
         let fail_spawn = Arc::new(AtomicBool::new(false));
+        let backpressure = Arc::new(InputBackpressure::default());
         platform.pty = Arc::new(FixturePty {
             inner: platform.pty,
             fail: fail_spawn.clone(),
+            backpressure: backpressure.clone(),
         });
         let root = platform.paths.home().join("project/handover");
         let state = platform.paths.dirs().state.clone();
@@ -219,6 +250,7 @@ impl Fixture {
             db,
             launch,
             fail_spawn,
+            backpressure,
             project: Value::Null,
             _temp: temp,
         };
@@ -654,6 +686,18 @@ fn assert_excerpt(fixture: &Fixture, result: &Value) {
     );
 }
 
+fn confirm_idle(fixture: &mut Fixture, terminal: &Value, session: &str) {
+    fixture.report(
+        terminal,
+        "Notification",
+        json!({"session_id": session, "notification_type": "idle_prompt"}),
+    );
+    let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+    let tab = &ok(&tabs)["terminals"][0];
+    assert_eq!(tab["id"], terminal["id"]);
+    assert!(tab["agent"]["idle_confirmed_at"].is_string(), "{tab}");
+}
+
 #[test]
 fn handover_uses_the_excerpt_without_typing_in_idle_active_draft_or_dialog_tabs() {
     for case in ["idle", "active", "draft", "dialog"] {
@@ -662,16 +706,7 @@ fn handover_uses_the_excerpt_without_typing_in_idle_active_draft_or_dialog_tabs(
         let terminal = &source["terminal"];
         if matches!(case, "idle" | "draft") {
             fixture.report(terminal, "Stop", json!({"session_id":session}));
-            fixture.report(
-                terminal,
-                "Notification",
-                json!({
-                    "session_id": session, "notification_type": "idle_prompt"
-                }),
-            );
-            let tabs = fixture.read("terminal.list", json!({"project_id":fixture.project}));
-            let tab = &ok(&tabs)["terminals"][0];
-            assert!(tab["agent"]["idle_confirmed_at"].is_string(), "{tab}");
+            confirm_idle(&mut fixture, terminal, &session);
         } else {
             fixture.report(terminal, "UserPromptSubmit", json!({"session_id":session}));
             if case == "dialog" {
@@ -717,6 +752,99 @@ fn handover_uses_the_excerpt_without_typing_in_idle_active_draft_or_dialog_tabs(
         assert_eq!(ok(&started)["handover"]["phase"], "done", "{case}");
         assert_eq!(fixture.launch.recv_timeout(BOUND).unwrap().generation, 2);
     }
+}
+
+fn assert_waited_stop_refused(fixture: &mut Fixture, source: &Value) {
+    let mut args = excerpt_handover_args(source);
+    args["wait_ms"] = json!(200);
+    let reply = fixture.write("agent.relaunch", args);
+    assert_eq!(reply["error"]["code"], "not_idle", "{reply}");
+    assert_eq!(reply["error"]["admitted"], true);
+    let handover = &fixture.role()["handover"];
+    assert_eq!(handover["phase"], "failed");
+    assert_eq!(handover["failure"]["phase"], "waiting_idle");
+    assert_eq!(handover["input_held"], false);
+    assert_eq!(handover["running"], "outgoing");
+    let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+    let terminal = &ok(&tabs)["terminals"][0];
+    assert_eq!(terminal["id"], source["terminal"]["id"]);
+    assert_eq!(terminal["generation"], 1);
+    assert_eq!(terminal["state"], "running");
+    assert!(matches!(
+        fixture.launch.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+}
+
+#[test]
+fn a_draft_prevents_the_stop_hold_even_after_confirmed_idle() {
+    let mut fixture = Fixture::new();
+    let (source, launch, session) = outgoing_fixture(&mut fixture);
+    let terminal = &source["terminal"];
+    fixture.report(terminal, "Stop", json!({"session_id": session}));
+    confirm_idle(&mut fixture, terminal, &session);
+
+    let (mut controller, stream) = fixture.attach(terminal);
+    let input = fixture.core.request(
+        &mut *controller,
+        12,
+        "terminal.input",
+        json!({"stream": stream, "expect_generation": 1, "data": "ZA=="}),
+    );
+    assert_eq!(ok(&input)["written"], 1);
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"d");
+
+    // Claude's idle hook can be accepted again after its five-second input guard,
+    // even though there has been no prompt submission or turn end since the draft.
+    thread::sleep(Duration::from_millis(5_100));
+    confirm_idle(&mut fixture, terminal, &session);
+    assert_waited_stop_refused(&mut fixture, &source);
+    let more = fixture.core.request(
+        &mut *controller,
+        13,
+        "terminal.input",
+        json!({"stream": stream, "expect_generation": 1, "data": "ZQ=="}),
+    );
+    assert_eq!(ok(&more)["written"], 1);
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"e");
+    assert_eq!(launch.input.try_recv(), Err(mpsc::TryRecvError::Empty));
+}
+
+#[test]
+fn an_input_write_in_flight_prevents_the_waited_stop_hold() {
+    let mut fixture = Fixture::new();
+    let (source, launch, session) = outgoing_fixture(&mut fixture);
+    let terminal = &source["terminal"];
+    fixture.report(terminal, "Stop", json!({"session_id": session}));
+    confirm_idle(&mut fixture, terminal, &session);
+
+    let (mut controller, stream) = fixture.attach(terminal);
+    fixture.backpressure.blocked.store(true, Ordering::Release);
+    fixture.core.write(
+        &mut *controller,
+        &json!({
+            "t": "req", "id": 12, "op": "terminal.input",
+            "args": {"stream": stream, "expect_generation": 1, "data": "ZA=="}
+        }),
+    );
+    let deadline = Instant::now() + BOUND;
+    while !fixture.backpressure.writing.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "the owner write did not reach the PTY"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    confirm_idle(&mut fixture, terminal, &session);
+    assert_waited_stop_refused(&mut fixture, &source);
+    assert_eq!(launch.input.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    fixture.backpressure.blocked.store(false, Ordering::Release);
+    let input = fixture.core.read(&mut *controller);
+    assert_eq!(input["id"], 12);
+    assert_eq!(ok(&input)["written"], 1);
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"d");
+    assert_eq!(launch.input.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
 #[cfg(feature = "test-loopback")]
