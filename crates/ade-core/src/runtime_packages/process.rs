@@ -61,6 +61,7 @@ pub struct Supervisor {
     store: Store,
     processes: Arc<dyn ProcessSupervisor>,
     runtime: String,
+    readiness_timeout: Duration,
     running: Option<Running>,
     state: ProcessState,
 }
@@ -71,9 +72,15 @@ impl Supervisor {
             store: Store::new(platform),
             processes: platform.processes.clone(),
             runtime,
+            readiness_timeout: READY_BOUND,
             running: None,
             state: ProcessState::Stopped,
         }
+    }
+
+    pub(crate) fn with_readiness_timeout(mut self, timeout: Duration) -> Self {
+        self.readiness_timeout = timeout;
+        self
     }
 
     /// An unrequested root exit, including exit zero, is a crash for a long-running runtime.
@@ -250,7 +257,7 @@ impl Supervisor {
         };
         let tree = running.tree.record().map_err(|_| Failure::Process)?;
         running.slot.save(PROCESS, &Ownership::Recorded { tree })?;
-        tokio::time::timeout(READY_BOUND, async {
+        tokio::time::timeout(self.readiness_timeout, async {
             let exited = async {
                 loop {
                     if running

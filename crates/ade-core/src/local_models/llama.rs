@@ -33,6 +33,7 @@ use super::{
 const CONTEXT_TOKENS: u32 = 4096;
 const PROBE_LIMIT: usize = 128 * 1024;
 const BACKOFF: Duration = Duration::from_millis(100);
+const MODEL_READY_BOUND: Duration = Duration::from_secs(5 * 60);
 
 static PROFILES: LazyLock<Vec<Profile>> = LazyLock::new(|| {
     reviewed::CATALOGUE
@@ -157,7 +158,10 @@ impl Llama {
             profiles: &PROFILES,
             store: Store::new(platform),
             home: platform.paths.dirs().data.join("runtimes").join(LLAMA_SLOT),
-            supervisor: Arc::new(Mutex::new(Supervisor::new(platform, LLAMA_SLOT.into()))),
+            supervisor: Arc::new(Mutex::new(
+                Supervisor::new(platform, LLAMA_SLOT.into())
+                    .with_readiness_timeout(MODEL_READY_BOUND),
+            )),
             activity: Arc::default(),
         }
     }
