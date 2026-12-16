@@ -220,6 +220,19 @@ fn new_and_resumed_managed_launches_remove_the_prompt_from_argv() {
         assert_eq!(plan.spec.args.last().unwrap(), std::ffi::OsStr::new(prompt));
         plan.use_managed_dialogue(Some(prompt)).unwrap();
         assert_eq!(plan.managed_prompt.as_deref(), Some(prompt));
+        assert_eq!(
+            plan.spec.env.get(std::ffi::OsStr::new(
+                "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"
+            )),
+            Some(std::ffi::OsStr::new("1"))
+        );
+        assert!(
+            plan.recorded["env_names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS")
+        );
         assert!(
             plan.generation
                 .binding
