@@ -15,10 +15,23 @@ const copy = {
     unlimited: "Без ограничения",
     current: "Сейчас",
     next: "Следующий",
-    activeUse: "На этом проекте: 24 % недели из 30 %",
-    nextUse: "На этом проекте: 5 % недели",
-    activeTotal: "Всего у аккаунта 61 %",
-    nextTotal: "Всего у аккаунта 12 %",
+    activeUse: "На этом проекте: 24\u00a0% недели из 30\u00a0%",
+    nextUse: "На этом проекте: 5\u00a0% недели",
+    activeTotal: "Всего у аккаунта 61\u00a0%",
+    nextTotal: "Всего у аккаунта 12\u00a0%",
+    claudeUse: "На этом проекте: 13\u00a0% недели из 30\u00a0%",
+    claudeTotal: "Всего у аккаунта 55\u00a0%",
+    rolePreview: "Предпросмотр для роли",
+    ranking:
+      "Модель выбирается по виду работы. Порядок аккаунтов действует при одинаковой модели и уровне усилий.",
+    overflow: "Резервные аккаунты",
+    overflowHelp: "Используются, когда ни один основной аккаунт не подходит.",
+    overflowMax: "Максимум общего расхода",
+    window: "Окно лимита",
+    weekWindow: "Неделя",
+    shortWindow: "5 часов",
+    overflowAdd: "Добавить резервный аккаунт",
+    drag: "Перетащить",
     remove: "Удалить",
     up: "Выше",
     down: "Ниже",
@@ -26,13 +39,16 @@ const copy = {
     save: "Сохранить",
     cancel: "Отмена",
     role: "Воркер 1",
-    roleCheck: "Ревьюер 1",
+    reviewer: "Ревьюер 1",
+    roleCheck: "Ревьюер 2",
     unavailable: "Нет доступного аккаунта",
-    resolve: "Добавьте закреплённый Claude Code 1 в план.",
+    resolve: "Для этого вида работы нужна подходящая модель.",
+    edit: "Изменить план",
     activity: "Лента роли",
-    switched: "Переключил на Codex 2: Codex 1 потратил 30 % на этом проекте",
+    switched:
+      "Переключил на Codex 2: Codex 1 потратил 30\u00a0% на этом проекте",
     resumed: "Продолжил сеанс",
-    reset: "Проверим Codex 1 после сброса недельного окна в 14:00.",
+    reset: "Проверим Codex 1 после сброса недельного окна в четверг в 14:00.",
   },
   en: {
     accounts: "Accounts",
@@ -52,6 +68,19 @@ const copy = {
     nextUse: "This project: 5% of the weekly window",
     activeTotal: "Account total 61%",
     nextTotal: "Account total 12%",
+    claudeUse: "This project: 13% of the weekly window, capped at 30%",
+    claudeTotal: "Account total 55%",
+    rolePreview: "Preview by role",
+    ranking:
+      "The work kind picks the model. Account order breaks ties for the same model and effort.",
+    overflow: "Overflow accounts",
+    overflowHelp: "Used when every primary account is spent or blocked.",
+    overflowMax: "Maximum total account use",
+    window: "Limit window",
+    weekWindow: "Week",
+    shortWindow: "5 hours",
+    overflowAdd: "Add overflow account",
+    drag: "Drag",
     remove: "Remove",
     up: "Move up",
     down: "Move down",
@@ -59,13 +88,16 @@ const copy = {
     save: "Save",
     cancel: "Cancel",
     role: "Worker 1",
-    roleCheck: "Reviewer 1",
+    reviewer: "Reviewer 1",
+    roleCheck: "Reviewer 2",
     unavailable: "No available account",
-    resolve: "Add the pinned Claude Code 1 account to the plan.",
+    resolve: "This kind of work needs an account with a supported model.",
+    edit: "Edit plan",
     activity: "Role feed",
     switched: "Switched to Codex 2: Codex 1 used 30% on this project",
     resumed: "Session resumed",
-    reset: "We’ll check Codex 1 after its weekly window resets at 14:00.",
+    reset:
+      "We’ll check Codex 1 after its weekly window resets Thursday at 14:00.",
   },
 } as const;
 
@@ -75,48 +107,73 @@ function share(label: string, unlimited: string, value?: number) {
   return `<div class="preview-share">
     <label>${label}
       <span class="preview-percent"><input type="number" min="0" max="100" step="1"
-        ${value === undefined ? "disabled" : `value="${value}"`} /> %</span>
+        ${value === undefined ? "disabled" : `value="${value}"`} /><span aria-hidden="true">%</span></span>
     </label>
     <label class="check"><input type="checkbox" ${value === undefined ? "checked" : ""} /> ${unlimited}</label>
+  </div>`;
+}
+
+function accountRow(
+  t: Text,
+  name: string,
+  index: number,
+  count: number,
+  state = "",
+) {
+  return `<div class="preview-account">
+    <button class="quiet preview-drag" type="button" aria-label="${t.drag} ${name}">⠿</button>
+    <strong translate="no">${name}</strong>
+    <span class="preview-state" data-preview-account="${name}">${state}</span>
+    <div class="account-actions preview-reorder">
+      <button class="quiet" type="button" aria-label="${t.up} ${name}" ${index === 0 ? "disabled" : ""}>↑</button>
+      <button class="quiet" type="button" aria-label="${t.down} ${name}" ${index + 1 === count ? "disabled" : ""}>↓</button>
+      <button class="quiet" type="button" aria-label="${t.remove} ${name}">${t.remove}</button>
+    </div>
   </div>`;
 }
 
 function plan(t: Text, template: boolean) {
   const rows = [
     {
+      name: "Claude Code 1",
+      state: "",
+      use: t.claudeUse,
+      total: t.claudeTotal,
+      percent: 30,
+    },
+    {
       name: "Codex 1",
-      current: true,
+      state: t.current,
       use: t.activeUse,
       total: t.activeTotal,
       percent: 30,
     },
     {
       name: "Codex 2",
-      current: false,
+      state: t.next,
       use: t.nextUse,
       total: t.nextTotal,
       percent: undefined,
     },
   ];
   return `<section class="settings-section preview-plan" aria-labelledby="preview-heading">
-    <h3 id="preview-heading">${template ? t.defaults : t.accounts}</h3>
-    ${template ? `<p class="muted">${t.template}</p>` : `<p class="muted">${t.role}</p>`}
+    <h3 id="preview-heading" tabindex="-1">${template ? t.defaults : t.accounts}</h3>
+    ${
+      template
+        ? `<p class="muted">${t.template}</p>`
+        : `<label class="preview-role">${t.rolePreview}
+        <select id="preview-role"><option value="worker">${t.role}</option><option value="reviewer">${t.reviewer}</option></select>
+      </label>`
+    }
+    <p class="muted preview-note">${t.ranking}</p>
     <div class="settings-group">
       <label class="check"><input type="checkbox" checked /> ${t.automatic}</label>
       <p class="muted preview-note">${t.handover}</p>
       <ol class="preview-rows">
         ${rows
           .map(
-            ({ name, current, use, total, percent }) => `<li>
-          <div class="preview-account">
-            <strong translate="no">${name}</strong>
-            ${template ? "" : `<span class="preview-state">${current ? t.current : t.next}</span>`}
-            <div class="account-actions preview-reorder">
-              <button class="quiet" type="button" aria-label="${t.up} ${name}" ${current ? "disabled" : ""}>↑</button>
-              <button class="quiet" type="button" aria-label="${t.down} ${name}" ${current ? "" : "disabled"}>↓</button>
-              <button class="quiet" type="button">${t.remove}</button>
-            </div>
-          </div>
+            ({ name, state, use, total, percent }, index) => `<li>
+          ${accountRow(t, name, index, rows.length, template ? "" : state)}
           ${template ? "" : `<p class="preview-usage">${use} <span class="muted">${total}</span></p>`}
           ${share(t.weekly, t.unlimited, percent)}
           <details><summary>${t.advanced}</summary>
@@ -127,17 +184,32 @@ function plan(t: Text, template: boolean) {
           )
           .join("")}
       </ol>
+      <div class="account-actions"><button type="button" class="quiet">${t.add}</button></div>
+      <section class="preview-overflow" aria-labelledby="preview-overflow">
+        <h4 id="preview-overflow">${t.overflow}</h4>
+        <p class="muted preview-note">${t.overflowHelp}</p>
+        <ol class="preview-rows">
+          <li>
+            ${accountRow(t, "Codex 3", 0, 1)}
+            ${share(t.overflowMax, t.unlimited, 80)}
+            <label class="preview-window">${t.window}
+              <select><option>${t.weekWindow}</option><option>${t.shortWindow}</option></select>
+            </label>
+          </li>
+        </ol>
+        <div class="account-actions"><button type="button" class="quiet">${t.overflowAdd}</button></div>
+      </section>
     </div>
     ${
       template
         ? ""
-        : `<p class="preview-blocked">
+        : `<div class="preview-blocked">
       <strong>${t.roleCheck} · ${t.unavailable}</strong>
       <span class="muted">${t.resolve}</span>
-    </p>`
+      <button type="button" class="quiet" data-preview-edit>${t.edit}</button>
+    </div>`
     }
     <div class="account-actions preview-footer">
-      <button type="button" class="quiet">${t.add}</button>
       <button type="button" class="primary">${t.save}</button>
       <button type="button" class="quiet">${t.cancel}</button>
     </div>
@@ -148,6 +220,12 @@ const previewCss = `
   .preview-plan :is(p, ol), .preview-switch, .preview-feed p { margin: 0; }
   .preview-plan, .preview-feed, .preview-switch { overflow-wrap: normal; word-break: normal; }
   .preview-rows { padding-inline-start: var(--space-4); }
+  .preview-role, .preview-overflow { display: grid; gap: var(--space-2); }
+  .preview-role select, .preview-window select { justify-self: start; max-inline-size: 100%; }
+  .preview-window { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .preview-overflow { padding-block-start: var(--space-3); }
+  .preview-drag { cursor: grab; }
+  .preview-state:empty { display: none; }
   .preview-rows > li { padding-block: var(--space-2); }
   .preview-rows > li + li { border-block-start: 1px solid var(--border); }
   .preview-rows > li > * + * { margin-block-start: var(--space-1); }
@@ -162,6 +240,7 @@ const previewCss = `
   .preview-state { color: var(--accent-text); font-size: var(--text-sm); }
   .preview-usage, .preview-note, .preview-blocked, .preview-plan summary { font-size: var(--text-sm); }
   .preview-usage span, .preview-blocked span { display: block; }
+  .preview-blocked button { margin-block-start: var(--space-2); }
   .preview-percent input {
     box-sizing: border-box;
     inline-size: 4rem;
@@ -219,10 +298,47 @@ for (const locale of ["ru", "en"] as const) {
       const t = copy[locale];
       await open(page, "/?project=demo-lotos&tab=settings");
       await page.locator(".project-settings").evaluate(
-        (target, content) => {
-          target.insertAdjacentHTML("afterbegin", content);
+        (target, preview) => {
+          const existing = target.querySelector(".project-accounts");
+          if (existing) {
+            existing.outerHTML = preview.content;
+          } else {
+            // The demo has no core account data. Its catalogue sits just
+            // before the Accounts slot in the real settings component.
+            const catalogue = target.querySelector(".catalogue-project");
+            if (!catalogue)
+              throw new Error("Missing project Settings catalogue");
+            catalogue.insertAdjacentHTML("afterend", preview.content);
+          }
+          const role = target.querySelector<HTMLSelectElement>("#preview-role");
+          role?.addEventListener("change", () => {
+            const status =
+              role.value === "worker" ? preview.worker : preview.reviewer;
+            for (const element of target.querySelectorAll(
+              "[data-preview-account]",
+            )) {
+              const account = element.getAttribute("data-preview-account");
+              element.textContent =
+                account === status.current
+                  ? preview.current
+                  : account === status.next
+                    ? preview.next
+                    : "";
+            }
+          });
+          target
+            .querySelector("[data-preview-edit]")
+            ?.addEventListener("click", () => {
+              target.querySelector<HTMLElement>("#preview-heading")?.focus();
+            });
         },
-        plan(t, false),
+        {
+          content: plan(t, false),
+          current: t.current,
+          next: t.next,
+          worker: { current: "Codex 1", next: "Codex 2" },
+          reviewer: { current: "Claude Code 1", next: "" },
+        },
       );
       const planView = page.locator(".preview-plan");
       await expect(
@@ -230,27 +346,51 @@ for (const locale of ["ru", "en"] as const) {
       ).toBeVisible();
       if (width >= 1024) await expect(page.locator("#projects")).toBeVisible();
       if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
+      await planView.locator("h3").evaluate((element) => {
+        element.scrollIntoView({ block: "start" });
+      });
       await capture(page, info, `project-${locale}-${width}`);
 
       if (width === 1024) {
         await page.locator(".topbar-menu").click();
         await expect(page.locator("dialog.drawer[open]")).toBeVisible();
         await capture(page, info, `project-${locale}-1024-drawer`);
+        await page.keyboard.press("Escape");
+        await expect(page.locator("dialog.drawer[open]")).toHaveCount(0);
       }
 
       if (width === 390 || width === 1440) {
         const details = planView.locator("details").first();
         await details.locator("summary").click();
-        if (width === 390) {
-          await planView.locator(".preview-footer").evaluate((target) => {
-            target.scrollIntoView({ block: "end" });
-          });
-        }
-        await expect(
-          details.getByLabel(t.short, { exact: true }),
-        ).toBeDisabled();
+        const shortShare = details.getByRole("spinbutton", {
+          name: t.short,
+          exact: true,
+        });
+        await expect(shortShare).toBeDisabled();
+        await details.evaluate((element) => {
+          element.scrollIntoView({ block: "center" });
+        });
         await capture(page, info, `advanced-${locale}-${width}`);
+      }
 
+      await planView.locator("#preview-overflow").evaluate((element) => {
+        element.scrollIntoView({ block: "center" });
+      });
+      await capture(page, info, `overflow-${locale}-${width}`);
+
+      if (width === 1440) {
+        const role = planView.locator("#preview-role");
+        await role.selectOption("reviewer");
+        await expect(
+          planView.locator('[data-preview-account="Claude Code 1"]'),
+        ).toHaveText(t.current);
+        await planView.locator("h3").evaluate((element) => {
+          element.scrollIntoView({ block: "start" });
+        });
+        await capture(page, info, `review-role-${locale}-1440`);
+      }
+
+      if (width === 390 || width === 1440) {
         await open(page, "/?section=settings&settings=accounts");
         await page
           .locator(".settings-section[data-settings=accounts]")
