@@ -369,3 +369,272 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
         }
     }
 }
+
+fn recovery_request(role: &Value, generation: u64, revision: Option<u64>, extra: Value) -> Value {
+    let mut args = json!({"role_id": role, "expect_generation": generation, "session": "resume"});
+    if let Some(revision) = revision {
+        args["recovery_revision"] = json!(revision);
+    }
+    args.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    args
+}
+
+async fn role_view(owner: &mut Client, project: &str, role: &Value) -> Value {
+    let listed = owner.req("role.list", json!({"project_id": project})).await;
+    ok(&listed)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == *role)
+        .unwrap()
+        .clone()
+}
+
+async fn role_until(
+    owner: &mut Client,
+    project: &str,
+    role: &Value,
+    what: &str,
+    check: impl Fn(&Value) -> bool,
+) -> Value {
+    let bound = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let view = role_view(owner, project, role).await;
+        if check(&view) {
+            return view;
+        }
+        assert!(
+            std::time::Instant::now() < bound,
+            "timed out waiting for {what}: {view}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn conflict_reason(response: &Value) -> &Value {
+    assert_eq!(response["error"]["code"], "conflict", "{response}");
+    &response["error"]["details"]["reason"]
+}
+
+/// recovery.md, one recovery authority: the assigned integrated duty recovers
+/// a role only through the recovery admission of its open episode, ADE's own
+/// writer launches nothing meanwhile, and taken back the duty is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_assigned_duty_recovers_only_through_the_recovery_admission() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+    );
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id": account, "overage": "none"}),
+        )
+        .await);
+    let (duty, duty_launch) = core
+        .launch(&mut owner, &project, &account, "duty", "duty")
+        .await;
+    let (worker, worker_launch) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let role = worker["role"]["id"].clone();
+    let home = PathBuf::from(
+        worker_launch
+            .env
+            .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+            .unwrap(),
+    );
+    let transcript = home
+        .join("projects")
+        .join("team-fixture")
+        .join(format!("{}.jsonl", worker_launch.session));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, b"").unwrap();
+    let (mut peer, _) = core.hello(worker_launch.pid, None, FEATURES).await;
+    peer.send(&report(&worker, &worker_launch.session, &transcript))
+        .await;
+    role_until(
+        &mut owner,
+        &project,
+        &role,
+        "the verified binding",
+        |view| {
+            view["session"]["verification"] == "verified" && view["session"]["resumable"] == true
+        },
+    )
+    .await;
+    // A current reading with room, as the account's reader stores it.
+    let read_at = chrono::Utc::now();
+    let reading = json!({
+        "source":"claude_statusline","read_at":read_at.to_rfc3339(),"verdict":"room",
+        "windows":[{"name":"five_hour","used_percent":10,
+                    "resets_at":(read_at + chrono::TimeDelta::hours(5)).to_rfc3339(),
+                    "window_minutes":null,"reached":false}],
+    });
+    core.db()
+        .execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+            params![account, reading.to_string(), read_at.timestamp_millis()],
+        )
+        .unwrap();
+
+    // The owner gives the role's recovery to the project's duty.
+    let saved = owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": role, "on_reboot": true, "on_reset": false, "on_crash": false,
+                   "authority": "duty", "expect_revision": 0}),
+        )
+        .await;
+    let recovery = &ok(&saved)["role"]["recovery"];
+    assert_eq!(recovery["authority"], "duty");
+    assert_eq!(recovery["duty_role_id"], duty["role"]["id"]);
+    assert_eq!(recovery["revision"], 1);
+    let (mut desk, _) = core.capability(&duty_launch).await;
+    // No qualifying end, no recovery: a revision is no ordinary relaunch.
+    let early = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(conflict_reason(&early), "no_episode");
+    let plain = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, None, json!({})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(conflict_reason(&plain), "revision_required");
+
+    // An orderly restart drains both roles; the worker's end qualifies.
+    drop((desk, peer));
+    core.restart();
+    let mut owner = core.owner().await;
+    let relaunched = owner
+        .mutation(
+            "agent.relaunch",
+            json!({"role_id": duty["role"]["id"], "expect_generation": 1, "session": "new"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&relaunched);
+    let duty_launch = core.launches.recv_timeout(BOUND).unwrap();
+    // The competing writer: ADE's own tick runs and launches nothing.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        core.launches.try_recv().is_err(),
+        "the native writer launched a role the duty owns"
+    );
+    let waiting = role_view(&mut owner, &project, &role).await;
+    assert_eq!(waiting["recovery"]["state"], "waiting", "{waiting}");
+    assert_eq!(waiting["recovery"]["waiting"], "duty");
+    assert_eq!(waiting["recovery"]["cause"], "reboot");
+
+    let (mut desk, _) = core.capability(&duty_launch).await;
+    // A recovery resumes the session as it was: no prompt.
+    let prompted = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({"prompt": "continue"})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(prompted["error"]["code"], "invalid_argument", "{prompted}");
+    assert_eq!(prompted["error"]["details"]["reason"], "recovery_plain");
+    let stale = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(0), json!({})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(conflict_reason(&stale), "stale_revision");
+    let op = Uuid::now_v7();
+    let admitted = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({})),
+            op,
+        )
+        .await;
+    let resumed = ok(&admitted).clone();
+    assert_eq!(resumed["terminal"]["id"], worker["terminal"]["id"]);
+    assert_eq!(resumed["terminal"]["generation"], 2);
+    let launch = core.launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(launch.session, worker_launch.session);
+    assert!(launch.args.iter().any(|arg| arg == "--resume"));
+    // A replay answers from the receipt and launches nothing.
+    let replay = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({})),
+            op,
+        )
+        .await;
+    assert_eq!(ok(&replay)["terminal"]["generation"], 2);
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(300))
+            .is_err()
+    );
+
+    // The adapter proves the same session; the watch ends recovered.
+    let mut proof = report(&resumed, &launch.session, &transcript);
+    proof["args"]["payload"]["source"] = json!("resume");
+    proof["args"]["payload_bytes"] = json!(proof["args"]["payload"].to_string().len());
+    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    peer.send(&proof).await;
+    let view = role_until(&mut owner, &project, &role, "recovered", |view| {
+        view["recovery"]["last"]["outcome"] == "recovered"
+    })
+    .await;
+    assert_eq!(view["recovery"]["last"]["cause"], "reboot");
+    let history = owner
+        .req("role.recovery.history", json!({"role_id": role}))
+        .await;
+    let attempt = ok(&history)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "attempt")
+        .unwrap()
+        .clone();
+    assert_eq!(attempt["source"], "duty");
+    assert_eq!(attempt["op_id"], json!(op));
+
+    // Taken back by ADE, the duty's requests are refused.
+    let back = owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": role, "on_reboot": true, "on_reset": false, "on_crash": false,
+                   "authority": "ade", "expect_revision": 1}),
+        )
+        .await;
+    assert_eq!(ok(&back)["role"]["recovery"]["revision"], 2);
+    assert!(ok(&back)["role"]["recovery"]["duty_role_id"].is_null());
+    let refused = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 2, None, json!({})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(conflict_reason(&refused), "recovery_authority");
+    let old = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 2, Some(1), json!({})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(conflict_reason(&old), "stale_revision");
+    drop(peer);
+}

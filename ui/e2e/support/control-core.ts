@@ -746,6 +746,10 @@ function controlBridge(setup: BridgeSetup) {
           revision:
             (before?.revision ?? 0) +
             (authority === (before?.authority ?? "none") ? 0 : 1),
+          duty_role_id:
+            authority === "duty"
+              ? ((args.duty_role_id as string | undefined) ?? null)
+              : null,
           state: before?.state ?? "idle",
           cause: before?.cause ?? null,
           attempts: before?.attempts ?? 0,

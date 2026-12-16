@@ -414,6 +414,13 @@ pub enum Change<'a> {
     PutMail(&'a tasks::NewMail),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).
     PutRecovery(RecoveryWrite<'a>),
+    /// A generation ended while its adapter held a verified limit (recovery.md).
+    RecoveryLimit {
+        terminal: &'a str,
+        generation: u64,
+        resets_at: Option<Millis>,
+        at: Millis,
+    },
 }
 
 /// Counts of records removed by retention (§6.6).

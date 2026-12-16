@@ -147,7 +147,7 @@ fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Option<Prompt
     })
 }
 
-fn codex_openai_thread(service: &Service, adapter: &Generation) -> bool {
+pub(super) fn codex_openai_thread(service: &Service, adapter: &Generation) -> bool {
     adapter
         .binding
         .session
@@ -156,7 +156,7 @@ fn codex_openai_thread(service: &Service, adapter: &Generation) -> bool {
         .is_some_and(|id| billing_route::codex_saved_openai(service, id))
 }
 
-fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {
+pub(super) fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {
     let mut env = terminal_environment(service)?;
     billing_route::subscription_environment(client, &mut env);
     Ok(env)
@@ -1778,7 +1778,7 @@ fn shared_session(service: &Service, id: &str) -> std::result::Result<PathBuf, F
     }
 }
 
-fn codex_shared_session(service: &Service, id: &str) -> Result<()> {
+pub(super) fn codex_shared_session(service: &Service, id: &str) -> Result<()> {
     let shared = service.ensure_codex_store().map_err(|_| internal())?;
     match crate::dialogue::codex::find(&shared.join("sessions"), id) {
         Ok(Some(_)) => Ok(()),

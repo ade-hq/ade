@@ -17,15 +17,18 @@ use uuid::Uuid;
 
 use super::{Service, now};
 use crate::{
+    ipc::receipts::Receipt,
     pty::RecoveryAttempt as Attempt,
     store::{
         Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow, RecoveryMail,
         RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
     wire::{
+        JsonObject,
+        accounts::parse_limit_timestamp,
         agents::{
-            AdapterState, RecoveryCause, RecoveryHistoryArgs, RecoveryHistoryKind,
-            RecoveryHistoryResult,
+            AccountClient, AdapterVerification, RecoveryAuthority, RecoveryCause,
+            RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
         },
         common::{Error, ErrorCode},
         control::ControlSet,
@@ -57,6 +60,8 @@ pub(crate) struct Duty {
     pub(crate) watch_ms: i64,
     /// The delay after the first failed attempt; the second waits three times as long.
     pub(crate) retry_ms: i64,
+    /// How often the writer looks at its due episodes.
+    pub(crate) tick_ms: i64,
     scan: AtomicBool,
     ready: AtomicBool,
     running: Mutex<()>,
@@ -68,6 +73,7 @@ impl Default for Duty {
             confirm_ms: 60_000,
             watch_ms: 600_000,
             retry_ms: 10_000,
+            tick_ms: 1_000,
             scan: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
@@ -146,7 +152,9 @@ pub(crate) fn tick(service: &Arc<Service>) {
     let mut stepped = false;
     for episode in episodes {
         let due = match episode.state {
-            EpisodeState::Waiting => episode.due_at.is_none_or(|due| due <= at),
+            EpisodeState::Waiting => {
+                episode.due_at.is_none_or(|due| due <= at) || newer_evidence(&store, &episode)
+            }
             EpisodeState::Starting | EpisodeState::Verifying | EpisodeState::Watching => true,
             _ => false,
         };
@@ -162,6 +170,30 @@ pub(crate) fn tick(service: &Arc<Service>) {
         crate::tasks::mail::flush(service, &store.lock().expect("store poisoned"));
     }
     deliver_owner_notices(service, &store);
+}
+
+/// A wait on the account wakes before its due time when the account has a
+/// newer reading or the owner changed it since the wait last looked
+/// (recovery.md, account eligibility).
+fn newer_evidence(store: &Arc<Mutex<Store>>, episode: &Episode) -> bool {
+    let (Some(account), Some(checked)) = (episode.account_id.as_deref(), episode.checked_at) else {
+        return false;
+    };
+    if !matches!(
+        episode.wait_reason.as_deref(),
+        Some("limit" | "reading" | "gate" | "sign_in_check")
+    ) {
+        return false;
+    }
+    let Ok(Some(record)) = store.lock().expect("store poisoned").account(account) else {
+        return false;
+    };
+    let read = record
+        .account
+        .limits
+        .as_ref()
+        .and_then(|reading| parse_limit_timestamp(&reading.read_at));
+    record.updated_at > checked || read.is_some_and(|read| read > checked)
 }
 
 fn step(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
@@ -182,7 +214,7 @@ fn scan(
 ) -> Result<Vec<(String, String)>> {
     let mut opened = Vec::new();
     for policy in store.recovery_policies()? {
-        if !policy.native() || !(policy.on_reboot || policy.on_reset || policy.on_crash) {
+        if policy.writer().is_none() || !(policy.on_reboot || policy.on_reset || policy.on_crash) {
             continue;
         }
         if store.open_episode(&policy.role_id)?.is_some() {
@@ -214,7 +246,7 @@ fn scan(
         {
             continue;
         }
-        let Some(cause) = classify(store, &policy, &role.id, &generation, drains)? else {
+        let Some(cause) = classify(store, &policy, &generation, drains)? else {
             continue;
         };
         open(service, store, &policy, &role, &generation, cause)?;
@@ -227,7 +259,6 @@ fn scan(
 fn classify(
     store: &Store,
     policy: &RecoveryPolicy,
-    role: &str,
     generation: &GenerationRecord,
     drains: &HashMap<(String, u64), bool>,
 ) -> Result<Option<RecoveryCause>> {
@@ -241,22 +272,22 @@ fn classify(
     let Some(reason) = generation.end_reason else {
         return Ok(None);
     };
-    let adapter = store.claude_generation(&generation.terminal_id, generation.n)?;
-    let gate_stop = adapter
-        .as_ref()
+    // What this very generation recorded: an explicit stop admitted for it,
+    // even one that found the process already gone, suppresses every cause.
+    let mark = store.recovery_mark(&generation.terminal_id, generation.n)?;
+    if mark.stop.is_some() {
+        return Ok(None);
+    }
+    let gate_stop = store
+        .claude_generation(&generation.terminal_id, generation.n)?
         .is_some_and(|adapter| adapter.binding.gate_stop.is_some());
-    let at_limit = adapter
-        .as_ref()
-        .is_some_and(|adapter| adapter.binding.state == AdapterState::AtLimit);
-    let departed = match store.claude_account(&generation.terminal_id, generation.n)? {
-        Some(binding) => store.departure(role, &binding.account_id)?.is_some(),
-        None => false,
-    };
     let drain = drains.get(&(generation.terminal_id.clone(), generation.n));
     // A verified limit stop takes precedence: the gate's stop is an ADE stop,
     // and an owner's stop of a role sitting at its limit is still the owner's.
-    let limit = gate_stop
-        || (reason != EndReason::Closed && (at_limit || departed || drain == Some(&true)));
+    // The limit is the one the generation held when it ended, recorded before
+    // the adapter's end cleared it, or when an orderly drain began.
+    let limit =
+        gate_stop || (reason != EndReason::Closed && (mark.at_limit || drain == Some(&true)));
     let drained = drain.is_some();
     let cause = if limit {
         RecoveryCause::Reset
@@ -295,6 +326,10 @@ fn open(
 ) -> Result<()> {
     let at = now();
     let stopped = generation.ended_at.unwrap_or(at);
+    let deadline = stopped.saturating_add(DEADLINE_MS);
+    // An integrated duty's episode waits for the duty's request; the writer
+    // only enforces its deadline.
+    let duty = policy.authority == RecoveryAuthority::Duty;
     let account = store
         .claude_account(&generation.terminal_id, generation.n)?
         .map(|binding| binding.account_id);
@@ -314,12 +349,13 @@ fn open(
             .as_ref()
             .and_then(|session| Some((session.client, session.id.clone()?))),
         account_id: account,
-        wait_reason: None,
+        wait_reason: duty.then(|| "duty".into()),
         wait_due_at: None,
         wait_started_at: None,
         probe: 0,
-        due_at: Some(at),
-        deadline_at: stopped.saturating_add(DEADLINE_MS),
+        checked_at: None,
+        due_at: Some(if duty { deadline } else { at }),
+        deadline_at: deadline,
         op_id: None,
         target_generation: None,
         confirmed_at: None,
@@ -338,7 +374,7 @@ fn open(
     });
     service.trace("recovery.opened");
     if cause == RecoveryCause::Crash
-        && store.crash_episodes_since(&role.id, at - DAY_MS)? >= CRASH_EPISODES
+        && store.crash_admissions_since(&role.id, at - DAY_MS, None)? >= CRASH_EPISODES
     {
         // At the cap: give up once on the new crash and keep the role down.
         return finish_failed(
@@ -392,7 +428,7 @@ fn settle_after_restart(
             }
             let policy = store.recovery_policy(&episode.role_id)?;
             let again = match &policy {
-                Some(policy) => classify(store, policy, &episode.role_id, &generation, drains)?,
+                Some(policy) => classify(store, policy, &generation, drains)?,
                 None => None,
             };
             match again {
@@ -413,35 +449,83 @@ fn settle_after_restart(
     }
 }
 
-/// A due waiting episode: every check, then an admitted resume or a wait.
+/// Who asks for an attempt (recovery.md, one recovery authority).
+pub(crate) enum By<'a> {
+    /// ADE's own writer, on its tick.
+    Core,
+    /// The assigned integrated duty, through `agent.relaunch`, with its receipt.
+    Duty { role: &'a str, receipt: &'a Receipt },
+}
+
+/// A due waiting episode of the writer's tick. An integrated duty's episode
+/// waits for the duty's request: the writer keeps only its deadline.
 fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
+    let authority = store
+        .lock()
+        .expect("store poisoned")
+        .recovery_policy(&episode.role_id)?
+        .map(|policy| policy.authority);
+    if authority == Some(RecoveryAuthority::Duty) {
+        if now() >= episode.deadline_at {
+            return fail(service, store, &episode.id, "deadline");
+        }
+        // Wake only at the deadline; a wait the duty's own request recorded
+        // keeps its reason for the duty to read.
+        let newer = newer_evidence(store, &episode);
+        let mut guard = store.lock().expect("store poisoned");
+        if let Some(mut current) = reread(&guard, &episode)?
+            && (current.due_at != Some(current.deadline_at) || newer)
+        {
+            current.due_at = Some(current.deadline_at);
+            current.checked_at = Some(now());
+            current.wait_reason.get_or_insert_with(|| "duty".into());
+            write(&mut guard, &current, Vec::new())?;
+        }
+        return Ok(());
+    }
+    advance(service, store, episode, &By::Core).map(|_| ())
+}
+
+/// Every check, then an admitted resume or a wait, recorded on the episode.
+fn advance(
+    service: &Arc<Service>,
+    store: &Arc<Mutex<Store>>,
+    episode: Episode,
+    by: &By<'_>,
+) -> Result<Attempt> {
     let at = now();
     if at >= episode.deadline_at {
-        return fail(service, store, &episode.id, "deadline");
+        fail(service, store, &episode.id, "deadline")?;
+        return Ok(Attempt::GiveUp("deadline".into()));
     }
     if episode.attempts >= MAX_ATTEMPTS {
-        return fail(service, store, &episode.id, "attempts");
+        fail(service, store, &episode.id, "attempts")?;
+        return Ok(Attempt::GiveUp("attempts".into()));
     }
-    let op_id = Uuid::now_v7().to_string();
-    let result = service.pty.recover_role(service, store, &episode, &op_id);
+    let (op_id, duty) = match by {
+        By::Core => (Uuid::now_v7().to_string(), None),
+        By::Duty { role, receipt } => (receipt.request.op_id.to_string(), Some((*role, *receipt))),
+    };
+    let result = service
+        .pty
+        .recover_role(service, store, &episode, &op_id, duty);
     let mut guard = store.lock().expect("store poisoned");
     let Some(mut current) = guard
         .open_episode(&episode.role_id)?
         .filter(|current| current.id == episode.id)
     else {
-        return Ok(());
+        return Ok(result);
     };
     let at = now();
-    match result {
-        Attempt::Started { target } => {
+    match &result {
+        Attempt::Started { target, .. } => {
             current.state = EpisodeState::Verifying;
-            current.target_generation = Some(target);
+            current.target_generation = Some(*target);
             current.due_at = Some(at.saturating_add(service.recovery.confirm_ms));
             service.trace("recovery.started");
             write(&mut guard, &current, Vec::new())?;
             drop(guard);
             publish_role(service, store, &current);
-            Ok(())
         }
         Attempt::Wait {
             reason,
@@ -453,22 +537,20 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
                 service,
                 &mut guard,
                 current,
-                (reason, until, evidence, account),
+                (*reason, *until, *evidence, account.clone()),
                 at,
             )?;
             drop(guard);
             publish_role(service, store, &episode);
-            Ok(())
         }
         Attempt::GiveUp(reason) => {
             drop(guard);
-            fail(service, store, &episode.id, &reason)
+            fail(service, store, &episode.id, reason)?;
         }
         Attempt::Cancel(reason) => {
             finish_cancelled(service, &mut guard, &mut current, reason, at)?;
             drop(guard);
             publish_role(service, store, &episode);
-            Ok(())
         }
         Attempt::Failed(reason) => {
             if current.state == EpisodeState::Starting
@@ -477,12 +559,132 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
             {
                 current.current_generation = target;
             }
-            attempt_failed(service, &mut guard, current, &reason, at)?;
+            attempt_failed(service, &mut guard, current, reason, at)?;
             drop(guard);
             publish_role(service, store, &episode);
-            Ok(())
         }
     }
+    Ok(result)
+}
+
+/// An integrated duty's `agent.relaunch` with the authority revision: the
+/// recovery admission of the role's open episode, never an ordinary relaunch
+/// (recovery.md, one recovery authority). The duty learns the outcome; the
+/// episode records it as it would for the native writer.
+pub(crate) fn duty_relaunch(
+    service: &Arc<Service>,
+    store: &Arc<Mutex<Store>>,
+    receipt: &Receipt,
+    args: &RelaunchArgs,
+    revision: u64,
+) -> std::result::Result<JsonObject, Error<ErrorCode>> {
+    let plain = [
+        ("/args/client", args.client.is_some()),
+        ("/args/account_id", args.account_id.is_some()),
+        ("/args/model", args.model.is_some()),
+        ("/args/effort", args.effort.is_some()),
+        ("/args/prompt", args.prompt.is_some()),
+        ("/args/handover", args.handover.is_some()),
+    ];
+    if let Some((pointer, _)) = plain.iter().find(|(_, given)| *given) {
+        // A recovery resumes the saved session as it was: no prompt, no
+        // other account or settings (recovery.md, reconcile and resume).
+        return Err(crate::ipc::error(
+            ErrorCode::InvalidArgument,
+            "A recovery request resumes the saved session as it was",
+            false,
+            serde_json::json!({"pointer": pointer, "reason": "recovery_plain"}),
+        ));
+    }
+    let caller = receipt
+        .request
+        .principal
+        .role_id
+        .clone()
+        .unwrap_or_default();
+    let episode = {
+        let guard = store.lock().expect("store poisoned");
+        if let Some(result) = receipt.check(&*guard)? {
+            return Ok(result);
+        }
+        crate::ipc::control::grants::check_role_mutation(
+            &guard,
+            &receipt.request.principal,
+            "agent.relaunch",
+            &args.role_id,
+        )?;
+        check_relaunch(
+            &guard,
+            &receipt.request.principal,
+            &args.role_id,
+            Some(revision),
+            args.session == crate::wire::agents::AdapterSessionMode::Resume,
+        )?;
+        let episode = guard
+            .open_episode(&args.role_id)
+            .map_err(|_| crate::ipc::internal())?
+            .ok_or_else(|| conflict("no_episode", false, serde_json::json!({})))?;
+        if episode.state != EpisodeState::Waiting {
+            return Err(conflict("attempt_in_flight", true, serde_json::json!({})));
+        }
+        if episode.current_generation != args.expect_generation {
+            return Err(crate::ipc::error(
+                ErrorCode::GenerationMismatch,
+                "The terminal generation changed",
+                false,
+                serde_json::json!({"current": episode.current_generation}),
+            ));
+        }
+        episode
+    };
+    let outcome = advance(
+        service,
+        store,
+        episode,
+        &By::Duty {
+            role: &caller,
+            receipt,
+        },
+    )
+    .map_err(|_| crate::ipc::internal())?;
+    crate::tasks::mail::flush(service, &store.lock().expect("store poisoned"));
+    match outcome {
+        Attempt::Started {
+            result: Some(result),
+            ..
+        } => Ok(result),
+        Attempt::Started { result: None, .. } => Err(crate::ipc::internal()),
+        Attempt::Wait { reason, until, .. } => Err(conflict(
+            "recovery_waiting",
+            true,
+            serde_json::json!({"wait": reason, "until": until.map(super::timestamp)}),
+        )),
+        Attempt::GiveUp(why) => Err(conflict(
+            "recovery_failed",
+            false,
+            serde_json::json!({"why": why}),
+        )),
+        Attempt::Cancel(why) => Err(conflict(
+            "recovery_cancelled",
+            false,
+            serde_json::json!({"why": why}),
+        )),
+        Attempt::Failed(why) => Err(conflict(
+            "attempt_failed",
+            true,
+            serde_json::json!({"why": why}),
+        )),
+    }
+}
+
+fn conflict(reason: &str, retryable: bool, mut details: serde_json::Value) -> Error<ErrorCode> {
+    details["reason"] = serde_json::json!(reason);
+    crate::ipc::error(
+        ErrorCode::Conflict,
+        "The recovery request was not admitted",
+        retryable,
+        details,
+    )
 }
 
 fn schedule_wait(
@@ -514,6 +716,7 @@ fn schedule_wait(
     };
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = until;
+    episode.checked_at = Some(at);
     if account.is_some() {
         episode.account_id = account;
     }
@@ -552,53 +755,83 @@ fn attempt_failed(
     write(store, &episode, vec![row])
 }
 
+/// What the attempted generation proved about its session.
+enum Proof {
+    /// The expected session, by the adapter's trusted hook or, for an idle
+    /// Codex resume, by its native process and matching rollout.
+    Same,
+    /// Nothing yet.
+    Pending,
+    /// Another session, or a later conflicting report.
+    Other,
+}
+
+fn proof(
+    service: &Arc<Service>,
+    store: &Arc<Mutex<Store>>,
+    episode: &Episode,
+    target: u64,
+) -> Result<(bool, Proof)> {
+    let (ended, session) = {
+        let guard = store.lock().expect("store poisoned");
+        let ended = guard
+            .generation(&episode.terminal_id, target)?
+            .is_none_or(|generation| generation.ended_at.is_some());
+        let session = guard
+            .claude_generation(&episode.terminal_id, target)?
+            .map(|adapter| adapter.binding.session);
+        (ended, session)
+    };
+    let expected = episode.session.as_ref();
+    let same = |session: &crate::wire::agents::AdapterSession| {
+        expected.is_some_and(|(client, id)| {
+            session.client == *client && session.id.as_deref() == Some(id.as_str())
+        })
+    };
+    let proof = match session {
+        None => Proof::Pending,
+        Some(session) => match session.verification {
+            AdapterVerification::Verified if same(&session) => Proof::Same,
+            AdapterVerification::Verified | AdapterVerification::Unverified => Proof::Other,
+            // Codex reports SessionStart only on its first turn: an idle
+            // resume is proved by its native process and rollout, as a move's.
+            _ if session.client == AccountClient::Codex && !ended => {
+                match service
+                    .pty
+                    .codex_idle_proof(service, store, episode, target)
+                {
+                    Some(true) => Proof::Same,
+                    Some(false) => Proof::Other,
+                    None => Proof::Pending,
+                }
+            }
+            _ => Proof::Pending,
+        },
+    };
+    Ok((ended, proof))
+}
+
 /// A launched attempt: wait for the adapter's same-ID proof without input.
 fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
     let Some(target) = episode.target_generation else {
         return Ok(());
     };
     let at = now();
-    enum Next {
-        Wait,
-        Proved,
-        Mismatch,
-        Ended,
-        Timeout,
+    let (ended, proof) = proof(service, store, &episode, target)?;
+    if ended {
+        let mut guard = store.lock().expect("store poisoned");
+        let Some(mut current) = reread(&guard, &episode)? else {
+            return Ok(());
+        };
+        current.current_generation = target;
+        attempt_failed(service, &mut guard, current, "ended_before_proof", at)?;
+        drop(guard);
+        publish_role(service, store, &episode);
+        return Ok(());
     }
-    let next = {
-        let guard = store.lock().expect("store poisoned");
-        let ended = guard
-            .generation(&episode.terminal_id, target)?
-            .is_none_or(|generation| generation.ended_at.is_some());
-        let binding = guard
-            .claude_generation(&episode.terminal_id, target)?
-            .map(|adapter| adapter.binding.session);
-        let expected = episode.session.as_ref();
-        match binding {
-            _ if ended => Next::Ended,
-            Some(session)
-                if session.verification == crate::wire::agents::AdapterVerification::Verified =>
-            {
-                if expected.is_some_and(|(client, id)| {
-                    session.client == *client && session.id.as_deref() == Some(id.as_str())
-                }) {
-                    Next::Proved
-                } else {
-                    Next::Mismatch
-                }
-            }
-            Some(session)
-                if session.verification == crate::wire::agents::AdapterVerification::Unverified =>
-            {
-                Next::Mismatch
-            }
-            _ if episode.due_at.is_some_and(|due| due <= at) => Next::Timeout,
-            _ => Next::Wait,
-        }
-    };
-    match next {
-        Next::Wait => Ok(()),
-        Next::Proved => {
+    match proof {
+        Proof::Pending if episode.due_at.is_none_or(|due| due > at) => Ok(()),
+        Proof::Same => {
             let mut guard = store.lock().expect("store poisoned");
             let Some(mut current) = reread(&guard, &episode)? else {
                 return Ok(());
@@ -615,39 +848,9 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
             publish_role(service, store, &current);
             Ok(())
         }
-        Next::Ended => {
-            let mut guard = store.lock().expect("store poisoned");
-            let Some(mut current) = reread(&guard, &episode)? else {
-                return Ok(());
-            };
-            current.current_generation = target;
-            attempt_failed(service, &mut guard, current, "ended_before_proof", at)?;
-            drop(guard);
-            publish_role(service, store, &episode);
-            Ok(())
-        }
         // An identity failure needs the owner: stop the attempt and give up.
-        Next::Mismatch => {
-            service
-                .pty
-                .stop_recovery_attempt(service, store, &episode, target);
-            let mut guard = store.lock().expect("store poisoned");
-            if let Some(mut current) = reread(&guard, &episode)? {
-                current.current_generation = target;
-                finish_failed(
-                    service,
-                    &mut guard,
-                    &mut current,
-                    "identity_mismatch",
-                    Vec::new(),
-                    at,
-                )?;
-            }
-            drop(guard);
-            publish_role(service, store, &episode);
-            Ok(())
-        }
-        Next::Timeout => {
+        Proof::Other => identity_failed(service, store, &episode, target, at),
+        Proof::Pending => {
             service
                 .pty
                 .stop_recovery_attempt(service, store, &episode, target);
@@ -664,8 +867,36 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
     }
 }
 
+fn identity_failed(
+    service: &Arc<Service>,
+    store: &Arc<Mutex<Store>>,
+    episode: &Episode,
+    target: u64,
+    at: i64,
+) -> Result<()> {
+    service
+        .pty
+        .stop_recovery_attempt(service, store, episode, target);
+    let mut guard = store.lock().expect("store poisoned");
+    if let Some(mut current) = reread(&guard, episode)? {
+        current.current_generation = target;
+        finish_failed(
+            service,
+            &mut guard,
+            &mut current,
+            "identity_mismatch",
+            Vec::new(),
+            at,
+        )?;
+    }
+    drop(guard);
+    publish_role(service, store, episode);
+    Ok(())
+}
+
 /// The verified generation runs: success after the watch, or the same
-/// episode again on a qualifying end within it.
+/// episode again on a qualifying end within it. A later conflicting report
+/// during the watch is an identity failure.
 fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
     let Some(target) = episode.target_generation else {
         return Ok(());
@@ -687,13 +918,9 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
     };
     if generation.ended_at.is_some() {
         let again = match guard.recovery_policy(&episode.role_id)? {
-            Some(policy) if policy.native() && policy.revision == episode.revision => classify(
-                &guard,
-                &policy,
-                &episode.role_id,
-                &generation,
-                &HashMap::new(),
-            )?,
+            Some(policy) if policy.writer().is_some() && policy.revision == episode.revision => {
+                classify(&guard, &policy, &generation, &HashMap::new())?
+            }
             _ => None,
         };
         if again.is_some() {
@@ -718,12 +945,31 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         publish_role(service, store, &episode);
         return Ok(());
     }
-    if episode.due_at.is_some_and(|due| due <= at) {
-        finish_recovered(service, &mut guard, &mut current, at)?;
-        drop(guard);
-        publish_role(service, store, &episode);
+    drop(guard);
+    match proof(service, store, &episode, target)?.1 {
+        Proof::Other => identity_failed(service, store, &episode, target, at),
+        proof if episode.due_at.is_some_and(|due| due <= at) => {
+            let mut guard = store.lock().expect("store poisoned");
+            let Some(mut current) = reread(&guard, &episode)? else {
+                return Ok(());
+            };
+            if matches!(proof, Proof::Same) {
+                finish_recovered(service, &mut guard, &mut current, at)?;
+            } else {
+                current.current_generation = target;
+                drop(guard);
+                service
+                    .pty
+                    .stop_recovery_attempt(service, store, &episode, target);
+                guard = store.lock().expect("store poisoned");
+                attempt_failed(service, &mut guard, current, "unconfirmed", at)?;
+            }
+            drop(guard);
+            publish_role(service, store, &episode);
+            Ok(())
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn reread(store: &Store, episode: &Episode) -> Result<Option<Episode>> {
@@ -1005,10 +1251,20 @@ pub(crate) fn cancel_on_stop(
     role: &str,
     reason: &str,
 ) -> Result<bool> {
+    let at = now();
+    // The stop's intent for the role's newest generation, recorded with its
+    // admission and before the process ends: an end that came first, and
+    // the scan that has not seen it yet, no longer qualify.
+    if let Some(terminal) = store.role(role)?.and_then(|role| role.terminal_id)
+        && let Some(row) = store.terminal(&terminal)?
+        && store.generation(&terminal, row.generation)?.is_some()
+    {
+        store.mark_stop(&terminal, row.generation, reason, at)?;
+    }
     let Some(mut episode) = store.open_episode(role)? else {
         return Ok(false);
     };
-    finish_cancelled(service, store, &mut episode, reason, now())?;
+    finish_cancelled(service, store, &mut episode, reason, at)?;
     Ok(true)
 }
 
@@ -1041,7 +1297,6 @@ pub(crate) fn check_relaunch(
     revision: Option<u64>,
     resume: bool,
 ) -> std::result::Result<(), Error<ErrorCode>> {
-    use crate::wire::agents::RecoveryAuthority;
     let policy = store
         .recovery_policy(role)
         .map_err(|_| crate::ipc::internal())?;
@@ -1086,6 +1341,18 @@ pub(crate) fn check_relaunch(
                     .is_none_or(|policy| policy.revision != revision)
             {
                 return Err(refuse("stale_revision"));
+            }
+            // The duty role the owner assigned, not any duty of the project.
+            if policy
+                .as_ref()
+                .and_then(|policy| policy.duty_role_id.as_deref())
+                != principal.role_id.as_deref()
+            {
+                return Err(crate::ipc::control::grants::denied(
+                    principal.set,
+                    "agent.relaunch",
+                    "recovery_duty_not_assigned",
+                ));
             }
             Ok(())
         }

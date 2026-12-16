@@ -1,8 +1,10 @@
 // ADE-274 (recovery.md, owner policy): the owner opens «Восстановление» from
 // a role's menu, reads where its recovery stands, turns the switches on, picks
 // who brings the role back and saves; the window sends one
-// `role.recovery.set` with the revision it showed. Captured in Russian and
-// English at the four widths, with nothing cut off or scrolled sideways.
+// `role.recovery.set` with the revision it showed. Taking a role back from a
+// launcher outside adehq waits for the owner's word that it is off and
+// drained. Captured in Russian and English at the four widths, with nothing
+// cut off or scrolled sideways.
 import { expect, test, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
@@ -25,6 +27,8 @@ const labels = {
     crash: "После сбоя",
     authority: "Кто возвращает роль",
     ade: "adehq",
+    outside: "Запуск вне adehq",
+    drained: "Запуск вне adehq выключен, его запуски завершились",
     save: "Сохранить",
   },
   en: {
@@ -36,6 +40,8 @@ const labels = {
     crash: "After a crash",
     authority: "Who brings the role back",
     ade: "adehq",
+    outside: "A launcher outside adehq",
+    drained: "The outside launcher is off and its launches have finished",
     save: "Save",
   },
 } as const;
@@ -73,6 +79,7 @@ for (const language of ["ru", "en"] as const) {
               pm_role_id: null,
               authority: "ade",
               revision: 1,
+              duty_role_id: null,
               state: "waiting",
               cause: "reset",
               attempts: 0,
@@ -152,6 +159,95 @@ for (const language of ["ru", "en"] as const) {
               on_reset: true,
               on_crash: true,
               authority: "ade",
+              expect_revision: 1,
+            },
+          },
+        ]);
+      });
+
+      test("the owner takes a role back from an outside launcher", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser draws the shots");
+        await addControlCore(page, {
+          available: true,
+          approvals: [],
+          sessions: [],
+          consents: [],
+          recovery: {
+            [workerRole]: {
+              on_reboot: true,
+              on_reset: true,
+              on_crash: false,
+              pm_role_id: null,
+              authority: "outside",
+              revision: 1,
+              duty_role_id: null,
+              state: "idle",
+              cause: null,
+              attempts: 0,
+              waiting: null,
+              next_check_at: null,
+              deadline_at: null,
+              last: null,
+            },
+          },
+        });
+        await page.goto(
+          `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+        );
+        await expect(page.locator("html")).toHaveAttribute("lang", language);
+        const header = page.locator(".project-terminals .role-tab-header");
+        await header.getByRole("button", { name: text.more }).click();
+        await header.getByRole("button", { name: text.menu }).click();
+        const form = page.getByRole("form", { name: text.form });
+        const authority = form.getByRole("combobox", { name: text.authority });
+        await expect(authority).toContainText(text.outside);
+        const drained = form.getByRole("switch", { name: text.drained });
+        await expect(drained).toHaveCount(0);
+        await authority.click();
+        await page
+          .getByRole("option", { name: new RegExp(`^${text.ade}`) })
+          .click();
+        // Save waits for the owner's word that the outside launcher is drained.
+        const save = form.getByRole("button", { name: text.save });
+        await expect(drained).not.toBeChecked();
+        await expect(save).toBeDisabled();
+        await drained.click();
+        await expect(save).toBeEnabled();
+
+        await noSideScroll(page, width);
+        for (const element of await form.locator("p, label, h5").all())
+          expect(
+            await element.evaluate(
+              (node) => node.scrollWidth <= node.clientWidth + 1,
+            ),
+          ).toBe(true);
+        await page.evaluate(() => document.fonts.ready);
+        await form.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(
+            `ade-274-recovery-takeback-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+
+        await save.click();
+        await expect(form).toHaveCount(0);
+        const sent = (await controlRequests(page)).filter(
+          ({ op }) => op === "role.recovery.set",
+        );
+        expect(sent).toEqual([
+          {
+            op: "role.recovery.set",
+            args: {
+              role_id: workerRole,
+              on_reboot: true,
+              on_reset: true,
+              on_crash: false,
+              authority: "ade",
+              outside_drained: true,
               expect_revision: 1,
             },
           },
