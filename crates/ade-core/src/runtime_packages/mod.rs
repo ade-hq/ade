@@ -1,6 +1,7 @@
 //! Store and supervisor for packages selected by trusted core runtime adapters.
 
 mod install;
+mod models;
 mod npm;
 mod process;
 pub mod strata;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 pub use install::{InstallJob, InstallPhase, InstallProgress};
+pub(crate) use models::{ModelFile, ModelPin};
 pub(crate) use npm::NpmPackage;
 pub use process::{ProcessState, StartPackage, Supervisor};
 

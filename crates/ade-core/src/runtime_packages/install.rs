@@ -12,7 +12,9 @@ use tokio::{runtime::Handle, sync::Notify};
 
 use crate::homes::provision::archive::{Links, Rule, extract_tgz_stream, extract_zip};
 
-use super::{Failure, INVENTORY, Package, PackagePin, Slot, Store, host_os, relative, remove_dir};
+use super::{
+    Failure, INVENTORY, ModelFile, Package, PackagePin, Slot, Store, host_os, relative, remove_dir,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +46,7 @@ pub struct InstallJob {
 }
 
 impl InstallJob {
-    fn new(total_bytes: u64) -> Self {
+    pub(super) fn new(total_bytes: u64) -> Self {
         Self {
             state: Arc::new(Mutex::new(InstallProgress {
                 phase: InstallPhase::Downloading,
@@ -67,6 +69,13 @@ impl InstallJob {
         self.state.lock().expect("runtime install progress").clone()
     }
 
+    pub(crate) fn running(&self) -> bool {
+        !matches!(
+            self.progress().phase,
+            InstallPhase::Installed | InstallPhase::Cancelled | InstallPhase::Failed
+        )
+    }
+
     /// Returns true if this request won the race with publication or failure.
     pub fn cancel(&self) -> bool {
         let mut state = self.state.lock().expect("runtime install progress");
@@ -81,7 +90,7 @@ impl InstallJob {
         true
     }
 
-    fn phase(&self, phase: InstallPhase) -> Result<(), Failure> {
+    pub(super) fn phase(&self, phase: InstallPhase) -> Result<(), Failure> {
         let mut state = self.state.lock().expect("runtime install progress");
         if state.phase == InstallPhase::Cancelling {
             return Err(Failure::Cancelled);
@@ -90,7 +99,7 @@ impl InstallJob {
         Ok(())
     }
 
-    fn finish(&self, result: Result<(), Failure>) {
+    pub(super) fn finish(&self, result: Result<(), Failure>) {
         let mut state = self.state.lock().expect("runtime install progress");
         (state.phase, state.failure) = match (state.phase, result) {
             (InstallPhase::Cancelling, _) | (_, Err(Failure::Cancelled)) => {
@@ -100,11 +109,69 @@ impl InstallJob {
             (_, Err(error)) => (InstallPhase::Failed, Some(error)),
         };
     }
+
+    pub(super) async fn download_model(
+        &self,
+        source: &ModelFile,
+        offset: u64,
+        file: &mut File,
+    ) -> Result<(), Failure> {
+        let transport = download_transport(&source.url).ok_or(Failure::InvalidPin)?;
+        let source = DownloadSource {
+            url: source.url.clone(),
+            integrity: Integrity::Sha256(source.sha256),
+            download_limit: source.bytes,
+            transport,
+            // Large GGUF shards have enough time to transfer at roughly 1 MiB/s.
+            timeout: Duration::from_secs(source.bytes.div_ceil(1024 * 1024).max(30 * 60)),
+        };
+        self.transfer(&source, file, offset).await.map(|_| ())
+    }
+
+    async fn transfer(
+        &self,
+        source: &DownloadSource,
+        file: &mut File,
+        offset: u64,
+    ) -> Result<(u64, [u8; 32]), Failure> {
+        let (bytes, sha256, sha512) = tokio::select! {
+            biased;
+            () = self.cancel.notified() => Err(Failure::Cancelled),
+            result = download(source, file, self, offset) => result,
+        }?;
+        self.phase(InstallPhase::Verifying)?;
+        let verified = match source.integrity {
+            Integrity::Sha256(expected) => sha256 == expected,
+            Integrity::NpmSha512(expected) => sha512 == Some(expected),
+        };
+        if !verified {
+            return Err(Failure::DigestMismatch);
+        }
+        Ok((bytes, sha256))
+    }
 }
 
 impl Store {
     /// The Tokio runtime supplying this handle must stay driven until the job finishes.
     pub fn install(&self, handle: &Handle, pin: PackagePin) -> Result<InstallJob, Failure> {
+        self.install_archive(handle, pin, false)
+    }
+
+    /// The reviewed llama.cpp gzip archives contain internal library links.
+    pub(crate) fn install_linked_archive(
+        &self,
+        handle: &Handle,
+        pin: PackagePin,
+    ) -> Result<InstallJob, Failure> {
+        self.install_archive(handle, pin, true)
+    }
+
+    fn install_archive(
+        &self,
+        handle: &Handle,
+        pin: PackagePin,
+        allow_internal_links: bool,
+    ) -> Result<InstallJob, Failure> {
         Self::require_qualification()?;
         if pin.os != host_os()
             || pin.arch != std::env::consts::ARCH
@@ -114,7 +181,10 @@ impl Store {
         {
             return Err(Failure::InvalidPin);
         }
-        let archive = ArchivePin::from(&pin);
+        let mut archive = ArchivePin::from(&pin);
+        if let ArchiveFormat::TarGz { internal_links } = &mut archive.format {
+            *internal_links = allow_internal_links;
+        }
         let package = pin.package();
         stage_package(
             self,
@@ -189,11 +259,14 @@ pub(super) fn stage_package(
         sources.push(Source {
             format: archive.format,
             directory: archive.directory,
-            url: archive.url,
-            integrity: Integrity::Sha256(archive.sha256),
-            download_limit: archive.download_bytes,
             unpacked_limit: archive.unpacked_limit,
-            transport,
+            download: DownloadSource {
+                url: archive.url,
+                integrity: Integrity::Sha256(archive.sha256),
+                download_limit: archive.download_bytes,
+                transport,
+                timeout: Duration::from_secs(30 * 60),
+            },
         });
     }
     let slot = store.lock_package_slot(runtime)?;
@@ -263,11 +336,14 @@ pub(super) fn install_npm(
                 internal_links: false,
             },
             directory: "",
-            url: artifact.url,
-            integrity: artifact.integrity,
-            download_limit: artifact.download_limit,
             unpacked_limit: artifact.unpacked_limit,
-            transport,
+            download: DownloadSource {
+                url: artifact.url,
+                integrity: artifact.integrity,
+                download_limit: artifact.download_limit,
+                transport,
+                timeout: Duration::from_secs(5 * 60),
+            },
         }],
         publication: Publication::Npm {
             version: artifact.version,
@@ -388,21 +464,7 @@ fn stage_archive(
     offset: u64,
 ) -> Result<(u64, [u8; 32]), Failure> {
     let mut file = slot.create_private_file(bundle)?;
-    let (bytes, sha256, sha512) = runtime.block_on(async {
-        tokio::select! {
-            biased;
-            () = job.cancel.notified() => Err(Failure::Cancelled),
-            result = download(source, &mut file, job, offset) => result,
-        }
-    })?;
-    job.phase(InstallPhase::Verifying)?;
-    let verified = match source.integrity {
-        Integrity::Sha256(expected) => sha256 == expected,
-        Integrity::NpmSha512(expected) => sha512 == Some(expected),
-    };
-    if !verified {
-        return Err(Failure::DigestMismatch);
-    }
+    let (bytes, sha256) = runtime.block_on(job.transfer(&source.download, &mut file, offset))?;
     drop(file);
 
     job.phase(InstallPhase::Extracting)?;
@@ -434,11 +496,16 @@ struct Staging {
 struct Source {
     format: ArchiveFormat,
     directory: &'static str,
+    unpacked_limit: u64,
+    download: DownloadSource,
+}
+
+struct DownloadSource {
     url: url::Url,
     integrity: Integrity,
     download_limit: u64,
-    unpacked_limit: u64,
     transport: Transport,
+    timeout: Duration,
 }
 
 enum Publication {
@@ -531,7 +598,7 @@ fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), F
 }
 
 async fn download(
-    source: &Source,
+    source: &DownloadSource,
     file: &mut File,
     job: &InstallJob,
     offset: u64,
@@ -556,7 +623,7 @@ async fn download(
         }))
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(if npm { 5 * 60 } else { 30 * 60 }))
+        .timeout(source.timeout)
         .build()
         .map_err(|_| Failure::Download)?;
     let mut response = client

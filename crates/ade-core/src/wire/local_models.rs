@@ -14,6 +14,9 @@ pub enum Action {
     ActivateManaged,
     StopManaged,
     RollbackManaged,
+    Llama {
+        command: LlamaCommand,
+    },
     Pull {
         tag: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -29,6 +32,21 @@ pub enum Action {
     Cancel {
         job_id: String,
     },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LlamaCommand {
+    Install,
+    CancelInstall,
+    Download { model: String },
+    CancelDownload,
+    Start { model: String },
+    Activate { model: String },
+    Stop,
+    Rollback { model: String },
+    Try { prompt: String },
+    CancelTry,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -223,4 +241,6 @@ pub struct View {
     pub(crate) managed: Option<crate::local_models::ManagedView>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub using_managed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) llama: Option<crate::local_models::LlamaView>,
 }

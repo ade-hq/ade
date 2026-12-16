@@ -1,6 +1,7 @@
 //! Core registry for attached and adehq-managed local model runtimes.
 
 mod fit;
+mod llama;
 mod managed;
 mod ollama;
 mod reviewed;
@@ -31,6 +32,8 @@ use crate::{
         },
     },
 };
+use llama::Llama;
+pub(crate) use llama::LlamaView;
 use managed::Managed;
 pub(crate) use managed::ManagedView;
 use ollama::{Fault, Ollama};
@@ -48,6 +51,7 @@ pub(crate) struct Registry {
     state: Arc<Mutex<State>>,
     commands: Mutex<()>,
     managed: Option<Managed>,
+    llama: Option<Llama>,
 }
 
 impl Default for Registry {
@@ -70,6 +74,7 @@ impl Default for Registry {
             })),
             commands: Mutex::new(()),
             managed: None,
+            llama: None,
         }
     }
 }
@@ -134,6 +139,7 @@ impl Registry {
     pub(crate) fn new(platform: &Platform) -> Self {
         Self {
             managed: Managed::new(platform),
+            llama: Llama::new(platform),
             ..Self::default()
         }
     }
@@ -144,6 +150,7 @@ impl Registry {
 
     pub(crate) fn view(&self) -> View {
         let managed = self.managed.as_ref().map(Managed::snapshot);
+        let llama = self.llama.as_ref().map(Llama::snapshot);
         let state = self.lock();
         let lost =
             state.managed_api.is_some() && managed.as_ref().is_some_and(ManagedView::lost_process);
@@ -197,6 +204,7 @@ impl Registry {
             problem: state.problem.clone(),
             using_managed: state.managed_api.is_some() && !lost,
             managed,
+            llama,
         }
     }
 
@@ -207,6 +215,12 @@ impl Registry {
         action: &Action,
     ) -> Result<View, Error<ErrorCode>> {
         let _command = self.commands.try_lock().map_err(|_| busy())?;
+        if let Action::Llama { command } = action {
+            if let Some(llama) = &self.llama {
+                llama.command(runtime, command)?;
+            }
+            return Ok(self.view());
+        }
         if self.lock().runtime == RuntimeState::Unsupported {
             return Ok(self.view());
         }

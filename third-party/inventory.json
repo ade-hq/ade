@@ -2,6 +2,31 @@
   "$comment": "The component and skill licence inventory (homes.md S11-h). scripts/check-inventory.mjs checks it against the pins in the source, the lock files, THIRD-PARTY.md and the notices; edit it together with the pin it names.",
   "components": [
     {
+      "id": "llama-server",
+      "name": "llama.cpp",
+      "version": "b13361",
+      "licence": "MIT",
+      "delivery": "fetched",
+      "mention": "llama.cpp b13361",
+      "notice": "third-party/notices/llama-server.md",
+      "noticeContains": [
+        "https://github.com/ggml-org/llama.cpp/releases/tag/b13361",
+        "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-core/src/local_models/managed.rs",
+          "pattern": "const LLAMA_VERSION: &str = \"([^\"]+)\";",
+          "value": "b13361"
+        },
+        {
+          "file": "crates/ade-core/src/local_models/managed.rs",
+          "pattern": "const LLAMA_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
+          "value": "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274"
+        }
+      ]
+    },
+    {
       "id": "ollama",
       "name": "Ollama",
       "version": "0.40.22",

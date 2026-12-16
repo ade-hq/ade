@@ -1,4 +1,4 @@
-//! Ollama adapter for the owned package slot. Endpoints and launch inputs stay in core.
+//! Reviewed runtime pins and the Ollama adapter for its owned package slot.
 
 use std::{
     net::{Ipv4Addr, TcpListener},
@@ -18,6 +18,27 @@ use crate::runtime_packages::{
 
 use super::{Ollama, State, busy};
 use crate::wire::local_models::Action;
+
+pub(super) const LLAMA_SLOT: &str = "llama-server";
+const LLAMA_VERSION: &str = "b13361";
+const LLAMA_SHA256: &str = "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274";
+
+pub(super) fn llama_pin() -> Option<PackagePin> {
+    if host_os() != HostOs::Linux || std::env::consts::ARCH != "x86_64" {
+        return None;
+    }
+    Some(PackagePin {
+        runtime: LLAMA_SLOT.into(),
+        version: LLAMA_VERSION.into(),
+        os: HostOs::Linux,
+        arch: "x86_64".into(),
+        url: format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_VERSION}/llama-{LLAMA_VERSION}-bin-ubuntu-vulkan-x64.tar.gz").parse().expect("reviewed llama.cpp URL"),
+        sha256: hex::decode(LLAMA_SHA256).expect("reviewed llama.cpp digest").try_into().expect("SHA-256 length"),
+        download_bytes: 28_895_798,
+        unpacked_limit: 75_991_040 + INSTALL_MARGIN,
+        executable: format!("llama-{LLAMA_VERSION}/llama-server").into(),
+    })
+}
 
 const SLOT: &str = "ollama";
 const VERSION: &str = "0.40.22";
@@ -66,7 +87,7 @@ fn reviewed_pin() -> Option<PackagePin> {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Transition {
+pub(super) enum Transition {
     Starting,
     Stopping,
     RollingBack,
@@ -74,20 +95,20 @@ enum Transition {
 
 #[derive(Deserialize, Serialize)]
 pub struct ManagedView {
-    pin_version: String,
-    download_bytes: u64,
-    installed_version: Option<String>,
-    staged_version: Option<String>,
+    pub(super) pin_version: String,
+    pub(super) download_bytes: u64,
+    pub(super) installed_version: Option<String>,
+    pub(super) staged_version: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    staged_failed: bool,
+    pub(super) staged_failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    storage_path: Option<String>,
-    can_install: bool,
-    can_rollback: bool,
-    process: ProcessState,
-    transition: Option<Transition>,
-    install: Option<InstallProgress>,
-    failure: Option<Failure>,
+    pub(super) storage_path: Option<String>,
+    pub(super) can_install: bool,
+    pub(super) can_rollback: bool,
+    pub(super) process: ProcessState,
+    pub(super) transition: Option<Transition>,
+    pub(super) install: Option<InstallProgress>,
+    pub(super) failure: Option<Failure>,
 }
 
 impl ManagedView {

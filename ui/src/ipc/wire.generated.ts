@@ -2092,6 +2092,7 @@ export type Local_models_view = {
   vram_available_bytes: number | null;
   managed?: Local_models_managed;
   using_managed?: boolean;
+  llama?: Local_models_llama;
 };
 
 export type Local_models_action =
@@ -2139,6 +2140,10 @@ export type Local_models_action =
     }
   | {
       action: "rollback_managed";
+    }
+  | {
+      action: "llama";
+      command: Local_models_llama_command;
     };
 
 export type Common_control_context_args = Record<string, never>;
@@ -3954,6 +3959,57 @@ export type Local_models_managed = {
   install: Local_models_managed_install | null;
   failure: Local_models_managed_failure | null;
 };
+
+export type Local_models_llama = {
+  runtime: Local_models_managed;
+  models: {
+    name: string;
+    installed: boolean;
+  }[];
+  loaded_model: string | null;
+  download: {
+    name: string;
+    progress: Local_models_managed_install;
+  } | null;
+  job: Local_models_job | null;
+};
+
+export type Local_models_llama_command =
+  | {
+      kind: "install";
+    }
+  | {
+      kind: "cancel_install";
+    }
+  | {
+      kind: "cancel_download";
+    }
+  | {
+      kind: "stop";
+    }
+  | {
+      kind: "cancel_try";
+    }
+  | {
+      kind: "download";
+      model: string;
+    }
+  | {
+      kind: "start";
+      model: string;
+    }
+  | {
+      kind: "activate";
+      model: string;
+    }
+  | {
+      kind: "rollback";
+      model: string;
+    }
+  | {
+      kind: "try";
+      prompt: string;
+    };
 
 export type Common_Principal = {
   set?: Common_ControlSet;
