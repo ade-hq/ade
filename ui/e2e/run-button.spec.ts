@@ -77,7 +77,7 @@ function bridge(setup: Setup) {
     limits,
     store: {
       state: "ok",
-      schema_version: 22,
+      schema_version: 24,
       path: "/state/ade.sqlite3",
       last_backup: null,
       last_backup_missing: false,
