@@ -45,8 +45,6 @@ pub enum LlamaCommand {
     Activate { model: String },
     Stop,
     Rollback { model: String },
-    Try { prompt: String },
-    CancelTry,
 }
 
 #[derive(Serialize, Deserialize)]

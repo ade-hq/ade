@@ -1417,18 +1417,6 @@
           "type": "object",
           "properties": {
             "kind": {
-              "const": "cancel_try"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
               "const": "download"
             },
             "model": {
@@ -1494,24 +1482,6 @@
           "required": [
             "kind",
             "model"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "try"
-            },
-            "prompt": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 16384
-            }
-          },
-          "required": [
-            "kind",
-            "prompt"
           ],
           "additionalProperties": false
         }
@@ -1580,24 +1550,13 @@
               "type": "null"
             }
           ]
-        },
-        "job": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/job"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
         "runtime",
         "models",
         "loaded_model",
-        "download",
-        "job"
+        "download"
       ],
       "additionalProperties": false
     }

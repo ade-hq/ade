@@ -3971,7 +3971,6 @@ export type Local_models_llama = {
     name: string;
     progress: Local_models_managed_install;
   } | null;
-  job: Local_models_job | null;
 };
 
 export type Local_models_llama_command =
@@ -3988,9 +3987,6 @@ export type Local_models_llama_command =
       kind: "stop";
     }
   | {
-      kind: "cancel_try";
-    }
-  | {
       kind: "download";
       model: string;
     }
@@ -4005,10 +4001,6 @@ export type Local_models_llama_command =
   | {
       kind: "rollback";
       model: string;
-    }
-  | {
-      kind: "try";
-      prompt: string;
     };
 
 export type Common_Principal = {

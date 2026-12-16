@@ -10,10 +10,8 @@ use std::{
 
 use ade_platform::{Environment, Platform};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::{runtime::Handle, sync::oneshot};
-use uuid::Uuid;
+use tokio::runtime::Handle;
 
 use crate::{
     runtime_packages::{
@@ -22,12 +20,12 @@ use crate::{
     },
     wire::{
         common::{Error, ErrorCode},
-        local_models::{Job, JobKind, JobState, LlamaCommand, Problem, ReviewedModel},
+        local_models::{LlamaCommand, ReviewedModel},
     },
 };
 
 use super::{
-    MAX_REPLY_BYTES, busy, invalid,
+    busy, invalid,
     managed::{LLAMA_SLOT, ManagedView, Transition, llama_pin},
     reviewed,
 };
@@ -115,7 +113,6 @@ pub(crate) struct LlamaView {
     models: Vec<ModelView>,
     loaded_model: Option<String>,
     download: Option<DownloadView>,
-    job: Option<Job>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -135,9 +132,7 @@ struct Activity {
     transition: Option<Transition>,
     install: Option<InstallJob>,
     download: Option<(&'static Profile, InstallJob)>,
-    loaded: Option<Session>,
-    job: Option<Job>,
-    cancel_try: Option<oneshot::Sender<()>>,
+    loaded: Option<Loaded>,
     rejected: Option<String>,
     failure: Option<Failure>,
 }
@@ -217,7 +212,7 @@ impl Llama {
             loaded_model: activity
                 .loaded
                 .as_ref()
-                .map(|loaded| loaded.model.profile.name.clone()),
+                .map(|loaded| loaded.profile.name.clone()),
             download: activity
                 .download
                 .as_ref()
@@ -225,7 +220,6 @@ impl Llama {
                     name: profile.name.clone(),
                     progress: job.progress(),
                 }),
-            job: activity.job.clone(),
         }
     }
 
@@ -235,16 +229,6 @@ impl Llama {
         command: &LlamaCommand,
     ) -> Result<(), Error<ErrorCode>> {
         use LlamaCommand as C;
-        if matches!(command, C::CancelTry) {
-            let mut activity = self.activity.lock().expect("llama-server activity");
-            if let Some(cancel) = activity.cancel_try.take()
-                && cancel.send(()).is_ok()
-                && let Some(job) = &mut activity.job
-            {
-                job.state = JobState::Cancelling;
-            }
-            return Ok(());
-        }
         if matches!(command, C::CancelInstall | C::CancelDownload) {
             let activity = self.activity.lock().expect("llama-server activity");
             let job = match command {
@@ -260,10 +244,6 @@ impl Llama {
         let view = self.snapshot().runtime;
         let mut activity = self.activity.lock().expect("llama-server activity");
         if activity.transition.is_some()
-            || activity
-                .job
-                .as_ref()
-                .is_some_and(|job| matches!(job.state, JobState::Running | JobState::Cancelling))
             || activity.install.as_ref().is_some_and(InstallJob::running)
             || activity
                 .download
@@ -273,63 +253,6 @@ impl Llama {
             return Err(busy());
         }
         activity.failure = None;
-        if let C::Try { prompt } = command {
-            if prompt.trim().is_empty() || prompt.len() > 16 * 1024 {
-                return Err(invalid(
-                    "Enter a prompt up to 16 KiB",
-                    "/args/command/prompt",
-                ));
-            }
-            let session = activity
-                .loaded
-                .clone()
-                .filter(|_| matches!(view.process, ProcessState::Running { .. }))
-                .ok_or_else(|| {
-                    crate::ipc::error(
-                        ErrorCode::Conflict,
-                        "Start a reviewed model first",
-                        false,
-                        json!({}),
-                    )
-                })?;
-            let (cancel, cancelled) = oneshot::channel();
-            activity.cancel_try = Some(cancel);
-            activity.job = Some(Job {
-                id: Uuid::now_v7().to_string(),
-                kind: JobKind::Try,
-                state: JobState::Running,
-                tag: session.model.profile.name.clone(),
-                completed_bytes: 0,
-                total_bytes: 0,
-                reply: String::new(),
-                problem: None,
-            });
-            let prompt = prompt.clone();
-            let state = self.activity.clone();
-            runtime.spawn(async move {
-                let reply = tokio::select! {
-                    biased;
-                    Ok(()) = cancelled => None,
-                    result = session.reply(prompt) => Some(result),
-                };
-                let mut activity = state.lock().expect("llama-server activity");
-                activity.cancel_try = None;
-                let job = activity.job.as_mut().expect("llama-server prompt job");
-                job.state = match reply {
-                    None => JobState::Cancelled,
-                    Some(Ok(reply)) => {
-                        job.reply = reply;
-                        JobState::Succeeded
-                    }
-                    Some(Err(problem)) => {
-                        job.problem = Some(problem);
-                        JobState::Failed
-                    }
-                };
-            });
-            return Ok(());
-        }
-
         if let C::Download { model } = command {
             let profile = self.profile(model)?;
             activity.download = None;
@@ -363,7 +286,7 @@ impl Llama {
                     && activity
                         .loaded
                         .as_ref()
-                        .is_some_and(|loaded| loaded.model.profile.name == *model)
+                        .is_some_and(|loaded| loaded.profile.name == *model)
                 {
                     return Ok(());
                 }
@@ -381,28 +304,31 @@ impl Llama {
         };
 
         let launch = if let Some((which, profile)) = target {
-            let version = match which {
-                StartPackage::Active => view.installed_version.clone(),
-                StartPackage::Staged => view.staged_version,
-                StartPackage::Previous => view.can_rollback.then(String::new),
+            let available = match which {
+                StartPackage::Active => view.installed_version.is_some(),
+                StartPackage::Staged => view.staged_version.is_some(),
+                StartPackage::Previous => view.can_rollback,
             };
-            let Some((weights, version)) = self.store.installed_model(&profile.pin).zip(version)
+            let Some(weights) = self
+                .store
+                .installed_model(&profile.pin)
+                .filter(|_| available)
             else {
                 activity.failure = Some(Failure::PackageMissing);
                 return Ok(());
             };
-            Some((which, Loaded { profile, weights }, version))
+            Some((which, Loaded { profile, weights }))
         } else {
             None
         };
 
+        let staged_version = view.staged_version;
         let has_active = view.installed_version.is_some();
         let fallback = activity
             .loaded
             .clone()
             .filter(|_| matches!(view.process, ProcessState::Running { .. }));
         activity.install = None;
-        activity.job = None;
         activity.transition = Some(match command {
             C::Rollback { .. } => Transition::RollingBack,
             C::Stop => Transition::Stopping,
@@ -419,12 +345,12 @@ impl Llama {
             let mut rejected = None;
             let result = supervisor.stop().and_then(|()| {
                 loaded = None;
-                let Some((which, model, version)) = launch else {
+                let Some((which, model)) = launch else {
                     return Ok(());
                 };
                 match handle.block_on(model.start(&mut supervisor, which, &home)) {
-                    Ok(session) => {
-                        loaded = Some(session);
+                    Ok(()) => {
+                        loaded = Some(model);
                         Ok(())
                     }
                     Err(failure) => {
@@ -432,17 +358,17 @@ impl Llama {
                             && matches!(which, StartPackage::Staged)
                             && failure == Failure::Readiness
                         {
-                            rejected = Some(version);
+                            rejected = staged_version;
                         }
-                        if let Some(previous) = fallback {
-                            loaded = handle
-                                .block_on(previous.model.start(
+                        loaded = fallback.filter(|previous| {
+                            handle
+                                .block_on(previous.start(
                                     &mut supervisor,
                                     StartPackage::Active,
                                     &home,
                                 ))
-                                .ok();
-                        }
+                                .is_ok()
+                        });
                         Err(failure)
                     }
                 }
@@ -473,58 +399,6 @@ struct Loaded {
     weights: PathBuf,
 }
 
-#[derive(Clone)]
-struct Session {
-    model: Loaded,
-    client: reqwest::Client,
-    endpoint: String,
-    key: String,
-}
-
-impl Session {
-    fn post(&self, route: &str) -> reqwest::RequestBuilder {
-        self.client
-            .post(format!("{}{route}", self.endpoint))
-            .bearer_auth(&self.key)
-    }
-
-    async fn reply(&self, prompt: String) -> Result<String, Problem> {
-        #[derive(Deserialize)]
-        struct Completion {
-            choices: Vec<Choice>,
-        }
-
-        #[derive(Deserialize)]
-        struct Choice {
-            message: Message,
-        }
-
-        #[derive(Deserialize)]
-        struct Message {
-            content: String,
-        }
-
-        let request = self.post("/v1/chat/completions").json(&json!({
-            "model": self.model.profile.name,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 256,
-            "stream": false,
-        }));
-        let completed: Completion = read_json(request, 2 * MAX_REPLY_BYTES).await?;
-        let reply = completed
-            .choices
-            .into_iter()
-            .next()
-            .ok_or(Problem::InvalidResponse)?
-            .message
-            .content;
-        if reply.len() > MAX_REPLY_BYTES {
-            return Err(Problem::ReplyLimit);
-        }
-        Ok(reply)
-    }
-}
-
 #[derive(Deserialize)]
 struct Props {
     build_info: String,
@@ -538,7 +412,7 @@ impl Loaded {
         supervisor: &mut Supervisor,
         which: StartPackage,
         home: &Path,
-    ) -> Result<Session, Failure> {
+    ) -> Result<(), Failure> {
         let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|listener| listener.local_addr())
             .map_err(|_| Failure::Process)?;
@@ -578,20 +452,16 @@ impl Loaded {
             .no_proxy()
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(120))
+            .timeout(Duration::from_secs(2))
             .build()
             .map_err(|_| Failure::Process)?;
-        let endpoint = format!("http://{address}");
-        let url = format!("{endpoint}/props");
-        let probe = client
-            .get(url)
-            .bearer_auth(&key)
-            .timeout(Duration::from_secs(2));
+        let url = format!("http://{address}/props");
+        let probe = client.get(url).bearer_auth(&key);
         supervisor
             .start(which, args, env, |package| async move {
                 loop {
                     let request = probe.try_clone().expect("readiness request without a body");
-                    if let Ok(props) = read_json::<Props>(request, PROBE_LIMIT).await {
+                    if let Some(props) = probe_props(request).await {
                         let version = props.build_info.split('-').next();
                         return if version == Some(package.version.as_str())
                             && props.model_alias == self.profile.name
@@ -606,39 +476,23 @@ impl Loaded {
                     tokio::time::sleep(BACKOFF).await;
                 }
             })
-            .await?;
-        Ok(Session {
-            model: self.clone(),
-            client,
-            endpoint,
-            key,
-        })
+            .await
     }
 }
 
-async fn read_json<T: serde::de::DeserializeOwned>(
-    request: reqwest::RequestBuilder,
-    limit: usize,
-) -> Result<T, Problem> {
-    let fault = |error: reqwest::Error| {
-        if error.is_timeout() {
-            Problem::Deadline
-        } else {
-            Problem::Runtime
-        }
-    };
-    let mut response = request.send().await.map_err(fault)?;
+async fn probe_props(request: reqwest::RequestBuilder) -> Option<Props> {
+    let mut response = request.send().await.ok()?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err(Problem::Runtime);
+        return None;
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(fault)? {
-        if body.len() + chunk.len() > limit {
-            return Err(Problem::ReplyLimit);
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > PROBE_LIMIT {
+            return None;
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| Problem::InvalidResponse)
+    serde_json::from_slice(&body).ok()
 }
 
 #[cfg(test)]

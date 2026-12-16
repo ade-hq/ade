@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 
 use ade_platform::{HostOs, PlatformConfig, host_os};
 use flate2::{Compression, write::GzEncoder};
@@ -6,6 +6,9 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt},
     net::TcpListener as AsyncListener,
 };
+
+use serde_json::json;
+use uuid::Uuid;
 
 use super::*;
 use crate::{local_models::Registry, runtime_packages::InstallPhase, wire::local_models::Action};
@@ -60,26 +63,17 @@ fn serve_fixture() {
                     continue;
                 }
                 let mut authenticated = false;
-                let mut content_length = 0;
                 loop {
                     let mut header = String::new();
                     if stream.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
                         break;
                     }
-                    if let Some((name, value)) = header.split_once(':') {
-                        if name.eq_ignore_ascii_case("authorization") {
-                            authenticated = value.trim() == auth;
-                        }
-                        if name.eq_ignore_ascii_case("content-length") {
-                            content_length = value.trim().parse::<u64>().unwrap();
-                        }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        authenticated = value.trim() == auth;
                     }
                 }
-                std::io::copy(
-                    &mut stream.by_ref().take(content_length),
-                    &mut std::io::sink(),
-                )
-                .unwrap();
                 let (status, body) = match (authenticated, first.split_ascii_whitespace().nth(1)) {
                     (true, Some("/props")) => (
                         "200 OK",
@@ -87,12 +81,6 @@ fn serve_fixture() {
                             "build_info": format!("{build}-fixture"),
                             "model_alias": MODEL,
                             "model_path": model_path,
-                        }),
-                    ),
-                    (true, Some("/v1/chat/completions")) => (
-                        "200 OK",
-                        json!({
-                            "choices": [{"message": {"content": "fixture reply"}}],
                         }),
                     ),
                     _ => ("401 Unauthorized", json!({})),
@@ -263,7 +251,7 @@ fn running(view: &LlamaView, version: &str) -> bool {
 }
 
 #[tokio::test]
-async fn install_start_try_stop_restart_after_crash_and_rollback() {
+async fn install_start_stop_restart_after_crash_and_rollback() {
     if host_os() != HostOs::Linux {
         return;
     }
@@ -296,21 +284,6 @@ async fn install_start_try_stop_restart_after_crash_and_rollback() {
     };
     command(&registry, &platform, start());
     wait_for(&registry, |view| running(view, "b1")).await;
-
-    command(
-        &registry,
-        &platform,
-        LlamaCommand::Try {
-            prompt: "Test prompt".into(),
-        },
-    );
-    let reply = wait_for(&registry, |view| {
-        view.job
-            .as_ref()
-            .is_some_and(|job| job.state == JobState::Succeeded)
-    })
-    .await;
-    assert_eq!(reply.job.unwrap().reply, "fixture reply");
 
     let crash = registry.llama.as_ref().unwrap().home.join("crash");
     std::fs::write(&crash, []).unwrap();
