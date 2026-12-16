@@ -59,6 +59,10 @@ const TABLE: &[Row] = &[
         cells: b"--P---a",
     },
     Row {
+        ops: &["project.run.show", "project.run.set", "project.run.clear"],
+        cells: b"PPPPPP-",
+    },
+    Row {
         ops: &["terminal.read", "dialogue.read"],
         cells: b"PPPSSSa",
     },
@@ -139,11 +143,11 @@ const TABLE: &[Row] = &[
     },
     Row {
         ops: &["mail.inbox", "mail.ack"],
-        cells: b"SSSSS--",
+        cells: b"SSSSSS-",
     },
     Row {
         ops: &["event.wait"],
-        cells: b"PPPPP--",
+        cells: b"PPPPPP-",
     },
     Row {
         ops: &["review.submit"],
@@ -699,6 +703,9 @@ pub(in crate::ipc) fn scope(
             op == "task.reopen",
         )?,
         Request::ProjectCi(_)
+        | Request::ProjectRunShow(_)
+        | Request::ProjectRunSet(_)
+        | Request::ProjectRunClear(_)
         | Request::RoleList(_)
         | Request::TerminalList(_)
         | Request::WorktreeList(_)

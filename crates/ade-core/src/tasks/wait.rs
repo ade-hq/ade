@@ -311,6 +311,15 @@ pub(crate) fn prepare(
         Err(error) if needs_mailbox => return Err(error),
         Err(_) => None,
     };
+    if let Some(reader) = &reader
+        && super::is_solo(&store, &reader.project_id)?
+        && args
+            .r#for
+            .iter()
+            .any(|target| !matches!(target, TaskWaitFor::Mail))
+    {
+        return Err(super::team_required());
+    }
     let mut conditions = Vec::new();
     let mut mail = false;
     let mut tasks = Vec::new();

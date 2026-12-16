@@ -361,6 +361,11 @@ pub(crate) fn flush(service: &Service, store: &Store) {
         return;
     }
     for message in changed {
+        if store.is_run_mail(&message.id).unwrap_or(false)
+            && crate::project_run::publish(service, store, &message.project_id).is_err()
+        {
+            service.trace("project.run.publish_failed");
+        }
         publish(
             service,
             store,
@@ -673,7 +678,13 @@ pub(crate) fn inbox(
 ) -> Result<(MailInboxResult, Delivery), TaskFault> {
     const OP: &str = "mail.inbox";
     let reader = Reader::of(store, caller, OP)?;
-    super::project(store, caller, OP, &reader.project_id)?;
+    if super::is_solo(store, &reader.project_id)? {
+        if args.task_id.is_some() {
+            return Err(super::team_required());
+        }
+    } else {
+        super::project(store, caller, OP, &reader.project_id)?;
+    }
     let inbox = reader.inbox(args.task_id.as_deref());
     let held = service
         .mail
@@ -704,6 +715,9 @@ pub(crate) fn ack(
             .map_err(|_| internal())?
             .ok_or_else(|| missing(caller, OP, "message", id))?;
         addressed_to(store, caller, OP, id, &project)?;
+        if super::is_solo(store, &project)? && !store.is_run_mail(id).map_err(|_| internal())? {
+            return Err(super::denied(caller, OP, "outside_scope"));
+        }
     }
     store
         .ack_mail(&args.message_ids, now())

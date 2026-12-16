@@ -1,5 +1,6 @@
 // The project page's header: icon, name with its state, where it lives, and
 // its default branch.
+import type { JSX } from "@solidjs/web";
 import { Show, onSettled } from "solid-js";
 import {
   isActiveProject,
@@ -10,7 +11,7 @@ import {
 } from "../components/ProjectsRail";
 import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
-import { MoreIcon, OpenIcon, PlayIcon } from "./icons";
+import { MoreIcon, OpenIcon } from "./icons";
 import { useNotice } from "./notice";
 import { showPlaceholderControls } from "./placeholder-controls";
 import { measureSticky } from "./sticky";
@@ -42,7 +43,7 @@ function StateBadge(props: { project: Project }) {
   );
 }
 
-export function ProjectHeader(props: { project: Project }) {
+export function ProjectHeader(props: { project: Project; run?: JSX.Element }) {
   const notice = useNotice();
   const running = useRunning();
   const branch = () => text.header.defaultBranch(props.project.default_branch);
@@ -74,16 +75,7 @@ export function ProjectHeader(props: { project: Project }) {
           </h2>
           <StateBadge project={props.project} />
         </div>
-        <Show when={showPlaceholderControls}>
-          <button
-            type="button"
-            class="ov-button project-head-run"
-            onClick={() => notice.say(text.later.run)}
-          >
-            <PlayIcon />
-            {text.header.run}
-          </button>
-        </Show>
+        {props.run}
       </div>
       <div class="project-head-extra">
         <ProjectIcon name={props.project.name} large />

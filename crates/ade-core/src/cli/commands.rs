@@ -72,6 +72,31 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         Command::Context => client.call("control.context", json!({})).await?,
         Command::ProjectList => client.call("project.list", json!({})).await?,
         Command::ProjectCi => client.call("project.ci", scope).await?,
+        Command::ProjectRunShow => client.call("project.run.show", scope).await?,
+        Command::ProjectRunClear => {
+            client
+                .write("project.run.clear", scope, args.op_id, None)
+                .await?
+        }
+        Command::ProjectRunSet {
+            label,
+            command,
+            worktree,
+        } => {
+            client
+                .write(
+                    "project.run.set",
+                    json!({
+                        "project_id": project,
+                        "command": command,
+                        "label": label,
+                        "checkout": {"kind": if *worktree { "caller_worktree" } else { "main" }}
+                    }),
+                    args.op_id,
+                    None,
+                )
+                .await?
+        }
         Command::RoleList => client.call("role.list", scope).await?,
         Command::RoleShow(key) => {
             let role = role(client, &scope, key).await?;

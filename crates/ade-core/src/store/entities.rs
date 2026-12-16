@@ -307,6 +307,10 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::PutRunBinding(project, binding) => {
+                super::project_run::binding(connection, project, *binding)?
+            }
+            Change::PutProjectRun(run) => super::project_run::run(connection, run)?,
             Change::RemoveProjectRoles { project_id, at } => {
                 super::tasks::remove_holders(connection, Some(project_id), None, None, *at)?;
                 connection.execute(

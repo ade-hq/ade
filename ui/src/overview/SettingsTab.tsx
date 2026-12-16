@@ -29,6 +29,7 @@ export function SettingsTab(props: {
   open: boolean;
   /** The removal control provided by the project source. */
   remove?: JSX.Element;
+  run?: JSX.Element;
 }) {
   const notice = useNotice();
   const remove = createMemo(() => props.remove);
@@ -72,6 +73,7 @@ export function SettingsTab(props: {
           </div>
         </dl>
       </div>
+      {props.run}
       <section class="settings-section" aria-labelledby={overviewId}>
         <h4 id={overviewId}>{text.overview}</h4>
         <div class="settings-group">

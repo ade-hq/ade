@@ -308,6 +308,11 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "project.ci",
     "project.register",
     "project.remove",
+    "project.run.show",
+    "project.run.set",
+    "project.run.clear",
+    "project.run.start",
+    "project.run.stop",
     "worktree.list",
     "worktree.create",
     "worktree.remove",
@@ -348,6 +353,7 @@ struct Features {
     control: bool,
     tasks: bool,
     window_close: bool,
+    project_run: bool,
 }
 
 impl Features {
@@ -363,6 +369,7 @@ impl Features {
             control: has(crate::wire::control::FEATURE),
             tasks: has(crate::wire::tasks::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
+            project_run: has(crate::wire::project_run::FEATURE),
         }
     }
 }
@@ -378,6 +385,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         tasks,
         control,
         window_close,
+        project_run,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -422,6 +430,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                         "core.set_close_behavior" | "core.dismiss_restore_summary"
                     )
             })
+            .filter(|op| project_run || !crate::wire::project_run::OPS.contains(op))
             .chain(usage_ops)
             .chain(account_ops)
             .chain(
@@ -478,6 +487,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let usage = requested.usage && agents && accounts;
     let tasks = requested.tasks && agents;
     let window_close = requested.window_close && owner;
+    let project_run = requested.project_run;
     let control = requested.control
         && agents
         && accounts
@@ -498,6 +508,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
+            .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -513,6 +524,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 tasks,
                 control,
                 window_close,
+                project_run,
             },
         ),
         session: None,

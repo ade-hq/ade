@@ -185,6 +185,8 @@ impl Call {
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
                 | Request::RoleRemove(_)
+                | Request::ProjectRunStart(_)
+                | Request::ProjectRunStop(_)
                 | Request::TerminalCreate(_)
                 | Request::TerminalRespawn(_)
                 | Request::NotificationsConfigure(_)
@@ -611,6 +613,9 @@ impl Service {
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
+        if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
+            return Err(unsupported(op));
+        }
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -1661,6 +1666,30 @@ fn dispatch_module(
             service
                 .pty
                 .confirm_handover(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::ProjectRunShow(call) => crate::project_run::show(
+            service,
+            &store.lock().expect("store poisoned"),
+            &call.args.project_id,
+        ),
+        Request::ProjectRunSet(call) => crate::project_run::set(
+            service,
+            &mut store.lock().expect("store poisoned"),
+            principal,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+        ),
+        Request::ProjectRunClear(call) => crate::project_run::clear(
+            service,
+            &mut store.lock().expect("store poisoned"),
+            receipt.ok_or_else(internal)?,
+            &call.args.project_id,
+        ),
+        Request::ProjectRunStart(call) => {
+            crate::project_run::start(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::ProjectRunStop(call) => {
+            crate::project_run::stop(service, store, receipt.ok_or_else(internal)?, &call.args)
         }
         Request::TerminalCreate(request) => service.pty.create(
             service,

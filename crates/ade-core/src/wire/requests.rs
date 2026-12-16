@@ -188,6 +188,11 @@ requests! {
     OperationGet(Call<session::OperationGetArgs>) => "operation.get", "session", "operation_get_request";
     ProjectCi(Call<telemetry::ProjectCiArgs>) => "project.ci", "projects", "ci_request";
     ProjectList(Call<EmptyArgs>) => "project.list", "projects", "list_request";
+    ProjectRunShow(Call<super::project_run::ProjectArgs>) => "project.run.show", "projects", "run_show_request";
+    ProjectRunSet(IdempotentCall<super::project_run::SetArgs>) => "project.run.set", "projects", "run_set_request";
+    ProjectRunClear(IdempotentCall<super::project_run::ProjectArgs>) => "project.run.clear", "projects", "run_clear_request";
+    ProjectRunStart(IdempotentCall<super::project_run::StartArgs>) => "project.run.start", "projects", "run_start_request";
+    ProjectRunStop(IdempotentCall<super::project_run::StopArgs>) => "project.run.stop", "projects", "run_stop_request";
     ProjectRegister(IdempotentCall<projects::RegisterArgs>) => "project.register", "projects", "register_request";
     ProjectRemove(IdempotentCall<projects::RemoveArgs>) => "project.remove", "projects", "remove_request";
     ProjectPlan(Call<projects::PlanArgs>) => "project.plan", "projects", "plan_request";
