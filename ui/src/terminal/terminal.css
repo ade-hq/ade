@@ -60,6 +60,7 @@
 }
 
 .terminal-screen {
+  position: relative;
   block-size: clamp(15rem, 60dvh, 40rem);
   min-inline-size: 0;
   padding: var(--space-3);
@@ -67,6 +68,17 @@
   border-radius: var(--radius);
   background: var(--canvas);
   overflow: hidden;
+}
+
+.terminal-empty {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: var(--space-3);
+  inset-inline: var(--space-6) var(--space-3);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  pointer-events: none;
 }
 
 .terminal-screen:focus-within {

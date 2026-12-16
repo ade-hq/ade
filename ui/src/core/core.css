@@ -541,10 +541,9 @@
 .role-tab-title h5 {
   min-inline-size: 0;
   margin: 0;
-  overflow: hidden;
   font-size: var(--text-title);
   font-weight: 650;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .role-tab-title .client-name {

@@ -454,7 +454,7 @@
 
 .agent-row-name {
   display: flex;
-  align-items: baseline;
+  align-items: flex-end;
   min-inline-size: 0;
   overflow: hidden;
   font-weight: 650;
@@ -465,10 +465,6 @@
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.agent-row-name:has(.agent-row-number) .agent-row-name-text {
-  white-space: nowrap;
 }
 
 .agent-row-number {
@@ -511,7 +507,6 @@
   overflow: hidden;
   overflow-wrap: normal;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .agent-row-account[data-missing],
@@ -592,13 +587,6 @@
   font-size: var(--text-xl);
   line-height: 1.25;
   overflow-wrap: anywhere;
-}
-
-.task-detail .team-view-head h3 {
-  min-inline-size: 0;
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
 }
 
 .team-facts {
@@ -2266,23 +2254,25 @@ textarea.role-input {
   }
 }
 
-/* The live roster shows folders. Give both the model and the folder room
-   at desktop widths, and wrap long names in their columns. */
+/* The live roster shows folders and keeps role names readable with both rails open. */
 @container (min-width: 52rem) {
   .roster-table[data-live] :is(.roster-columns, .agent-row) {
     grid-template-columns:
-      2.5rem minmax(7rem, 1fr) minmax(10rem, 1.35fr) minmax(7rem, 0.9fr)
-      minmax(7rem, 0.8fr) minmax(5rem, 1fr) 1.25rem;
+      2.5rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(4.5rem, 0.7fr)
+      minmax(6rem, 0.8fr) minmax(4.5rem, 0.7fr) 1.25rem;
   }
 
   .roster-table[data-live] .agent-row-identity {
     grid-area: auto;
   }
 
-  .roster-table[data-live]
-    :is(.agent-row-model, .agent-row-account, .agent-row-task) {
+  .roster-table[data-live] :is(.agent-row-model, .agent-row-task) {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .roster-table[data-live] .agent-row-state {
+    white-space: normal;
   }
 }
 
@@ -2298,37 +2288,21 @@ textarea.role-input {
 
 /* ProjectTabs.tsx marks the sides that have more tabs. */
 .project-tabs[data-more-start] {
-  background: linear-gradient(
-      to right,
-      color-mix(in srgb, var(--text) 18%, transparent),
-      transparent
-    )
-    left / 1.25rem 100% no-repeat scroll;
+  mask-image: linear-gradient(to right, transparent, black 2rem);
 }
 
 .project-tabs[data-more-end] {
-  background: linear-gradient(
-      to left,
-      color-mix(in srgb, var(--text) 18%, transparent),
-      transparent
-    )
-    right / 1.25rem 100% no-repeat scroll;
+  mask-image: linear-gradient(to left, transparent, black 2rem);
 }
 
 .project-tabs[data-more-start][data-more-end] {
-  background:
-    linear-gradient(
-        to right,
-        color-mix(in srgb, var(--text) 18%, transparent),
-        transparent
-      )
-      left / 1.25rem 100% no-repeat scroll,
-    linear-gradient(
-        to left,
-        color-mix(in srgb, var(--text) 18%, transparent),
-        transparent
-      )
-      right / 1.25rem 100% no-repeat scroll;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 2rem,
+    black calc(100% - 2rem),
+    transparent
+  );
 }
 
 /* The client's mark keeps its gap where the roster's name is inline. */

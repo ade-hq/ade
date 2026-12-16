@@ -314,9 +314,11 @@ export function createTeamSession(
     partyName: (id) =>
       id === "owner"
         ? text.owner
-        : (findAny(id)?.name ??
-          (id ? team.names?.[id] : undefined) ??
-          text.unknownAgent),
+        : id === "core"
+          ? "adehq"
+          : (findAny(id)?.name ??
+            (id ? team.names?.[id] : undefined) ??
+            text.unknownAgent),
     notice: (agentId) => notices[agentId] ?? null,
     live: Boolean(initial.live),
 

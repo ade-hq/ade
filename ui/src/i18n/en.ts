@@ -990,6 +990,13 @@ export const en = {
       ended: "Session ended",
       error: "Could not attach the terminal.",
     },
+    emptyScreen: {
+      detached: "Attach to see terminal output.",
+      attaching: "Waiting for the terminal to connect.",
+      attached: "Waiting for the session to write to the terminal.",
+      ended: "This session has no terminal output.",
+      error: "Attach again to load terminal output.",
+    },
     dialogue: {
       title: "Dialogue",
       views: "What to show for the role",

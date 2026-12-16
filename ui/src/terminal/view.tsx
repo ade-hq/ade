@@ -54,6 +54,7 @@ export function TerminalView(props: {
     props.initiallyDetached ? "detached" : "attaching",
   );
   const ended = () => props.ended || status() === "ended";
+  const [hasOutput, setHasOutput] = createSignal(false);
   const [inputError, setInputError] = createSignal(false);
   const [size, setSize] = createSignal({ cols: 32, rows: 14 });
   // The PTY takes this view's size only while it owns it (core-ipc 4.5.6).
@@ -307,6 +308,16 @@ export function TerminalView(props: {
       if (status() === "attached")
         send(Uint8Array.from(data, (byte) => byte.charCodeAt(0)));
     });
+    const output = terminal.onWriteParsed(() => {
+      if (hasOutput()) return;
+      const buffer = terminal.buffer.active;
+      for (let row = buffer.baseY; row < buffer.baseY + terminal.rows; row++) {
+        if (buffer.getLine(row)?.translateToString(true).trim()) {
+          setHasOutput(true);
+          break;
+        }
+      }
+    });
     terminal.attachCustomWheelEventHandler(
       () => status() === "attached" || terminal.buffer.active.type === "normal",
     );
@@ -323,6 +334,7 @@ export function TerminalView(props: {
       window.removeEventListener("resize", scheduleFit);
       input.dispose();
       binary.dispose();
+      output.dispose();
       resizeListener.dispose();
       const current = attachment;
       attachment = undefined;
@@ -337,6 +349,14 @@ export function TerminalView(props: {
     ([emulator, id]) => {
       if (!emulator) return;
       const { terminal, scheduleFit } = emulator;
+      const display = {
+        reset() {
+          terminal.reset();
+          setHasOutput(false);
+        },
+        resize: terminal.resize.bind(terminal),
+        write: terminal.write.bind(terminal),
+      };
       const previous = attachment;
       if (previous) {
         // Keep the textarea and its focus. The old stream drains accepted
@@ -348,7 +368,7 @@ export function TerminalView(props: {
       }
       const next = new TerminalAttachment(
         id,
-        terminal,
+        display,
         (state) => {
           if (next !== attachment) return;
           const previous = status();
@@ -381,7 +401,7 @@ export function TerminalView(props: {
         setStatus("detached");
         terminal.options.disableStdin = true;
         void handoff?.then(() => {
-          if (attachment === next) terminal.reset();
+          if (attachment === next) display.reset();
         });
       } else {
         void next.attach(props.client, handoff);
@@ -451,14 +471,17 @@ export function TerminalView(props: {
           {strings.terminal.state[ended() ? "ended" : status()]}
         </p>
         {/* An ended session has nothing to detach from (ADE-66 review N3). */}
-        <Show when={!(ended() && status() === "attached")}>
+        <Show
+          when={
+            status() !== "attaching" && !(ended() && status() === "attached")
+          }
+        >
           <button
             ref={(element) => {
               attachButton = element;
             }}
             class="quiet"
             type="button"
-            disabled={status() === "attaching"}
             onClick={toggle}
           >
             {status() === "attached"
@@ -478,6 +501,11 @@ export function TerminalView(props: {
         data-cols={size().cols}
         data-rows={size().rows}
       >
+        <Show when={!hasOutput()}>
+          <p class="terminal-empty" role="status">
+            {strings.terminal.emptyScreen[ended() ? "ended" : status()]}
+          </p>
+        </Show>
         <div
           class="terminal-mount"
           ref={(element) => {

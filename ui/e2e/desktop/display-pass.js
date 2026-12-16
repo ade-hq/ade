@@ -62,33 +62,46 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     '.role-view-terminal .terminal-screen[data-attachment="attached"]';
   const longAccount = "InternationalAccessibilityVerificationAccount";
 
-  async function checkPhoneRoster(roster) {
-    if (width !== 390) return;
+  async function checkRoster(roster, liveTeam = false) {
     const account = await requireView(
       `${roster} .agent-row-account[title="${longAccount}"]`,
     );
     const row = account.closest(".agent-row");
-    const name = row?.querySelector(".agent-row-name-text");
+    const label = row?.querySelector(".agent-row-name");
+    const name = label?.querySelector(".agent-row-name-text");
     const number = row?.querySelector(".agent-row-number");
     if (
       !name ||
-      name.scrollWidth <= name.clientWidth ||
+      label.getAttribute("title") !== text(label) ||
+      (width === 390 && name.scrollWidth <= name.clientWidth) ||
       !number ||
       text(number) !== "2" ||
       Math.abs(
-        number.getBoundingClientRect().top - name.getBoundingClientRect().top,
+        number.getBoundingClientRect().bottom -
+          name.getBoundingClientRect().bottom,
       ) > 1
     )
-      throw new Error(
-        "the numbered role must ellipsize only its name on one line",
-      );
+      throw new Error("the role number must stay on the last line of the name");
     const style = getComputedStyle(account);
+    const range = document.createRange();
+    range.selectNodeContents(account);
     if (
       text(account) !== longAccount ||
-      style.whiteSpace !== "nowrap" ||
-      style.textOverflow !== "ellipsis"
+      style.overflowWrap !== "normal" ||
+      style.textOverflow !== "ellipsis" ||
+      range.getClientRects().length !== 1
     )
       throw new Error("the long roster account must stay on one line");
+    if (liveTeam) {
+      const state = row.querySelector(".agent-row-state");
+      range.selectNodeContents(state);
+      const bounds = state.getBoundingClientRect();
+      if (
+        [...range.getClientRects()].some((box) => box.right > bounds.right + 1)
+      )
+        throw new Error("the live roster clips the role state");
+    }
+    return label.getBoundingClientRect().width;
   }
   const usageScope = (scope, by = null) => {
     const url = new URL(location.href);
@@ -158,6 +171,17 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     throw new Error("the sections rail is closed at wide desktop width");
 
   await projectPanel(labels.team);
+  if (width === 1440) {
+    const tabs = await requireView(".project-tabs");
+    if (tabs.scrollWidth > tabs.clientWidth + 1) {
+      await until(
+        "the overflow fade on the project tabs",
+        () =>
+          tabs.hasAttribute("data-more-end") &&
+          getComputedStyle(tabs).maskImage !== "none",
+      );
+    }
+  }
   await capture("full-team", ".roster-table[data-live]");
   await projectPanel(labels.overview);
   await until("the PM's question", () =>
@@ -198,18 +222,26 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await openTaskRow(fixture.worst.key, fixture.worst.title);
   if (width === 390) {
     const title = await requireView(".task-detail h3[data-view-title]");
-    const style = getComputedStyle(title);
     if (
-      style.overflowWrap !== "normal" ||
-      style.wordBreak !== "normal" ||
-      style.textOverflow !== "ellipsis" ||
-      title.scrollWidth <= title.clientWidth
+      text(title) !== fixture.worst.title ||
+      title.getBoundingClientRect().right > width + 1 ||
+      title.scrollWidth > title.clientWidth + 1 ||
+      title.scrollHeight > title.clientHeight + 1 ||
+      getComputedStyle(title).textOverflow === "ellipsis"
     )
-      throw new Error("the long task title must wrap at words and ellipsize");
+      throw new Error(
+        "the full task title must fit the phone without truncation",
+      );
   }
   await capture("worst-task", ".task-detail");
   for (const part of ["messages", "review", "checks", "merge"]) {
     await until(part, () => taskPart(`task-${part}`));
+    if (part === "messages") {
+      await requireText(
+        '.thread .message[data-kind="notice"] .message-from',
+        "adehq",
+      );
+    }
     await capture(`worst-${part}`, `[data-part="task-${part}"]`, {
       scroll: true,
     });
@@ -237,7 +269,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     { scroll: true },
   );
   await capture("worst-agents", ".global-roster");
-  await checkPhoneRoster(
+  const globalNameWidth = await checkRoster(
     '.global-roster-group[data-project="keyboard-verification"]',
   );
   await capture(
@@ -253,14 +285,19 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
 
   await switchProject(fixture.companion);
   await projectPanel(labels.team);
-  await checkPhoneRoster(".roster-table[data-live]");
+  const teamNameWidth = await checkRoster(".roster-table[data-live]", true);
+  if (width === 1440 && teamNameWidth < globalNameWidth - 1)
+    throw new Error("the desktop Team role name has less room than in Agents");
   await capture("worst-team", ".roster-table[data-live]");
   await projectPanel(labels.terminals);
   await selectCompanionTerminal(fixture.limitTerminal);
   await capture("full-role-limit", ".role-tab-limit", { scroll: true });
   await selectCompanionTerminal(fixture.dialogueTerminal);
   const roleTitle = await requireView(".role-tab-title h5");
-  if (roleTitle.getAttribute("title") !== text(roleTitle))
+  if (
+    roleTitle.getAttribute("title") !== text(roleTitle) ||
+    roleTitle.scrollWidth > roleTitle.clientWidth + 1
+  )
     throw new Error("the full role tab title is unavailable");
   await capture("worst-role-terminal", attachedScreen, {
     scroll: width === 390,
@@ -288,8 +325,9 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("empty-overview", ".project-page .ov");
 
   await open("limits");
-  await requireText(".usage", "Replay main");
-  await capture("full-limits", '.usage[data-usage="limits"]');
+  const limits = '.usage[data-usage="limits"]';
+  await requireText(`${limits} [data-account]`, "Replay main");
+  await capture("full-limits", `${limits}:has([data-account])`);
   await capture(
     "worst-limits",
     `[data-account]:has([title="${longAccount}"])`,
@@ -300,6 +338,30 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("full-spend", '.usage[data-usage="spend"]');
   usageScope(null, "matrix");
   await requireView(".usage-matrix tbody tr");
+  if (width === 390) {
+    const filters = await requireView(
+      '.usage[data-usage="spend"] > .usage-choice',
+    );
+    const buttons = all("button", filters);
+    const first = buttons[0].getBoundingClientRect();
+    const nextRow = buttons.find(
+      (button) => button.getBoundingClientRect().top > first.top + 1,
+    );
+    if (
+      nextRow &&
+      Math.abs(nextRow.getBoundingClientRect().left - first.left) > 1
+    )
+      throw new Error("the Spend filter rows must align at the start");
+    const order = await requireView(
+      '.usage-matrix-controls button[aria-pressed="true"]',
+    );
+    const activeFilter = filters.querySelector('[aria-pressed="true"]');
+    if (
+      getComputedStyle(order).backgroundColor ===
+      getComputedStyle(activeFilter).backgroundColor
+    )
+      throw new Error("the matrix order must use a quieter selected style");
+  }
   await capture("worst-spend", '.usage[data-usage="spend"]');
   usageScope(fixture.emptyId);
   await requireText(".usage-scope", fixture.empty);
@@ -325,4 +387,19 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     '.accounts-client[data-client="claude_code"]',
     { scroll: true },
   );
+  if (width === 1024 || width === 1200) {
+    const names = [
+      "worst-team",
+      "worst-task",
+      "full-mail",
+      "worst-role-terminal",
+    ];
+    const filenames = names.map((name) => `${lang}-${width}-${name}.png`);
+    if (filenames.some((file) => !marks.some((mark) => mark.file === file)))
+      throw new Error("a tablet review screenshot is missing");
+    await call("e2e_note", {
+      name: `display-pass-${lang}-${width}-review`,
+      text: JSON.stringify(filenames, null, 2),
+    });
+  }
 };

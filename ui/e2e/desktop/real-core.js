@@ -406,7 +406,7 @@
             name.getAttribute("title") !== text(name) ||
             getComputedStyle(nameText).overflowWrap !== "normal" ||
             account?.getAttribute("title") !== text(account) ||
-            getComputedStyle(account).whiteSpace !== "nowrap" ||
+            getComputedStyle(account).whiteSpace !== "normal" ||
             nameBox.bottom > roleBox.top + 1 ||
             Math.abs(nameBox.left - roleBox.left) > 1
           )

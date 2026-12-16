@@ -130,6 +130,15 @@
   .segmented.usage-resource-choice button {
     flex-shrink: 0;
   }
+
+  .usage[data-usage="spend"] .usage-choice button {
+    flex: 0 0 auto;
+  }
+
+  .usage-matrix-controls .usage-choice button[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--text) 12%, transparent);
+    color: var(--text);
+  }
 }
 
 /* Rows of a list */

@@ -12,6 +12,24 @@ for (const { width, height } of [
     page.on("pageerror", (error) => exceptions.push(error.message));
     await page.addInitScript(() => {
       window.ADE_RENDERER = "dom";
+      const observer = new MutationObserver(() => {
+        const status = document.querySelector(
+          '.terminal-status[data-state="attaching"]',
+        );
+        if (!status) return;
+        const toolbar = status.closest(".terminal-toolbar");
+        const hint = toolbar?.parentElement?.querySelector(".terminal-empty");
+        document.documentElement.dataset.attachingHint =
+          hint?.textContent ?? "";
+        if (toolbar?.querySelector("button"))
+          document.documentElement.dataset.attachingWithButton = "true";
+      });
+      observer.observe(document, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-state"],
+      });
     });
     await page.setViewportSize({ width, height });
     // ADE-73: the demo terminal's link is in Настройки, «Для разработчика».
@@ -26,6 +44,15 @@ for (const { width, height } of [
     await expect(terminal).toHaveAttribute("data-attachment", "attached");
     await expect(terminal).toHaveAttribute("data-renderer", "dom");
     await expect(rows).toContainText("Терминал готов");
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-attaching-hint",
+      "Ждём подключения к терминалу.",
+    );
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-attaching-with-button",
+      "true",
+    );
+    await expect(terminal.locator(".terminal-empty")).toHaveCount(0);
     await expect(rows).toContainText("ade ❯");
     await expect(terminal).not.toHaveAttribute("data-rows", "14");
     const before = await terminal.getAttribute("data-cols");

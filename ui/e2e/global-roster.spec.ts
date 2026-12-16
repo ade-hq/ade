@@ -881,17 +881,29 @@ for (const { width, height } of [
       const cut = await nameText.evaluate(
         (element) => element.scrollWidth > element.clientWidth + 1,
       );
-      expect(cut).toBe(true);
+      expect(cut).toBe(!phone);
       await expect(number).toHaveText("1");
       const nameBox = await nameText.boundingBox();
       const numberBox = await number.boundingBox();
-      expect(Math.abs((nameBox?.y ?? -10) - (numberBox?.y ?? 0))).toBeLessThan(
-        1,
-      );
+      expect(nameBox).not.toBeNull();
+      expect(numberBox).not.toBeNull();
+      expect(
+        Math.abs(
+          nameBox!.y + nameBox!.height - (numberBox!.y + numberBox!.height),
+        ),
+      ).toBeLessThan(1);
       await expect(nameText).toHaveCSS("text-overflow", "ellipsis");
-      await expect(account).toHaveCSS("white-space", "nowrap");
+      await expect(account).toHaveCSS(
+        "white-space",
+        phone ? "normal" : "nowrap",
+      );
       await expect(account).toHaveCSS("text-overflow", "ellipsis");
       if (phone) {
+        expect(
+          await account.evaluate(
+            (cell) => cell.scrollWidth <= cell.clientWidth + 1,
+          ),
+        ).toBe(true);
         await expect(nameText).toHaveCSS("overflow-wrap", "normal");
         await expect(nameText).toHaveCSS("word-break", "normal");
       } else {
