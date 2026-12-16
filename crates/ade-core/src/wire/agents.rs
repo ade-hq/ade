@@ -25,6 +25,8 @@ pub(crate) const OPS: &[&str] = &[
     "dialogue.turn",
     "agent.handover_pack",
     "agent.handover_confirm",
+    "role.recovery.set",
+    "role.recovery.history",
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
@@ -207,6 +209,124 @@ pub struct AdapterRole {
     pub handover: Option<AdapterHandover>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control: Option<super::control::ControlRole>,
+    /// Present once the owner has saved a recovery policy (recovery.md). Absent: every
+    /// switch off and no recovery authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RoleRecovery>,
+}
+
+wire_enum!(RecoveryAuthority {
+    None,
+    Ade,
+    Duty,
+    Outside
+});
+wire_enum!(RecoveryCause {
+    Reboot,
+    Reset,
+    Crash
+});
+wire_enum!(RecoveryState {
+    Idle,
+    Waiting,
+    Starting,
+    Verifying,
+    Watching
+});
+wire_enum!(RecoveryOutcome {
+    Recovered,
+    Failed,
+    Cancelled
+});
+wire_enum!(RecoveryHistoryKind {
+    Opened,
+    Waiting,
+    Attempt,
+    Proof,
+    Recovered,
+    Failed,
+    Cancelled,
+    PmNotice,
+    OwnerNotice,
+    Authority,
+    Policy
+});
+wire_enum!(RecoverySource { Core, Owner, Duty });
+
+/// The owner's recovery policy of a role and where its recovery stands (recovery.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRecovery {
+    pub on_reboot: bool,
+    pub on_reset: bool,
+    pub on_crash: bool,
+    pub pm_role_id: Option<Uuid7>,
+    pub authority: RecoveryAuthority,
+    pub revision: u64,
+    pub state: RecoveryState,
+    /// The open episode's cause.
+    pub cause: Option<RecoveryCause>,
+    pub attempts: u32,
+    /// Why the open episode waits, a reason code.
+    pub waiting: Option<String>,
+    pub next_check_at: Option<Timestamp>,
+    pub deadline_at: Option<Timestamp>,
+    pub last: Option<RecoveryLast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryLast {
+    pub outcome: RecoveryOutcome,
+    pub cause: RecoveryCause,
+    pub reason: Option<String>,
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverySetArgs {
+    pub role_id: Uuid7,
+    pub on_reboot: bool,
+    pub on_reset: bool,
+    pub on_crash: bool,
+    /// The PM that hears of the outcome; omitted, the project's one PM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_role_id: Option<Uuid7>,
+    pub authority: RecoveryAuthority,
+    /// The revision `role.list` showed: a change since refuses the save.
+    pub expect_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryHistoryArgs {
+    pub role_id: Uuid7,
+    /// Entries after this sequence number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryHistoryEntry {
+    pub seq: u64,
+    pub episode_id: Option<Uuid7>,
+    pub at: Timestamp,
+    pub kind: RecoveryHistoryKind,
+    pub source: RecoverySource,
+    pub cause: Option<RecoveryCause>,
+    pub from_generation: Option<u64>,
+    pub to_generation: Option<u64>,
+    pub account_id: Option<Uuid7>,
+    pub reason: Option<String>,
+    pub due_at: Option<Timestamp>,
+    pub op_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryHistoryResult {
+    pub entries: Vec<RecoveryHistoryEntry>,
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +401,10 @@ pub struct RelaunchArgs {
     pub grace_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<AdapterHandoverRequest>,
+    /// An integrated duty's recovery request: the authority revision `role.list` showed
+    /// (recovery.md, one recovery authority).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

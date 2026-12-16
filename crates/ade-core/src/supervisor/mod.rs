@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 pub(crate) mod dispatch_tests;
+pub(crate) mod duty;
 mod machine;
 mod recovery;
 mod settings;
@@ -172,6 +173,8 @@ pub(crate) struct Service {
     pub(crate) control_roles: crate::ipc::control::callers::Roles,
     pub(crate) control_availability: crate::wire::control::ControlAvailability,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
+    /// The native recovery writer (recovery.md).
+    pub(crate) recovery: duty::Duty,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
     // A blocking task can outlive the stop deadline. Keep the instance locked
@@ -316,6 +319,7 @@ impl Service {
             #[cfg(feature = "test-loopback")]
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
+            recovery: duty::Duty::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
             guard,
@@ -519,6 +523,11 @@ impl Service {
                 if self.restore_window_close(&store, false).is_err() {
                     self.trace("window_close.restore_failed");
                 }
+                // The window-close result is settled; the recovery writer
+                // reconciles before Ready and launches only after it.
+                if duty::reconcile(self, &store).is_err() {
+                    self.trace("recovery.reconcile_failed");
+                }
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
@@ -560,6 +569,9 @@ struct Config {
     approval_pending_ms: i64,
     cli_session_ms: i64,
     mail_lease_ms: i64,
+    recovery_confirm_ms: i64,
+    recovery_watch_ms: i64,
+    recovery_retry_ms: i64,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -585,6 +597,9 @@ const CONFIG_KEYS: &[&str] = &[
     "approval_pending_ms",
     "cli_session_ms",
     "mail_lease_ms",
+    "recovery_confirm_ms",
+    "recovery_watch_ms",
+    "recovery_retry_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -738,6 +753,9 @@ impl Config {
                 i64::MAX,
             )?,
             mail_lease_ms: number("mail_lease_ms", 600_000, 1, i64::MAX)?,
+            recovery_confirm_ms: number("recovery_confirm_ms", 60_000, 1, i64::MAX)?,
+            recovery_watch_ms: number("recovery_watch_ms", 600_000, 1, i64::MAX)?,
+            recovery_retry_ms: number("recovery_retry_ms", 10_000, 1, i64::MAX)?,
             handover_build: Duration::from_millis(
                 number("handover_build_ms", 30_000, 1, 900_000)? as u64
             ),
@@ -916,6 +934,9 @@ pub(crate) fn run_service(
     service.approval_pending_ms = config.approval_pending_ms;
     service.cli_session_ms = config.cli_session_ms;
     service.mail.lease_ms = config.mail_lease_ms;
+    service.recovery.confirm_ms = config.recovery_confirm_ms;
+    service.recovery.watch_ms = config.recovery_watch_ms;
+    service.recovery.retry_ms = config.recovery_retry_ms;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {
@@ -1008,6 +1029,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     // tasks.md 3.2: delivery leases.
     let mut mail_tick = tokio::time::interval(Duration::from_millis(500));
     mail_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // recovery.md: the native writer's due episodes.
+    let mut recovery_tick = tokio::time::interval(Duration::from_secs(1));
+    recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = loop {
         tokio::select! {
             _ = &mut stop => break Ok(()),
@@ -1058,6 +1082,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             _ = mail_tick.tick() => {
                 let service = service.clone();
                 clients.spawn_blocking(move || service.mail_tick());
+            }
+            _ = recovery_tick.tick(), if initialized => {
+                let service = service.clone();
+                clients.spawn_blocking(move || duty::tick(&service));
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

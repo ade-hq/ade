@@ -243,6 +243,14 @@ impl Manager {
                 StopOutcome::AlreadyExited
             }));
         }
+        // recovery.md: a reap cancels pending recovery before the process ends.
+        crate::supervisor::duty::cancel_on_stop(
+            service,
+            &mut store.lock().expect("store poisoned"),
+            &role.id,
+            "reaped",
+        )
+        .map_err(store_failure)?;
         if let Some(process) = &process {
             self.stop_role_generation(service, store, &session, process.generation, None)?;
         }

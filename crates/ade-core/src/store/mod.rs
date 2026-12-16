@@ -22,6 +22,7 @@ mod entities;
 mod handovers;
 mod moves;
 mod operations;
+mod recovery;
 mod restoration;
 mod sprints;
 pub mod tasks;
@@ -35,6 +36,9 @@ pub use creations::{CreationRecord, Journal, Substep};
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
+pub(crate) use recovery::{
+    Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite,
+};
 pub use restoration::restore;
 pub(crate) use usage::{
     AccountName, AccountScope, ClosedUsageTask, LaunchRow, LedgerFilter, LedgerRow,
@@ -408,6 +412,8 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    /// A recovery policy, episode, history rows and notice written together (recovery.md).
+    PutRecovery(RecoveryWrite<'a>),
 }
 
 /// Counts of records removed by retention (§6.6).

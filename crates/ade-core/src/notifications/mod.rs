@@ -277,6 +277,19 @@ impl Notifications {
         );
     }
 
+    /// Unattended recovery gave up on a role (recovery.md): the owner's
+    /// enabled channels get the outcome and a link to the role's tab.
+    pub(crate) fn recovery_failed(
+        &self,
+        service: &Arc<Service>,
+        title: &str,
+        text: &str,
+        link: Option<String>,
+    ) {
+        service.trace("notifications.recovery_failed");
+        self.deliver(service, Reason::Stopped, (title.into(), text.into()), link);
+    }
+
     pub(crate) fn window_restored(
         &self,
         service: &Arc<Service>,

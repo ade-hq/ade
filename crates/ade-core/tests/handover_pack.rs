@@ -133,6 +133,7 @@ impl Fixture {
             first_prompt_set: None,
             handover: None,
             control: None,
+            recovery: None,
         };
         Self {
             _temporary: temporary,

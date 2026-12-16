@@ -382,6 +382,12 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/role_remove_response" => {
             round_trip::<agents::RoleRemoveResponse>(example)
         }
+        "agents.schema.json#/$defs/role_recovery_set_response" => {
+            round_trip::<Success<control::RoleResult>>(example)
+        }
+        "agents.schema.json#/$defs/role_recovery_history_response" => {
+            round_trip::<Success<agents::RecoveryHistoryResult>>(example)
+        }
         "meetings.schema.json#/$defs/list_response" => {
             round_trip::<Success<meetings::ListResult>>(example)
         }

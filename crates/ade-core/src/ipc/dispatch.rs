@@ -160,6 +160,7 @@ impl Call {
                 | Request::ProjectRemove(_)
                 | Request::ProjectSetAgentMode(_)
                 | Request::RoleSetControl(_)
+                | Request::RoleRecoverySet(_)
                 | Request::RoleKeep(_)
                 | Request::RoleReap(_)
                 | Request::ProjectPlan(_)
@@ -990,6 +991,26 @@ impl Service {
                 object(self.configure_codex(&call.args)?)
             }
             Request::AgentHandoverPack(call) => object(self.handover_pack(&call.args)?),
+            Request::RoleRecoverySet(call) => {
+                // recovery.md: only the owner edits the policy or its authority.
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(
+                        caller.seat(),
+                        "role.recovery.set",
+                        "owner_only",
+                    ));
+                }
+                let store = self.store_handle().ok_or_else(internal)?;
+                object(
+                    self.pty
+                        .set_role_recovery(self, &store, principal, &call.args)?,
+                )
+            }
+            Request::RoleRecoveryHistory(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                object(crate::supervisor::duty::history(&store, &call.args)?)
+            }
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");

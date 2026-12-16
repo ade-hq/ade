@@ -53,6 +53,7 @@ impl Store {
     }
 
     fn project_role(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
+        role.recovery = self.role_recovery_view(&role.id)?;
         role.handover = self
             .latest_handover(&role.id)?
             .map(|handover| handover.stored_view());
@@ -394,6 +395,7 @@ pub(super) fn apply_changes(
             Change::PutHandover(record) => super::handovers::put_handover(connection, record)?,
             Change::PutMove(record) => super::moves::put_move(connection, record)?,
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
+            Change::PutRecovery(write) => super::recovery::put(connection, write)?,
         }
     }
     Ok(())
@@ -429,6 +431,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
             keep: optional_json(row, "keep")?,
             launch: None,
         }),
+        recovery: None,
     })
 }
 

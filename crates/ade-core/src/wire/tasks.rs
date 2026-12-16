@@ -653,7 +653,9 @@ wire_enum!(TaskNoticeEvent {
     CiFinal,
     Reassigned,
     Closed,
-    MailFailed
+    MailFailed,
+    Recovered,
+    RecoveryFailed
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,194 @@
+// «Восстановление» from the role's menu (recovery.md, owner policy): the
+// owner's three switches, the PM that hears of the outcome, who brings the
+// role back, and where its recovery stands. Only the owner's window and
+// phone save it (`role.recovery.set`); every switch is off until turned on.
+import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import type {
+  Common_RecoveryAuthority,
+  Common_RoleRecovery,
+} from "../ipc/wire.generated";
+import { Dropdown } from "../shell/Dropdown";
+import { useNotice } from "../shell/notice";
+import { SettingsSwitch } from "../components/SettingsSwitch";
+import { strings } from "../strings";
+import { useControlActions } from "./ApprovalRows";
+import { ErrorMessage } from "./parts";
+import "./control.css";
+
+const text = () => strings.control.recovery;
+
+const authorities: readonly Common_RecoveryAuthority[] = [
+  "none",
+  "ade",
+  "duty",
+  "outside",
+];
+
+/** «Ждёт сброса лимита, следующая проверка в 14:00» or the last outcome. */
+export function recoveryStatus(
+  recovery: Common_RoleRecovery | undefined,
+): string | null {
+  if (!recovery) return null;
+  const t = text();
+  if (recovery.state !== "idle") {
+    const waiting =
+      recovery.state === "waiting" && recovery.waiting
+        ? (t.waiting[recovery.waiting] ?? recovery.waiting)
+        : null;
+    const parts = [
+      waiting ? `${t.states.waiting} ${waiting}` : t.states[recovery.state],
+      recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,
+    ].filter((part): part is string => part !== null);
+    return parts.join(", ");
+  }
+  const last = recovery.last;
+  if (!last) return t.states.idle;
+  return t.last(
+    t.outcomes[last.outcome],
+    t.causes[last.cause],
+    last.reason ? (t.reasons[last.reason] ?? last.reason) : null,
+    last.at,
+  );
+}
+
+export function RecoveryForm(props: {
+  roleId: string;
+  projectId: string;
+  title: string;
+  onClose: () => void;
+}) {
+  const actions = useControlActions();
+  const notice = useNotice();
+  const pmId = createUniqueId();
+  const authorityId = createUniqueId();
+  const statusId = createUniqueId();
+  const current = () => actions()?.recovery(props.roleId);
+  const saved = current();
+  const [onReboot, setOnReboot] = createSignal(saved?.on_reboot ?? false);
+  const [onReset, setOnReset] = createSignal(saved?.on_reset ?? false);
+  const [onCrash, setOnCrash] = createSignal(saved?.on_crash ?? false);
+  const [pm, setPm] = createSignal(saved?.pm_role_id ?? "");
+  const [authority, setAuthority] = createSignal<Common_RecoveryAuthority>(
+    saved?.authority ?? "none",
+  );
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  let form: HTMLFormElement | undefined;
+  onSettled(() =>
+    form?.querySelector<HTMLElement>('input[role="switch"]')?.focus(),
+  );
+  const roles = () => actions()?.projectRoles(props.projectId) ?? [];
+  const save = async () => {
+    const control = actions();
+    if (!control) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await control.setRecovery({
+        role_id: props.roleId,
+        on_reboot: onReboot(),
+        on_reset: onReset(),
+        on_crash: onCrash(),
+        ...(pm() ? { pm_role_id: pm() } : {}),
+        authority: authority(),
+        expect_revision: current()?.revision ?? 0,
+      });
+      notice.say(text().saved(props.title));
+      props.onClose();
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      class="core-form role-recovery-form"
+      aria-label={text().title}
+      aria-describedby={statusId}
+      ref={(element) => (form = element)}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        props.onClose();
+      }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <div class="role-set-head">
+        <h5>{text().title}</h5>
+        <button
+          type="button"
+          class="icon-button quiet"
+          aria-label={strings.control.role.close}
+          onClick={() => props.onClose()}
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <p class="muted">{text().lead}</p>
+      <p id={statusId} class="role-recovery-status" role="status">
+        {recoveryStatus(current()) ?? text().states.idle}
+      </p>
+      <div class="role-recovery-switches">
+        <SettingsSwitch
+          label={text().onReboot}
+          checked={onReboot()}
+          onChange={setOnReboot}
+        />
+        <SettingsSwitch
+          label={text().onReset}
+          checked={onReset()}
+          onChange={setOnReset}
+        />
+        <SettingsSwitch
+          label={text().onCrash}
+          hint={text().crashHint}
+          checked={onCrash()}
+          onChange={setOnCrash}
+        />
+      </div>
+      <div class="single-agent-field">
+        <label for={authorityId}>{text().authority}</label>
+        <Dropdown
+          id={authorityId}
+          label={text().authority}
+          value={authority()}
+          options={authorities.map((value) => ({
+            value,
+            label: text().authorities[value],
+            hint: text().authorityHints[value],
+          }))}
+          onChange={setAuthority}
+        />
+      </div>
+      <div class="single-agent-field">
+        <label for={pmId}>{text().pm}</label>
+        <Dropdown
+          id={pmId}
+          label={text().pm}
+          value={pm()}
+          options={[
+            { value: "", label: text().pmDefault },
+            ...roles().map((role) => ({ value: role.id, label: role.title })),
+          ]}
+          onChange={setPm}
+        />
+      </div>
+      <p class="muted">{text().account}</p>
+      <div class="approval-actions">
+        <button type="submit" class="primary" disabled={busy()}>
+          {strings.control.role.save}
+        </button>
+        <button type="button" class="quiet" onClick={() => props.onClose()}>
+          {strings.control.role.cancel}
+        </button>
+      </div>
+      <Show when={error()}>
+        {(failure) => <ErrorMessage error={failure().cause} />}
+      </Show>
+    </form>
+  );
+}
