@@ -551,6 +551,42 @@ async function shot(target: Locator | Page, info: TestInfo, name: string) {
   });
 }
 
+async function clippedSetupText(target: Locator): Promise<string[]> {
+  return target.evaluate((element) => {
+    const panel = element.closest(".dialogue-setup");
+    if (!panel) throw new Error("Missing Codex setup panel");
+    const bounds = panel.getBoundingClientRect();
+    const clip = {
+      left: Math.max(0, bounds.left),
+      right: Math.min(window.innerWidth, bounds.right),
+      top: Math.max(0, bounds.top),
+      bottom: Math.min(window.innerHeight, bounds.bottom),
+    };
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const clipped: string[] = [];
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const value = text.textContent?.trim();
+      if (!value) continue;
+      range.selectNodeContents(text);
+      for (const rect of range.getClientRects()) {
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          (rect.left < clip.left ||
+            rect.right > clip.right ||
+            rect.top < clip.top ||
+            rect.bottom > clip.bottom)
+        ) {
+          clipped.push(value);
+          break;
+        }
+      }
+    }
+    return clipped;
+  });
+}
+
 for (const width of [390, 1440]) {
   test(`the role tab shows its conversation at ${width}px`, async ({
     page,
@@ -909,9 +945,18 @@ for (const locale of ["ru", "en"] as const) {
           button.scrollIntoView({ block: "center", behavior: "instant" }),
         );
       }
-      await expect(status).toBeInViewport({ ratio: 1 });
-      await expect(setup).toBeInViewport({ ratio: 1 });
-      await expect(recheck).toBeInViewport({ ratio: 1 });
+      await expect(status).toBeVisible();
+      await expect(setup).toBeVisible();
+      await expect(recheck).toBeVisible();
+      // Inspect the rendered text, including the two action labels. Container intersection
+      // ratios can vary at subpixel boundaries without clipping any text.
+      await expect
+        .poll(async () =>
+          (
+            await Promise.all([status, setup, recheck].map(clippedSetupText))
+          ).flat(),
+        )
+        .toEqual([]);
       await shot(page, info, `codex-pending-${width}-${locale}`);
       await setup.click();
       await expect(
