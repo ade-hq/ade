@@ -380,7 +380,10 @@ for (const locale of ["en", "ru"] as const) {
         })
         .click();
       await dialog
-        .getByLabel(ru ? "Аккаунт роли" : "Role account", { exact: true })
+        .getByRole("combobox", {
+          name: ru ? "Аккаунт роли" : "Role account",
+          exact: true,
+        })
         .selectOption("source:0");
       await dialog
         .getByRole("button", {
@@ -436,10 +439,10 @@ for (const expiry of ["review", "confirm"] as const) {
       name: "Apply this reduced list",
     });
     const pm = dialog.locator("article").filter({
-      has: dialog.getByRole("heading", { name: "Fixture PM", exact: true }),
+      has: page.getByRole("heading", { name: "Fixture PM", exact: true }),
     });
     const changed = dialog.locator("article").filter({
-      has: dialog.getByRole("heading", { name: "Changed role", exact: true }),
+      has: page.getByRole("heading", { name: "Changed role", exact: true }),
     });
     const review = dialog.getByRole("button", { name: "Review choices" });
     const confirm = dialog.getByRole("button", { name: "Confirm import" });
@@ -449,14 +452,17 @@ for (const expiry of ["review", "confirm"] as const) {
     await holds.check();
     await reduced.check();
     const account = dialog.locator("article").filter({
-      has: dialog.getByRole("heading", { name: /^work/ }),
+      has: page.getByRole("heading", { name: /^work/ }),
     });
     const ceiling = account.getByRole("spinbutton", {
       name: "Subscription ceiling (%)",
     });
     await ceiling.fill("93");
     await pm.getByRole("button", { name: "Confirm this role key" }).click();
-    const roleAccount = pm.getByLabel("Role account", { exact: true });
+    const roleAccount = pm.getByRole("combobox", {
+      name: "Role account",
+      exact: true,
+    });
     await roleAccount.selectOption("source:0");
     await review.click();
     await expect(confirm).toBeEnabled();
