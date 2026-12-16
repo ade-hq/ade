@@ -3,9 +3,14 @@
 //! same composer. Also the two records ADE's trust is bound to, and the plugin file read that
 //! decides whether ADE may start `codex app-server` in the home.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Map, Value, json};
+
+use crate::wire::agents::{CodexDialogueSetup, CodexHookSetupState};
 
 use super::{
     Approval, Client, Feature, ProjectionError, Reason, Scope, TargetId, TargetKind,
@@ -35,6 +40,19 @@ const MODE: u32 = 0o644;
 /// hash covers the command string, so a version-dependent path would untrust the hooks.
 pub fn forwarder(data: &Path) -> PathBuf {
     data.join("bin").join("ade-hook")
+}
+
+/// Kept homes can use the same stable launcher without running a projection.
+pub(crate) fn ensure_forwarder(data: &Path, core: &Path) -> std::io::Result<()> {
+    let path = forwarder(data);
+    if path.is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(data.join("bin"))?;
+    match ade_platform::link_executable(core, &path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_file() => Ok(()),
+        result => result,
+    }
 }
 
 /// The command of one of ADE's entries: `exec`, so the hook host's shell replaces itself with the
@@ -215,6 +233,16 @@ pub(crate) fn session_start_approved(
     canonical_home: &Path,
     data: &Path,
 ) -> Option<bool> {
+    let hook = expected(canonical_home, data)
+        .into_iter()
+        .find(|hook| hook.event_name == "sessionStart")?;
+    Some(approval_recorded(
+        &read_config(fs, canonical_home)?,
+        &hook.key,
+    ))
+}
+
+fn read_config(fs: &dyn HomeFs, canonical_home: &Path) -> Option<toml::Table> {
     let config = Guard::new(fs, canonical_home)
         .admit(&canonical_home.join("config.toml"))
         .ok()?;
@@ -222,21 +250,95 @@ pub(crate) fn session_start_approved(
         return None;
     }
     let bytes = fs.read(&config, FILE_LIMIT).ok()?;
-    let table: toml::Table = toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
-    let hook = expected(canonical_home, data)
-        .into_iter()
-        .find(|hook| hook.event_name == "sessionStart")?;
+    toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()
+}
+
+fn approval_recorded(table: &toml::Table, key: &str) -> bool {
     let state = table
         .get("hooks")
         .and_then(|hooks| hooks.get("state"))
-        .and_then(|state| state.get(&hook.key));
-    Some(state.is_some_and(|entry| {
+        .and_then(|state| state.get(key));
+    state.is_some_and(|entry| {
         entry
             .get("trusted_hash")
             .and_then(toml::Value::as_str)
             .is_some()
             && entry.get("enabled").and_then(toml::Value::as_bool) != Some(false)
-    }))
+    })
+}
+
+/// Describe the selected home without asking Codex to discover hooks or changing any files.
+pub(crate) fn dialogue_setup(
+    fs: &dyn HomeFs,
+    home: &Path,
+    data: &Path,
+    kept: bool,
+    launch_shape: bool,
+) -> CodexDialogueSetup {
+    let hooks_path = home.join("hooks.json");
+    let mut setup = CodexDialogueSetup {
+        hooks_path: hooks_path.to_string_lossy().into_owned(),
+        state: CodexHookSetupState::Unreadable,
+        launch_shape,
+        hook_json: None,
+    };
+    let Ok(canonical_home) = fs.canonicalize(home) else {
+        return setup;
+    };
+    let listed = canonical_home.join("hooks.json");
+    let Ok(path) = Guard::new(fs, &canonical_home).admit(&listed) else {
+        return setup;
+    };
+    if path != listed {
+        return setup;
+    }
+    let document = match fs.metadata(&path) {
+        Ok(meta) if meta.kind == EntryKind::File => {
+            let Some(document) = fs
+                .read(&path, FILE_LIMIT)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            else {
+                return setup;
+            };
+            if !document["hooks"].is_object() {
+                return setup;
+            }
+            document
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => json!({"hooks": {}}),
+        _ => return setup,
+    };
+    let canonical_data = fs.canonicalize(data).unwrap_or_else(|_| data.to_owned());
+    let definitions = ade_document(&canonical_data);
+    let mut missing = Map::new();
+    let mut approved = true;
+    let config = read_config(fs, &canonical_home);
+    for (event, _, label) in EVENTS {
+        let group = &definitions["hooks"][event][0];
+        if let Some(index) = document["hooks"][event]
+            .as_array()
+            .and_then(|groups| groups.iter().position(|entry| entry == group))
+        {
+            let key = format!("{}:{label}:{index}:0", path.display());
+            approved &= config
+                .as_ref()
+                .is_some_and(|table| approval_recorded(table, &key));
+        } else {
+            missing.insert(event.into(), definitions["hooks"][event].clone());
+        }
+    }
+    setup.state = if !missing.is_empty() {
+        if kept {
+            setup.hook_json = serde_json::to_string_pretty(&json!({"hooks": missing})).ok();
+        }
+        CodexHookSetupState::Missing
+    } else if approved {
+        CodexHookSetupState::ApprovalRecorded
+    } else {
+        CodexHookSetupState::ApprovalNeeded
+    };
+    setup
 }
 
 /// Whether a listed record is the expected one in every field Codex lists, its hash and trust

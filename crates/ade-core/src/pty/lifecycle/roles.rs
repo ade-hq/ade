@@ -1766,6 +1766,20 @@ pub(super) fn plan_role(
         check_transcript(&home, session)?;
     }
     let forwarder = std::env::current_exe().map_err(|_| internal())?;
+    if scenario.is_none()
+        && role.client == AccountClient::Codex
+        && crate::homes::codex_hooks::ensure_forwarder(
+            &service.platform.paths.dirs().data,
+            &forwarder,
+        )
+        .is_err()
+    {
+        service.platform.trace.emit(
+            &row.id,
+            None,
+            ade_platform::Stage::Core("codex.hook_launcher_failed"),
+        );
+    }
     let request = LaunchRequest {
         terminal_id: &row.id,
         role_id: &role.id,

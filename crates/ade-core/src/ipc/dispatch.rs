@@ -28,7 +28,10 @@ use crate::{
     wire::{
         DecodeError, JsonObject,
         accounts::ClientIconsResult,
-        agents::{REPORT_OP, RoleListResult},
+        agents::{
+            AccountClient, AdapterNote, AdapterVerification, DialogueUnavailable, REPORT_OP,
+            RoleListResult,
+        },
         common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
         control::ControlSet,
         envelope::{Failure, Success},
@@ -969,7 +972,9 @@ impl Service {
                 self.report_qwen_console(&call.args)?;
                 object(json!({}))
             }
-            Request::DialogueRead(call) => object(self.read_dialogue(&call.args)?),
+            Request::DialogueRead(call) => {
+                object(self.read_dialogue(&call.args, matches!(caller, Caller::Owner))?)
+            }
             Request::AgentHandoverPack(call) => object(self.handover_pack(&call.args)?),
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -1156,6 +1161,7 @@ impl Service {
     fn read_dialogue(
         &self,
         args: &crate::wire::agents::DialogueReadArgs,
+        owner: bool,
     ) -> Result<crate::wire::agents::DialogueReadResult, Error<ErrorCode>> {
         if args.before.is_some() && args.after.is_some() {
             return Err(error(
@@ -1165,7 +1171,7 @@ impl Service {
                 json!({"pointer": "/args/after"}),
             ));
         }
-        let generation = {
+        let (generation, managed) = {
             let store = self.store_handle().ok_or_else(internal)?;
             let store = store.lock().expect("store poisoned");
             let terminal = store
@@ -1173,20 +1179,51 @@ impl Service {
                 .map_err(|_| internal())?
                 .filter(|terminal| terminal.closed_at.is_none())
                 .ok_or_else(|| not_found("terminal", &args.terminal_id))?;
-            store
+            let generation = store
                 .claude_generation(&terminal.id, terminal.generation)
                 .map_err(|_| internal())?
-                .ok_or_else(|| not_found("role_tab", &args.terminal_id))?
+                .ok_or_else(|| not_found("role_tab", &args.terminal_id))?;
+            let mut managed = false;
+            if owner
+                && generation.binding.client == AccountClient::Codex
+                && generation.binding.session.verification == AdapterVerification::Pending
+                && let Some(binding) = store
+                    .claude_account(&terminal.id, terminal.generation)
+                    .map_err(|_| internal())?
+            {
+                managed = store
+                    .account(&binding.account_id)
+                    .map_err(|_| internal())?
+                    .is_some_and(|record| {
+                        record.account.projection == crate::wire::accounts::Projection::Ade
+                    });
+            }
+            (generation, managed)
         };
-        crate::dialogue::read(&generation, args).map_err(|failure| match failure {
-            crate::dialogue::ReadError::Expired => error(
-                ErrorCode::CursorExpired,
-                "The session file is shorter than the offset",
-                false,
-                json!({}),
-            ),
-            crate::dialogue::ReadError::Io(_) => internal(),
-        })
+        let mut result =
+            crate::dialogue::read(&generation, args).map_err(|failure| match failure {
+                crate::dialogue::ReadError::Expired => error(
+                    ErrorCode::CursorExpired,
+                    "The session file is shorter than the offset",
+                    false,
+                    json!({}),
+                ),
+                crate::dialogue::ReadError::Io(_) => internal(),
+            })?;
+        if owner
+            && result.client == AccountClient::Codex
+            && result.reason == Some(DialogueUnavailable::SessionPending)
+        {
+            let paths = &self.platform.paths;
+            result.codex_setup = Some(crate::homes::codex_hooks::dialogue_setup(
+                &crate::homes::fs::StdFs::new(paths.clone()),
+                &generation.home,
+                &paths.dirs().data,
+                !managed,
+                generation.binding.notes.contains(&AdapterNote::LaunchShape),
+            ));
+        }
+        Ok(result)
     }
 
     pub(super) fn overload(&self, connection: ConnectionId, call: &Call) {

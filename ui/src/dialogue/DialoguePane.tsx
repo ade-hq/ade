@@ -12,6 +12,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import type { CoreClient } from "../ipc/client";
+import type { Common_CodexDialogueSetup } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import { createDialogue } from "./reader";
 import type { Block, ToolBlock } from "./feed";
@@ -133,9 +134,16 @@ export function DialoguePane(props: {
           })()}
         >
           {(current) => (
-            <p class="muted dialogue-status" role="status">
-              {text.reasons[current().reason]}
-            </p>
+            <Show
+              when={current().codexSetup}
+              fallback={
+                <p class="muted dialogue-status" role="status">
+                  {text.reasons[current().reason]}
+                </p>
+              }
+            >
+              {(setup) => <CodexSetup setup={setup()} retry={dialogue.retry} />}
+            </Show>
           )}
         </Match>
         <Match when={dialogue.state().phase === "ready"}>
@@ -202,6 +210,49 @@ export function DialoguePane(props: {
         </Match>
       </Switch>
     </section>
+  );
+}
+
+function CodexSetup(props: {
+  setup: Common_CodexDialogueSetup;
+  retry: () => void;
+}) {
+  const copy = text.codexSetup;
+  return (
+    <div class="dialogue-status dialogue-setup">
+      <div role="status">
+        <p>
+          {props.setup.state === "missing" && !props.setup.hook_json
+            ? copy.missingManaged
+            : copy[props.setup.state]}
+        </p>
+        <Show when={props.setup.launch_shape}>
+          <p>{copy.launchShape}</p>
+        </Show>
+      </div>
+      <Show when={props.setup.hook_json}>
+        {(json) => (
+          <details>
+            <summary>{copy.showHooks}</summary>
+            <p>{copy.mergeHooks}</p>
+            <p>
+              <code>{props.setup.hooks_path}</code>
+            </p>
+            <pre>
+              <code>{json()}</code>
+            </pre>
+          </details>
+        )}
+      </Show>
+      <Show when={props.setup.state === "unreadable"}>
+        <p>
+          <code>{props.setup.hooks_path}</code>
+        </p>
+      </Show>
+      <button type="button" class="quiet" onClick={props.retry}>
+        {copy.recheck}
+      </button>
+    </div>
   );
 }
 

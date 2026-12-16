@@ -20,6 +20,7 @@ import {
   type FixtureBuild,
 } from "./support/core-build";
 import type {
+  Common_CodexDialogueSetup,
   Common_DialogueItem,
   Common_Error,
   Common_Project,
@@ -64,15 +65,19 @@ const project: Common_Project = {
 
 function roleTab(
   verification: "verified" | "unverified" | "pending",
+  client: "claude_code" | "codex" = "claude_code",
 ): Common_Terminal {
   return {
     id: terminalId,
     project_id: projectId,
     worktree_id: null,
     cwd: project.path,
-    shell: { program: "/usr/bin/claude", args: [] },
-    title: "Агент",
-    title_user: "Агент",
+    shell: {
+      program: client === "codex" ? "/usr/bin/codex" : "/usr/bin/claude",
+      args: [],
+    },
+    title: client === "codex" ? "Codex" : "Агент",
+    title_user: client === "codex" ? "Codex" : "Агент",
     title_program: null,
     size: { cols: 80, rows: 24 },
     state: "exited",
@@ -90,19 +95,17 @@ function roleTab(
     attached: 0,
     position: 0,
     created_at: at,
-    accounts: [
-      { client: "claude_code", account_id: accountId, resolved_by: "role" },
-    ],
+    accounts: [{ client, account_id: accountId, resolved_by: "role" }],
     agent: {
       role_id: roleId,
-      client: "claude_code",
+      client,
       session_mode: "new",
-      model: "opus",
+      model: client === "codex" ? "gpt-5.5" : "opus",
       effort: "high",
       state: "ended",
       state_since: at,
       session: {
-        client: "claude_code",
+        client,
         id: verification === "pending" ? null : sessionId,
         bound_by: verification === "pending" ? null : "launch",
         verification,
@@ -227,6 +230,7 @@ function coreBridge({
   lines,
   sessionId,
   reason,
+  codexSetup,
   readError,
   build,
   desktop,
@@ -238,6 +242,7 @@ function coreBridge({
   lines: Line[];
   sessionId: string;
   reason: string | null;
+  codexSetup?: Common_CodexDialogueSetup;
   readError?: Common_Error;
 }) {
   const core = {
@@ -292,7 +297,9 @@ function coreBridge({
   const size = () => (lines.length ? (lines[lines.length - 1]?.end ?? 0) : 0);
   type Args = { before?: number; after?: number; limit?: number };
   function read(args: Args) {
-    if (reason) return { state: "unavailable", client: "claude_code", reason };
+    const client = terminal.agent?.client ?? "claude_code";
+    if (reason)
+      return { state: "unavailable", client, reason, codex_setup: codexSetup };
     const limit = args.limit ?? 50;
     let taken: Line[] = [];
     let more = false;
@@ -312,9 +319,9 @@ function coreBridge({
       const end = taken.length ? (taken[taken.length - 1]?.end ?? from) : from;
       return {
         state: "available",
-        client: "claude_code",
+        client,
         session_id: sessionId,
-        generation: 1,
+        generation: terminal.generation,
         items: taken.flatMap((line) => line.items),
         start: from,
         end,
@@ -341,9 +348,9 @@ function coreBridge({
     const start = taken.length ? (taken[0]?.offset ?? 0) : hiOffset;
     return {
       state: "available",
-      client: "claude_code",
+      client,
       session_id: sessionId,
-      generation: 1,
+      generation: terminal.generation,
       items: taken.flatMap((line) => line.items),
       start,
       end: hiOffset,
@@ -355,6 +362,26 @@ function coreBridge({
   Object.assign(window, {
     isTauri: true,
     ADE_DIALOGUE_REQUESTS: requests,
+    ADE_DIALOGUE_APPROVE_HOOKS() {
+      if (codexSetup) {
+        codexSetup = {
+          ...codexSetup,
+          state: "approval_recorded",
+          hook_json: undefined,
+        };
+      }
+    },
+    ADE_DIALOGUE_NEXT_GENERATION(next: Common_Terminal) {
+      reason = null;
+      terminal = next;
+      send({
+        t: "evt",
+        sub: 1,
+        ev: ++ev,
+        name: "terminal.updated",
+        data: { terminal },
+      });
+    },
     /** Writes more lines to the "file" and tells the core's subscribers. */
     ADE_DIALOGUE_APPEND(added: Line[]) {
       lines.push(...added);
@@ -490,6 +517,7 @@ async function open(
     lines: Line[];
     verification?: "verified" | "unverified" | "pending";
     reason?: string;
+    codexSetup?: Common_CodexDialogueSetup;
     readError?: Common_Error;
   },
 ) {
@@ -499,12 +527,16 @@ async function open(
   });
   await addCoreBridge(page, coreBridge, {
     project,
-    terminal: roleTab(options.verification ?? "verified"),
+    terminal: roleTab(
+      options.verification ?? "verified",
+      options.codexSetup ? "codex" : "claude_code",
+    ),
     epoch,
     at,
     lines: options.lines,
     sessionId,
     reason: options.reason ?? null,
+    codexSetup: options.codexSetup,
     readError: options.readError,
   });
   await page.goto(
@@ -803,6 +835,104 @@ for (const width of [390, 1440]) {
         await expect(retry).toBeInViewport();
       }
       await shot(page, info, `dialogue-${state}-${width}`);
+    });
+  }
+}
+
+for (const locale of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`kept Codex dialogue setup and verified rollout at ${width}px (${locale})`, async ({
+      page,
+    }, info) => {
+      const ru = locale === "ru";
+      await page.addInitScript((value) => {
+        localStorage.setItem("ade.ui.language.v1", value);
+      }, locale);
+      await open(page, {
+        width,
+        lines: recorded("codex"),
+        verification: "pending",
+        reason: "session_pending",
+        codexSetup: {
+          hooks_path: "/accounts/codex/hooks.json",
+          state: "missing",
+          launch_shape: true,
+          hook_json: JSON.stringify(
+            {
+              hooks: {
+                SessionStart: [
+                  {
+                    hooks: [
+                      {
+                        type: "command",
+                        command:
+                          "exec '/data/ade/bin/ade-hook' --ade-hook codex_hook SessionStart",
+                        timeout: 5,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+            null,
+            2,
+          ),
+        },
+      });
+      const title = ru ? "Диалог" : "Dialogue";
+      if (width < 1120) {
+        await page
+          .getByRole("group", {
+            name: ru ? "Что показать у роли" : "What to show for the role",
+          })
+          .getByRole("button", { name: title })
+          .click();
+      }
+      const dialogue = page.getByRole("region", { name: title });
+      await expect(dialogue.getByRole("status")).toContainText(
+        ru ? "нет нужных хуков" : "hooks are missing",
+      );
+      await expect(dialogue.getByRole("log")).toHaveCount(0);
+      await shot(page, info, `codex-pending-${width}-${locale}`);
+      const setup = dialogue.getByText(
+        ru ? "Показать настройки хуков Codex" : "Show Codex hook setup",
+      );
+      await setup.click();
+      await expect(
+        dialogue.getByText("/accounts/codex/hooks.json"),
+      ).toBeVisible();
+      await expect(dialogue.locator("pre")).toContainText(
+        "--ade-hook codex_hook SessionStart",
+      );
+      await setup.click();
+
+      await page.evaluate(() => {
+        (
+          window as unknown as { ADE_DIALOGUE_APPROVE_HOOKS: () => void }
+        ).ADE_DIALOGUE_APPROVE_HOOKS();
+      });
+      await dialogue
+        .getByRole("button", { name: ru ? "Проверить ещё раз" : "Check again" })
+        .click();
+      await expect(dialogue.getByRole("status")).toContainText(
+        ru ? "Codex сохранил подтверждение" : "Codex has saved an approval",
+      );
+      await expect(dialogue.getByRole("log")).toHaveCount(0);
+
+      await page.evaluate(
+        (terminal) => {
+          (
+            window as unknown as {
+              ADE_DIALOGUE_NEXT_GENERATION: (next: Common_Terminal) => void;
+            }
+          ).ADE_DIALOGUE_NEXT_GENERATION(terminal);
+        },
+        { ...roleTab("verified", "codex"), generation: 2 },
+      );
+      await expect(dialogue.getByRole("log")).toBeVisible();
+      await expect(dialogue.locator(".dialogue-message").first()).toBeVisible();
+      await expect(setup).toHaveCount(0);
+      await shot(page, info, `codex-verified-${width}-${locale}`);
     });
   }
 }

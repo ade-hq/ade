@@ -3,7 +3,10 @@
 // core says has grown (`terminal.dialogue_updated`) is read from the end held.
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { CoreError, type CoreClient } from "../ipc/client";
-import type { Common_DialogueUnavailable } from "../ipc/wire.generated";
+import type {
+  Common_CodexDialogueSetup,
+  Common_DialogueUnavailable,
+} from "../ipc/wire.generated";
 import { createFeed } from "./feed";
 
 /** Items the newest page and each older page ask for at least. */
@@ -14,7 +17,11 @@ export const HELD_LIMIT = 600;
 
 export type DialogueState =
   | { phase: "loading" }
-  | { phase: "unavailable"; reason: Common_DialogueUnavailable }
+  | {
+      phase: "unavailable";
+      reason: Common_DialogueUnavailable;
+      codexSetup?: Common_CodexDialogueSetup;
+    }
   | { phase: "empty" }
   | { phase: "failed" }
   | { phase: "ready" };
@@ -93,7 +100,11 @@ export function createDialogue(input: {
         feed.reset([]);
         showOlder(false);
         unavailable = result.reason ?? "file_unreadable";
-        showState({ phase: "unavailable", reason: unavailable });
+        showState({
+          phase: "unavailable",
+          reason: unavailable,
+          codexSetup: result.codex_setup,
+        });
         return;
       }
       unavailable = undefined;

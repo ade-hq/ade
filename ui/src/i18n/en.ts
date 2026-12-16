@@ -1026,8 +1026,21 @@ export const en = {
       result: "Result",
       error: "Error",
       truncated: "The text is cut.",
+      codexSetup: {
+        missing: `The ${appName} hooks are missing from this Codex home.`,
+        missingManaged: `The ${appName} hooks are missing from this Codex home. Check this account's projection in Accounts.`,
+        approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
+        approval_recorded: `Codex has saved an approval for the ${appName} hooks. If /hooks asks you to approve them again, do so. Start a new role session if this one was open before approval, then send a prompt in the terminal.`,
+        unreadable: "The hook file could not be checked for this Codex home.",
+        launchShape: `${appName} could not identify the Codex process for this launch. Put the official Codex executable or npm launcher first on the PATH used by ${appName}, then start a new role session.`,
+        showHooks: "Show Codex hook setup",
+        mergeHooks:
+          "Add these groups after existing entries for each event in hooks.json. If a generator manages the file, add them there. Open /hooks in Codex for this account, approve the new entries, then check again.",
+        recheck: "Check again",
+      },
       reasons: {
-        session_pending: `The agent's session is not confirmed yet, so ${appName} does not read its record. A Codex role stays in this state for now: ${appName} cannot confirm a Codex session yet. Talk to the agent in the terminal.`,
+        session_pending:
+          "Waiting for the agent to confirm its session. Talk to the agent in the terminal.",
         session_unverified: `${appName} cannot confirm that this is the session it started: the agent changed it from inside. The record is not read and the conversation goes on in the terminal. A new session brings the dialogue back.`,
         unsupported_client:
           "The dialogue of this agent is not read yet: use the terminal.",

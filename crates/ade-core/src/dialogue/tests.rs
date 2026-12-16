@@ -6,10 +6,11 @@ use std::{
 use super::{ReadError, Source, Watch, claude::Claude, codex::Codex, page, read};
 use crate::{
     claude::{Confirmation, Generation, SessionStartEvidence, StartSource},
+    homes::{codex_hooks, fs::StdFs},
     wire::agents::{
-        AccountClient, AdapterBinding, AdapterBoundBy, AdapterSession, AdapterSessionMode,
-        AdapterState, AdapterVerification, DialogueItem, DialogueReadArgs, DialogueRole,
-        DialogueState, DialogueUnavailable,
+        AccountClient, AdapterBinding, AdapterBoundBy, AdapterReportSource, AdapterSession,
+        AdapterSessionMode, AdapterState, AdapterVerification, CodexHookSetupState, DialogueItem,
+        DialogueReadArgs, DialogueRole, DialogueState, DialogueUnavailable, ReportArgs,
     },
 };
 
@@ -427,6 +428,112 @@ fn a_verified_codex_session_is_found_by_its_id_in_the_rollout_folders() {
     );
     let result = read(&other, &args("t")).ok().expect("an answer");
     assert_eq!(result.reason, Some(DialogueUnavailable::FileMissing));
+}
+
+#[test]
+fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let home = root.join("kept");
+    let data = root.join("ade-data");
+    let sessions = home.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let paths = ade_platform::fake::test_paths(&root, "t1").unwrap();
+    let home_fs = StdFs::new(paths);
+    let hooks = home.join("hooks.json");
+    let config = home.join("config.toml");
+    let id = "00000000-0000-7000-8000-000000000031";
+    fs::write(
+        sessions.join(format!("rollout-2026-12-10T11-00-00-{id}.jsonl")),
+        CODEX,
+    )
+    .unwrap();
+    let pending = generation(
+        AccountClient::Codex,
+        AdapterVerification::Pending,
+        None,
+        &home,
+    );
+    let args = args("t");
+
+    let setup = codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false);
+    assert_eq!(setup.state, CodexHookSetupState::Missing);
+    assert!(!hooks.exists());
+    assert!(!config.exists());
+    let proposal = setup.hook_json.unwrap();
+    assert!(proposal.contains("--ade-hook codex_hook SessionStart"));
+    let core = root.join("ade-core");
+    fs::write(&core, b"fixture core").unwrap();
+    codex_hooks::ensure_forwarder(&data, &core).unwrap();
+    assert_eq!(
+        fs::read(codex_hooks::forwarder(&data)).unwrap(),
+        b"fixture core"
+    );
+    assert_eq!(
+        read(&pending, &args).ok().unwrap().reason,
+        Some(DialogueUnavailable::SessionPending)
+    );
+
+    // Stand in for the owner installing the proposal and Codex storing its approval.
+    fs::write(&hooks, &proposal).unwrap();
+    assert_eq!(
+        codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false).state,
+        CodexHookSetupState::ApprovalNeeded,
+    );
+    let mut table = toml::Table::new();
+    let states: toml::Table = codex_hooks::expected(&home, &data)
+        .into_iter()
+        .map(|hook| {
+            let entry = toml::Table::from_iter([(
+                "trusted_hash".to_owned(),
+                toml::Value::String("sha256:fixture".to_owned()),
+            )]);
+            (hook.key, toml::Value::Table(entry))
+        })
+        .collect();
+    table.insert(
+        "hooks".to_owned(),
+        toml::Value::Table(toml::Table::from_iter([(
+            "state".to_owned(),
+            toml::Value::Table(states),
+        )])),
+    );
+    let approval = toml::to_string(&table).unwrap();
+    fs::write(&config, &approval).unwrap();
+    assert_eq!(
+        codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false).state,
+        CodexHookSetupState::ApprovalRecorded,
+    );
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), proposal);
+    assert_eq!(fs::read_to_string(&config).unwrap(), approval);
+    assert_eq!(
+        read(&pending, &args).ok().unwrap().reason,
+        Some(DialogueUnavailable::SessionPending)
+    );
+
+    let mut next = pending;
+    next.generation = 2;
+    let start = ReportArgs {
+        terminal_id: args.terminal_id.clone(),
+        generation: next.generation,
+        source: AdapterReportSource::CodexHook,
+        event: Some("SessionStart".into()),
+        payload: serde_json::Map::from_iter([
+            ("session_id".into(), id.into()),
+            ("source".into(), "startup".into()),
+        ]),
+        truncated: false,
+        payload_bytes: 0,
+        host: None,
+    };
+    assert!(crate::agents::codex_binding::observe(&mut next, &start, 0));
+    assert_eq!(
+        next.binding.session.verification,
+        AdapterVerification::Verified
+    );
+    let result = read(&next, &args).ok().unwrap();
+    assert_eq!(result.generation, Some(2));
+    assert_eq!(result.items.unwrap().len(), 11);
 }
 
 fn kinds(items: &[DialogueItem]) -> Vec<&'static str> {

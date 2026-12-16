@@ -81,6 +81,28 @@
   overflow-wrap: anywhere;
 }
 
+.dialogue-setup {
+  align-self: stretch;
+  overflow: auto;
+}
+
+.dialogue-setup p,
+.dialogue-setup pre {
+  margin-block: 0 var(--space-2);
+}
+
+.dialogue-setup details {
+  margin-block-end: var(--space-2);
+}
+
+.dialogue-setup summary {
+  cursor: pointer;
+}
+
+.dialogue-setup pre {
+  white-space: pre-wrap;
+}
+
 .dialogue-gap {
   display: flex;
   flex-wrap: wrap;

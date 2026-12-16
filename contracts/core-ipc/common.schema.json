@@ -3001,14 +3001,26 @@
       "not": { "required": ["before", "after"] },
       "additionalProperties": false
     },
+    "CodexDialogueSetup": {
+      "type": "object",
+      "required": ["hooks_path", "state", "launch_shape"],
+      "properties": {
+        "hooks_path": { "type": "string" },
+        "state": { "enum": ["missing", "approval_needed", "approval_recorded", "unreadable"] },
+        "launch_shape": { "type": "boolean" },
+        "hook_json": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "dialogue_read_result": {
-      "description": "state available: items, start, end, size and older are present. state unavailable: reason is present and nothing else but client. start and end are byte offsets of whole lines: items come from the lines in [start, end). size is the file's length when read, so end < size means a line is still being written or more lines wait (more).",
+      "description": "Available carries a page of the verified record. Unavailable carries a reason and may carry owner-only Codex setup advice while the binding is pending. start and end are byte offsets of whole lines: items come from the lines in [start, end). size is the file's length when read.",
       "type": "object",
       "required": ["state", "client"],
       "properties": {
         "state": { "enum": ["available", "unavailable"] },
         "client": { "$ref": "#/$defs/AccountClient" },
         "reason": { "$ref": "#/$defs/DialogueUnavailable" },
+        "codex_setup": { "$ref": "#/$defs/CodexDialogueSetup" },
         "session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
         "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "items": { "type": "array", "maxItems": 6400, "items": { "$ref": "#/$defs/DialogueItem" } },
@@ -3022,12 +3034,14 @@
         {
           "properties": { "state": { "const": "available" } },
           "required": ["session_id", "generation", "items", "start", "end", "size", "older", "more"],
-          "not": { "required": ["reason"] }
+          "not": { "anyOf": [{ "required": ["reason"] }, { "required": ["codex_setup"] }] }
         },
         {
           "properties": { "state": { "const": "unavailable" } },
           "required": ["reason"],
-          "not": { "anyOf": [{ "required": ["session_id"] }, { "required": ["generation"] }, { "required": ["items"] }, { "required": ["start"] }, { "required": ["end"] }, { "required": ["size"] }, { "required": ["older"] }, { "required": ["more"] }] }
+          "not": { "anyOf": [{ "required": ["session_id"] }, { "required": ["generation"] }, { "required": ["items"] }, { "required": ["start"] }, { "required": ["end"] }, { "required": ["size"] }, { "required": ["older"] }, { "required": ["more"] }] },
+          "if": { "required": ["codex_setup"] },
+          "then": { "properties": { "client": { "const": "codex" }, "reason": { "const": "session_pending" } } }
         }
       ],
       "additionalProperties": false

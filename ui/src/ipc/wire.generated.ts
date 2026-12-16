@@ -1526,6 +1526,7 @@ export type Common_dialogue_read_result = {
   state: "available" | "unavailable";
   client: Common_AccountClient;
   reason?: Common_DialogueUnavailable;
+  codex_setup?: Common_CodexDialogueSetup;
   session_id?: string;
   generation?: number;
   items?: Common_DialogueItem[];
@@ -3199,6 +3200,13 @@ export type Common_DialogueUnavailable =
   | "unsupported_client"
   | "file_missing"
   | "file_unreadable";
+
+export type Common_CodexDialogueSetup = {
+  hooks_path: string;
+  state: "missing" | "approval_needed" | "approval_recorded" | "unreadable";
+  launch_shape: boolean;
+  hook_json?: string;
+};
 
 export type Common_DialogueItem =
   | {

@@ -847,7 +847,7 @@ export function ProjectTerminals(props: {
                   reread={props.controls.dialogueSnapshots}
                   nudge={() => {
                     const agent = current().agent;
-                    return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${props.controls.dialogueResync()}`;
+                    return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;
                   }}
                 />
               </div>

@@ -497,7 +497,25 @@ pub struct DialogueReadArgs {
     pub limit: Option<u32>,
 }
 
-/// `state` available carries the file's part; unavailable carries `reason` only.
+wire_enum!(CodexHookSetupState {
+    Missing,
+    ApprovalNeeded,
+    ApprovalRecorded,
+    Unreadable
+});
+
+/// Read-only setup advice for an unconfirmed Codex generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexDialogueSetup {
+    pub hooks_path: String,
+    pub state: CodexHookSetupState,
+    pub launch_shape: bool,
+    /// ADE's missing hook groups, ready to merge into a kept home's hooks.json.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_json: Option<String>,
+}
+
+/// `state` available carries the file's part; unavailable carries its reason and optional advice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DialogueReadResult {
@@ -505,6 +523,8 @@ pub struct DialogueReadResult {
     pub client: AccountClient,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<DialogueUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_setup: Option<CodexDialogueSetup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -529,6 +549,7 @@ impl DialogueReadResult {
             state: DialogueState::Unavailable,
             client,
             reason: Some(reason),
+            codex_setup: None,
             session_id: None,
             generation: None,
             items: None,
