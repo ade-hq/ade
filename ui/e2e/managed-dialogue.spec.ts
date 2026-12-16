@@ -25,11 +25,13 @@ function bridge({
   build,
   desktop,
   project,
-  terminal,
+  terminal: initialTerminal,
   alternate,
   locale,
 }: Setup) {
   localStorage.setItem("ade.ui.language.v1", locale);
+  let terminal = initialTerminal;
+  let ev = 1;
   const at = "2026-12-16T04:00:00Z";
   const core = {
     version: "0.1.0",
@@ -75,6 +77,7 @@ function bridge({
   let omitReceipt = false;
   let current: Result<"dialogue.turn">["current"] = null;
   let approval: Result<"dialogue.turn">["approval"] = null;
+  const relaunches: Args<"agent.relaunch">[] = [];
   const submitted = new Map<
     string,
     NonNullable<Result<"dialogue.turn">["submission"]>
@@ -86,23 +89,44 @@ function bridge({
     channel?.({ index: index++, message });
   };
   const reply = (id: number, result: object) =>
-    send({ t: "res", id, ev: 1, ok: true, result });
-  const failure = (id: number, code: string) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const failure = (id: number, code: string, details: object = {}) =>
     send({
       t: "res",
       id,
-      ev: 1,
+      ev,
       ok: false,
       error: {
         code,
         message: code,
         retryable: false,
         admitted: false,
-        details: {},
+        details,
       },
     });
+  const updateTerminal = (updated: Common_Terminal) => {
+    terminal = updated;
+    openTerminals[0] = updated;
+    send({
+      t: "evt",
+      sub: 1,
+      ev: ++ev,
+      name: "terminal.updated",
+      data: { terminal },
+    });
+  };
   Object.assign(window, {
     isTauri: true,
+    ADE_MANAGED_RELAUNCHES: relaunches,
+    ADE_MANAGED_EXIT() {
+      if (!terminal.agent) throw new Error("Missing Claude tab fixture");
+      updateTerminal({
+        ...terminal,
+        state: "exited",
+        process: null,
+        agent: { ...terminal.agent, state: "ended" },
+      });
+    },
     ADE_MANAGED_MAIL() {
       current = {
         id: "01a254bc-f780-7000-8000-5eed00000011",
@@ -141,7 +165,7 @@ function bridge({
           t: string;
           id: number;
           op: string;
-          args: Args<"dialogue.turn">;
+          args: unknown;
         };
         if (frame.t === "hello") {
           send({
@@ -163,7 +187,7 @@ function bridge({
           case "events.subscribe":
             reply(frame.id, {
               sub: 1,
-              cursor: { epoch: core.instance_id, ev: 1 },
+              cursor: { epoch: core.instance_id, ev },
               snapshot: {
                 core: status,
                 projects: [project],
@@ -210,8 +234,37 @@ function bridge({
               ],
             });
             break;
+          case "agent.relaunch": {
+            const args = frame.args as Args<"agent.relaunch">;
+            relaunches.push(args);
+            if (args.managed !== false) {
+              failure(frame.id, "unsupported", {
+                what: "managed_dialogue",
+                reason: "client_version",
+                installed_version: "2.1.346",
+                supported_version: "2.1.345",
+                terminal_resume_supported: true,
+              });
+              break;
+            }
+            if (!terminal.agent) throw new Error("Missing Claude tab fixture");
+            updateTerminal({
+              ...terminal,
+              generation: terminal.generation + 1,
+              state: "running",
+              agent: {
+                ...terminal.agent,
+                state: "running",
+                notes: terminal.agent.notes.filter(
+                  (note) => note !== "managed_dialogue",
+                ),
+              },
+            });
+            reply(frame.id, { terminal });
+            break;
+          }
           case "dialogue.turn": {
-            const action = frame.args.action;
+            const { action } = frame.args as Args<"dialogue.turn">;
             if (action.kind === "submit") {
               const accepted = {
                 id: action.id,
@@ -240,7 +293,7 @@ function bridge({
                   (receipt && receipt.id === action.id ? receipt : null))
                 : null;
             reply(frame.id, {
-              online: true,
+              online: terminal.state === "running",
               current,
               queued: submitted.size,
               approval,
@@ -342,6 +395,60 @@ for (const locale of ["ru", "en"] as const) {
         path: info.outputPath(`managed-dialogue-${locale}-${width}.png`),
         animations: "disabled",
       });
+
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MANAGED_EXIT: () => void }
+        ).ADE_MANAGED_EXIT(),
+      );
+      const role = page.locator(".role-tab-header");
+      await role
+        .getByRole("button", {
+          name: locale === "ru" ? "Запустить" : "Start",
+          exact: true,
+        })
+        .click();
+      const refusal = role.getByRole("alert").filter({ hasText: "2.1.346" });
+      await expect(refusal).toContainText(
+        locale === "ru"
+          ? "Установлен Claude Code 2.1.346. Чтобы писать в диалоге, нужен Claude Code 2.1.345."
+          : "Claude Code 2.1.346 is installed. Writing in Dialogue requires Claude Code 2.1.345.",
+      );
+      const fallback = refusal.getByRole("button", {
+        name: locale === "ru" ? "Запустить в терминале" : "Run in terminal",
+      });
+      await expect(fallback).toBeEnabled();
+      await expect(refusal.getByRole("button")).toHaveCount(1);
+      const relaunches = () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+              }
+            ).ADE_MANAGED_RELAUNCHES,
+        );
+      const [attempt] = await relaunches();
+      expect(await relaunches()).toHaveLength(1);
+      expect(attempt?.session).toBe("resume");
+      expect(attempt?.managed).toBeUndefined();
+      await refusal.scrollIntoViewIfNeeded();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(
+          `managed-version-fallback-${locale}-${width}.png`,
+        ),
+        animations: "disabled",
+      });
+      await fallback.click();
+      await expect(refusal).toHaveCount(0);
+      await expect(draft).toHaveCount(0);
+      expect(await relaunches()).toEqual([
+        attempt,
+        { ...attempt, managed: false },
+      ]);
     });
   }
 }
