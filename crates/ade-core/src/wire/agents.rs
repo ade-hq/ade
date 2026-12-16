@@ -1103,10 +1103,21 @@ pub struct DialogueTurnArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DialogueTurnAction {
-    Status { id: Option<uuid::Uuid> },
-    Submit { id: uuid::Uuid, text: String },
-    Decide { request_id: String, allow: bool },
-    Dismiss { id: uuid::Uuid },
+    Status {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<uuid::Uuid>,
+    },
+    Submit {
+        id: uuid::Uuid,
+        text: String,
+    },
+    Decide {
+        request_id: String,
+        allow: bool,
+    },
+    Dismiss {
+        id: uuid::Uuid,
+    },
 }
 
 wire_enum!(ManagedTurnState {
@@ -1126,7 +1137,7 @@ pub struct ManagedTurnView {
     pub mail: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ManagedApprovalView {
     pub request_id: String,
     pub tool: String,
@@ -1134,7 +1145,7 @@ pub struct ManagedApprovalView {
     pub can_allow: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct DialogueTurnResult {
     pub online: bool,
     pub queued: usize,

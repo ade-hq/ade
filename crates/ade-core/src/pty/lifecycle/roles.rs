@@ -1858,25 +1858,8 @@ pub(super) fn plan_role(
                 json!({"reason": "managed_dialogue_folder_trust"}),
             ));
         }
-        if let Some(prompt) = options.prompt {
-            plan.managed_prompt = Some(prompt.into());
-            plan.spec.args.truncate(plan.spec.args.len() - 2);
-            plan.recorded["args"]
-                .as_array_mut()
-                .ok_or_else(internal)?
-                .truncate(plan.spec.args.len());
-        }
-        for flag in crate::agents::managed::FLAGS {
-            plan.spec.args.push((*flag).into());
-            plan.recorded["args"]
-                .as_array_mut()
-                .ok_or_else(internal)?
-                .push(json!(flag));
-        }
-        plan.generation
-            .binding
-            .notes
-            .push(AdapterNote::ManagedDialogue);
+        plan.use_managed_dialogue(options.prompt)
+            .map_err(|_| internal())?;
     }
     if scenario.is_none() {
         let memory = attach_memory(

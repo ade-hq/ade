@@ -1101,6 +1101,85 @@ pub(super) mod tests {
     use super::*;
 
     #[test]
+    fn managed_dialogue_requires_the_desktop_owner_or_a_paired_phone() {
+        let terminal = "01a254bc-f780-7006-8006-5eed00000006";
+        let role = "01a254bc-f780-7009-8009-5eed00000009";
+        let project = "01a254bc-f780-7001-8001-5eed00000001";
+        let owner = crate::ipc::owner_principal(AuthScheme::Peer);
+        let phone = Principal {
+            kind: PrincipalKind::Phone,
+            via: AuthScheme::PhoneSession,
+            device_id: Some(terminal.into()),
+            ..owner.clone()
+        };
+        let pairing = Principal {
+            kind: PrincipalKind::Pairing,
+            via: AuthScheme::PhonePairing,
+            ..owner.clone()
+        };
+        for (op, args) in [
+            (
+                "dialogue.turn",
+                json!({"terminal_id": terminal, "expect_generation": 1, "action": {"kind": "status"}}),
+            ),
+            (
+                "agent.start",
+                json!({"project_id": project, "client": "claude_code", "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"}, "managed": true}),
+            ),
+            (
+                "agent.relaunch",
+                json!({"role_id": role, "expect_generation": 1, "session": "resume", "managed": false}),
+            ),
+        ] {
+            let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
+            if op != "dialogue.turn" {
+                frame["op_id"] = json!("01a254c1-8b60-7100-8100-5eed00000100");
+            }
+            let request = serde_json::from_value(frame).unwrap();
+            for principal in [&owner, &phone] {
+                assert!(coarse(&Caller::Owner, principal, op, &request, true).is_ok());
+            }
+            assert!(coarse(&Caller::Owner, &pairing, op, &request, true).is_err());
+            for seat in [
+                ControlSet::Pm,
+                ControlSet::Lead,
+                ControlSet::Duty,
+                ControlSet::Worker,
+                ControlSet::Reviewer,
+                ControlSet::Agent,
+            ] {
+                let role_caller = Caller::Role {
+                    role_id: role.into(),
+                    terminal_id: terminal.into(),
+                    generation: 1,
+                    seat,
+                };
+                let role_principal = Principal {
+                    kind: PrincipalKind::Role,
+                    via: AuthScheme::RoleCapability,
+                    set: Some(seat),
+                    ..owner.clone()
+                };
+                let cli = Caller::Cli {
+                    project_id: None,
+                    seat: Some(seat),
+                    session: None,
+                };
+                let cli_principal = Principal {
+                    kind: PrincipalKind::Cli,
+                    ..role_principal.clone()
+                };
+                for (caller, principal) in [(&role_caller, &role_principal), (&cli, &cli_principal)]
+                {
+                    let refusal = coarse(caller, principal, op, &request, true).unwrap_err();
+                    assert_eq!(refusal.code, ErrorCode::PermissionDenied);
+                    assert_eq!(refusal.details["reason"], "owner_only");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn project_mode_setting_is_owner_only() {
         let seat = ControlSet::Worker;
         let caller = Caller::Role {

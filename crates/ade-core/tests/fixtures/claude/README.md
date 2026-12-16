@@ -16,3 +16,9 @@ One session transcript written by the installed Claude Code 2.1.345 in headless 
 `recorded-dialogue.items.json` is what the dialogue reader makes of the file, as the wire carries it (`size` is the file's length). `dialogue/tests.rs` checks the reader against it and `ui/e2e/dialogue.spec.ts` serves it to the page.
 
 `dialogue.jsonl` beside it is constructed by hand: the CLI's tool and error line shapes from a real transcript, and the cases a recording cannot make on demand (thinking blocks, a sidechain, meta messages, a result cut at 2,000 characters). Real limit and quota errors were not recorded.
+
+## Managed stream and transcript (ADE-243)
+
+`managed-stream.jsonl` records the fields ADE consumes from Claude Code 2.1.345 stream JSON and from its hooks. The recorder used the official Linux x64 binary in a network namespace with only loopback, an isolated home and work directory, a fake model server, and a made-up key. It initialized a session, sent two complete messages with caller UUIDs, denied a Bash permission request, then resumed the same session and sent a third message. Each message produced a replay echo, a result carrying its UUID, a `Stop` hook, and an idle state event. The `SessionStart` hooks report `startup` and `resume` respectively. The fixture keeps the relevant JSON fields and groups hook records after stream frames. It omits paths and unrelated frame fields.
+
+`managed-transcript.jsonl` keeps the corresponding user record type, message UUID, and session ID. The runtime tests replay the stream and hook records and use the transcript to reconcile a delivery that was interrupted before its receipt reached ADE.
