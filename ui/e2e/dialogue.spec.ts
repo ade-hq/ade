@@ -889,20 +889,26 @@ for (const locale of ["ru", "en"] as const) {
           .click();
       }
       const dialogue = page.getByRole("region", { name: title });
-      await expect(dialogue.getByRole("status")).toContainText(
+      const status = dialogue.getByRole("status");
+      await expect(status).toContainText(
         ru ? "нет нужных хуков" : "hooks are missing",
       );
       const terminalFallback = ru
         ? "Говорите с агентом в терминале."
         : "Talk to the agent in the terminal.";
-      await expect(dialogue.getByRole("status")).toContainText(
-        terminalFallback,
-      );
+      await expect(status).toContainText(terminalFallback);
       await expect(dialogue.getByRole("log")).toHaveCount(0);
-      await shot(page, info, `codex-pending-${width}-${locale}`);
       const setup = dialogue.getByText(
         ru ? "Показать настройки хуков Codex" : "Show Codex hook setup",
       );
+      const recheck = dialogue.getByRole("button", {
+        name: ru ? "Проверить ещё раз" : "Check again",
+      });
+      if (width === 390) await status.scrollIntoViewIfNeeded();
+      await expect(status).toBeInViewport({ ratio: 1 });
+      await expect(setup).toBeInViewport({ ratio: 1 });
+      await expect(recheck).toBeInViewport({ ratio: 1 });
+      await shot(page, info, `codex-pending-${width}-${locale}`);
       await setup.click();
       await expect(
         dialogue.getByText("/accounts/codex/hooks.json"),
@@ -917,15 +923,11 @@ for (const locale of ["ru", "en"] as const) {
           window as unknown as { ADE_DIALOGUE_APPROVE_HOOKS: () => void }
         ).ADE_DIALOGUE_APPROVE_HOOKS();
       });
-      await dialogue
-        .getByRole("button", { name: ru ? "Проверить ещё раз" : "Check again" })
-        .click();
-      await expect(dialogue.getByRole("status")).toContainText(
+      await recheck.click();
+      await expect(status).toContainText(
         ru ? "Codex сохранил подтверждение" : "Codex has saved an approval",
       );
-      await expect(dialogue.getByRole("status")).toContainText(
-        terminalFallback,
-      );
+      await expect(status).toContainText(terminalFallback);
       await expect(dialogue.getByRole("log")).toHaveCount(0);
 
       await page.evaluate(
