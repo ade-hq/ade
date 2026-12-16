@@ -48,7 +48,8 @@ const header = [
 ];
 
 const agent = [
-  `${sgr("1;36", "›")} Explain why the gate job failed`,
+  // Sequences JetBrains Mono would join into ligatures (`=>`, `===`, `!=`).
+  `${sgr("1;36", "›")} Why does (a, b) => a === b fail when x != y?`,
   `${sgr("32", "•")} ${bold("Ran")} git status --short`,
   `  ${dim("└")} M ui/src/terminal/view.tsx`,
   `${sgr("36", "⠋")} ${bold("Working")} ${dim("(12s • esc to interrupt)")}  ${dim("⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏")}`,
