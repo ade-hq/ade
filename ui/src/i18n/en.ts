@@ -1006,6 +1006,21 @@ export const en = {
     screenReader: "Terminal screen reader",
     attach: "Attach",
     detach: "Detach",
+    stoppedRole: {
+      stopped: "Agent stopped",
+      at: (iso: string) => `Agent stopped at ${clock.format(new Date(iso))}`,
+      failed: "Agent ended with an error",
+      code: (code: number) => `Agent ended with an error (exit code ${code})`,
+      signal: (signal: string) =>
+        `Agent ended with an error (signal ${signal})`,
+    },
+    transcript: {
+      show: "Show output",
+      hide: "Hide output",
+      title: "Terminal transcript",
+      loading: "Loading terminal output…",
+      unavailable: "Terminal output is unavailable.",
+    },
     state: {
       detached: "Detached",
       attaching: "Attaching…",
