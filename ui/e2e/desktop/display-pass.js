@@ -27,7 +27,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           tasks: "Задачи",
           team: "Агенты",
           terminals: "Терминалы",
-          models: "Модели",
+          modelRanking: "Рейтинг моделей",
           settings: "Настройки",
           pm: "ПМ",
           holder: "Сейчас у",
@@ -39,7 +39,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           tasks: "Tasks",
           team: "Agents",
           terminals: "Terminals",
-          models: "Models",
+          modelRanking: "Model ranking",
           settings: "Settings",
           pm: "PM",
           holder: "Currently with",
@@ -590,7 +590,9 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("empty-spend", '.usage[data-usage="spend"] .section-empty', {
     scroll: true,
   });
-  (await requireText(".usage-resource-choice button", labels.models)).click();
+  (
+    await requireText(".usage-resource-choice button", labels.modelRanking)
+  ).click();
   await capture("empty-models", '.usage[data-usage="models"] .section-empty', {
     scroll: true,
   });
