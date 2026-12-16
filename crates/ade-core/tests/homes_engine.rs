@@ -1341,8 +1341,8 @@ fn a_rulesync_source_without_global_attributes_the_plain_homes_and_the_linked_pr
             Client::ClaudeCode,
             Client::Codex,
             Client::QwenCode,
-            Client::Antigravity,
             Client::OpenCode2,
+            Client::Antigravity,
         ]
     );
 

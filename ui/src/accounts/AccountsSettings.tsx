@@ -163,7 +163,11 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
           aria-labelledby="open-code-2-title"
           data-client="open_code2"
         >
-          <h4 id="open-code-2-title">{text.clients.open_code2}</h4>
+          <h4 id="open-code-2-title">
+            <ClientName client="open_code2">
+              {text.clients.open_code2}
+            </ClientName>
+          </h4>
           <p>{text.openCode2Description}</p>
           <p class="muted">{text.openCode2Pending}</p>
         </section>
