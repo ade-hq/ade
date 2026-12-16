@@ -337,6 +337,26 @@
   font-size: var(--text-sm);
 }
 
+/* «Восстановление» (recovery.md): the same form, with its switches in a
+   column and the state above them. */
+.role-recovery-form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.role-recovery-form p {
+  margin: 0;
+}
+
+.role-recovery-status {
+  font-size: var(--text-sm);
+}
+
+.role-recovery-switches {
+  display: grid;
+  gap: var(--space-2);
+}
+
 /* Settings: command line sessions; project settings: consents and mode.
    Each item is a settings row: its name, a line under it, the button. */
 

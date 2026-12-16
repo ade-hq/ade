@@ -40,6 +40,9 @@ mod memory;
 #[path = "window_close.rs"]
 mod window_close;
 
+#[path = "role_recovery.rs"]
+mod role_recovery;
+
 const BOUND: Duration = Duration::from_secs(4);
 
 type ResolveHook = dyn Fn(&OsStr, &Environment) + Send + Sync;

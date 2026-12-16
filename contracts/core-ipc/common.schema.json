@@ -2322,7 +2322,111 @@
         "handover": {
           "description": "The role's newest handover, present once the role has had one (handover.md 4.4). Its changes publish role.updated.",
           "$ref": "#/$defs/AdapterHandover"
+        },
+        "recovery": {
+          "description": "Present once the owner saved a recovery policy (recovery.md). Absent: every switch off and no recovery authority.",
+          "$ref": "#/$defs/RoleRecovery"
         }
+      }
+    },
+    "RecoveryAuthority": {
+      "description": "Who may start the role unattended (recovery.md, one recovery authority): none, ADE's native writer, an integrated duty through agent.relaunch, or an outside launcher whose session ADE does not launch.",
+      "enum": ["none", "ade", "duty", "outside"]
+    },
+    "RecoveryCause": { "enum": ["reboot", "reset", "crash"] },
+    "RoleRecovery": {
+      "description": "The owner's recovery switches and where the role's recovery stands (recovery.md). waiting is a reason code; next_check_at is the open episode's next due check.",
+      "type": "object",
+      "required": ["on_reboot", "on_reset", "on_crash", "pm_role_id", "authority", "revision", "state", "cause", "attempts", "waiting", "next_check_at", "deadline_at", "last"],
+      "properties": {
+        "on_reboot": { "type": "boolean" },
+        "on_reset": { "type": "boolean" },
+        "on_crash": { "type": "boolean" },
+        "pm_role_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "authority": { "$ref": "#/$defs/RecoveryAuthority" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "state": { "enum": ["idle", "waiting", "starting", "verifying", "watching"] },
+        "cause": { "oneOf": [{ "$ref": "#/$defs/RecoveryCause" }, { "type": "null" }] },
+        "attempts": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "waiting": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
+        "next_check_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "deadline_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "last": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["outcome", "cause", "reason", "at"],
+              "properties": {
+                "outcome": { "enum": ["recovered", "failed", "cancelled"] },
+                "cause": { "$ref": "#/$defs/RecoveryCause" },
+                "reason": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
+                "at": { "$ref": "#/$defs/Timestamp" }
+              },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "role_recovery_set_args": {
+      "description": "role.recovery.set (owner only, recovery.md): the three switches, the PM that hears of outcomes (omitted: the project's one PM) and the authority. expect_revision is the revision role.list showed.",
+      "type": "object",
+      "required": ["role_id", "on_reboot", "on_reset", "on_crash", "authority", "expect_revision"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "on_reboot": { "type": "boolean" },
+        "on_reset": { "type": "boolean" },
+        "on_crash": { "type": "boolean" },
+        "pm_role_id": { "$ref": "#/$defs/Uuid7" },
+        "authority": { "$ref": "#/$defs/RecoveryAuthority" },
+        "expect_revision": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "role_recovery_set_result": {
+      "type": "object",
+      "required": ["role"],
+      "properties": { "role": { "$ref": "#/$defs/AdapterRole" } }
+    },
+    "role_recovery_history_args": {
+      "description": "role.recovery.history (owner and the project's duty readers): entries after a sequence number, oldest first.",
+      "type": "object",
+      "required": ["role_id"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "after": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+      },
+      "additionalProperties": false
+    },
+    "RecoveryHistoryEntry": {
+      "description": "One append-only recovery history row. It never carries prompts, transcripts, credentials or vendor session IDs.",
+      "type": "object",
+      "required": ["seq", "episode_id", "at", "kind", "source", "cause", "from_generation", "to_generation", "account_id", "reason", "due_at", "op_id"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "episode_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "at": { "$ref": "#/$defs/Timestamp" },
+        "kind": { "enum": ["opened", "waiting", "attempt", "proof", "recovered", "failed", "cancelled", "pm_notice", "owner_notice", "authority", "policy"] },
+        "source": { "enum": ["core", "owner", "duty"] },
+        "cause": { "oneOf": [{ "$ref": "#/$defs/RecoveryCause" }, { "type": "null" }] },
+        "from_generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "to_generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "reason": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
+        "due_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "op_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
+      },
+      "additionalProperties": false
+    },
+    "role_recovery_history_result": {
+      "type": "object",
+      "required": ["entries", "more"],
+      "properties": {
+        "entries": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/RecoveryHistoryEntry" } },
+        "more": { "type": "boolean" }
       }
     },
     "AdapterCwd": {
@@ -2823,7 +2927,12 @@
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
         "wait_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
         "grace_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
-        "handover": { "$ref": "#/$defs/AdapterHandoverRequest" }
+        "handover": { "$ref": "#/$defs/AdapterHandoverRequest" },
+        "recovery_revision": {
+          "description": "An integrated duty's recovery request: the authority revision role.list showed. Only the project's duty session sends it, in resume mode (recovery.md).",
+          "type": "integer",
+          "minimum": 0
+        }
       },
       "additionalProperties": false
     },
@@ -4991,8 +5100,8 @@
       "subject": { "description": "hand_in when ready, and verdict: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
       "queued_dispatch_id": { "$ref": "#/$defs/Uuid7" },
       "error": { "$ref": "#/$defs/ErrorV1" },
-      "event": { "enum": ["dispatched", "dispatch_settled", "hand_in", "verdict", "withdrawn", "worker_stopped", "ci_final", "reassigned", "closed", "mail_failed"] },
-      "n": { "description": "The journal row; null for mail_failed.", "type": ["integer", "null"], "minimum": 1 },
+      "event": { "enum": ["dispatched", "dispatch_settled", "hand_in", "verdict", "withdrawn", "worker_stopped", "ci_final", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed"] },
+      "n": { "description": "The journal row; null for mail_failed, recovered and recovery_failed.", "type": ["integer", "null"], "minimum": 1 },
       "assignment_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "receipt_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "result": { "description": "hand_in: ready, blocked or declined. verdict: approve or changes. worker_stopped: its reason. withdrawn: recalled, closed, role_removed or taken_over. ci_final: passed or failed.", "type": "string", "maxLength": 32 } } },
     "TaskMailDelivery": { "type": "object", "required": ["state", "reach", "deliveries", "delivered_at", "acked_at", "nudge", "failed"], "properties": {
       "state": { "enum": ["queued", "delivered", "acked", "failed"] },

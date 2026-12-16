@@ -122,6 +122,8 @@ requests! {
     AgentHandoverConfirm(IdempotentCall<agents::HandoverConfirmArgs>) => "agent.handover_confirm", "agents", "handover_confirm_request";
     RoleList(Call<agents::RoleListArgs>) => "role.list", "agents", "role_list_request";
     RoleRemove(IdempotentCall<agents::RoleRemoveArgs>) => "role.remove", "agents", "role_remove_request";
+    RoleRecoverySet(Call<agents::RecoverySetArgs>) => "role.recovery.set", "agents", "role_recovery_set_request";
+    RoleRecoveryHistory(Call<agents::RecoveryHistoryArgs>) => "role.recovery.history", "agents", "role_recovery_history_request";
     TaskList(Call<tasks::TaskListArgs>) => "task.list", "tasks", "task_list_request";
     TaskGet(Call<tasks::TaskGetArgs>) => "task.get", "tasks", "task_get_request";
     TaskEvents(Call<tasks::TaskEventsArgs>) => "task.events", "tasks", "task_events_request";

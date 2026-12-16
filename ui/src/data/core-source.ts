@@ -500,6 +500,20 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         ({ role }) => store.rememberRole(role),
       );
     },
+    recovery: (roleId) =>
+      store.roles().find((role) => role.id === roleId)?.recovery,
+    projectRoles: (projectId) =>
+      store
+        .roles()
+        .filter(
+          (role) => role.project_id === projectId && role.removed_at === null,
+        )
+        .map(({ id, title }) => ({ id, title })),
+    async setRecovery(args) {
+      await live().request("role.recovery.set", args, ({ role }) =>
+        store.rememberRole(role),
+      );
+    },
     agentMode: (projectId) =>
       store.projects().find((project) => project.id === projectId)?.agent_mode,
     async setAgentMode(projectId, mode) {
