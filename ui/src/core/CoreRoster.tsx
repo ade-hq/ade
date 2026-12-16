@@ -19,7 +19,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { agentShort } from "../team/parts";
+import { AgentRowName, agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
 import { ErrorMessage } from "./parts";
 import {
@@ -133,9 +133,7 @@ function RoleRow(props: {
         {agentShort(props.terminal.title)}
       </span>
       <span class="agent-row-identity">
-        <span id={nameId} class="agent-row-name" title={props.terminal.title}>
-          {props.terminal.title}
-        </span>
+        <AgentRowName id={nameId} name={props.terminal.title} />
         <RosterRole roleId={agent().role_id} id={controlId} />
       </span>
       <span id={detailsId} class="agent-row-details">
@@ -148,6 +146,7 @@ function RoleRow(props: {
           class="agent-row-account"
           data-missing={bound() ? undefined : ""}
           translate="no"
+          title={account() ?? text.noAccount}
         >
           {account() ?? text.noAccount}
         </span>
@@ -244,9 +243,7 @@ function WaitingRow(props: {
         {agentShort(props.role.title)}
       </span>
       <span class="agent-row-identity">
-        <span id={nameId} class="agent-row-name" title={props.role.title}>
-          {props.role.title}
-        </span>
+        <AgentRowName id={nameId} name={props.role.title} />
         <RosterRole roleId={props.role.id} />
       </span>
       <span class="agent-row-details">

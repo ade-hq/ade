@@ -18,7 +18,7 @@ import { Bar, usageTone } from "../overview/parts";
 import { PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { ChevronRight, PlayIcon, StopIcon } from "./icons";
-import { AgentMark, AgentState } from "./parts";
+import { AgentMark, AgentRowName, AgentState } from "./parts";
 import { AccountChoices } from "./RoleForm";
 import { forecast, nothingPlanned, roomiestAccount } from "./roles";
 import {
@@ -63,9 +63,7 @@ function AgentRow(props: {
       onClick={() => props.onOpen(props.agent.id, props.opener)}
     >
       <AgentMark agent={props.agent} />
-      <span id={nameId} class="agent-row-name" title={props.agent.name}>
-        {props.agent.name}
-      </span>
+      <AgentRowName id={nameId} name={props.agent.name} />
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(props.agent.model)}>
           <ClientName client={teamClientIcon[props.agent.client]}>
@@ -76,6 +74,7 @@ function AgentRow(props: {
           class="agent-row-account"
           data-missing={props.agent.account === null ? "" : undefined}
           translate="no"
+          title={props.agent.account ?? text.noAccount}
         >
           {props.agent.account ?? text.noAccount}
         </span>
@@ -452,13 +451,7 @@ function RemovedRoles(props: {
                   onClick={() => props.onOpen(entry.agent.id, opener)}
                 >
                   <AgentMark agent={entry.agent} />
-                  <span
-                    id={nameId}
-                    class="agent-row-name"
-                    title={entry.agent.name}
-                  >
-                    {entry.agent.name}
-                  </span>
+                  <AgentRowName id={nameId} name={entry.agent.name} />
                   <span id={detailsId} class="agent-row-details">
                     <span
                       class="agent-row-model"

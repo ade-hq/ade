@@ -453,11 +453,28 @@
 }
 
 .agent-row-name {
+  display: flex;
+  align-items: baseline;
   min-inline-size: 0;
   overflow: hidden;
   font-weight: 650;
   line-height: 1.35;
+}
+
+.agent-row-name-text {
+  min-inline-size: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.agent-row-name:has(.agent-row-number) .agent-row-name-text {
+  white-space: nowrap;
+}
+
+.agent-row-number {
+  flex: none;
+  margin-inline-start: 0.25em;
+  white-space: nowrap;
 }
 
 .agent-row > .agent-row-name {
@@ -488,6 +505,13 @@
 .agent-row-details > * {
   min-inline-size: 0;
   overflow-wrap: anywhere;
+}
+
+.agent-row-details > .agent-row-account {
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-row-account[data-missing],

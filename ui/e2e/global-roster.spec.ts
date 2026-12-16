@@ -866,25 +866,34 @@ for (const { width, height } of [
 
       const first = row(page, `${longRoleName} 1`, longProject.name);
       const name = first.locator(".agent-row-name");
+      const nameText = name.locator(".agent-row-name-text");
+      const number = name.locator(".agent-row-number");
+      const account = first.locator(".agent-row-account");
       await expect(
         group(page, longProject.name).getByRole("heading", { level: 3 }),
       ).toHaveAttribute("title", longProject.name);
       await expect(name).toHaveAttribute("title", `${longRoleName} 1`);
-      await expect(first.locator(".agent-row-account")).toHaveAttribute(
-        "title",
-        longAccount.label,
-      );
+      await expect(account).toHaveAttribute("title", longAccount.label);
       await expect(first.locator(".agent-row-task")).toHaveAttribute(
         "title",
         `${longTask.key} ${longTask.title}`,
       );
-      const cut = await name.evaluate(
+      const cut = await nameText.evaluate(
         (element) => element.scrollWidth > element.clientWidth + 1,
       );
-      expect(cut).toBe(!phone);
+      expect(cut).toBe(true);
+      await expect(number).toHaveText("1");
+      const nameBox = await nameText.boundingBox();
+      const numberBox = await number.boundingBox();
+      expect(Math.abs((nameBox?.y ?? -10) - (numberBox?.y ?? 0))).toBeLessThan(
+        1,
+      );
+      await expect(nameText).toHaveCSS("text-overflow", "ellipsis");
+      await expect(account).toHaveCSS("white-space", "nowrap");
+      await expect(account).toHaveCSS("text-overflow", "ellipsis");
       if (phone) {
-        await expect(name).toHaveCSS("overflow-wrap", "normal");
-        await expect(name).toHaveCSS("word-break", "normal");
+        await expect(nameText).toHaveCSS("overflow-wrap", "normal");
+        await expect(nameText).toHaveCSS("word-break", "normal");
       } else {
         expect(
           await name.evaluate(

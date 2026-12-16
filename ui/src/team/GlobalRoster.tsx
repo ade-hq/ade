@@ -49,7 +49,13 @@ import type {
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { ChevronRight } from "./icons";
-import { agentShort, agentStateText, agentTone, type Tone } from "./parts";
+import {
+  AgentRowName,
+  agentShort,
+  agentStateText,
+  agentTone,
+  type Tone,
+} from "./parts";
 import { createProjectTeam, roleTask, type ProjectTeam } from "./project-team";
 import { rosterTargetHref } from "./roster-target";
 import { clientModel, type TeamSession } from "./session";
@@ -109,9 +115,7 @@ function RosterRow(props: {
       <span class="agent-mark" data-tone={props.tone} aria-hidden="true">
         {agentShort(props.name)}
       </span>
-      <span id={nameId} class="agent-row-name" title={props.name}>
-        {props.name}
-      </span>
+      <AgentRowName id={nameId} name={props.name} />
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
           <ClientName client={props.client}>{props.model}</ClientName>

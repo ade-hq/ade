@@ -114,6 +114,20 @@ export function agentShort(name: string): string {
   return `${initial(trimmed)}${number}`;
 }
 
+export function AgentRowName(props: { id: string; name: string }) {
+  const number = () => /\s+\d+$/.exec(props.name);
+  return (
+    <span id={props.id} class="agent-row-name" title={props.name}>
+      <span class="agent-row-name-text">
+        {props.name.slice(0, number()?.index ?? props.name.length)}
+      </span>
+      <Show when={number()}>
+        {(suffix) => <span class="agent-row-number">{suffix()[0]}</span>}
+      </Show>
+    </span>
+  );
+}
+
 export function AgentMark(props: { agent: Agent; large?: boolean }) {
   return (
     <span

@@ -60,6 +60,36 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   };
   const attachedScreen =
     '.role-view-terminal .terminal-screen[data-attachment="attached"]';
+  const longAccount = "InternationalAccessibilityVerificationAccount";
+
+  async function checkPhoneRoster(roster) {
+    if (width !== 390) return;
+    const account = await requireView(
+      `${roster} .agent-row-account[title="${longAccount}"]`,
+    );
+    const row = account.closest(".agent-row");
+    const name = row?.querySelector(".agent-row-name-text");
+    const number = row?.querySelector(".agent-row-number");
+    if (
+      !name ||
+      name.scrollWidth <= name.clientWidth ||
+      !number ||
+      text(number) !== "2" ||
+      Math.abs(
+        number.getBoundingClientRect().top - name.getBoundingClientRect().top,
+      ) > 1
+    )
+      throw new Error(
+        "the numbered role must ellipsize only its name on one line",
+      );
+    const style = getComputedStyle(account);
+    if (
+      text(account) !== longAccount ||
+      style.whiteSpace !== "nowrap" ||
+      style.textOverflow !== "ellipsis"
+    )
+      throw new Error("the long roster account must stay on one line");
+  }
   const usageScope = (scope, by = null) => {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({ scope, by })) {
@@ -88,7 +118,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       if (!(await call("e2e_shot", { name: filename })))
         throw new Error("no display capture");
       const clipped = all(
-        "h2, h3, h4, .board-card-title, .agent-row-name, .usage-name, .settings-link-title",
+        "h2, h3, h4, .board-card-title, .agent-row-name-text, .agent-row-account, .usage-name, .settings-link-title",
         target,
       ).filter(
         (el) =>
@@ -207,6 +237,9 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     { scroll: true },
   );
   await capture("worst-agents", ".global-roster");
+  await checkPhoneRoster(
+    '.global-roster-group[data-project="keyboard-verification"]',
+  );
   await capture(
     "worst-agents-long-roles",
     '.global-roster-group[data-project="keyboard-verification"]',
@@ -220,6 +253,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
 
   await switchProject(fixture.companion);
   await projectPanel(labels.team);
+  await checkPhoneRoster(".roster-table[data-live]");
   await capture("worst-team", ".roster-table[data-live]");
   await projectPanel(labels.terminals);
   await selectCompanionTerminal(fixture.limitTerminal);
@@ -258,7 +292,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("full-limits", '.usage[data-usage="limits"]');
   await capture(
     "worst-limits",
-    '[data-account]:has([title="InternationalAccessibilityVerificationAccount"])',
+    `[data-account]:has([title="${longAccount}"])`,
     { scroll: true },
   );
   await open("resources");

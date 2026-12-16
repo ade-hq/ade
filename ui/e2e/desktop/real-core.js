@@ -393,15 +393,20 @@
       if (width === 390) {
         for (const row of roster) {
           const name = row.querySelector(".agent-row-name");
+          const nameText = name?.querySelector(".agent-row-name-text");
+          const account = row.querySelector(".agent-row-account");
           const nameBox = name?.getBoundingClientRect();
           const roleBox = row
             .querySelector(".role-control")
             ?.getBoundingClientRect();
           if (
             !nameBox ||
+            !nameText ||
             !roleBox ||
             name.getAttribute("title") !== text(name) ||
-            getComputedStyle(name).overflowWrap !== "normal" ||
+            getComputedStyle(nameText).overflowWrap !== "normal" ||
+            account?.getAttribute("title") !== text(account) ||
+            getComputedStyle(account).whiteSpace !== "nowrap" ||
             nameBox.bottom > roleBox.top + 1 ||
             Math.abs(nameBox.left - roleBox.left) > 1
           )
