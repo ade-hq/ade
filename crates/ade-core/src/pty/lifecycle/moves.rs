@@ -156,6 +156,45 @@ pub(super) fn codex_openai_thread(service: &Service, adapter: &Generation) -> bo
         .is_some_and(|id| billing_route::codex_saved_openai(service, id))
 }
 
+/// The verified subscription route applied to the launch itself (accounts.md
+/// 5.3): the billing preparation edits the spawn's own environment, and a
+/// Codex launch keeps the checked provider even if resume reads a newer
+/// thread setting. False when the route cannot be proven for this spawn.
+pub(super) fn pin_billing_route(
+    service: &Service,
+    target: &crate::store::AccountRecord,
+    plan: &mut LaunchPlan,
+    codex_openai_thread: bool,
+) -> bool {
+    if !service.prepare_move_billing(
+        target,
+        &plan.spec.cwd,
+        &mut plan.spec.env,
+        codex_openai_thread,
+    ) {
+        return false;
+    }
+    if target.account.client == AccountClient::Codex {
+        let provider = ["-c", "model_provider=\"openai\""];
+        plan.spec.args.splice(0..0, provider.map(Into::into));
+        if let Some(args) = plan
+            .recorded
+            .get_mut("args")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            args.splice(0..0, provider.map(serde_json::Value::from));
+        }
+        plan.recorded["env_names"] = json!(
+            plan.spec
+                .env
+                .names()
+                .map(|name| name.to_string_lossy())
+                .collect::<Vec<_>>()
+        );
+    }
+    true
+}
+
 pub(super) fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {
     let mut env = terminal_environment(service)?;
     billing_route::subscription_environment(client, &mut env);
@@ -1264,38 +1303,18 @@ impl Run {
             },
         )
         .map_err(Exit::Failed)?;
-        if let Some(target) = target.as_ref().filter(|_| self.automatic.is_some()) {
-            let plan = &mut launch.plan;
-            if !service.prepare_move_billing(
+        if let Some(target) = target.as_ref().filter(|_| self.automatic.is_some())
+            && !pin_billing_route(
+                &service,
                 target,
-                &plan.spec.cwd,
-                &mut plan.spec.env,
+                &mut launch.plan,
                 self.codex_target_uses_openai(),
-            ) {
-                return Err(Exit::Failed(skipped(
-                    account,
-                    MoveSkipReason::BillingRouteUnknown,
-                )));
-            }
-            if self.record.client == AccountClient::Codex {
-                // Keep the verified provider even if resume reads a newer thread setting.
-                let provider = ["-c", "model_provider=\"openai\""];
-                plan.spec.args.splice(0..0, provider.map(Into::into));
-                if let Some(args) = plan
-                    .recorded
-                    .get_mut("args")
-                    .and_then(serde_json::Value::as_array_mut)
-                {
-                    args.splice(0..0, provider.map(serde_json::Value::from));
-                }
-                plan.recorded["env_names"] = json!(
-                    plan.spec
-                        .env
-                        .names()
-                        .map(|name| name.to_string_lossy())
-                        .collect::<Vec<_>>()
-                );
-            }
+            )
+        {
+            return Err(Exit::Failed(skipped(
+                account,
+                MoveSkipReason::BillingRouteUnknown,
+            )));
         }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;

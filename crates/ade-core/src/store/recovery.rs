@@ -470,6 +470,21 @@ impl Store {
 
 /// The adapter held a verified limit when this generation ended; written in
 /// the generation's end transaction, before the adapter's end clears it.
+/// The verified vendor limit a generation held when it ended, with its reset
+/// when the vendor named one (recovery.md, qualifying stops).
+pub(crate) fn held_limit(adapter: &crate::claude::Generation) -> Option<Option<Millis>> {
+    let binding = &adapter.binding;
+    (binding.state == crate::wire::agents::AdapterState::AtLimit || binding.limit.is_some()).then(
+        || {
+            binding
+                .limit
+                .as_ref()
+                .and_then(|limit| limit.resets_at.as_deref())
+                .and_then(crate::wire::accounts::parse_limit_timestamp)
+        },
+    )
+}
+
 pub(super) fn put_limit_mark(
     connection: &Connection,
     terminal: &str,
