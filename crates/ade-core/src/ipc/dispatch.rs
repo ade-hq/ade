@@ -172,6 +172,7 @@ impl Call {
                 | Request::AgentHandoverPack(_)
                 | Request::AgentHandoverConfirm(_)
                 | Request::AgentStart(_)
+                | Request::DialogueTurn(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
                 | Request::RoleRemove(_)
@@ -971,6 +972,9 @@ impl Service {
             Request::AccountQwenConsoleReport(call) => {
                 self.report_qwen_console(&call.args)?;
                 object(json!({}))
+            }
+            Request::DialogueTurn(call) => {
+                object(self.pty.dialogue_turn(self, principal, &call.args)?)
             }
             Request::DialogueRead(call) => {
                 object(self.read_dialogue(&call.args, matches!(caller, Caller::Owner))?)

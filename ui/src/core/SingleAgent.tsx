@@ -472,6 +472,9 @@ export function StartForm(props: {
                   : strings.terminal.role.title,
             },
             client: selected,
+            ...(selected === "claude_code" && values.has("managed")
+              ? { managed: true }
+              : {}),
             cwd: folder
               ? { kind: "worktree", worktree_id: folder }
               : { kind: "project" },
@@ -569,6 +572,12 @@ export function StartForm(props: {
                 </>
               );
             }}
+          </Show>
+          <Show when={client() === "claude_code"}>
+            <label class="single-agent-field">
+              <input type="checkbox" name="managed" />
+              {strings.terminal.dialogue.composer.enable}
+            </label>
           </Show>
           {/* The worktrees arrive on their own; the field waits for them
               alone. */}

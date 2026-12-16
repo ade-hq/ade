@@ -1,0 +1,339 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { Args, Result } from "../src/ipc/wire";
+import type {
+  Common_Project,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import {
+  epoch,
+  teamProject,
+  terminals,
+  workerTerminal,
+} from "./support/control-core";
+
+type Setup = FixtureBuild & {
+  project: Common_Project;
+  terminal: Common_Terminal;
+  locale: "ru" | "en";
+};
+
+function bridge({ build, desktop, project, terminal, locale }: Setup) {
+  localStorage.setItem("ade.ui.language.v1", locale);
+  const at = "2026-12-16T04:00:00Z";
+  const core = {
+    version: "0.1.0",
+    instance_id: terminal.output_epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+    build,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: {
+      state: "ok",
+      schema_version: 19,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let next = 0;
+  let omitReceipt = false;
+  let current: Result<"dialogue.turn">["current"] = null;
+  let approval: Result<"dialogue.turn">["approval"] = null;
+  const submitted = new Map<
+    string,
+    NonNullable<Result<"dialogue.turn">["submission"]>
+  >();
+  const send = (frame: object) => {
+    const body = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(body.length + 1);
+    message.set(body, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev: 1, ok: true, result });
+  const failure = (id: number, code: string) =>
+    send({
+      t: "res",
+      id,
+      ev: 1,
+      ok: false,
+      error: {
+        code,
+        message: code,
+        retryable: false,
+        admitted: false,
+        details: {},
+      },
+    });
+  Object.assign(window, {
+    isTauri: true,
+    ADE_MANAGED_MAIL() {
+      current = {
+        id: "01a254bc-f780-7000-8000-5eed00000011",
+        state: "running",
+        mail: true,
+      };
+      approval = {
+        request_id: "approval",
+        tool: "Read",
+        input: '{"file_path":"notes.md"}',
+        can_allow: true,
+      };
+    },
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        callbacks.set(++next, callback);
+        return next;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        if (command === "desktop_build") return desktop;
+        if (command === "list_repositories") return [];
+        if (command === "core_open") {
+          channel = callbacks.get(
+            (args as { channel: { id: number } }).channel.id,
+          );
+          index = 0;
+          return { conn: 1 };
+        }
+        if (command !== "core_send") return null;
+        const frame = JSON.parse(
+          decoder.decode((args as Uint8Array).subarray(1)),
+        ) as {
+          t: string;
+          id: number;
+          op: string;
+          args: Args<"dialogue.turn">;
+        };
+        if (frame.t === "hello") {
+          send({
+            t: "welcome",
+            protocol: 1,
+            core,
+            features: ["agents", "accounts"],
+            limits,
+            principal: { kind: "owner", via: "peer" },
+            grants: [{ ops: ["*"], scope: { kind: "all" } }],
+          });
+          return null;
+        }
+        if (frame.t !== "req") return null;
+        switch (frame.op) {
+          case "core.status":
+            reply(frame.id, status);
+            break;
+          case "events.subscribe":
+            reply(frame.id, {
+              sub: 1,
+              cursor: { epoch: core.instance_id, ev: 1 },
+              snapshot: {
+                core: status,
+                projects: [project],
+                terminals: [terminal],
+                operations: [],
+                worktrees: [],
+                accounts: [],
+              },
+            });
+            break;
+          case "terminal.list":
+            reply(frame.id, { terminals: [terminal] });
+            break;
+          case "account.list":
+            reply(frame.id, { accounts: [] });
+            break;
+          case "worktree.list":
+            reply(frame.id, { worktrees: [] });
+            break;
+          case "dialogue.read":
+            reply(frame.id, {
+              state: "available",
+              client: "claude_code",
+              session_id: terminal.agent?.session.id,
+              generation: terminal.generation,
+              start: 0,
+              end: 100,
+              size: 100,
+              older: false,
+              more: false,
+              items: [
+                {
+                  kind: "message",
+                  offset: 0,
+                  n: 0,
+                  at,
+                  role: "assistant",
+                  truncated: false,
+                  text:
+                    locale === "ru"
+                      ? "Я проверил последний запуск."
+                      : "I checked the last run.",
+                },
+              ],
+            });
+            break;
+          case "dialogue.turn": {
+            const action = frame.args.action;
+            if (action.kind === "submit") {
+              const accepted = {
+                id: action.id,
+                state: "queued",
+                mail: false,
+              } as const;
+              submitted.set(action.id, accepted);
+              sessionStorage.setItem(
+                "fixture-managed-receipt",
+                JSON.stringify(accepted),
+              );
+              omitReceipt = true;
+              failure(frame.id, "interrupted");
+              break;
+            }
+            if (action.kind === "decide") approval = null;
+            const saved = sessionStorage.getItem("fixture-managed-receipt");
+            const receipt =
+              saved &&
+              (JSON.parse(saved) as NonNullable<
+                Result<"dialogue.turn">["submission"]
+              >);
+            const submission =
+              !omitReceipt && action.kind === "status" && action.id
+                ? (submitted.get(action.id) ??
+                  (receipt && receipt.id === action.id ? receipt : null))
+                : null;
+            reply(frame.id, {
+              online: true,
+              current,
+              queued: submitted.size,
+              approval,
+              submission,
+            });
+            break;
+          }
+          default:
+            failure(frame.id, "unsupported");
+        }
+        return null;
+      },
+    },
+  });
+}
+
+async function open(page: Page, width: number, locale: "ru" | "en") {
+  const source = terminals.find((item) => item.id === workerTerminal);
+  if (!source?.agent) throw new Error("Missing Claude tab fixture");
+  const terminal: Common_Terminal = {
+    ...source,
+    title: locale === "ru" ? "Разработка" : "Development",
+    title_user: locale === "ru" ? "Разработка" : "Development",
+    agent: {
+      ...source.agent,
+      state: "waiting_input",
+      notes: ["managed_dialogue"],
+      session: {
+        ...source.agent.session,
+        verification: "verified",
+        resumable: true,
+      },
+    },
+  };
+  const project = {
+    ...teamProject,
+    name: locale === "ru" ? "Рабочий проект" : "Work project",
+  };
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await addCoreBridge(page, bridge, {
+    project,
+    terminal: { ...terminal, output_epoch: epoch },
+    locale,
+  });
+  await page.goto(
+    `/?project=${project.id}&tab=terminals&terminal=${terminal.id}`,
+  );
+}
+
+for (const locale of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`managed dialogue at ${width}px (${locale})`, async ({
+      page,
+    }, info) => {
+      await open(page, width, locale);
+      const draft = page.getByRole("textbox", {
+        name: locale === "ru" ? "Сообщение агенту" : "Message to agent",
+      });
+      await expect(draft).toBeVisible();
+      if (width > 390) {
+        await expect(
+          page.getByRole("navigation", {
+            name: locale === "ru" ? "Проекты" : "Projects",
+          }),
+        ).toBeVisible();
+      }
+      await draft.fill(
+        locale === "ru"
+          ? "Сверь вывод последнего запуска."
+          : "Compare the output of the last run.",
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`managed-dialogue-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}
+
+test("a draft survives mail, a permission decision and a lost send reply", async ({
+  page,
+}) => {
+  await open(page, 390, "en");
+  const draft = page.getByRole("textbox", { name: "Message to agent" });
+  await draft.fill("My unfinished draft");
+  await page.evaluate(() =>
+    (window as unknown as { ADE_MANAGED_MAIL: () => void }).ADE_MANAGED_MAIL(),
+  );
+  await expect(page.getByText("ADE inbox notice · Running")).toBeVisible();
+  await page.getByRole("button", { name: "Allow once" }).click();
+  await expect(draft).toHaveValue("My unfinished draft");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(
+    page.getByText("Send interrupted. Your draft is saved."),
+  ).toBeVisible();
+  await expect(draft).toHaveValue("My unfinished draft");
+  await draft.fill("A new draft typed before reconnect");
+  await page.reload();
+  await expect(draft).toHaveValue("A new draft typed before reconnect");
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeEnabled();
+});

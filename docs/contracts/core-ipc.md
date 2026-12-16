@@ -1373,6 +1373,7 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `agent.stop` | agents | write | role | `op_id` | `adapter_stop_args` / `adapter_stop_result` |
 | `agent.usage` | agents | read | project, role or none | none needed | `adapter_usage_args` / `adapter_usage_result` |
 | `dialogue.read` | agents | read | role (through its tab) | none needed | `dialogue_read_args` / `dialogue_read_result` (adapters.md 13) |
+| `dialogue.turn` | agents | read or write by action | role (through its tab), owner only | submission UUID | `dialogue_turn_request` / `dialogue_turn_response` in the agents schema (adapters.md 13.6) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
 | `role.remove` | agents | write | role | `op_id` | `adapter_role_remove_args` / `adapter_role_remove_result` |
 | `adapter.report` (`ntf`) | agents | input | terminal | at most once | `adapter_report_args` / none |

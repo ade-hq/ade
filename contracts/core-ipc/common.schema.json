@@ -2191,7 +2191,7 @@
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
         "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
-        "lease_held", "usage_unreadable"
+        "lease_held", "usage_unreadable", "managed_dialogue"
       ]
     },
     "AdapterBinding": {
@@ -2781,6 +2781,7 @@
       "type": "object",
       "required": ["project_id", "role", "client"],
       "properties": {
+        "managed": { "type": "boolean" },
         "control": {"$ref":"#/$defs/ControlStart"},
         "task": { "$ref": "#/$defs/task_assign_args" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
@@ -2811,6 +2812,7 @@
       "type": "object",
       "required": ["role_id", "expect_generation", "session"],
       "properties": {
+        "managed": { "type": "boolean" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "expect_generation": { "type": "integer", "minimum": 1 },
         "session": { "$ref": "#/$defs/AdapterSessionMode" },

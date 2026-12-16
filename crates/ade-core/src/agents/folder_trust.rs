@@ -42,6 +42,21 @@ pub(crate) fn prepare(
     }
 }
 
+pub(crate) fn claude_trusted(paths: &dyn Paths, spec: &LaunchSpec, project: &Path) -> bool {
+    let home =
+        configured_path(spec, "CLAUDE_CONFIG_DIR").unwrap_or_else(|| paths.home().to_owned());
+    read_claude(&home.join(".claude.json"))
+        .ok()
+        .and_then(|(text, _)| jsonc::parse(text?.as_bytes()))
+        .and_then(|value| value["projects"].as_object().cloned())
+        .is_some_and(|entries| {
+            entries.iter().any(|(path, entry)| {
+                (same_folder(Path::new(path), &spec.cwd) || same_folder(Path::new(path), project))
+                    && entry[CLAUDE_TRUST_KEY] == true
+            })
+        })
+}
+
 fn configured_path(spec: &LaunchSpec, name: &str) -> Option<PathBuf> {
     spec.env
         .get(OsStr::new(name))

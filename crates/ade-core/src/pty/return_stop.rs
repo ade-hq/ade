@@ -253,7 +253,7 @@ impl Manager {
         session: &Session,
         process: &std::sync::Arc<Running>,
     ) -> bool {
-        if session.moving().is_some() {
+        if process.managed_busy() || session.moving().is_some() {
             return false;
         }
         let clear = (|| {

@@ -227,6 +227,7 @@ pub struct LaunchPlan {
     /// adapters.md 4.5), by path relative to it.
     pub files: Vec<(PathBuf, Value)>,
     pub recorded: Value,
+    pub(crate) managed_prompt: Option<String>,
 }
 
 impl LaunchPlan {
@@ -452,6 +453,7 @@ impl LaunchPlan {
             settings,
             files: Vec::new(),
             recorded,
+            managed_prompt: None,
         })
     }
 

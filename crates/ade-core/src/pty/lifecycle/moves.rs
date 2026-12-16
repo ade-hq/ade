@@ -1251,6 +1251,7 @@ impl Run {
             location,
             &project,
             LaunchOptions {
+                managed: None,
                 account_id: Some(account),
                 registered_role: false,
                 prompt: self

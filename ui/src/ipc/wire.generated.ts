@@ -458,6 +458,44 @@ export type Wire = {
       result: Common_adapter_usage_result;
       idempotent: false;
     };
+    "dialogue.turn": {
+      args: {
+        terminal_id: Common_Uuid7;
+        expect_generation: number;
+        action:
+          | {
+              kind: "status";
+              id?: Agents_turn_id;
+            }
+          | {
+              kind: "submit";
+              id: Agents_turn_id;
+              text: string;
+            }
+          | {
+              kind: "decide";
+              request_id: string;
+              allow: boolean;
+            }
+          | {
+              kind: "dismiss";
+              id: Agents_turn_id;
+            };
+      };
+      result: {
+        online: boolean;
+        queued: number;
+        current: Agents_managed_turn_view | null;
+        submission: Agents_managed_turn_view | null;
+        approval: {
+          request_id: string;
+          tool: string;
+          input: string;
+          can_allow: boolean;
+        } | null;
+      };
+      idempotent: false;
+    };
     "dialogue.read": {
       args: Common_dialogue_read_args;
       result: Common_dialogue_read_result;
@@ -1451,6 +1489,7 @@ export type Remote_Offer = {
 export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
+  managed?: boolean;
   control?: Common_ControlStart;
   task?: Common_task_assign_args;
   project_id: Common_Uuid7;
@@ -1474,6 +1513,7 @@ export type Common_adapter_start_result = {
 };
 
 export type Common_adapter_relaunch_args = {
+  managed?: boolean;
   role_id: Common_Uuid7;
   expect_generation: number;
   session: Common_AdapterSessionMode;
@@ -1518,6 +1558,21 @@ export type Common_adapter_usage_args = {
 export type Common_adapter_usage_result = {
   buckets: Common_AdapterUsageBucket[];
   next: Common_AdapterUsageKey | null;
+};
+
+export type Agents_turn_id = string;
+
+export type Agents_managed_turn_view = {
+  id: Agents_turn_id;
+  state:
+    | "queued"
+    | "submitting"
+    | "running"
+    | "complete"
+    | "failed"
+    | "interrupted"
+    | "unknown";
+  mail: boolean;
 };
 
 export type Common_dialogue_read_args = {
@@ -4790,7 +4845,8 @@ export type Common_AdapterNote =
   | "resume_unconfirmed"
   | "resume_failed"
   | "lease_held"
-  | "usage_unreadable";
+  | "usage_unreadable"
+  | "managed_dialogue";
 
 export type Common_AccountGateStop = {
   gate: "ceiling" | "project_share";

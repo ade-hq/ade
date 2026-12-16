@@ -102,6 +102,103 @@
         }
       }
     },
+    "dialogue_turn_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "dialogue.turn" },
+        "op_id": false,
+        "args": {
+          "type": "object",
+          "required": ["terminal_id", "expect_generation", "action"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "expect_generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "action": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": { "kind": { "const": "status" }, "id": { "$ref": "#/$defs/turn_id" } },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "id", "text"],
+                  "properties": {
+                    "kind": { "const": "submit" },
+                    "id": { "$ref": "#/$defs/turn_id" },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 16384 }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "request_id", "allow"],
+                  "properties": {
+                    "kind": { "const": "decide" },
+                    "request_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "allow": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "id"],
+                  "properties": { "kind": { "const": "dismiss" }, "id": { "$ref": "#/$defs/turn_id" } },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "managed_turn_view": {
+      "type": "object",
+      "required": ["id", "state", "mail"],
+      "properties": {
+        "id": { "$ref": "#/$defs/turn_id" },
+        "state": { "enum": ["queued", "submitting", "running", "complete", "failed", "interrupted", "unknown"] },
+        "mail": { "type": "boolean" }
+      }
+    },
+    "dialogue_turn_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["online", "queued", "current", "submission", "approval"],
+          "properties": {
+            "online": { "type": "boolean" },
+            "queued": { "type": "integer", "minimum": 0 },
+            "current": { "anyOf": [{ "$ref": "#/$defs/managed_turn_view" }, { "type": "null" }] },
+            "submission": { "anyOf": [{ "$ref": "#/$defs/managed_turn_view" }, { "type": "null" }] },
+            "approval": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": ["request_id", "tool", "input", "can_allow"],
+                  "properties": {
+                    "request_id": { "type": "string" },
+                    "tool": { "type": "string" },
+                    "input": { "type": "string" },
+                    "can_allow": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                },
+                { "type": "null" }
+              ]
+            }
+          }
+        }
+      }
+    },
     "dialogue_read_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

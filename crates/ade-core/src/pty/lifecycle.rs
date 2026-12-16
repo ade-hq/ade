@@ -531,6 +531,7 @@ impl Manager {
             cli_environment(&service.platform.paths.dirs().data, &mut spec.env);
         }
         let mut opencode = None;
+        let mut managed_runtime = None;
         let child = role
             .as_mut()
             .map_or(Ok(()), |plan| {
@@ -546,6 +547,19 @@ impl Manager {
                     )
                     .is_err()
                 {
+                    if plan
+                        .generation
+                        .binding
+                        .notes
+                        .contains(&AdapterNote::ManagedDialogue)
+                    {
+                        return Err(error(
+                            ErrorCode::PermissionDenied,
+                            "Claude Code workspace trust could not be prepared",
+                            false,
+                            json!({"reason": "managed_dialogue_folder_trust"}),
+                        ));
+                    }
                     service.trace("adapter.folder_trust_unavailable");
                 }
                 plan.write_settings(&service.platform, &directory)
@@ -587,11 +601,53 @@ impl Manager {
                             })?;
                     opencode = Some(attached);
                 }
-                let spawn = |spec: &LaunchSpec| {
+                let mut spawn = |spec: &LaunchSpec| {
+                    if let Some(plan) = role.as_ref().filter(|plan| {
+                        plan.generation
+                            .binding
+                            .notes
+                            .contains(&AdapterNote::ManagedDialogue)
+                    }) {
+                        use crate::agents::managed::{Queue, Runtime, queue_path};
+                        let session = plan
+                            .generation
+                            .binding
+                            .session
+                            .id
+                            .as_deref()
+                            .ok_or_else(internal)?;
+                        let session_id = Uuid::parse_str(session).map_err(|_| internal())?;
+                        let paths = service.platform.paths.as_ref();
+                        let path = queue_path(paths, &row.id, session_id);
+                        let mut queue = Queue::load(&path).map_err(|_| internal())?;
+                        let transcript = crate::agents::claude::Transcript::find_for(
+                            plan.generation.binding.client,
+                            &plan.generation.home,
+                            session,
+                        )
+                        .map_err(|_| internal())?;
+                        queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
+                        if let Some(prompt) = plan.managed_prompt.as_deref() {
+                            queue.initial(prompt);
+                        }
+                        queue.save(paths, &path)?;
+                        let (child, runtime) = Runtime::spawn(
+                            &service.platform,
+                            spec,
+                            size,
+                            session.into(),
+                            path,
+                            queue,
+                        )
+                        .map_err(spawn_failure)?;
+                        managed_runtime = Some(runtime);
+                        return Ok(child);
+                    }
                     service
                         .platform
                         .pty
                         .spawn(spec, size, Arc::new(Sink(session.ring.clone())))
+                        .map(Child::from)
                         .map_err(spawn_failure)
                 };
                 match &role {
@@ -607,7 +663,7 @@ impl Manager {
                         &mut spec,
                         spawn,
                     ),
-                    None => spawn(&spec).map(Child::from),
+                    None => spawn(&spec),
                 }
             });
         let child = match child {
@@ -711,6 +767,7 @@ impl Manager {
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
+            managed: Mutex::new(managed_runtime),
             codex_role: codex_account.is_some(),
             codex_native: std::sync::OnceLock::new(),
             generation: row.generation,
@@ -1413,6 +1470,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 }
                 let adapter_tick = time >= next_adapter;
                 if adapter_tick {
+                    super::managed::tick(&service, &store, &session, &process);
                     match update_adapter(&service, &store, &session, &process) {
                         // New usage moves the project's share (accounts.md 4.4).
                         Ok(Some(account)) => service.pty.usage_committed(&account),
