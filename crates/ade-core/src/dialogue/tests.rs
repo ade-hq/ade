@@ -438,7 +438,7 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
     let sessions = home.join("sessions");
     fs::create_dir_all(&sessions).unwrap();
     let paths = ade_platform::fake::test_paths(&root, "t1").unwrap();
-    let data = paths.dirs().data;
+    let data = &paths.dirs().data;
     let home_fs = StdFs::new(paths.clone());
     let hooks = home.join("hooks.json");
     let config = home.join("config.toml");
@@ -456,7 +456,7 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
     );
     let args = args("t");
 
-    let setup = codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false);
+    let setup = codex_hooks::dialogue_setup(&home_fs, &home, data, true, false);
     assert_eq!(setup.state, CodexHookSetupState::Missing);
     assert!(!hooks.exists());
     assert!(!config.exists());
@@ -473,10 +473,10 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
         "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo existing"}]}]}
     });
     fs::write(&hooks, existing.to_string()).unwrap();
-    let setup = codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false);
-    codex_hooks::install_kept(paths, &home, &core, &setup.hook_revision.unwrap()).unwrap();
+    let setup = codex_hooks::dialogue_setup(&home_fs, &home, data, true, false);
+    codex_hooks::install_kept(paths.clone(), &home, &core, &setup.hook_revision.unwrap()).unwrap();
     assert_eq!(
-        fs::read(codex_hooks::forwarder(&data)).unwrap(),
+        fs::read(codex_hooks::forwarder(data)).unwrap(),
         b"fixture core"
     );
     let installed = fs::read_to_string(&hooks).unwrap();
@@ -486,11 +486,11 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
         existing["hooks"]["SessionStart"][0]
     );
     assert_eq!(
-        codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false).state,
+        codex_hooks::dialogue_setup(&home_fs, &home, data, true, false).state,
         CodexHookSetupState::ApprovalNeeded,
     );
     let mut table = toml::Table::new();
-    let mut states: toml::Table = codex_hooks::expected(&home, &data)
+    let mut states: toml::Table = codex_hooks::expected(&home, data)
         .into_iter()
         .map(|hook| {
             let entry = toml::Table::from_iter([(
@@ -524,7 +524,7 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
     let approval = toml::to_string(&table).unwrap();
     fs::write(&config, &approval).unwrap();
     assert_eq!(
-        codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false).state,
+        codex_hooks::dialogue_setup(&home_fs, &home, data, true, false).state,
         CodexHookSetupState::ApprovalRecorded,
     );
     assert_eq!(fs::read_to_string(&hooks).unwrap(), installed);

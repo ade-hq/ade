@@ -140,7 +140,7 @@ fn codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launche
             break setup;
         }
         assert!(before.elapsed() < BOUND, "launch shape was not recorded");
-        thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(setup["state"], "missing");
     assert!(!hooks.exists());

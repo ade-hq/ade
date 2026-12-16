@@ -384,8 +384,7 @@ pub(crate) fn install_kept(
         return Err(stale());
     }
     let mut document = file.document()?;
-    let data = paths.dirs().data;
-    let data = fs.canonicalize(&data)?;
+    let data = fs.canonicalize(&paths.dirs().data)?;
     let definitions = ade_document(&data);
     let events = document["hooks"].as_object_mut().expect("validated hooks");
     let mut changed = false;
