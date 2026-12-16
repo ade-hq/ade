@@ -97,6 +97,9 @@ fn target(path: &Path, rule: &Rule<'_>) -> Result<Option<PathBuf>, ArchiveError>
         return Ok(None);
     }
     let relative: PathBuf = parts.iter().collect();
+    if cfg!(windows) && !valid_windows_archive_path(&relative) {
+        return Err(ArchiveError("a path uses an unsupported Windows name"));
+    }
     if let Some(only) = rule.only {
         let text = relative.to_string_lossy().replace('\\', "/");
         if !only.contains(&text.as_str()) {
@@ -104,6 +107,39 @@ fn target(path: &Path, rule: &Rule<'_>) -> Result<Option<PathBuf>, ArchiveError>
         }
     }
     Ok(Some(relative))
+}
+
+pub(crate) fn valid_windows_archive_path(path: &Path) -> bool {
+    path.components().all(|component| {
+        let Some(name) = component.as_os_str().to_str() else {
+            return false;
+        };
+        if name.ends_with(['.', ' '])
+            || name
+                .chars()
+                .any(|ch| ch.is_ascii_control() || ":\\<>|\"?*".contains(ch))
+        {
+            return false;
+        }
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) && !stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+    })
 }
 
 /// Writes the files of `archive` below `dest` (which exists and is empty) and returns the paths it
@@ -121,7 +157,7 @@ pub(crate) fn extract_tgz_stream(
     dest: &Path,
     rule: &Rule<'_>,
 ) -> Result<(), ArchiveError> {
-    extract_tar_stream(flate2::read::GzDecoder::new(archive), dest, rule)
+    extract_tar_stream(flate2::read::MultiGzDecoder::new(archive), dest, rule)
 }
 
 pub(crate) fn extract_tar_stream(

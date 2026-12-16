@@ -2,6 +2,7 @@
 
 mod install;
 mod process;
+pub mod strata;
 #[cfg(test)]
 mod tests;
 pub mod vllm;
@@ -13,7 +14,9 @@ use std::{
     sync::Arc,
 };
 
-use ade_platform::{HostOs, MachineLoadSource, Paths, Platform, host_os, open_regular_nofollow};
+use ade_platform::{
+    HostOs, MachineLoadSource, Paths, Platform, host_os, open_regular_nofollow,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -116,13 +119,7 @@ impl Store {
     /// Select the previous package while the runtime is stopped. A later start uses that package.
     pub fn rollback(&self, runtime: &str) -> Result<Inventory, Failure> {
         let slot = self.lock(runtime)?;
-        let mut inventory = slot.inventory()?;
-        if inventory.previous.is_none() {
-            return Err(Failure::PackageMissing);
-        }
-        std::mem::swap(&mut inventory.active, &mut inventory.previous);
-        slot.save(INVENTORY, &inventory)?;
-        Ok(inventory)
+        slot.rollback()
     }
 
     fn directory(&self, runtime: &str) -> Result<PathBuf, Failure> {
@@ -141,6 +138,10 @@ impl Store {
 
     fn lock(&self, runtime: &str) -> Result<Slot, Failure> {
         Self::require_qualification()?;
+        self.lock_package_slot(runtime)
+    }
+
+    fn lock_package_slot(&self, runtime: &str) -> Result<Slot, Failure> {
         let path = self.directory(runtime)?;
         self.paths
             .ensure_private_dir(&self.paths.dirs().data.join("runtimes"))
@@ -163,6 +164,18 @@ impl Store {
             disk: self.disk.clone(),
             lock,
         })
+    }
+}
+
+impl Slot {
+    fn rollback(&self) -> Result<Inventory, Failure> {
+        let mut inventory = self.inventory()?;
+        if inventory.previous.is_none() {
+            return Err(Failure::PackageMissing);
+        }
+        std::mem::swap(&mut inventory.active, &mut inventory.previous);
+        self.save(INVENTORY, &inventory)?;
+        Ok(inventory)
     }
 }
 
@@ -224,10 +237,7 @@ impl Slot {
         let next = self.path.join("state.next");
         remove_file(&next)?;
         let result = (|| {
-            let mut file = self
-                .paths
-                .create_private_file(&next)
-                .map_err(|_| Failure::Storage)?;
+            let mut file = self.create_private_file(&next)?;
             serde_json::to_writer(&mut file, data).map_err(|_| Failure::Storage)?;
             file.flush()?;
             file.sync_all()?;
@@ -245,6 +255,14 @@ impl Slot {
     }
     fn sync_dir(&self, path: &Path) -> Result<(), Failure> {
         self.paths.sync_dir(path).map_err(|_| Failure::Storage)
+    }
+
+    fn ensure_private_dir(&self, path: &Path) -> Result<(), Failure> {
+        self.paths.ensure_private_dir(path).map_err(|_| Failure::Storage)
+    }
+
+    fn create_private_file(&self, path: &Path) -> Result<File, Failure> {
+        self.paths.create_private_file(path).map_err(|_| Failure::Storage)
     }
 }
 

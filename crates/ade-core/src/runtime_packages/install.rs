@@ -92,43 +92,108 @@ impl Store {
     /// The Tokio runtime supplying this handle must stay driven until the job finishes.
     pub fn install(&self, handle: &Handle, pin: PackagePin) -> Result<InstallJob, Failure> {
         Self::require_qualification()?;
-        let transport = download_transport(&pin.url).ok_or(Failure::InvalidPin)?;
         if pin.os != host_os()
             || pin.arch != std::env::consts::ARCH
             || pin.version.is_empty()
             || pin.version.len() > 128
-            || pin.download_bytes == 0
-            || pin.unpacked_limit == 0
             || !relative(&pin.executable)
         {
             return Err(Failure::InvalidPin);
         }
+        let archive = ArchivePin::from(&pin);
+        let package = pin.package();
         let slot = self.lock(&pin.runtime)?;
-        let job = InstallJob {
-            state: Arc::new(Mutex::new(InstallProgress {
-                phase: InstallPhase::Downloading,
-                downloaded_bytes: 0,
-                total_bytes: pin.download_bytes,
-                failure: None,
-            })),
-            cancel: Arc::new(Notify::new()),
-            #[cfg(test)]
-            extraction_elapsed: Arc::default(),
-        };
-        let worker = job.clone();
-        let runtime = handle.clone();
-        handle.spawn_blocking(move || {
-            let stage = slot.path.join("stage");
-            let result = remove_dir(&stage).map_err(Failure::from).and_then(|()| {
-                let result = install(&runtime, &slot, &stage, pin, transport, &worker);
-                let _ = remove_dir(&stage);
-                result
-            });
-            drop(slot);
-            worker.finish(result);
-        });
-        Ok(job)
+        stage_package(handle, slot, vec![archive], package, |_, _| Ok(()))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ArchiveFormat {
+    TarGz { internal_links: bool },
+    TarZst,
+    Zip { links: Links },
+}
+
+#[derive(Clone)]
+pub(super) struct ArchivePin {
+    pub(super) format: ArchiveFormat,
+    pub(super) directory: &'static str,
+    pub(super) url: url::Url,
+    pub(super) sha256: [u8; 32],
+    pub(super) download_bytes: u64,
+    pub(super) unpacked_limit: u64,
+}
+
+impl From<&PackagePin> for ArchivePin {
+    fn from(pin: &PackagePin) -> Self {
+        let format = if pin.url.path().ends_with(".zip") {
+            ArchiveFormat::Zip { links: Links::WithinArchive }
+        } else if pin.url.path().ends_with(".tar.zst") {
+            ArchiveFormat::TarZst
+        } else {
+            ArchiveFormat::TarGz { internal_links: false }
+        };
+        Self {
+            format,
+            directory: "",
+            url: pin.url.clone(),
+            sha256: pin.sha256,
+            download_bytes: pin.download_bytes,
+            unpacked_limit: pin.unpacked_limit,
+        }
+    }
+}
+
+pub(super) fn stage_package(
+    handle: &Handle,
+    slot: Slot,
+    archives: Vec<ArchivePin>,
+    package: Package,
+
+    verify: impl FnOnce(&Slot, &Path) -> Result<(), Failure> + Send + 'static,
+) -> Result<InstallJob, Failure> {
+    let mut required = 0u64;
+    let mut sources = Vec::with_capacity(archives.len());
+    for archive in archives {
+        let transport = download_transport(&archive.url).ok_or(Failure::InvalidPin)?;
+        if archive.download_bytes == 0 || archive.unpacked_limit == 0 {
+            return Err(Failure::InvalidPin);
+        }
+        required = required
+            .saturating_add(archive.download_bytes)
+            .saturating_add(archive.unpacked_limit);
+        sources.push((archive, transport));
+    }
+    let staging = Staging {
+        sources,
+        package,
+        required,
+
+    };
+    let job = InstallJob {
+        state: Arc::new(Mutex::new(InstallProgress {
+            phase: InstallPhase::Downloading,
+            downloaded_bytes: 0,
+            total_bytes: staging.package.download_bytes,
+            failure: None,
+        })),
+        cancel: Arc::new(Notify::new()),
+        #[cfg(test)]
+        extraction_elapsed: Arc::default(),
+    };
+    let worker = job.clone();
+    let runtime = handle.clone();
+    handle.spawn_blocking(move || {
+        let stage = slot.path.join("stage");
+        let result = remove_dir(&stage).map_err(Failure::from).and_then(|()| {
+            let result = install(&runtime, &slot, &stage, staging, &worker, verify);
+            let _ = remove_dir(&stage);
+            result
+        });
+        drop(slot);
+        worker.finish(result);
+    });
+    Ok(job)
 }
 
 #[derive(Clone, Copy)]
@@ -156,20 +221,23 @@ fn install(
     runtime: &Handle,
     slot: &Slot,
     stage: &Path,
-    pin: PackagePin,
-    transport: Transport,
+    staging: Staging,
     job: &InstallJob,
+    verify: impl FnOnce(&Slot, &Path) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
+    let Staging {
+        sources,
+        package,
+        required,
+
+    } = staging;
     let mut inventory = slot.inventory()?;
     let packages = slot.path.join("packages");
-    slot.paths
-        .ensure_private_dir(&packages)
-        .map_err(|_| Failure::Storage)?;
+    slot.ensure_private_dir(&packages)?;
     // Persist the current index before removing directories that an older index
     // may still reference after a power loss.
     slot.sync_dir(&slot.path)?;
     prune_packages(&packages, &inventory)?;
-    let required = pin.download_bytes.saturating_add(pin.unpacked_limit);
     let available = slot
         .disk
         .disk_space(&slot.path)
@@ -183,18 +251,49 @@ fn install(
     }
     let bundle = stage.join("bundle");
     let unpacked = stage.join("unpacked");
-    slot.paths
-        .ensure_private_dir(&unpacked)
-        .map_err(|_| Failure::Storage)?;
-    let mut file = slot
-        .paths
-        .create_private_file(&bundle)
-        .map_err(|_| Failure::Storage)?;
+    slot.ensure_private_dir(&stage)?;
+    slot.ensure_private_dir(&unpacked)?;
+    let mut offset = 0;
+    for source in sources {
+        let pin = &source.0;
+        let dest = unpacked.join(pin.directory);
+        fs::create_dir_all(&dest)?;
+        job.phase(InstallPhase::Downloading)?;
+        offset += stage_archive(runtime, slot, &bundle, &dest, source, job, offset)?;
+    }
+
+    executable(&unpacked, &package.executable).map_err(|_| Failure::InvalidArchive)?;
+    verify(slot, &unpacked)?;
+    sync_tree(&unpacked, slot, job)?;
+
+    let destination = slot.package_dir(&package);
+    job.phase(InstallPhase::Publishing)?;
+    fs::rename(&unpacked, &destination)?;
+    inventory.staged = Some(package);
+    let result = slot
+        .sync_dir(&packages)
+        .and_then(|()| slot.save(INVENTORY, &inventory));
+    if result.is_err() {
+        let _ = remove_dir(&destination);
+    }
+    result
+}
+
+fn stage_archive(
+    runtime: &Handle,
+    slot: &Slot,
+    bundle: &Path,
+    dest: &Path,
+    (pin, transport): (ArchivePin, Transport),
+    job: &InstallJob,
+    offset: u64,
+) -> Result<u64, Failure> {
+    let mut file = slot.create_private_file(bundle)?;
     let digest = runtime.block_on(async {
         tokio::select! {
             biased;
             () = job.cancel.notified() => Err(Failure::Cancelled),
-            result = download(&pin, transport, &mut file, job) => result,
+            result = download(&pin, transport, &mut file, job, offset) => result,
         }
     })?;
     job.phase(InstallPhase::Verifying)?;
@@ -206,11 +305,7 @@ fn install(
     job.phase(InstallPhase::Extracting)?;
     #[cfg(test)]
     let extraction_started = std::time::Instant::now();
-    let extracted = extract_bundle(
-        CancellableReader(File::open(&bundle)?, job),
-        &unpacked,
-        &pin,
-    );
+    let extracted = extract_archive(CancellableReader(File::open(bundle)?, job), dest, &pin);
     #[cfg(test)]
     {
         *job.extraction_elapsed.lock().expect("extraction timing") =
@@ -218,35 +313,26 @@ fn install(
     }
     extracted?;
     fs::remove_file(bundle)?;
-    executable(&unpacked, &pin.executable).map_err(|_| Failure::InvalidArchive)?;
-    sync_tree(&unpacked, slot, job)?;
-
-    let package = Package {
-        version: pin.version,
-        sha256: pin.sha256,
-        download_bytes: pin.download_bytes,
-        executable: pin.executable,
-        directory: uuid::Uuid::now_v7(),
-    };
-    let destination = slot.package_dir(&package);
-    job.phase(InstallPhase::Publishing)?;
-    fs::rename(unpacked, &destination)?;
-    inventory.staged = Some(package);
-    let result = slot
-        .sync_dir(&packages)
-        .and_then(|()| slot.save(INVENTORY, &inventory));
-    if result.is_err() {
-        let _ = remove_dir(&destination);
-    }
-    result
+    Ok(pin.download_bytes)
 }
 
+struct Staging {
+    sources: Vec<(ArchivePin, Transport)>,
+    package: Package,
+    required: u64,
+}
+
+#[cfg(test)]
 pub(super) fn extract_bundle(
     archive: impl Read + Seek,
     dest: &Path,
     pin: &PackagePin,
 ) -> Result<(), Failure> {
-    let rule = Rule {
+    extract_archive(archive, dest, &ArchivePin::from(pin))
+}
+
+fn extract_archive(archive: impl Read + Seek, dest: &Path, pin: &ArchivePin) -> Result<(), Failure> {
+    let mut rule = Rule {
         strip_first: false,
         only: None,
         links: Links::Refuse,
@@ -254,32 +340,25 @@ pub(super) fn extract_bundle(
         total_limit: pin.unpacked_limit,
         stream_limit: pin.unpacked_limit,
     };
-    if pin.url.path().ends_with(".zip") {
-        // The zip reader keeps the tar reader's rules (archive/zip.rs).
-        return extract_zip(
-            archive,
-            dest,
-            &Rule {
-                links: Links::WithinArchive,
-                ..rule
-            },
-        )
-        .map_err(|_| Failure::InvalidArchive);
-    }
-    if pin.url.path().ends_with(".tar.zst") {
-        let decoder = ruzstd::decoding::StreamingDecoder::new(archive)
-            .map_err(|_| Failure::InvalidArchive)?;
-        return crate::homes::provision::archive::extract_tar_stream(
-            decoder,
-            dest,
-            &Rule {
-                links: Links::WithinArchive,
-                ..rule
-            },
-        )
-        .map_err(|_| Failure::InvalidArchive);
-    }
-    extract_tgz_stream(archive, dest, &rule).map_err(|_| Failure::InvalidArchive)
+    let result = match pin.format {
+        ArchiveFormat::TarGz { internal_links } => {
+            if internal_links {
+                rule.links = Links::WithinArchive;
+            }
+            extract_tgz_stream(archive, dest, &rule)
+        }
+        ArchiveFormat::TarZst => {
+            let decoder = ruzstd::decoding::StreamingDecoder::new(archive)
+                .map_err(|_| Failure::InvalidArchive)?;
+            rule.links = Links::WithinArchive;
+            crate::homes::provision::archive::extract_tar_stream(decoder, dest, &rule)
+        }
+        ArchiveFormat::Zip { links } => {
+            rule.links = links;
+            extract_zip(archive, dest, &rule)
+        }
+    };
+    result.map_err(|_| Failure::InvalidArchive)
 }
 
 fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), Failure> {
@@ -307,10 +386,11 @@ fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), F
 }
 
 async fn download(
-    pin: &PackagePin,
+    pin: &ArchivePin,
     transport: Transport,
     file: &mut File,
     job: &InstallJob,
+    offset: u64,
 ) -> Result<[u8; 32], Failure> {
     #[expect(deprecated, reason = "use ADE's existing ring TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -357,7 +437,7 @@ async fn download(
         job.state
             .lock()
             .expect("runtime install progress")
-            .downloaded_bytes = received;
+            .downloaded_bytes = offset + received;
     }
     if received != pin.download_bytes {
         return Err(Failure::Download);
@@ -372,12 +452,24 @@ pub(super) fn executable(folder: &Path, path: &Path) -> Result<std::path::PathBu
     let file = folder.join(path);
     let metadata = fs::symlink_metadata(&file)?;
     let bits = ade_platform::permission_bits(&metadata);
-    // Windows has no mode bits (`permission_bits` reads 0): any regular file runs there.
+    // Windows has no mode bits (permission_bits reads 0).
     let owner_runs = bits & 0o100 != 0 || (bits == 0 && ade_platform::is_runnable_file(&file));
-    if !metadata.is_file() || !owner_runs {
+    if !metadata.is_file() || ade_platform::is_link(&metadata) || !owner_runs {
         return Err(Failure::Storage);
     }
     Ok(file)
+}
+
+impl PackagePin {
+    fn package(&self) -> Package {
+        Package {
+            version: self.version.clone(),
+            sha256: self.sha256,
+            download_bytes: self.download_bytes,
+            executable: self.executable.clone(),
+            directory: uuid::Uuid::now_v7(),
+        }
+    }
 }
 
 struct CancellableReader<'a>(File, &'a InstallJob);
