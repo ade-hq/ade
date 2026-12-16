@@ -3,10 +3,10 @@ import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
 import { unavailableUsage } from "./core-usage";
 
-test("usage only suggests an update for a demonstrably older core", () => {
+test("phone usage only suggests an update for a known older core", () => {
   const own = "0.1.0-100+0123456789ab";
   const message = (core: string | null) =>
-    unavailableUsage({ own, core, remedy: "restart" });
+    unavailableUsage("phone", { own, core, remedy: "restart" });
   const older = message("0.1.0-99+abcdef012345");
   expect(en.usage.problems[older]).toContain("Update or restart");
   expect(ru.usage.problems[older]).toContain("Обновите или перезапустите");
@@ -26,5 +26,9 @@ test("usage only suggests an update for a demonstrably older core", () => {
       "Это устройство не получило доступ к лимитам и расходу.",
     );
   }
-  expect(unavailableUsage(null)).toBe("unsupported");
+  expect(unavailableUsage("phone", null)).toBe("unsupported");
+});
+
+test("owner usage suggests an update if the core lacks usage operations", () => {
+  expect(unavailableUsage("owner", null)).toBe("older_core");
 });

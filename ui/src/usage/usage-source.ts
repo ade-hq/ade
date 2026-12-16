@@ -19,7 +19,7 @@ export type Rate = SpendResult["rates"][number];
 export type UsageProblem =
   /** This connection has no access to these operations. */
   | "unsupported"
-  /** Usage is unavailable and the running core predates the app build. */
+  /** The running core does not support the app's usage operations. */
   | "older_core"
   | "offline"
   /** The result is above the frame limit; the core never sends a shorter list. */

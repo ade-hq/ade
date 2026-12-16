@@ -44,8 +44,11 @@ type Subscribe = Pick<Args<"events.subscribe">, "topics" | "project_id">;
 const USAGE_FEATURE = "usage";
 
 export function unavailableUsage(
+  principal: Wire["welcome"]["principal"]["kind"],
   build: BuildCheck | null,
 ): "unsupported" | "older_core" {
+  // The owner gets usage whenever the core supports these operations.
+  if (principal === "owner") return "older_core";
   // The package release is the RPM workflow's run number. Development
   // builds and commit hashes do not give us an ordering.
   const release = (id: string | null) =>
@@ -252,8 +255,12 @@ export function createCoreUsageSource(
       pending: () => key() !== null && current()?.key !== key(),
       problem: () => {
         const found = problem();
-        if (found === "unsupported")
-          return unavailableUsage(core.core.buildCheck());
+        const client = core.currentClient();
+        if (found === "unsupported" && client)
+          return unavailableUsage(
+            client.welcome.principal.kind,
+            core.core.buildCheck(),
+          );
         return (
           found ??
           (current() === undefined && core.core.connection().state === "failed"
