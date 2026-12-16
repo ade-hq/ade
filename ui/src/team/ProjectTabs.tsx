@@ -3,17 +3,20 @@
 // replaces the history entry, so Back still leaves the project.
 import {
   For,
+  createEffect,
   createMemo,
   createUniqueId,
   onCleanup,
   onSettled,
   type Accessor,
 } from "solid-js";
+import { ChevronLeft } from "../components/icons";
 import { readRegistry, type Registry } from "../registry";
 import { strings } from "../strings";
 import {
   AgentsIcon,
   BranchIcon,
+  ChevronRight,
   CodeIcon,
   GearIcon,
   GridIcon,
@@ -141,26 +144,53 @@ export function createProjectTabs(
 /** ARIA tabs: arrow keys, Home and End move and select; Tab leaves the bar. */
 export function ProjectTabBar(props: { tabs: ProjectTabs }) {
   const buttons: Partial<Record<ProjectTab, HTMLButtonElement>> = {};
+  let frame: HTMLDivElement | undefined;
   let row: HTMLDivElement | undefined;
 
-  // ADE-82: a row that scrolls says so with a fade on each side that has
-  // more tabs. The side is measured, since the page under the row is not one
-  // colour a cover could match (ADE-206's aura).
-  // Any overflow counts: a row a pixel too wide still hides part of a tab.
   const showMore = () => {
     if (!row) return;
-    const start = Math.abs(row.scrollLeft);
+    const start = row.scrollLeft;
     row.toggleAttribute("data-more-start", start > 0.5);
     row.toggleAttribute(
       "data-more-end",
       row.scrollWidth - row.clientWidth - start > 0.5,
     );
   };
-  const observer = new ResizeObserver(showMore);
+
+  const revealSelected = (tab: ProjectTab) => {
+    const button = buttons[tab];
+    if (!row || !button) return;
+    const viewport = row.getBoundingClientRect();
+    const target = button.getBoundingClientRect();
+    const padding = parseFloat(getComputedStyle(row).scrollPaddingLeft);
+    const left = target.left - viewport.left - padding;
+    const right = target.right - viewport.right + padding;
+    // Scroll just the tabs. Opening a deep link must leave the pane in place.
+    if (left < 0) row.scrollLeft += left;
+    else if (right > 0) row.scrollLeft += right;
+    showMore();
+  };
+
+  const updateLayout = () => {
+    if (!frame || !row) return;
+    // Compare with the whole frame so reserving space for the arrows does not
+    // keep them visible after the tabs fit again.
+    frame.toggleAttribute("data-overflow", row.scrollWidth > frame.clientWidth);
+    revealSelected(props.tabs.selected());
+  };
+  const observer = new ResizeObserver(updateLayout);
   onCleanup(() => observer.disconnect());
-  // Measured once the row is in the page, then on every resize of the row
-  // or a tab.
-  onSettled(showMore);
+  onSettled(updateLayout);
+  createEffect(
+    () => [props.tabs.entries, props.tabs.selected()] as const,
+    updateLayout,
+  );
+
+  const scrollTabs = (direction: -1 | 1) => {
+    if (!row) return;
+    row.scrollLeft += direction * row.clientWidth;
+    showMore();
+  };
 
   const onKey = (event: KeyboardEvent, from: ProjectTab) => {
     const projectTabs = props.tabs.entries.map((entry) => entry.id);
@@ -179,45 +209,76 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
     if (!next) return;
     event.preventDefault();
     props.tabs.select(next);
-    buttons[next]?.focus();
+    buttons[next]?.focus({ preventScroll: true });
   };
 
   return (
     <div
-      class="project-tabs"
-      role="tablist"
-      aria-label={text.label}
+      class="project-tabs-frame"
       ref={(element) => {
-        row = element;
+        frame = element;
         observer.observe(element);
       }}
-      onScroll={showMore}
     >
-      <For each={props.tabs.entries}>
-        {({ id: tab, icon: Icon, titleKey }) => {
-          const selected = () => props.tabs.selected() === tab;
-          return (
-            <button
-              type="button"
-              role="tab"
-              class="project-tab"
-              id={props.tabs.ids(tab).tab}
-              aria-controls={props.tabs.ids(tab).panel}
-              aria-selected={selected() ? "true" : "false"}
-              tabindex={selected() ? 0 : -1}
-              ref={(element) => {
-                buttons[tab] = element;
-                observer.observe(element);
-              }}
-              onClick={() => props.tabs.select(tab)}
-              onKeyDown={(event) => onKey(event, tab)}
-            >
-              <Icon />
-              <span>{text.tabs[titleKey]}</span>
-            </button>
-          );
-        }}
-      </For>
+      <button
+        class="icon-button project-tabs-scroll project-tabs-scroll-start"
+        type="button"
+        aria-label={text.scrollStart}
+        title={text.scrollStart}
+        tabindex="-1"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => scrollTabs(-1)}
+      >
+        <ChevronLeft />
+      </button>
+      <div
+        class="project-tabs"
+        role="tablist"
+        aria-label={text.label}
+        ref={(element) => (row = element)}
+        onScroll={showMore}
+      >
+        <For each={props.tabs.entries}>
+          {({ id: tab, icon: Icon, titleKey }) => {
+            const selected = () => props.tabs.selected() === tab;
+            return (
+              <button
+                type="button"
+                role="tab"
+                class="project-tab"
+                id={props.tabs.ids(tab).tab}
+                aria-controls={props.tabs.ids(tab).panel}
+                aria-selected={selected() ? "true" : "false"}
+                tabindex={selected() ? 0 : -1}
+                ref={(element) => {
+                  buttons[tab] = element;
+                  observer.observe(element);
+                  onCleanup(() => {
+                    observer.unobserve(element);
+                    delete buttons[tab];
+                  });
+                }}
+                onClick={() => props.tabs.select(tab)}
+                onKeyDown={(event) => onKey(event, tab)}
+              >
+                <Icon />
+                <span>{text.tabs[titleKey]}</span>
+              </button>
+            );
+          }}
+        </For>
+      </div>
+      <button
+        class="icon-button project-tabs-scroll project-tabs-scroll-end"
+        type="button"
+        aria-label={text.scrollEnd}
+        title={text.scrollEnd}
+        tabindex="-1"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => scrollTabs(1)}
+      >
+        <ChevronRight />
+      </button>
     </div>
   );
 }

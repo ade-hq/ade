@@ -368,6 +368,10 @@ button.primary .icon {
   color: inherit;
 }
 
+.sections .section-link {
+  gap: var(--space-2);
+}
+
 /* A label never runs out of the rail: it ends in an ellipsis instead. */
 .section-link > span {
   min-inline-size: 0;

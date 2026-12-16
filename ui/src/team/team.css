@@ -4,15 +4,44 @@
 /* The project page's tab bar and panels (ProjectTabs.tsx). One line of tabs;
    where they do not fit, the bar scrolls sideways instead of wrapping. */
 
+.project-tabs-frame {
+  display: flex;
+  align-items: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
 /* Chips, as the projects' filter (shell.css): glass pills, the selected
    one in the accent's gradient, each pill 36 px tall inside its 44 px
    target. */
 .project-tabs {
+  --tab-fade: 2rem;
   display: flex;
+  flex: 1;
+  min-inline-size: 0;
   gap: 0.375rem;
   overflow-x: auto;
   overscroll-behavior-x: contain;
+  scroll-padding-inline: var(--tab-fade);
   scrollbar-width: thin;
+}
+
+.project-tabs-frame > .project-tabs-scroll {
+  display: none;
+  background: var(--surface-raised);
+  color: var(--text);
+  visibility: hidden;
+}
+
+.project-tabs-frame[data-overflow] > .project-tabs-scroll {
+  display: grid;
+}
+
+.project-tabs-frame:has(> .project-tabs[data-more-start])
+  > .project-tabs-scroll-start,
+.project-tabs-frame:has(> .project-tabs[data-more-end])
+  > .project-tabs-scroll-end {
+  visibility: visible;
 }
 
 .project-tab {
@@ -2320,9 +2349,7 @@ textarea.role-input {
   }
 }
 
-/* ADE-82: a narrow pane keeps all eight tabs in view (they were clipped at
-   1440 with the rail and the project list beside), and a row that still
-   scrolls shows it: a fade on the side that has more. */
+/* A narrow pane fits more tabs beside the open sections and projects. */
 @container (max-width: 62rem) {
   .pane .project-tabs > .project-tab {
     gap: var(--space-1);
@@ -2332,19 +2359,27 @@ textarea.role-input {
 
 /* ProjectTabs.tsx marks the sides that have more tabs. */
 .project-tabs[data-more-start] {
-  mask-image: linear-gradient(to right, transparent, var(--text) 2rem);
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    var(--text) var(--tab-fade)
+  );
 }
 
 .project-tabs[data-more-end] {
-  mask-image: linear-gradient(to left, transparent, var(--text) 2rem);
+  mask-image: linear-gradient(
+    to left,
+    transparent,
+    var(--text) var(--tab-fade)
+  );
 }
 
 .project-tabs[data-more-start][data-more-end] {
   mask-image: linear-gradient(
     to right,
     transparent,
-    var(--text) 2rem,
-    var(--text) calc(100% - 2rem),
+    var(--text) var(--tab-fade),
+    var(--text) calc(100% - var(--tab-fade)),
     transparent
   );
 }

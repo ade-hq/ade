@@ -1189,6 +1189,8 @@ export const en = {
 
   projectTabs: {
     label: "Project tabs",
+    scrollStart: "Scroll to earlier project tabs",
+    scrollEnd: "Scroll to more project tabs",
     tabs: {
       overview: "Overview",
       tasks: "Tasks",

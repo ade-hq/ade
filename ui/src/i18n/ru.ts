@@ -1175,6 +1175,8 @@ export const ru: typeof en = {
   /** The project page's tabs; the team's views live in «Задачи» and «Агенты». */
   projectTabs: {
     label: "Разделы проекта",
+    scrollStart: "Прокрутить к предыдущим разделам проекта",
+    scrollEnd: "Прокрутить к следующим разделам проекта",
     tabs: {
       overview: "Обзор",
       tasks: "Задачи",

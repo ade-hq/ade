@@ -60,7 +60,7 @@
   --radius-card: 1.125rem;
   --touch-target: 44px;
   --rail-width: clamp(17rem, 22vw, 22rem);
-  --sections-width: 13.5rem;
+  --sections-width: 14rem;
   --accent-gradient: linear-gradient(
     100deg,
     var(--accent-primary) 10%,
