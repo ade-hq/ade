@@ -6,7 +6,9 @@ import type {
 } from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
+  agentTerminal,
   epoch,
+  leadRole,
   teamProject,
   terminals,
   workerTerminal,
@@ -15,10 +17,18 @@ import {
 type Setup = FixtureBuild & {
   project: Common_Project;
   terminal: Common_Terminal;
+  alternate?: Common_Terminal;
   locale: "ru" | "en";
 };
 
-function bridge({ build, desktop, project, terminal, locale }: Setup) {
+function bridge({
+  build,
+  desktop,
+  project,
+  terminal,
+  alternate,
+  locale,
+}: Setup) {
   localStorage.setItem("ade.ui.language.v1", locale);
   const at = "2026-12-16T04:00:00Z";
   const core = {
@@ -56,6 +66,7 @@ function bridge({ build, desktop, project, terminal, locale }: Setup) {
     projects_root: "/projects",
   };
   const callbacks = new Map<number, (message: unknown) => void>();
+  const openTerminals = alternate ? [terminal, alternate] : [terminal];
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let channel: ((message: unknown) => void) | undefined;
@@ -156,7 +167,7 @@ function bridge({ build, desktop, project, terminal, locale }: Setup) {
               snapshot: {
                 core: status,
                 projects: [project],
-                terminals: [terminal],
+                terminals: openTerminals,
                 operations: [],
                 worktrees: [],
                 accounts: [],
@@ -164,7 +175,7 @@ function bridge({ build, desktop, project, terminal, locale }: Setup) {
             });
             break;
           case "terminal.list":
-            reply(frame.id, { terminals: [terminal] });
+            reply(frame.id, { terminals: openTerminals });
             break;
           case "account.list":
             reply(frame.id, { accounts: [] });
@@ -246,23 +257,29 @@ function bridge({ build, desktop, project, terminal, locale }: Setup) {
   });
 }
 
-async function open(page: Page, width: number, locale: "ru" | "en") {
+async function open(
+  page: Page,
+  width: number,
+  locale: "ru" | "en",
+  addAlternate = false,
+) {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing Claude tab fixture");
+  const agent = {
+    ...source.agent,
+    state: "waiting_input",
+    notes: ["managed_dialogue"],
+    session: {
+      ...source.agent.session,
+      verification: "verified",
+      resumable: true,
+    },
+  } satisfies NonNullable<Common_Terminal["agent"]>;
   const terminal: Common_Terminal = {
     ...source,
     title: locale === "ru" ? "Разработка" : "Development",
     title_user: locale === "ru" ? "Разработка" : "Development",
-    agent: {
-      ...source.agent,
-      state: "waiting_input",
-      notes: ["managed_dialogue"],
-      session: {
-        ...source.agent.session,
-        verification: "verified",
-        resumable: true,
-      },
-    },
+    agent,
   };
   const project = {
     ...teamProject,
@@ -272,6 +289,22 @@ async function open(page: Page, width: number, locale: "ru" | "en") {
   await addCoreBridge(page, bridge, {
     project,
     terminal: { ...terminal, output_epoch: epoch },
+    ...(addAlternate
+      ? {
+          alternate: {
+            ...terminal,
+            id: agentTerminal,
+            position: terminal.position + 1,
+            title: "Review",
+            title_user: "Review",
+            agent: {
+              ...agent,
+              role_id: leadRole,
+              session: { ...agent.session, id: leadRole },
+            },
+          },
+        }
+      : {}),
     locale,
   });
   await page.goto(
@@ -322,7 +355,7 @@ test("a draft survives mail, a permission decision and a lost send reply", async
   await page.evaluate(() =>
     (window as unknown as { ADE_MANAGED_MAIL: () => void }).ADE_MANAGED_MAIL(),
   );
-  await expect(page.getByText("ADE inbox notice · Running")).toBeVisible();
+  await expect(page.getByText("Inbox notice · Running")).toBeVisible();
   await page.getByRole("button", { name: "Allow once" }).click();
   await expect(draft).toHaveValue("My unfinished draft");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -336,4 +369,17 @@ test("a draft survives mail, a permission decision and a lost send reply", async
   await expect(
     page.getByRole("button", { name: "Send", exact: true }),
   ).toBeEnabled();
+});
+
+test("each managed agent tab owns its draft", async ({ page }) => {
+  await open(page, 1440, "en", true);
+  const draft = page.getByRole("textbox", { name: "Message to agent" });
+  await draft.fill("Development draft");
+  await page.getByRole("tab", { name: /Review/ }).click();
+  await expect(draft).toHaveValue("");
+  await draft.fill("Review draft");
+  await page.getByRole("tab", { name: /Development/ }).click();
+  await expect(draft).toHaveValue("Development draft");
+  await page.getByRole("tab", { name: /Review/ }).click();
+  await expect(draft).toHaveValue("Review draft");
 });

@@ -1014,14 +1014,14 @@ export const ru: typeof en = {
     },
     dialogue: {
       composer: {
-        enable: "Писать агенту из ADE",
+        enable: "Писать в диалоге",
         label: "Сообщение агенту",
         send: "Отправить",
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
         offline: "Ожидаем Claude Code",
         message: "Сообщение",
-        mail: "Уведомление о почте ADE",
+        mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,
         allow: "Разрешить один раз",
         deny: "Отклонить",

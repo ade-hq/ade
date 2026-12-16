@@ -861,8 +861,14 @@ export function ProjectTerminals(props: {
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;
                   }}
                 >
-                  <Show when={managed()}>
-                    <ManagedComposer client={client} terminal={current()} />
+                  <Show when={managed() ? current().id : undefined} keyed>
+                    {(id) => (
+                      <ManagedComposer
+                        client={client}
+                        terminal={current()}
+                        terminalId={id}
+                      />
+                    )}
                   </Show>
                   <Show
                     when={
