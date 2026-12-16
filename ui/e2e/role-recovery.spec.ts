@@ -29,7 +29,7 @@ const labels = {
     ade: "adehq",
     outside: "Запуск вне adehq",
     drained:
-      "Запуск вне adehq и его перезапуск после сбоев выключены, все запущенные им процессы этой роли завершились",
+      "Запуск вне adehq и его перезапуск после сбоев выключены, уже начатые ими запуски закончились, и все запущенные ими процессы этой роли завершились",
     save: "Сохранить",
   },
   en: {
@@ -43,7 +43,7 @@ const labels = {
     ade: "adehq",
     outside: "A launcher outside adehq",
     drained:
-      "The outside launcher and its crash watch are off, and every process it started for this role has exited",
+      "The outside launcher and its crash watch are off, the launches they had already started have finished, and every process they started for this role has exited",
     save: "Save",
   },
 } as const;

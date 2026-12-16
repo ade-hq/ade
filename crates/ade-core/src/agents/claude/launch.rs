@@ -50,6 +50,20 @@ pub struct LaunchAccount {
     pub client_version: Option<String>,
 }
 
+/// The home a launch on this account names: `None` for the client's default
+/// home, the account's canonical folder otherwise. A resume looks for the
+/// saved transcript there, and so does the takeback of an outside session.
+pub(crate) fn launch_home(
+    account: &crate::wire::accounts::Account,
+) -> Result<Option<PathBuf>, Error<ErrorCode>> {
+    if account.home.location == HomeLocation::ClientDefault {
+        return Ok(None);
+    }
+    Ok(Some(PathBuf::from(
+        account.home.canonical_path.clone().ok_or_else(internal)?,
+    )))
+}
+
 impl LaunchAccount {
     pub(crate) fn resolve(
         service: &Service,
@@ -71,13 +85,7 @@ impl LaunchAccount {
                 failure
             })?;
         let account = resolution.account;
-        let home = if account.home.location == HomeLocation::ClientDefault {
-            None
-        } else {
-            Some(PathBuf::from(
-                account.home.canonical_path.ok_or_else(internal)?,
-            ))
-        };
+        let home = launch_home(&account)?;
         let platform = &service.platform;
         let (program, client_version) = if args.client == AccountClient::OpenCode2 {
             let home = home

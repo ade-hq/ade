@@ -8,7 +8,7 @@ pub use super::memory::MemoryAttach;
 pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
-pub(crate) use launch::{random_uuid, version_at_least};
+pub(crate) use launch::{launch_home, random_uuid, version_at_least};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{

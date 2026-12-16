@@ -4734,7 +4734,7 @@ export const en = {
       dutyRole: "Which duty role",
       dutyDefault: "The project's duty role",
       drained:
-        "The outside launcher and its crash watch are off, and every process it started for this role has exited",
+        "The outside launcher and its crash watch are off, the launches they had already started have finished, and every process they started for this role has exited",
       drainedHint:
         "adehq then checks that it sees the session and only then takes it back, so two launchers never run it at once.",
       authorities: {
