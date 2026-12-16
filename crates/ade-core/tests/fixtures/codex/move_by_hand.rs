@@ -608,3 +608,41 @@ fn a_verified_codex_relaunch_refuses_another_account_before_admission() {
     assert!(reply["error"]["details"].get("move_id").is_none());
     setup.still_running();
 }
+
+/// recovery.md, account at admission (ADE-274): an unattended recovery
+/// launches Codex on the billing route its check proved, as an automatic move
+/// does: the shell's API key fallback stripped and the checked provider pinned.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn an_unattended_codex_recovery_launches_on_the_checked_subscription_route() {
+    let mut setup = MoveFixture::new(10, false, false);
+    let (source_env, _) = setup.launches.recv_timeout(BOUND).unwrap();
+    let shell_key = OsStr::new("OPENAI_API_KEY");
+    assert!(source_env.get(shell_key).is_some());
+    setup.at_limit();
+    poll("resumable Codex rollout", || {
+        let tab = &setup.fixture.listed()[0];
+        (tab["agent"]["session"]["resumable"] == true).then_some(())
+    });
+    let role = setup.started["role"]["id"].clone();
+    ok(setup.fixture.read(
+        "role.recovery.set",
+        json!({"role_id":role,"on_reboot":true,"on_reset":true,"on_crash":true,
+               "authority":"ade","expect_revision":0}),
+    ));
+    let started = setup.started.clone();
+    setup.fixture.recover(&started, true, || {});
+    let (env, args) = setup
+        .launches
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert!(
+        args.windows(2).any(|pair| pair == ["resume", SESSION_ID]),
+        "{args:?}"
+    );
+    assert!(env.get(shell_key).is_none());
+    assert_eq!(args[..2], ["-c", "model_provider=\"openai\""], "{args:?}");
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["generation"], 2);
+    assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
+}

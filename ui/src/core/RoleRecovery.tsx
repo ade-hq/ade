@@ -75,7 +75,8 @@ export function RecoveryForm(props: {
   const [duty, setDuty] = createSignal(saved?.duty_role_id ?? "");
   const [drained, setDrained] = createSignal(false);
   // Taking the session from an outside launcher needs the owner's word that
-  // it is off and drained (recovery.md, one recovery authority).
+  // it and its crash watch are off and its processes have exited
+  // (recovery.md, one recovery authority).
   const leavingOutside = () =>
     current()?.authority === "outside" && authority() !== "outside";
   const [busy, setBusy] = createSignal(false);
