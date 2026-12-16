@@ -577,6 +577,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
+    const CURRENT: u32 = 18;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
@@ -641,7 +642,7 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = ade_core::store::Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(18));
+    assert_eq!(status.schema_version, Some(CURRENT));
     let after = Connection::open(&database).unwrap();
     let backup_name: String = after
         .query_row(
@@ -682,11 +683,11 @@ fn populated_store_preserves_creations_and_admits_the_clone_kind() {
             })
             .unwrap()
     };
-    assert_eq!(backups(&after), 4);
+    assert_eq!(backups(&after), CURRENT - PREVIOUS);
     drop(store);
     let reopened = ade_core::store::Store::open(paths, &guard).unwrap();
     assert_eq!(reopened.status().unwrap().last_backup, status.last_backup);
-    assert_eq!(backups(&after), 4);
+    assert_eq!(backups(&after), CURRENT - PREVIOUS);
 }
 
 #[test]
