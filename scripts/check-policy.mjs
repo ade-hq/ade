@@ -1,7 +1,9 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { parseSync } from "vite";
+import { verifyBrowserShards } from "./ci/browser-shards.mjs";
 import {
   chooseLane,
   diagnosticJobs,
@@ -919,14 +921,123 @@ function checkGateName(file, workflow, jobs) {
     );
 }
 
+function browserMatrixShards(matrix, lane) {
+  const expression =
+    typeof matrix?.shard === "string" &&
+    matrix.shard.trim().match(/^\$\{\{\s*fromJSON\(([\s\S]*)\)\s*\}\}$/)?.[1];
+  if (!expression || Object.keys(matrix).length !== 1) return;
+  try {
+    return JSON.parse(
+      evaluate(expression, { needs: { plan: { outputs: { lane } } } }),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+function requireBrowserShardGate(jobs) {
+  const gate = jobs.gate;
+  for (const id of ["browser-webkit", "browser-chromium"]) {
+    const matrix = jobs[id]?.strategy?.matrix;
+    assert.deepEqual(
+      browserMatrixShards(matrix, "full"),
+      ["1", "2"],
+      `${id} must use two shards in the full lane`,
+    );
+    assert.deepEqual(
+      browserMatrixShards(matrix, "dispatch"),
+      ["all"],
+      `${id} must use one job outside the full lane`,
+    );
+    assert.ok(gate?.needs?.includes(id), `gate must need ${id}`);
+  }
+
+  const fullLaneStep = (step) =>
+    step.if === "needs.plan.outputs.lane == 'full'" &&
+    !step["continue-on-error"];
+  const steps = gate?.steps ?? [];
+  const download = steps.findIndex(
+    (step) =>
+      fullLaneStep(step) &&
+      step.uses?.startsWith("actions/download-artifact@") &&
+      step.with?.pattern === "ade-shard-selection-*" &&
+      step.with.path === "${{ runner.temp }}/ade-browser-selections" &&
+      !step.with["merge-multiple"],
+  );
+  assert.ok(
+    download >= 0,
+    "gate must download the browser test selections in the full lane",
+  );
+  const verify = steps.findIndex(
+    (step) =>
+      fullLaneStep(step) &&
+      step.run?.trim() ===
+        'node scripts/ci/browser-shards.mjs "$RUNNER_TEMP/ade-browser-selections"',
+  );
+  assert.ok(
+    verify > download,
+    "gate must verify browser test selections after downloading them",
+  );
+}
+
+function checkBrowserShardGate(file, jobs) {
+  try {
+    requireBrowserShardGate(jobs);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  const missingVerifier = structuredClone(jobs);
+  missingVerifier.gate.steps = missingVerifier.gate.steps.filter(
+    (step) => !step.run?.includes("scripts/ci/browser-shards.mjs"),
+  );
+  assert.throws(
+    () => requireBrowserShardGate(missingVerifier),
+    /must verify browser test selections/,
+  );
+
+  const oneShard = structuredClone(jobs);
+  oneShard["browser-webkit"].strategy.matrix = {
+    shard:
+      "${{ fromJSON(needs.plan.outputs.lane == 'full' && '[\"1\"]' || '[\"all\"]') }}",
+  };
+  assert.throws(
+    () => requireBrowserShardGate(oneShard),
+    /browser-webkit must use two shards/,
+  );
+
+  const missingDownload = structuredClone(jobs);
+  missingDownload.gate.steps = missingDownload.gate.steps.filter(
+    (step) => !step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.throws(
+    () => requireBrowserShardGate(missingDownload),
+    /must download the browser test selections/,
+  );
+}
+
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
   if (quick && Object.keys(workflow.on ?? {}).join() !== "push")
     fail(file, "quick must only trigger on a work branch push");
   if (!quick) {
+    checkBrowserShardGate(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
       fail(file, "dispatch must offer exactly the diagnostic jobs");
+
+    const baseline = ["a", "b", "c"];
+    const first = { baseline, selected: ["a", "c"] };
+    const second = { baseline, selected: ["b"] };
+    assert.equal(verifyBrowserShards(first, second), 3);
+    assert.throws(
+      () => verifyBrowserShards({ ...first, selected: ["a"] }, second),
+      /Missing test IDs: c/,
+    );
+    assert.throws(
+      () => verifyBrowserShards(first, { ...second, selected: ["b", "c"] }),
+      /Duplicate test ID c/,
+    );
   }
 
   const work = "refs/heads/DXVSI/task";

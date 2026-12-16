@@ -10,6 +10,15 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  reporter:
+    process.env.ADE_BROWSER_TIMINGS === "1"
+      ? [
+          [
+            fileURLToPath(new URL("./browser-reporter.ts", import.meta.url)),
+            { root },
+          ],
+        ]
+      : undefined,
   outputDir: "../artifacts/browser",
   forbidOnly: true,
   workers: 1,
