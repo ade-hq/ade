@@ -124,8 +124,25 @@ impl Fixture {
         fs::write(&self.accounts, json!({
             "claudeReserve": false,
             "alertCommand": ["never-run-source-command"],
+            "codexBin": self.home.join("auth.json"),
+            "wtClean": {"otherTeams": false},
+            "randomLane": {"enabled": false, "weights": {"codex": 1}},
+            "newWorkerRoomPct": 2,
+            "limits": {
+                "journalBytes": 67108864, "journalRows": 1000000,
+                "archiveManifestBytes": 4194304, "etaSnapshotBytes": 2097152,
+                "limitsSummaryBytes": 262144, "waitReportBytes": 4194304,
+                "waitReportLineChars": 2000, "failoverScanBytes": 33554432,
+                "failoverLineBytes": 4194304, "failoverRanScanBytes": 268435456,
+                "failoverRanLineChars": 16777216, "failoverPrecloseBytes": 1048576,
+                "failoverStopTailBytes": 524288, "citeReportBytes": 1048576,
+                "mergeGuardFlagBytes": 1048576, "taskFileBytes": 1048576,
+                "taskIssuesBytes": 16777216, "ownerStateBytes": 1048576,
+                "digestLineBytes": 1048576, "unitMemory": {"model-route-eta.service": "4G"}
+            },
             "accounts": [
                 {"id":"work","client":"codex","codexHome":self.home,"reservePct":5.5,
+                 "weeklyUnits":20,"hours":{"from":"08:00","to":"20:00","utcOffset":"+07:00"},
                  "owner":PRIVATE_MARKER,"note":PRIVATE_MARKER,"credits":{"note":PRIVATE_MARKER}},
                 {"id":"metered","client":"openai-api","api":{"keyFile":self.home.join("auth.json"),"paused":false}},
                 {"id":"missing","client":"claude","configDir":self.home.join("missing-home")}
@@ -239,6 +256,27 @@ fn previews_and_commits_confirmed_choices_once() {
     let unused_inputs = mark_unused_paths(&fixture);
     let initial = fixture.preview(fixture.args());
     assert_eq!(initial["ready"], false);
+    assert_eq!(
+        initial["not_imported"],
+        json!([
+            "accounts.json/accounts[]/api",
+            "accounts.json/accounts[]/credits",
+            "accounts.json/accounts[]/hours",
+            "accounts.json/accounts[]/note",
+            "accounts.json/accounts[]/owner",
+            "accounts.json/accounts[]/weeklyUnits",
+            "accounts.json/alertCommand",
+            "accounts.json/claudeReserve",
+            "accounts.json/codexBin",
+            "accounts.json/limits",
+            "accounts.json/newWorkerRoomPct",
+            "accounts.json/randomLane",
+            "accounts.json/wtClean",
+            "compact.json/projects[]/decisions",
+            "compact.json/sessions[]/read[]/note",
+        ])
+    );
+    assert!(!initial.to_string().contains("auth.json"));
     assert_eq!(initial["accounts"][1]["disposition"], "deferred");
     assert_eq!(initial["accounts"][2]["issue"], "home_unavailable");
     assert_eq!(initial["roles"][0]["session_id"], FIRST_SESSION);
@@ -335,6 +373,29 @@ fn previews_and_commits_confirmed_choices_once() {
 }
 
 #[test]
+fn runtime_timestamps_do_not_invalidate_the_reviewed_import() {
+    let mut fixture = Fixture::new();
+    let initial = fixture.preview(fixture.choices());
+    assert_eq!(fixture.confirm(&initial)["ok"], true);
+
+    let mut choices = fixture.choices();
+    choices["choices"]["accounts"][0]["ceiling"] = json!(93);
+    let plan = fixture.preview(choices);
+    assert_eq!(plan["ready"], true);
+    fixture
+        .database()
+        .execute_batch(
+            "UPDATE accounts SET updated_at = updated_at + 1;
+             UPDATE roles SET updated_at = updated_at + 1;",
+        )
+        .unwrap();
+    assert_eq!(
+        fixture.confirm(&plan)["result"],
+        json!({"accounts":1,"pins":0,"roles":0})
+    );
+}
+
+#[test]
 fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
     let mut fixture = Fixture::new();
     let initial = fs::read(&fixture.accounts).unwrap();
@@ -354,6 +415,11 @@ fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
         (
             r#"{"accounts":[{"id":"one","client":"codex"},{"id":"one","client":"codex"}]}"#.into(),
             "empty_or_duplicate_id",
+        ),
+        (
+            r#"{"limits":{"waitReportLineChars":1.5},"accounts":[{"id":"one","client":"codex"}]}"#
+                .into(),
+            "expected_safe_integer",
         ),
         (
             format!(

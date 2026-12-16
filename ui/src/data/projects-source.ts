@@ -396,7 +396,6 @@ export interface AccountActions {
   list(): readonly Common_Account[];
   /** `rescan` walks the folders again; otherwise a scan under ten minutes old answers. */
   detect(rescan?: boolean): Promise<Result<"account.detect">>;
-  /** What the client says a folder without an account holds (2.2). */
   importPreview(
     args: Args<"account.import.preview">,
   ): Promise<Result<"account.import.preview">>;
@@ -406,6 +405,7 @@ export interface AccountActions {
   importCancel(
     args: Args<"account.import.cancel">,
   ): Promise<Result<"account.import.cancel">>;
+  /** What the client says a folder without an account holds (2.2). */
   probeHome(
     args: Args<"account.probe_home">,
   ): Promise<Result<"account.probe_home">>;
