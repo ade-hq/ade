@@ -52,6 +52,7 @@ pub struct Terms {
 pub struct StartArgs {
     pub project_id: Uuid7,
     pub revision: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Terms>,
 }
 
