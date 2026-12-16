@@ -1,0 +1,307 @@
+# Native model and account selection (S12 R4–R5)
+
+ADE-275. The core selects the client, account, model and effort for a routed role or worker.
+The same core owns the receipt and admits the launch. [Accounts](accounts.md) owns account
+identity, limits and spend rules. [Tasks](tasks.md) owns assignments, review evidence and
+independence. [Control](control.md) owns caller permissions and the CLI.
+[Recovery](recovery.md) and Accounts §5 own the lifecycle of existing sessions.
+
+## Policy file (R4)
+
+The core uses a versioned JSON file `pick-policy.json` in ADE's per-user configuration directory
+([Platform §4](platform.md#4-paths)). An absent file uses the ADE release's embedded default.
+The owner edits it through the operations below. The core validates a complete replacement
+before publishing it atomically. At startup, a file that exists but is invalid disables routed
+picks and non-owner launch admission with `invalid_pick_policy`. A failed owner update keeps
+the current revision. A missing table, unknown version, unknown or duplicate field, unknown enum,
+invalid range or unresolvable
+reference is a validation error. The core reports the field and reason code. A branch, worktree,
+role, worker or environment variable cannot replace the file. Any project-specific change uses
+the owner-controlled `projects` table keyed by ADE project UUID.
+
+| Field | Version 1 |
+| --- | --- |
+| `version` | Required integer, `1`. |
+| `owner` | `allow_fable` (default false), `effort_ceiling` (default `xhigh`), and optional `effort_by_client` map. Fable also has an independent `fable_effort_ceiling` (default `high`). The stricter ceiling applies. |
+| `kinds` | Every built-in kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Order is preference, tier is strength. |
+| `fallback_kind` | Optional, defaults to `critical`. A kind can consult its fallback at most once, only when its table has no option after the static filters for risk or retry strength. Review exclusions and the requested kind still apply. |
+| `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. |
+| `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). |
+| `claude_reserve` | Optional `{enabled, stay_kinds, min_sample_hours, weekly_floor_pct}`. Defaults are enabled, `["design"]`, 12 hours and 50%. The limits store supplies timestamps and verified samples. |
+| `projects` | Optional map keyed by project UUID. May replace named `kinds` arrays for that project and add `paused_models`. `paused: true` blocks all routed starts and every non-owner explicit start of the project. Optional `overflow` is an ordered list of `{account_id, window, max_used_pct}` referencing overflow entries in the owner-approved project plan. Omitted fields inherit global policy. |
+
+The effort order is `low`, `medium`, `high`, `xhigh`, `max`. An adapter describes the effective
+effort of encoded model IDs and fixed-effort profiles. Unknown effective effort passes only when
+the adapter can pin a supported effort within policy and risk bounds. Reject duplicate
+client/model/effort tuples within a kind. Validate time as RFC 3339 with an offset and normalize
+to UTC. Model pause reason codes are `operator_hold` or `model_unstable`.
+Limit the file to 256 KiB and use unsigned 32-bit integers for tiers, burst caps and sample hours.
+A policy revision is the SHA-256 of canonical validated JSON (sorted object keys, arrays in
+declared order, defaults materialized), paired with the engine version. Free text, executable
+commands, paths, vendor credentials and pricing configuration have no fields in this format.
+
+Kinds are `standing` (persistent role), `client` (persistent customer conversation), `helper`,
+`routine`, `research`, `implementation`, `review`, `critical` and `design`. Standing and
+client work requires an explicit kind. Defaults use Claude for standing/client, lighter rows
+for routine/helper/research, and stronger rows first for critical/design. The release file
+lists only adapter-supported options and is versioned with the release. High risk uses
+`high` or stronger and skips rows whose risk list excludes it. Architecture, migrations,
+security and real money or purchased credit require high risk. Review stays review at any
+risk. Risk comes from the task or its authorized dispatcher, defaults to `high` for `critical`
+and `medium` for other kinds when absent,
+and cannot be reduced in the lifetime of a dispatched task by a retry. R4 reads the structured
+kind, risk and needs. A caller without them can use its own classifier and submit explicit
+values, with the task's review purpose always determining a review.
+
+### Policy, holds and exceptions operations
+
+See [Control §4.3](control.md#43-the-sets). The local owner has all operations in this table.
+A PM role or an authorized named session with the PM set has the grants shown in the PM column
+for its own project (scope P). Other non-owner sets and outside callers have no grant here.
+Policy and hold writes and exception recording use `op_id` and return a stored receipt for
+an identical resend.
+
+| Operation | Arguments and result | PM grant |
+| --- | --- | --- |
+| `pick.policy.get` | Read the current validated document and revision. An invalid file returns its field diagnostic and the current file digest as the repair revision. | None. |
+| `pick.policy.replace` | `{policy, expected_revision}`. Validate the whole document, compare the revision from `get`, then publish atomically and return the new revision. A stale revision returns `conflict` with the current revision. | None. |
+| `pick.hold.list` | Optional `project_id` for the owner, required for a PM. Return active holds with ID, account, reason and expiry. The project filter covers primary and approved overflow accounts. | P. |
+| `pick.hold.set` | `{project_id, account_id, until, why, confirm_impact?}`. Store one active account-wide hold with issuer, reason, expiry and a new hold ID. Require a future expiry at most 30 days from admission. | P, for an account in the effective plan or its approved overflow. |
+| `pick.hold.lift` | `{project_id, account_id, hold_id}`. Lift that hold and record who lifted it and when. A stale ID conflicts if another hold replaced it. Repeating a lift of the same expired or lifted hold has no further effect. | P, for an account in the effective plan or its approved overflow. |
+| `pick.exception.record` | `{project_id, start_op_id, tuple, owner_words, said_at}`. Record the owner's exact dated authorization for this named start and supported tuple. Return its ID. | P. The PM records the owner's authorization. |
+
+The CLI exposes these as `ade pick policy get|replace`, `ade pick hold list|set|lift`
+and `ade pick exception record` with the same grants. The owner editor uses the same
+operations. Keep holds in the store so policy replacement preserves them. Holds affect
+all projects using the account and expire at `until`. Before setting one, evaluate whether
+it removes the last usable subscription in any affected primary plan. Return
+`hold_last_room` with an impact confirmation for the same account, expiry and affected
+plan revisions. Show affected plans and give the owner or the authorized PM an explicit
+confirm action. The PM sees its own affected project and a count outside scope. Confirm
+rechecks the impact before applying the hold. Unknown quota and paid paths supply no
+subscription room for this check.
+
+An exception can name any adapter-supported tuple, including one outside the kind table.
+It can permit an unlisted option or an exception to the Fable/effort ceiling for the named start.
+Retain the owner's words verbatim, their date, the recorder's identity and the approved tuple
+in the local approval record. Bind it to the project and start operation. The pick history
+stores only the exception ID. The core validates scope and consumes the authorization at
+admission, with the same result on a resend. A different tuple or later start needs its own
+authorization. Project pause, model pauses, adapter capability, risk, plan membership,
+sign-in, holds, quota, spend and review rules still apply. For vendor independence the only
+exception is the task journal's subject-bound `TaskSameMaker` approval.
+
+## Inputs and selection (R5)
+
+The evaluator is deterministic for its snapshot, including evaluation time. The core builds
+the snapshot from registered accounts and their states, installed adapter capabilities, the
+effective policy, ADE-272's effective project plan and ADE limit readings and usage. It never
+makes an LLM call for a pick. ADE-272's effective plan interface, imports, explicit role pin
+semantics and lifecycle integration are provisional until the plan contract lands. ADE-272
+owns which windows its project shares cap. The current proposal defaults to a weekly share
+with an optional separate five-hour share. R5b aligns the routed start and account preview
+with the ordering below. R3/R6 keep their own plan-order and resume rules.
+Readings needed for a decision use Accounts §4.3's bounded refresh
+and minimum interval. The core can take a fresh snapshot after refresh. There is no second
+round of probes for the same evaluation.
+
+1. Resolve the project, role/worktree, task and requested purpose. Take the task's latest
+   assignment and offered subject from the journal. Require a subject for review and check
+   the existing dispatch rules and round budget. A paused project returns `project_paused`
+   on every routed or non-owner start.
+2. Form the options from the effective kind table and accounts in the effective plan. For
+   each tuple check requested capabilities (shell, files outside the worktree, public web,
+   vision, required launch isolation and resume), installed client, model and effective effort,
+   risk, owner policy, and model pause. The core derives capabilities from the actual
+   launch profile for the OS. A model pause prevents new sessions. An already-started,
+   verified session may continue on its paused model if every other current gate passes.
+   Design and requests with image attachments require `vision` even when a caller leaves
+   that flag out. The adapter declares image input support for the actual client/model/profile.
+3. For review, exclude the model makers in Tasks §5.1 across **all** recorded work
+   generations, including earlier attempts, fixes, replacements and models later observed
+   in the same generation. Use the journal's union even when a generation did no attributable
+   commit. An Antigravity row offering a Claude model thus counts as Anthropic. The review
+   inherits this check on every continuation and retry. Unknown authorship or unknown
+   reviewer maker must be resolved through the task journal before a vendor-independent
+   pick can qualify. Apply any explicit author exclusions as additions. Reuse
+   Tasks §5.2 for role-level independence and its existing approval path. For vendor
+   independence, the same-maker availability check must run this candidate filter at
+   model level, including supported overflow, with the exception turned off.
+4. Apply the account and project plan. The ADE-272 effective plan is the saved ordered
+   plan for the project or its inherited default. Use ADE IDs. Only eligible rows in that
+   plan can win. The ceiling and project share cap each account independently.
+   Reuse Accounts §4.4's ceiling and project share calculation over
+   ADE usage buckets, including its distinction between unset and zero and the attribution
+   of use outside ADE. A routing weight from a C1 import is a preference and cannot become
+   a project quota percentage ([Import](import.md#project-pins-shares-ceilings-and-holds)).
+   A configured hold, account removal, sign-out, project cap or unsafe billing state
+   excludes the account. Version 1 automated picks require a subscription with verified
+   non-metered launch eligibility as defined by Accounts. They cannot admit a paid or
+   grant run, select overage, buy credits or change the plan.
+5. Check the applicable vendor windows at full precision. The adapter selects the windows
+   that govern the option (including a model-group window where supported). Apply the
+   Accounts §4.2 room verdict and §4.4 ceiling/share gates. When a configured reserve
+   applies, exclude at or above `100 - reserve_pct`; for a new session also require
+   `new_worker_room_pct` points below that stop. Independent of these rules, a high-risk
+   start excludes a window at or above 90%. A stale reading after reset needs a fresh read
+   even if the ceiling or share has lifted. Unknown mandatory readings exclude the tuple.
+   Qwen's documented manual-move exception belongs to that path. A routed Qwen start
+   requires a qualified reading even when an interactive manual start is available.
+   If all blockers are time-bound and known, return the earliest time at which a tuple
+   could pass (the earliest of each tuple's latest blocker times). A reset forecast is a
+   time to reevaluate.
+6. Apply the account's burst cap to admitted new-session starts in the last rolling 20
+   minutes. Pending start admissions count until settled. At the cap, the oldest counted
+   start's window end is the next slot, subject to other gates. A warm continuation
+   consumes no start slot. For a new, unbound worker, preserve Claude reserve by demoting
+   all Claude rows below eligible non-Claude rows outside `stay_kinds` when the primary
+   plan has exactly one Claude subscription with room and projected exhaustion precedes
+   the earliest known reset of another eligible Claude subscription held by a quota gate.
+   Project each applicable window using its positive utilization change per hour since the
+   oldest available sample in the current window. Require the configured minimum sample span
+   and weekly floor on the current Claude account before projecting any window. Use the
+   earliest projected stop. Missing forecast evidence leaves normal order in effect.
+   This preference cannot bypass any eligibility gate.
+7. Honor a valid explicit override, or prefer an eligible continuation/retry tuple as specified
+   below. Rank remaining primary candidates first by kind-table row (client, model, effort),
+   then by ADE-272 plan position among accounts that offer that same tuple. Reserve demotion
+   partitions candidates before those orderings. A fresh recovery or
+   move following the project plan starts with its first eligible account, subject to its
+   own lifecycle checks. Overflow is available only after the primary set has no
+   candidate. Read the named window and require known use at or below the stated maximum,
+   including equality. Apply the same gates, then explicit overflow order, then kind-table
+   order within an overflow account.
+   A recovery/move uses overflow only if ADE-272 expressly permits those entries for that
+   path. A plan with no candidate returns per-option reasons and a retry time when known.
+   Routed picks use the plan even when legacy explicit launch resolution would use a role
+   preference or a client default.
+
+The kind table keeps model preference, and the imported account order keeps the pick
+predictable among accounts offering that model and effort. The old cross-client routing-weight
+lottery, current-Claude state and optional research/review/experiment reordering stay private.
+There is no silent fallback to all accounts when an explicit plan, pin or exhausted overflow
+produces an empty set. C1 translates source pins to plan IDs. Applying imported reserves,
+holds or overflow extensions takes a separate owner confirmation under the target rules.
+
+## Calling from role and worker starts
+
+Extend `agent.start` with a negotiated `routing` request (`pick_v1` feature). It carries
+`kind`, optional `risk`, structured `needs`, and an intent. Explicit `client`, `account`,
+`model` and `effort` are mutually exclusive with `routing`. The project/worktree, role,
+task and purpose come from the normal request. A standing role starts with `kind=standing`.
+A worker starts with the kind in its brief, and a reviewer starts with task purpose `review`
+and that task's offered subject. `ade role start … --pick <kind>` submits the same request as
+the owner interface. A queued task dispatch keeps the routing intent and runs selection upon admission.
+Internal R3 and R6 callers supply the verified generation, ordered plan and their existing
+admission and recovery restrictions when they request a successor. Where R6 already has
+an eligible exact resume binding under its contract, it keeps that binding.
+
+Every non-owner launch goes through the same project pause, owner model/effort policy and
+model-pause checks, including explicit and routed `agent.start`, `agent.relaunch` and
+`task.dispatch` when it starts a generation. Resolve the effective client/model/effort of
+explicit requests and resumes before checking them. For a paused model the existing verified
+session exception applies to continuity only. If the effective tuple cannot be proved, refuse
+with `pick_model_unknown`. Apply the checks at admission and again before spawn. Internal
+recovery acts under its delegated authority and uses these checks. Existing Control
+permissions, owner consents, account checks and review admission also apply. An owner
+approval of another launch setting does not turn a delegated caller into the local owner.
+
+Explicit launches preserve their existing authorized selection path and record a
+`hand` decision with a reason code in pick history, including refusals. When the request
+omits the code, use `explicit_request` for an explicit selection and `resume_binding` for
+an explicit relaunch or dispatch using its existing binding. Callers that supply a reason
+use one of the override reason codes below. Owner explicit launches are recorded as
+`hand` and may use the owner's existing manual launch authority.
+
+| Intent | Evaluation |
+| --- | --- |
+| `new` | Choose an eligible tuple for a new role generation. |
+| `override` | Replace an unlaunched or refused pick for the same role or task with an exact tuple and a ledger reason code. Available to the owner and the caller entitled to dispatch the original request. A listed tuple uses ordinary policy. An unlisted tuple or owner ceiling exception requires a matching `exception_id` from `pick.exception.record`. Evaluate current gates, including primary-before-overflow. A refusal starts nothing and leaves its parent eligible for re-evaluation. A successful override is recorded as `hand` and supersedes its parent in the admission transaction. |
+| `continue` | Require an open task/role and an effective prior decision. Follow an admitted owner override within that same attempt. Keep client/model/effort and prefer the same account while eligible. If its session binding can be proved, use the existing relaunch/resume or task dispatch path. An eligible account change uses that adapter's verified move contract. Otherwise a fresh worker needs a handover and must be admitted by the ordinary task holder rules. |
+| `retry` | Require a prior attempt and a typed failure from the lead or verified core evidence. Keep the root, original kind, needs and review purpose. `model` seeks strictly stronger tier, then effort at equal tier, and returns `no_stronger_option` when the applicable table and its fallback are exhausted. `review` and `env` prefer the old eligible choice/binding. `brief` prefers that choice with a fresh session. `limit` first tries the same tuple on another eligible account, excludes the stopped account for that task until verified recovery of that window, then uses normal order. `capacity` applies a 30-minute block to the failed client/model at that effort and above. `billing` requires an eligible non-metered account and a fresh session. A provider safety refusal is recorded as a stop requiring a lead decision. |
+
+Override reasons are `owner_preference`, `operator_preference` or `corrected_input`.
+The old router's `content-filter` retry selected another model. ADE v1 records
+`content_filter` as a terminal stop for the attempt and defers further handling to the lead.
+Invalid, crossed-project, closed or superseded parents fail before any launch. Retry and
+continue cannot displace a newer live holder or a generation with possible survivors. Reuse
+the task holder transaction, role operations lock, generation check, vendor session lease
+and Accounts launch checks. Cross-client successors start a fresh conversation through the
+handover path. A review retry cannot spend a new round until the normal review admission
+rules accept it. The core distinguishes a route from proof of spawn, session identity or
+receipt of a first brief.
+
+Evaluate outside the start's write transaction. At admission, compare the policy, hold and plan
+revisions, the readings and usage revision that determine eligibility, the task subject and
+holder, and the role generation against the evaluated snapshot. Re-evaluate on a changed
+input before committing, within the request deadline. If a needed input cannot be revalidated
+within that bound return `pick_state_changed`. Atomically write the decision, start intent,
+slot reservation and assignment/operation receipt where applicable. Recheck mutable launch
+gates immediately before spawning using the same tuple. If they change, settle that launch
+as refused and require a fresh start operation for another tuple. Duplicate `op_id` plus
+identical arguments returns the original receipt. A reused ID with different arguments
+conflicts. Startup settles interrupted intents via the normal launch reconciliation and
+never spawns twice from a receipt.
+
+## Decision history
+
+The core store owns append-only decisions and launch status events. `pick.history` reads
+a page by project, optionally filtered by task or role, with a stable sequence cursor.
+The local owner and callers with project-scoped task read permission may read it. The
+Models view can show the receipt using the existing project and task references. Denied
+caller permissions stay in the ordinary operation audit. Each authorized evaluation
+persists its selected or refused result before returning it. A refusal creates no worker
+or assignment. If the decision cannot be persisted, the start cannot proceed.
+
+| Record | Required fields |
+| --- | --- |
+| Decision | Decision ID, UTC time, operation ID, actor, project, role/worktree and optional task and subject IDs, intent and parent, assignment method (`rule` or `hand`), hand reason if applicable, original/effective kind and risk where supplied, capability bits, policy/engine, hold and plan revisions, optional exception ID, and selection or refusal code. |
+| Evidence | Ordered considered account/client/model/effort tuples with eligibility or reason codes, relevant limits (window, measured percentage, evidence time, reset), ceiling/share verdict, reserve/pace facts used, excluded model makers and journal revision. Use the snapshot's actual ordered rows, never a later reconstruction from current settings. |
+| Outcome event | Decision ID, sequence and time, state (`admitted`, `spawned`, `verified`, `refused`, `failed` or `interrupted`), generation/assignment and reason code when present. Publish from committed state so a reconnect sees the same history. |
+
+Keep task-linked rows as long as the task journal retains them. Apply the terminal retention
+period to settled taskless rows, preserving referenced parents until their last retained
+child expires. Use ADE IDs and typed metadata. Brief text, raw vendor responses, output,
+executables, filesystem paths, credentials, transcript and vendor session IDs stay out of
+this history. Display names are joined through existing ADE permissions when rendering.
+
+## Private tools and platform proof
+
+Existing private skills, hooks, MCP integrations and scripts remain installed outside the
+public repository. Where they need ADE selection, launch or history, the configured tool calls
+the ADE CLI or core through Control's existing permission boundary. ADE may run a private
+hook or MCP tool configured by the owner through the existing adapter integration. The
+policy has no command runner. The legacy private router remains usable for work outside
+ADE and during the staged cutover. ADE's normal routed start uses the core evaluator.
+For an ADE UI start, the launch form supplies the kind from the role or task when set
+and supplies `standing` for a standing role. For an unlabelled worker started from the UI,
+ADE's local launch integration invokes the owner's configured private classifier if enabled.
+It passes the brief through the configured adapter, accepts only structured kind, risk
+and capability suggestions, and submits them through the routed start path. The task's
+purpose and any stricter declared requirements take precedence. If the classifier is
+unavailable or its reply is invalid, the launch form asks for a kind before requesting a pick.
+Classification by model prompt, API grants and credit budgets, experimental arms and
+teammate dispatch remain private or await their own native contracts. A private tool's
+returned choice confers zero authority to skip ADE admission.
+
+| OS | Native coverage and limits | Hosted evidence for implementation heads |
+| --- | --- | --- |
+| Linux | JSON validation, deterministic pick, SQLite history, routed CLI/IPC and adapter launch on the native PTY/process layer. Real quota sources depend on the installed client and account. | Full Linux gate exercises the shared evaluator, persisted admission and fixture launch, including changed quota/holder, duplicate receipt and restart. |
+| macOS | Same policy and store, native IPC, PTY and piped quota adapters where supported by the installed client. | `macOS check and unit tests` on `macos-15` runs types, web build, Clippy and native Rust/UI tests, including loopback and desktop Rust test groups. Add the shared evaluator/store and fixture routed launch to the implementation's Rust tests. |
+| Windows | The same policy, evaluator and store can run on native fixtures. Live routed starts need W1 PTY and piped child processes, W2 staging and W3 local IPC. Until these land, a missing launch/probe capability is reported as `platform_unsupported` or unknown quota, according to the failed step. | `Windows check and unit tests` on `windows-2025` runs types, web build, native Clippy and unit tests. Its unit step is currently report-only (ADE-49). Read the actual step outcome for picker/store evidence. W1–W3 must provide a green native fixture launch and IPC test before live Windows support can be claimed. |
+
+The workflow is [gate.yml](../../.github/workflows/gate.yml). A docs-lane green checks this
+head's documentation and history. It does not exercise the proposed implementation on any OS.
+Hosted fixtures can prove platform plumbing and launch admission. They do not establish a
+user's live authentication, real quota or installed-client support.
+
+## Implementation cards
+
+Sizes are estimates in changed lines, including the acceptance cases in the named test paths.
+
+| Card | Files and behavior | Size and dependencies | Acceptance |
+| --- | --- | --- | --- |
+| R4 policy and selection | New `crates/ade-core/src/pick/{mod,policy,evaluate}.rs`, `pick/default-policy.json`, `pick/tests.rs` and `contracts/core-ipc/pick-policy.schema.json`. Reuse `accounts/gate.rs`, adapter capability checks and `tasks/independence.rs`. Wire effective plan reads through `store/accounts.rs`. | L, 900–1,300. Accounts §§3–4 and provisional ADE-272 plan/C1 mapping. | Native table-driven policy validation and snapshot evaluation. Cover kind order, account ties, paused models, vision, overflow, both quota gates, holds, default burst and reserve. Include a mixed OpenAI and Anthropic author task where only a Google reviewer qualifies, and continuation/retry cases. |
+| R5a store, wire and history | New `crates/ade-core/src/{store,wire,cli}/pick.rs`, next schema migration, `crates/ade-core/src/ipc/dispatch/pick_calls.rs`, Control grants, and `contracts/core-ipc/pick.schema.json` with named conformance fixtures. Implement policy, hold, exception and history operations. | M, 500–800. R4 schema and task/role references. | Reject stale policy replacement, scope PM hold management and owner-word recording, check the 30-day and last-room boundaries, and prove history, restart and idempotency on native runners. |
+| R5b launch integration | `crates/ade-core/src/wire/agents.rs`, `ipc/dispatch.rs`, `cli/roles.rs`, `pty/lifecycle/roles.rs`, task dispatch and R3/R6 call sites. Add `crates/ade-core/src/pick/admission_tests.rs`. | M, 600–800. R4 and R5a, task/launch receipts, provisional ADE-272/R3/R6 interfaces, W1–W3 for Windows launch. | One receipt across resends/restart. Audit explicit starts and check all non-owner launch paths. Prove no process after a failed audit write or stale gate, an independent reviewer, scoped unlisted exception, fresh cross-client handover, same-session continue, and named no-room reasons. |
+| R5c owner editor | New `ui/src/core/PickPolicySettings.tsx`, registered by `ui/src/core/settings-registry.ts`, with the policy and hold bindings and named hosted screenshot spec under `ui/e2e/`. | M, 350–650. R5a. | Edit, validate, repair and save with revision conflicts visible. Show active holds and last-room confirmation. Capture the rendered Settings screen in Russian and English at 390, 1024, 1200 and 1440 px with the rail open on desktop. Models history presentation has its own screen change. |
