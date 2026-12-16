@@ -189,7 +189,11 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
 
   const scrollTabs = (direction: -1 | 1) => {
     if (!row) return;
-    row.scrollLeft += direction * row.clientWidth;
+    const { scrollPaddingLeft, scrollPaddingRight } = getComputedStyle(row);
+    const fade = parseFloat(
+      direction === 1 ? scrollPaddingLeft : scrollPaddingRight,
+    );
+    row.scrollLeft += direction * Math.max(1, row.clientWidth - fade);
     showMore();
   };
 

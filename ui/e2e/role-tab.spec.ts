@@ -856,7 +856,23 @@ for (const width of [390, 1024, 1200, 1440]) {
             await hasOverflow(),
             "the 1200px regression needs clipped tabs",
           ).toBe(true);
-        if (await hasOverflow()) {
+        if (width === 390) {
+          await expect(more).toBeHidden();
+          await expect(earlier).toBeHidden();
+          await expect(row).toHaveCSS("overflow-x", "auto");
+          await expect(row).toHaveCSS("mask-image", /linear-gradient/);
+          const coversPane = await row.evaluate((el) => {
+            const frame = el
+              .closest(".project-tabs-frame")!
+              .getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return (
+              Math.abs(box.left - frame.left) <= 1 &&
+              Math.abs(box.right - frame.right) <= 1
+            );
+          });
+          expect(coversPane, "the swipe row uses the full width").toBe(true);
+        } else if (await hasOverflow()) {
           await expect(
             more,
             "a visible control at the clipped edge",
@@ -915,10 +931,9 @@ for (const width of [390, 1024, 1200, 1440]) {
           animations: "disabled",
         });
 
-        if (await hasOverflow()) {
+        if (width !== 390 && (await hasOverflow())) {
           const before = await row.evaluate((el) => el.scrollLeft);
-          if (width === 390) await more.tap();
-          else await more.click();
+          await more.click();
           await expect
             .poll(() => row.evaluate((el) => el.scrollLeft))
             .toBeGreaterThan(before);
@@ -941,11 +956,21 @@ for (const width of [390, 1024, 1200, 1440]) {
           Math.abs(startInset),
           "the first tab aligns with the pane",
         ).toBeLessThanOrEqual(1);
+        if (width === 390) {
+          await expect(row).toHaveAttribute("data-more-end", "");
+          await expect(row).toHaveCSS("mask-image", /linear-gradient/);
+          await expect(more).toBeHidden();
+        }
         await page.keyboard.press("End");
         await expect(last).toBeFocused();
         await expect(last).toHaveAttribute("aria-selected", "true");
         await expect.poll(() => tabFits(last)).toBe(true);
         await expect(more).toBeHidden();
+        if (width === 390) {
+          await expect(row).toHaveAttribute("data-more-start", "");
+          await expect(row).toHaveCSS("mask-image", /linear-gradient/);
+          await expect(earlier).toBeHidden();
+        }
         await page.reload();
         await expect(last).toHaveAttribute("aria-selected", "true");
         await expect.poll(() => tabFits(last)).toBe(true);

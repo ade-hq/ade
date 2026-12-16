@@ -16,8 +16,9 @@
    one in the accent's gradient, each pill 36 px tall inside its 44 px
    target. */
 .project-tabs {
-  --tab-start-fade: calc(var(--touch-target) + var(--space-3));
   --tab-fade: 2rem;
+  --tab-start-cover: 0px;
+  --tab-start-fade: var(--tab-fade);
   display: flex;
   flex: 1;
   min-inline-size: 0;
@@ -35,8 +36,15 @@
   visibility: hidden;
 }
 
-.project-tabs-frame[data-overflow] > .project-tabs-scroll {
-  display: grid;
+@media (min-width: 44rem) and (hover: hover) and (pointer: fine) {
+  .project-tabs {
+    --tab-start-cover: var(--touch-target);
+    --tab-start-fade: calc(var(--tab-start-cover) + var(--space-3));
+  }
+
+  .project-tabs-frame[data-overflow] > .project-tabs-scroll {
+    display: grid;
+  }
 }
 
 /* The start button covers the clipped edge. The tabs stay aligned with the
@@ -2372,7 +2380,7 @@ textarea.role-input {
 .project-tabs[data-more-start] {
   mask-image: linear-gradient(
     to right,
-    transparent var(--touch-target),
+    transparent var(--tab-start-cover),
     var(--text) var(--tab-start-fade)
   );
 }
@@ -2388,7 +2396,7 @@ textarea.role-input {
 .project-tabs[data-more-start][data-more-end] {
   mask-image: linear-gradient(
     to right,
-    transparent var(--touch-target),
+    transparent var(--tab-start-cover),
     var(--text) var(--tab-start-fade),
     var(--text) calc(100% - var(--tab-fade)),
     transparent
