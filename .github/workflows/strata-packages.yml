@@ -78,6 +78,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build web assets for ade-core
+        run: bun run build
+
       - name: Restore the Cargo download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
