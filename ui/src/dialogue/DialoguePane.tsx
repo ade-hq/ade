@@ -1,4 +1,4 @@
-// The role's conversation beside its terminal (adapters.md 13.5), read-only. The
+// The role's conversation (adapters.md 13.5). The
 // newest items show first and the view follows the end while the owner has not
 // scrolled up; older items come as the owner reaches the top. A tool call is one
 // line, name and short argument, and opens to its result.
@@ -12,6 +12,7 @@ import {
   createSignal,
   createUniqueId,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type {
   Common_CodexDialogueSetup,
@@ -51,6 +52,8 @@ export function DialoguePane(props: {
   nudge: () => unknown;
   /** Changes when the core's state was installed afresh. */
   reread: () => unknown;
+  managed?: boolean;
+  children?: JSX.Element;
 }) {
   const heading = createUniqueId();
   let following = true;
@@ -110,10 +113,16 @@ export function DialoguePane(props: {
   });
 
   return (
-    <section class="dialogue" aria-labelledby={heading}>
+    <section
+      class="dialogue"
+      data-managed={props.managed ? "" : undefined}
+      aria-labelledby={heading}
+    >
       <header class="dialogue-head">
         <h5 id={heading}>{text.title}</h5>
-        <p class="dialogue-note">{text.readOnly}</p>
+        <Show when={!props.managed}>
+          <p class="dialogue-note">{text.readOnly}</p>
+        </Show>
       </header>
       <Switch>
         <Match when={dialogue.state().phase === "loading"}>
@@ -223,6 +232,7 @@ export function DialoguePane(props: {
           </div>
         </Match>
       </Switch>
+      {props.children}
     </section>
   );
 }

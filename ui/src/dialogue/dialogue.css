@@ -262,3 +262,63 @@
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
+
+.role-view[data-managed] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.role-view-terminal[hidden] {
+  display: none;
+}
+
+.dialogue[data-managed] {
+  block-size: auto;
+  min-block-size: clamp(18rem, calc(100dvh - 13rem), 64rem);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.dialogue[data-managed] .dialogue-scroll {
+  max-block-size: max(14rem, calc(100dvh - 24rem));
+}
+
+.managed-composer,
+.managed-approval {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.managed-composer {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-2);
+}
+
+.managed-composer textarea {
+  flex: 1 1 14rem;
+  min-inline-size: min(100%, 12rem);
+  max-inline-size: 100%;
+  resize: vertical;
+  font: inherit;
+}
+
+.managed-composer button,
+.managed-enable {
+  justify-self: start;
+  min-block-size: 2.75rem;
+}
+
+.managed-actions,
+.managed-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.managed-approval pre {
+  max-block-size: 10rem;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

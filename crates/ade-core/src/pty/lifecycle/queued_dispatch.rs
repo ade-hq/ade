@@ -197,6 +197,7 @@ impl Manager {
             location,
             &project,
             LaunchOptions {
+                managed: None,
                 account_id: account.as_deref(),
                 registered_role: true,
                 prompt: Some(&prompt),

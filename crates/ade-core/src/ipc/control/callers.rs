@@ -110,7 +110,7 @@ impl Roles {
         directory: &Path,
         identity: (&str, &str, &str, u64),
         spec: &mut LaunchSpec,
-        spawn: impl FnOnce(&LaunchSpec) -> Result<PtyChild, Error<ErrorCode>>,
+        spawn: impl FnOnce(&LaunchSpec) -> Result<Child, Error<ErrorCode>>,
     ) -> Result<Child, Error<ErrorCode>> {
         let setup_error = || {
             crate::ipc::error(
@@ -125,7 +125,7 @@ impl Roles {
             .ensure_private_dir(directory)
             .map_err(|_| setup_error())?;
         if !service.control_availability.available {
-            return spawn(spec).map(Child::from);
+            return spawn(spec);
         }
         let (role_id, project_id, terminal_id, generation) = identity;
         let mut bytes = [0; 32];
@@ -141,7 +141,7 @@ impl Roles {
         }
         spec.env.set("ADE_CONTROL_FILE", &capability.path);
         let mut roles = self.live.lock().expect("role capabilities poisoned");
-        let child = Child::from(spawn(spec)?);
+        let child = spawn(spec)?;
         roles.insert(
             (terminal_id.to_owned(), generation),
             Generation {

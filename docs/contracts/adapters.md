@@ -699,7 +699,7 @@ All read on 2026-12-09. Claude Code pages were fetched as Markdown from `https:/
 
 ## 13. Dialogue view (S2-7, ADE-83)
 
-Task ADE-83, 2026-12-11. A role's tab shows the conversation of its vendor session beside its terminal: what the user asked, what the agent answered, which tools it called and what failed. The source is the agent CLI's own record of the session, the file that section 7 already reads for usage. The view is read-only. It takes no input and writes nothing, and the terminal stays where the owner types.
+Task ADE-83, 2026-12-11. A role's tab shows the conversation of its vendor session beside its terminal: what the user asked, what the agent answered, which tools it called and what failed. The source is the agent CLI's own record of the session, the file that section 7 already reads for usage. The transcript reader serves both the raw terminal and the managed dialogue. In a raw terminal tab the conversation is read-only.
 
 ### 13.1 Rules
 
@@ -763,6 +763,16 @@ Topic `terminals`, project-scoped, `data` `dialogue_updated_data`: `{terminal_id
 - The Codex setup panel offers to add missing hooks to a kept home, tells the owner to approve them in `/hooks`, and offers a fresh read. It shows when ADE could not identify the launched Codex process and offers a supported launcher when found. For a stopped role, the panel says the dialogue will appear after startup and confirmation.
 - Output actions are derived in the view from verified assistant messages. A complete shell-labelled Markdown fence offers its body as a command, preserving spaces, tabs and internal line breaks. Other complete fences offer code. An unfinished fence offers the visible body and is marked partial. A prompt-shaped line offers the visible text with its prompt. Links show their destination, and paths including a line or column suffix are copyable verbatim. The user, tool and error blocks retain their attribution and do not supply assistant actions. The view renders the extracted values as text and does not fetch targets or change the dialogue record. See [core-ipc.md 4.5.13](core-ipc.md#4513-output-actions) and [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
 
-### 13.6 Fixtures
+### 13.6 Managed Claude Code dialogue
+
+The owner can select the ADE composer when starting Claude Code or when resuming a stopped, verified Claude Code session. The launch uses one contained Claude Code 2.1.345 process with JSON lines over pipes and requires the same workspace trust and report hooks as the interactive launch. The role and vendor session leases still decide which generation can run. The `managed_dialogue` adapter note selects the composer on desktop and phone. A resume inherits the mode unless the owner explicitly changes it through the API. The raw PTY remains an available launch mode.
+
+`dialogue.turn` is available to the desktop owner and paired phones that negotiate `agents`. It takes the terminal id, expected generation, and one action. `status` may name a submission UUID. `submit` queues a complete draft under a client-generated UUIDv4. Repeating the same UUID and content returns the existing turn. `decide` answers the current vendor permission request by id. `dismiss` settles an unconfirmed turn explicitly after recovery, allowing later turns to proceed. Status never returns the text of queued drafts. An approval includes the tool and its input. Requests requiring user answers or displaying partial input can be denied.
+
+The queue is private to the terminal and Claude session. ADE records submission before writing a single structured user frame and waits for a correlated result before admitting another turn. A disconnect leaves an accepted turn in the queue. On a verified resume, an acknowledgment or matching user UUID in the vendor transcript proves earlier admission. The turn is then shown as interrupted. If admission remains unknown, the owner can continue the queue without replaying the turn. ADE never automatically sends an uncertain vendor turn again. Drafts are kept per browser session and tab and clear only after a queue receipt for that exact draft. A confirmed receipt leaves any newer edits in place.
+
+Once a verified managed session is idle, an unread inbox item can start an attributed ADE mail notice turn. The notice tells the agent to read its inbox. The mail lease, read and acknowledgment remain part of the mail API. ADE uses the existing transcript reader for the dialogue and retains only turn state and the submission digest after a turn settles.
+
+### 13.7 Fixtures
 
 `tests/fixtures/claude/recorded-dialogue.jsonl` and `tests/fixtures/codex/recorded-dialogue.jsonl` are sessions recorded from the installed CLIs (Claude Code 2.1.345, Codex 0.177.0) against a local fake model server, with throwaway homes and no real account: a turn with a tool call, a turn with a failed call and a turn the API refused. Their `recorded-dialogue.items.json` is the reader's answer in the wire's form; the core's test and the browser spec both read it. The hand-built `dialogue.jsonl` of each client covers the records a recording cannot make on demand. What was not recorded: a limit error, a live Codex role (5.2), a thinking block, a sidechain.

@@ -91,6 +91,7 @@ pub(super) struct TaskStart {
 }
 
 pub(super) struct LaunchOptions<'a> {
+    pub(super) managed: Option<bool>,
     pub(super) account_id: Option<&'a str>,
     pub(super) registered_role: bool,
     pub(super) prompt: Option<&'a str>,
@@ -103,6 +104,9 @@ pub(super) struct LaunchOptions<'a> {
 fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
     if args.handover.is_none() {
         return Ok(());
+    }
+    if args.managed.is_some() {
+        return Err(invalid("/args/managed"));
     }
     let refuse = |reason: &str| {
         error(
@@ -521,6 +525,7 @@ impl Manager {
             location,
             &project,
             LaunchOptions {
+                managed: args.managed,
                 account_id: args.account_id.as_deref(),
                 registered_role,
                 prompt: task_prompt
@@ -600,6 +605,9 @@ impl Manager {
                 }
                 if let Some(source) = source {
                     if let Some(target) = args.account_id.as_deref().filter(|id| *id != source) {
+                        if args.managed.is_some() {
+                            return Err(invalid("/args/managed"));
+                        }
                         let from = super::moves::RelaunchSource {
                             binding: binding.clone(),
                             role,
@@ -670,6 +678,7 @@ impl Manager {
             location,
             &project_record,
             LaunchOptions {
+                managed: args.managed,
                 account_id: args.account_id.as_deref(),
                 registered_role: true,
                 prompt: args.prompt.as_deref(),
@@ -1704,6 +1713,20 @@ pub(super) fn plan_role(
             json!({"what": "agent_adapter"}),
         ));
     }
+    let managed = if let Some(managed) = options.managed {
+        managed
+    } else if role.client == AccountClient::ClaudeCode && row.generation != 0 {
+        service
+            .store_handle()
+            .ok_or_else(internal)?
+            .lock()
+            .expect("store poisoned")
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?
+            .is_some_and(|old| old.binding.notes.contains(&AdapterNote::ManagedDialogue))
+    } else {
+        false
+    };
     row.generation += 1;
     row.state = State::Starting;
     row.updated_at = now();
@@ -1804,6 +1827,57 @@ pub(super) fn plan_role(
         std::io::ErrorKind::InvalidInput => invalid("/args"),
         _ => internal(),
     })?;
+    if managed {
+        if role.client != AccountClient::ClaudeCode
+            || scenario.is_some()
+            || account
+                .client_version
+                .as_deref()
+                .and_then(|version| version.split_whitespace().next())
+                != Some("2.1.345")
+            || plan.settings.is_none()
+        {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "Managed dialogue requires Claude Code 2.1.345 with hooks enabled",
+                false,
+                json!({"what": "managed_dialogue"}),
+            ));
+        }
+        if !(location.checkout_root && service.skip_folder_trust()
+            || crate::agents::folder_trust::claude_trusted(
+                service.platform.paths.as_ref(),
+                &plan.spec,
+                project.canonical_path.as_path(),
+            ))
+        {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "Trust this workspace in Claude Code before using the ADE composer",
+                false,
+                json!({"reason": "managed_dialogue_folder_trust"}),
+            ));
+        }
+        if let Some(prompt) = options.prompt {
+            plan.managed_prompt = Some(prompt.into());
+            plan.spec.args.truncate(plan.spec.args.len() - 2);
+            plan.recorded["args"]
+                .as_array_mut()
+                .ok_or_else(internal)?
+                .truncate(plan.spec.args.len());
+        }
+        for flag in crate::agents::managed::FLAGS {
+            plan.spec.args.push((*flag).into());
+            plan.recorded["args"]
+                .as_array_mut()
+                .ok_or_else(internal)?
+                .push(json!(flag));
+        }
+        plan.generation
+            .binding
+            .notes
+            .push(AdapterNote::ManagedDialogue);
+    }
     if scenario.is_none() {
         let memory = attach_memory(
             service,

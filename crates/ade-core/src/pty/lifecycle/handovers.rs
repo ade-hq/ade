@@ -889,6 +889,7 @@ impl Flow<'_> {
             location,
             &project_record,
             LaunchOptions {
+                managed: None,
                 account_id,
                 registered_role: true,
                 prompt: Some(&prompt),

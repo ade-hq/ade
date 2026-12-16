@@ -201,6 +201,11 @@ pub(in crate::ipc) fn coarse(
         }
         return Err(denied(caller.seat(), op, "owner_only"));
     }
+    if matches!(request, Request::AgentStart(start) if start.args.managed.is_some())
+        || matches!(request, Request::AgentRelaunch(relaunch) if relaunch.args.managed.is_some())
+    {
+        return Err(denied(caller.seat(), op, "owner_only"));
+    }
     let setting_id = match request {
         Request::SettingsSet(set) => Some(set.args.id.as_str()),
         Request::SettingsReset(reset) => Some(reset.args.id.as_str()),

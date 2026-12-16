@@ -197,6 +197,7 @@ pub(crate) fn create(
                 request: child_request(&receipt.request, "agent.start"),
             },
             &StartArgs {
+                managed: None,
                 project_id: project.id.clone(),
                 role: RoleName {
                     key: seat.key.into(),

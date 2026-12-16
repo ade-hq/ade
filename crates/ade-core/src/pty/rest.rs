@@ -44,7 +44,8 @@ impl Manager {
         if drafted(last_write, adapter.last_turn()) {
             return Rest::DraftPossible;
         }
-        if session.moving().is_some()
+        if process.managed_busy()
+            || session.moving().is_some()
             || !process.writer.resting_since(last_write)
             || adapter.binding.session.verification != AdapterVerification::Verified
             || !adapter.confirmed_idle(last_write)

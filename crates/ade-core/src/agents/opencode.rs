@@ -226,6 +226,7 @@ pub(crate) fn launch(
         .client_version
         .clone_from(&account.client_version);
     Ok(LaunchPlan {
+        managed_prompt: None,
         spec: LaunchSpec {
             program: account.program.clone(),
             args,

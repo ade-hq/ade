@@ -38,6 +38,7 @@ import {
   startHint,
 } from "../accounts/StartAccounts";
 import { DialoguePane } from "../dialogue/DialoguePane";
+import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
@@ -487,17 +488,20 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
+  const managed = () =>
+    terminal()?.agent?.notes.includes("managed_dialogue") === true;
   // A role whose session has ended has no live screen worth half the room: wide,
   // the dialogue takes the whole width and the terminal, still there, follows it.
   const sessionEnded = () =>
     terminal()?.state === "exited" || terminal()?.state === "lost";
   const terminalShown = () =>
-    props.sandbox ||
-    !isRole() ||
-    wide() ||
-    props.controls.roleView() === "terminal";
+    !managed() &&
+    (props.sandbox ||
+      !isRole() ||
+      wide() ||
+      props.controls.roleView() === "terminal");
   const dialogueShown = () =>
-    wide() || props.controls.roleView() === "dialogue";
+    managed() || wide() || props.controls.roleView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
   let screenRegion: HTMLDivElement | undefined;
   /** control.md 6.4: «Открыть вкладку», the tab's own screen in view. */
@@ -751,13 +755,13 @@ export function ProjectTerminals(props: {
                 terminal={terminal()?.id === id ? terminal()! : activeAtMount}
                 controls={props.controls}
                 sandbox={props.sandbox}
-                onDialog={props.sandbox ? undefined : showDialogue}
-                onScreen={showScreen}
+                onDialog={props.sandbox || managed() ? undefined : showDialogue}
+                onScreen={managed() ? undefined : showScreen}
               />
             );
           }}
         </Show>
-        <Show when={isRole() && !props.sandbox && client()}>
+        <Show when={isRole() && !managed() && !props.sandbox && client()}>
           <div
             class="role-views"
             role="group"
@@ -786,10 +790,12 @@ export function ProjectTerminals(props: {
         <div
           class="role-view"
           data-role={isRole() ? "" : undefined}
+          data-managed={managed() ? "" : undefined}
           data-ended={isRole() && sessionEnded() ? "" : undefined}
         >
           <div
             class="role-view-terminal"
+            hidden={managed()}
             ref={(element) => (screenRegion = element)}
           >
             <Show
@@ -849,11 +855,42 @@ export function ProjectTerminals(props: {
                   }
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   reread={props.controls.dialogueSnapshots}
+                  managed={managed()}
                   nudge={() => {
                     const agent = current().agent;
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;
                   }}
-                />
+                >
+                  <Show when={managed()}>
+                    <ManagedComposer client={client} terminal={current()} />
+                  </Show>
+                  <Show
+                    when={
+                      !managed() &&
+                      current().state === "exited" &&
+                      current().agent?.client === "claude_code" &&
+                      current().agent?.session.resumable
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="quiet managed-enable"
+                      disabled={busy()}
+                      onClick={() => {
+                        const tab = current();
+                        if (!tab.agent) return;
+                        props.controls.mutateRole("agent.relaunch", {
+                          role_id: tab.agent.role_id,
+                          expect_generation: tab.generation,
+                          session: "resume",
+                          managed: true,
+                        });
+                      }}
+                    >
+                      {strings.terminal.dialogue.composer.enable}
+                    </button>
+                  </Show>
+                </DialoguePane>
               </div>
             )}
           </Show>

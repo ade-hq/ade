@@ -22,6 +22,7 @@ pub(crate) const OPS: &[&str] = &[
     "role.remove",
     "dialogue.read",
     "dialogue.configure_codex",
+    "dialogue.turn",
     "agent.handover_pack",
     "agent.handover_confirm",
 ];
@@ -89,7 +90,8 @@ wire_enum!(AdapterNote {
     ResumeUnconfirmed,
     ResumeFailed,
     LeaseHeld,
-    UsageUnreadable
+    UsageUnreadable,
+    ManagedDialogue
 });
 wire_enum!(AdapterErrorCode {
     RoleRunning,
@@ -224,6 +226,8 @@ pub struct RoleName {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
     pub project_id: Uuid7,
     pub role: RoleName,
     pub client: AccountClient,
@@ -248,6 +252,8 @@ pub struct StartArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaunchArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
     pub role_id: Uuid7,
     pub expect_generation: u64,
     pub session: AdapterSessionMode,
@@ -1085,3 +1091,54 @@ pub struct HandoverConfirmResult {
 
 pub type HandoverPackResponse = Success<HandoverPackResult>;
 pub type HandoverConfirmResponse = Success<HandoverConfirmResult>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueTurnArgs {
+    pub terminal_id: Uuid7,
+    pub expect_generation: u64,
+    pub action: DialogueTurnAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DialogueTurnAction {
+    Status { id: Option<uuid::Uuid> },
+    Submit { id: uuid::Uuid, text: String },
+    Decide { request_id: String, allow: bool },
+    Dismiss { id: uuid::Uuid },
+}
+
+wire_enum!(ManagedTurnState {
+    Queued,
+    Submitting,
+    Running,
+    Complete,
+    Failed,
+    Interrupted,
+    Unknown
+});
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ManagedTurnView {
+    pub id: uuid::Uuid,
+    pub state: ManagedTurnState,
+    pub mail: bool,
+}
+
+#[derive(Serialize)]
+pub struct ManagedApprovalView {
+    pub request_id: String,
+    pub tool: String,
+    pub input: String,
+    pub can_allow: bool,
+}
+
+#[derive(Serialize)]
+pub struct DialogueTurnResult {
+    pub online: bool,
+    pub queued: usize,
+    pub current: Option<ManagedTurnView>,
+    pub submission: Option<ManagedTurnView>,
+    pub approval: Option<ManagedApprovalView>,
+}

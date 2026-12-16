@@ -169,6 +169,7 @@ pub(crate) fn launch(
         "resolved_by": request.account.resolved_by,
     });
     Ok(LaunchPlan {
+        managed_prompt: None,
         spec,
         generation,
         settings: None,

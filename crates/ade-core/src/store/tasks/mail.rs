@@ -197,6 +197,22 @@ impl Store {
         )
     }
 
+    pub(crate) fn managed_mail_notice(
+        &self,
+        project: &str,
+        role: &str,
+        except: &[String],
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT id FROM messages WHERE project_id = ?1 AND to_role_id = ?2
+                 AND state = 'queued' AND id NOT IN (SELECT value FROM json_each(?3))
+             ORDER BY id LIMIT 1",
+            params![project, role, to_json(&except)?],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
     pub(crate) fn mail_open_count(
         &self,
         inbox: Inbox<'_>,

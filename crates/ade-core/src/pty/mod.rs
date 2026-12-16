@@ -3,6 +3,7 @@
 mod input;
 mod launch_state;
 mod lifecycle;
+mod managed;
 pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
@@ -98,6 +99,7 @@ struct Session {
 
 struct Running {
     opencode: Mutex<Option<crate::agents::opencode::monitor::Monitor>>,
+    managed: Mutex<Option<crate::agents::managed::Runtime>>,
     /// A Codex role's tab: its N, recorded by the launch-time poll of homes.md 3.3.
     codex_role: bool,
     codex_native: std::sync::OnceLock<crate::homes::codex_process::Recorded>,
@@ -123,6 +125,14 @@ struct Running {
 }
 
 impl Running {
+    fn managed_busy(&self) -> bool {
+        self.managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+            .is_some_and(|runtime| !runtime.idle())
+    }
+
     /// A Codex `agent-turn-complete`: the turn ends after the tab's latest
     /// input so far.
     fn end_turn(&self, at: i64) {
@@ -995,6 +1005,14 @@ impl Manager {
         // the terminal has ended.
         self.find_stream(key)?.0.refuse_moving()?;
         let (session, process) = self.control(key, args.expect_generation)?;
+        if process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .is_some()
+        {
+            return Err(crate::agents::managed::conflict("managed_dialogue"));
+        }
         // Only input the queue admits claims the size: capacity is reserved first.
         let reserved = process.writer.reserve_input(data.len())?;
         {
