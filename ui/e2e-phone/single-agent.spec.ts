@@ -441,3 +441,65 @@ test("a line typed on «Терминалы» reaches the agent whole when «Об
     { timeout: 20_000 },
   );
 });
+
+test("stopping a full-screen role reveals its output only on demand", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    window.ADE_RENDERER = "dom";
+  });
+  const agent = await workingAgent(page, request);
+  await typeLine(agent, "ade279-full-screen");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+  const terminals = page.locator(".project-terminals");
+  await terminals
+    .getByRole("button", { name: "Терминал", exact: true })
+    .click();
+  const header = roleHeader(terminals);
+  const rows = terminals.locator(".xterm-rows");
+  await expect(rows).toContainText("ADE279 full-screen fixture");
+  await header.getByRole("button", { name: "Остановить", exact: true }).click();
+  await question(terminals)
+    .getByRole("button", { name: "Да, остановить" })
+    .click();
+  const start = header.getByRole("button", { name: "Запустить", exact: true });
+  await expect(start).toBeEnabled({ timeout: 20_000 });
+  // Before ADE-279 the stopped role and its Start button still share this TUI.
+  await expect(rows).toHaveCount(0);
+  await expect(
+    terminals.getByRole("status").filter({
+      hasText: /^Агент остановлен в \d{2}:\d{2}$/,
+    }),
+  ).toBeVisible();
+  await expect(terminals.getByText("ADE279 full-screen fixture")).toHaveCount(
+    0,
+  );
+
+  await terminals.getByRole("button", { name: "Показать вывод" }).click();
+  const transcript = terminals.getByRole("region", {
+    name: "Запись терминала",
+  });
+  await expect(transcript).toContainText("ADE279 full-screen fixture");
+  await expect(transcript).toContainText("ADE279 scrollback");
+  await expect(terminals.locator(".xterm")).toHaveCount(0);
+
+  await start.click();
+  await expect(transcript).toHaveCount(0);
+  await expect(rows).toContainText("ADE65 ready", { timeout: 20_000 });
+  await expect(rows).not.toContainText("ADE279 full-screen fixture");
+
+  await terminals.getByRole("textbox", { name: "Ввод в терминал" }).focus();
+  await page.keyboard.type("ade279-exit");
+  await page.keyboard.press("Enter");
+  await expect(
+    terminals.getByText("Агент завершился с ошибкой (код выхода 37)", {
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 20_000 });
+  await expect(rows).toHaveCount(0);
+  await terminals.getByRole("button", { name: "Показать вывод" }).click();
+  await expect(transcript).toContainText("ADE279 final output");
+  await expect(transcript).not.toContainText("ADE279 full-screen fixture");
+});
