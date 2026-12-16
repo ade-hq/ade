@@ -180,3 +180,30 @@ fn windows_junctions() {
         );
     });
 }
+
+/// 4.8 on Windows: a directory flushes through `FlushFileBuffers` on its own handle, a file open
+/// only for reading flushes too, and the free space of the volume reads for the package store
+/// while the other machine counters stay unsupported (ADE-276).
+#[test]
+fn windows_flush_and_free_space() {
+    bounded("windows_flush_and_free_space", || {
+        let env = native_own_paths("windows_flush_and_free_space");
+        let paths = &env.platform.paths;
+        let file = env.dir.join("file");
+        fs::write(&file, b"data").expect("file");
+        paths
+            .sync_file(&File::open(&file).expect("open for reading"))
+            .expect("flush a file open for reading");
+        paths.sync_dir(&env.dir).expect("flush a directory");
+        assert!(paths.sync_dir(&env.dir.join("missing")).is_err());
+
+        let load = &env.platform.machine_load;
+        let space = load.disk_space(&env.dir).expect("free space");
+        assert!(space.total_bytes > 0, "{space:?}");
+        assert!(space.available_bytes <= space.total_bytes, "{space:?}");
+        assert!(
+            load.read(&env.dir).is_err(),
+            "machine load stays unsupported"
+        );
+    });
+}
