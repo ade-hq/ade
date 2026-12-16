@@ -1,6 +1,6 @@
 //! Manual Codex moves through account.move with a fake interactive client and app-server.
 
-use ade_core::homes::manifest::ManifestStore;
+use ade_core::homes::{codex_hooks, manifest::ManifestStore};
 use ade_platform::fake::{Event, ProcCtx};
 use chrono::{SecondsFormat, Utc};
 
@@ -243,7 +243,10 @@ impl MoveFixture {
 
     fn write_hook_approval(&self, enabled: Option<bool>) {
         let home = home(&self.target);
-        let key = format!("{}:session_start:0:0", home.join("hooks.json").display());
+        let hooks = home.join("hooks.json");
+        let data = &self.fixture.core.client.paths.dirs().data;
+        fs::write(&hooks, codex_hooks::ade_document(data).to_string()).unwrap();
+        let key = format!("{}:session_start:0:0", hooks.display());
         let mut config = toml_edit::DocumentMut::new();
         let trust = &mut config["hooks"]["state"][&key];
         trust["trusted_hash"] = toml_edit::value("fixture approval");

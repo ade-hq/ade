@@ -10,7 +10,7 @@ use crate::{
     wire::{
         agents::{
             AccountClient, AdapterNote, AdapterVerification, CodexDialogueSetup,
-            ConfigureCodexArgs, ConfigureCodexChange,
+            CodexHookSetupState, ConfigureCodexArgs, ConfigureCodexChange,
         },
         common::{Error, ErrorCode},
     },
@@ -19,13 +19,31 @@ use crate::{
 impl Service {
     pub(super) fn codex_setup(&self, generation: &Generation, managed: bool) -> CodexDialogueSetup {
         let paths = &self.platform.paths;
-        let mut setup = codex_hooks::dialogue_setup(
-            &StdFs::new(paths.clone()),
-            &generation.home,
-            &paths.dirs().data,
-            !managed,
-            generation.binding.notes.contains(&AdapterNote::LaunchShape),
-        );
+        let fs = StdFs::new(paths.clone());
+        let launch_shape = generation.binding.notes.contains(&AdapterNote::LaunchShape);
+        let file_setup = || {
+            codex_hooks::dialogue_setup(
+                &fs,
+                &generation.home,
+                &paths.dirs().data,
+                !managed,
+                launch_shape,
+            )
+        };
+        let mut setup = if generation.codex_scoped_hooks {
+            let mut scoped =
+                codex_hooks::scoped_dialogue_setup(&fs, &generation.home, launch_shape);
+            // Codex also loads the kept file. Its still-approved definitions
+            // can report while the owner has not reviewed the new source.
+            if scoped.state == CodexHookSetupState::ApprovalNeeded
+                && file_setup().state == CodexHookSetupState::ApprovalRecorded
+            {
+                scoped.state = CodexHookSetupState::ApprovalRecorded;
+            }
+            scoped
+        } else {
+            file_setup()
+        };
         if setup.launch_shape {
             setup.launcher_selected = self.preferred_codex_launcher().is_some();
             if !setup.launcher_selected

@@ -268,7 +268,19 @@ function CodexSetup(props: {
   return (
     <div class="dialogue-status dialogue-setup">
       <div role="status">
-        <p>{props.stopped ? copy.stopped : text.reasons.session_pending}</p>
+        <p>
+          <Switch fallback={text.reasons.session_pending}>
+            <Match when={props.stopped}>{copy.stopped}</Match>
+            <Match
+              when={
+                props.setup.state === "approval_recorded" &&
+                !props.setup.launch_shape
+              }
+            >
+              {copy.firstPrompt}
+            </Match>
+          </Switch>
+        </p>
         <p>
           {props.setup.state === "missing" && !props.setup.hook_revision
             ? copy.missingManaged

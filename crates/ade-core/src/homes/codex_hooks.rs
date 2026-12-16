@@ -228,13 +228,75 @@ pub(crate) fn session_start_approved(
     canonical_home: &Path,
     data: &Path,
 ) -> Option<bool> {
-    let hook = expected(canonical_home, data)
-        .into_iter()
-        .find(|hook| hook.event_name == "sessionStart")?;
-    Some(approval_recorded(
-        &read_config(fs, canonical_home)?,
-        &hook.key,
-    ))
+    let file = KeptHooks::read(fs, canonical_home).ok()?;
+    let document = file.document().ok()?;
+    let data = fs.canonicalize(data).unwrap_or_else(|_| data.to_owned());
+    let key = installed_key(&file.path, &document, &ade_document(&data), EVENTS[0]);
+    let config = read_config(fs, file.path.parent()?)?;
+    Some(key.is_some_and(|key| approval_recorded(&config, &key)))
+}
+
+fn installed_key(
+    path: &Path,
+    document: &Value,
+    definitions: &Value,
+    (event, _, label): (&str, &str, &str),
+) -> Option<String> {
+    let group = &definitions["hooks"][event][0];
+    let index = document["hooks"][event]
+        .as_array()?
+        .iter()
+        .position(|entry| entry == group)?;
+    Some(format!("{}:{label}:{index}:0", path.display()))
+}
+
+/// Codex 0.178 discovers inline hooks in its SessionFlags layer. Codex assigns
+/// these declarations their own approval keys, independent of hooks.json.
+pub(crate) fn session_flags(data: &Path) -> Vec<String> {
+    let definitions = ade_document(data);
+    EVENTS
+        .iter()
+        .flat_map(|(event, _, _)| {
+            let groups = toml::Value::try_from(&definitions["hooks"][event])
+                .expect("ADE's hook groups are TOML-compatible");
+            ["-c".to_owned(), format!("hooks.{event}={groups}")]
+        })
+        .collect()
+}
+
+pub(crate) fn scoped_dialogue_setup(
+    fs: &dyn HomeFs,
+    home: &Path,
+    launch_shape: bool,
+) -> CodexDialogueSetup {
+    // Matches config_toml_source_path and synthetic_layer_path in Codex's hook discovery.
+    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
+    let approved = fs
+        .canonicalize(home)
+        .ok()
+        .and_then(|home| read_config(fs, &home))
+        .is_some_and(|table| {
+            EVENTS
+                .iter()
+                .all(|(_, _, label)| approval_recorded(&table, &format!("{source}:{label}:0:0")))
+        });
+    let state = if approved {
+        CodexHookSetupState::ApprovalRecorded
+    } else {
+        CodexHookSetupState::ApprovalNeeded
+    };
+    CodexDialogueSetup {
+        hooks_path: home.join("config.toml").to_string_lossy().into_owned(),
+        state,
+        launch_shape,
+        hook_revision: None,
+        launcher: None,
+        launcher_selected: false,
+    }
 }
 
 fn read_config(fs: &dyn HomeFs, canonical_home: &Path) -> Option<toml::Table> {
@@ -290,13 +352,8 @@ pub(crate) fn dialogue_setup(
     let mut missing = false;
     let mut approved = true;
     let config = read_config(fs, file.path.parent().expect("hooks home"));
-    for (event, _, label) in EVENTS {
-        let group = &definitions["hooks"][event][0];
-        if let Some(index) = document["hooks"][event]
-            .as_array()
-            .and_then(|groups| groups.iter().position(|entry| entry == group))
-        {
-            let key = format!("{}:{label}:{index}:0", file.path.display());
+    for event in EVENTS {
+        if let Some(key) = installed_key(&file.path, &document, &definitions, event) {
             approved &= config
                 .as_ref()
                 .is_some_and(|table| approval_recorded(table, &key));

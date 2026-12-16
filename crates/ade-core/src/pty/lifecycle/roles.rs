@@ -1783,19 +1783,25 @@ pub(super) fn plan_role(
         check_transcript(&home, session)?;
     }
     let forwarder = std::env::current_exe().map_err(|_| internal())?;
-    if scenario.is_none()
-        && role.client == AccountClient::Codex
-        && crate::homes::codex_hooks::ensure_forwarder(
-            &service.platform.paths.dirs().data,
-            &forwarder,
-        )
-        .is_err()
-    {
-        service.platform.trace.emit(
-            &row.id,
-            None,
-            ade_platform::Stage::Core("codex.hook_launcher_failed"),
-        );
+    let mut codex_hook_data = None;
+    if scenario.is_none() && role.client == AccountClient::Codex {
+        let data = &service.platform.paths.dirs().data;
+        if crate::homes::codex_hooks::ensure_forwarder(data, &forwarder).is_ok() {
+            codex_hook_data = Some(
+                service
+                    .platform
+                    .paths
+                    .canonicalize(data)
+                    .map(|path| path.as_path().to_owned())
+                    .unwrap_or_else(|_| data.clone()),
+            );
+        } else {
+            service.platform.trace.emit(
+                &row.id,
+                None,
+                ade_platform::Stage::Core("codex.hook_launcher_failed"),
+            );
+        }
     }
     let request = LaunchRequest {
         terminal_id: &row.id,
@@ -1829,6 +1835,9 @@ pub(super) fn plan_role(
             location.checkout_root && service.skip_folder_trust(),
             options.prompt,
         )?;
+    }
+    if let Some(data) = codex_hook_data {
+        plan.install_scoped_codex_hooks(&data, account.client_version.as_deref());
     }
     if scenario.is_none() {
         let memory = attach_memory(

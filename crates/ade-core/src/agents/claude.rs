@@ -98,6 +98,9 @@ pub struct Generation {
     #[serde(skip)]
     pub(crate) effects: Vec<QwenEffect>,
     pub(crate) home: PathBuf,
+    /// Codex took ADE's hooks from its session flags at launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) codex_scoped_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) client_version: Option<String>,
     pub(crate) previous: Option<AdapterSession>,
@@ -165,6 +168,7 @@ impl Generation {
             success_prompt: None,
             effects: Vec::new(),
             home,
+            codex_scoped_hooks: false,
             client_version: None,
             previous: None,
             usage_ends: BTreeMap::new(),
