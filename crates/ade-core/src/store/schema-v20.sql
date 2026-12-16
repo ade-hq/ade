@@ -11,6 +11,9 @@ CREATE TABLE role_recovery (
   pm_role_id TEXT REFERENCES roles(id) ON DELETE SET NULL,
   authority TEXT NOT NULL CHECK (authority IN ('none', 'ade', 'duty', 'outside')),
   revision INTEGER NOT NULL CHECK (revision >= 0),
+  -- The duty role whose `agent.relaunch` may ask for this role's recovery
+  -- while the authority is `duty`; without one, no duty request is admitted.
+  duty_role_id TEXT REFERENCES roles(id) ON DELETE SET NULL,
   -- The vendor session an outside launcher owns: ADE fences every launch of it.
   outside_client TEXT,
   outside_session TEXT,
@@ -30,6 +33,21 @@ CREATE TABLE recovery_drains (
   -- The binding sat at its limit when the drain began: the stop that follows
   -- clears the binding's limit, and a limit stop takes precedence.
   at_limit INTEGER NOT NULL DEFAULT 0 CHECK (at_limit IN (0, 1)),
+  PRIMARY KEY (terminal_id, generation),
+  FOREIGN KEY (terminal_id, generation) REFERENCES generations(terminal_id, n) ON DELETE CASCADE
+) STRICT;
+
+-- What decides a generation's qualifying end, recorded for that generation
+-- before anything clears it: an explicit stop, removal or reap admitted for it
+-- (even when the process had already exited), and a verified limit the
+-- adapter held when the generation ended.
+CREATE TABLE recovery_marks (
+  terminal_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  stop_reason TEXT,
+  at_limit INTEGER NOT NULL DEFAULT 0 CHECK (at_limit IN (0, 1)),
+  resets_at INTEGER,
+  recorded_at INTEGER NOT NULL,
   PRIMARY KEY (terminal_id, generation),
   FOREIGN KEY (terminal_id, generation) REFERENCES generations(terminal_id, n) ON DELETE CASCADE
 ) STRICT;
@@ -56,6 +74,9 @@ CREATE TABLE recovery_episodes (
   -- The start of a wait without usable evidence, and the probe step within it.
   wait_started_at INTEGER,
   probe INTEGER NOT NULL DEFAULT 0,
+  -- When the wait last looked at its account: a newer reading or account
+  -- change wakes it before its due time.
+  checked_at INTEGER,
   due_at INTEGER,
   deadline_at INTEGER NOT NULL,
   op_id TEXT,
@@ -71,7 +92,7 @@ CREATE TABLE recovery_episodes (
 ) STRICT;
 
 CREATE INDEX recovery_episodes_open ON recovery_episodes(role_id) WHERE closed_at IS NULL;
-CREATE INDEX recovery_episodes_crash ON recovery_episodes(role_id, opened_at) WHERE cause = 'crash';
+CREATE INDEX recovery_episodes_crash ON recovery_episodes(role_id) WHERE cause = 'crash';
 
 CREATE TABLE recovery_history (
   role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
@@ -90,3 +111,6 @@ CREATE TABLE recovery_history (
   op_id TEXT,
   PRIMARY KEY (role_id, seq)
 ) STRICT;
+
+-- The rolling crash budget counts admitted launches by their time.
+CREATE INDEX recovery_history_attempts ON recovery_history(role_id, at) WHERE kind = 'attempt';

@@ -2337,7 +2337,7 @@
     "RoleRecovery": {
       "description": "The owner's recovery switches and where the role's recovery stands (recovery.md). waiting is a reason code; next_check_at is the open episode's next due check.",
       "type": "object",
-      "required": ["on_reboot", "on_reset", "on_crash", "pm_role_id", "authority", "revision", "state", "cause", "attempts", "waiting", "next_check_at", "deadline_at", "last"],
+      "required": ["on_reboot", "on_reset", "on_crash", "pm_role_id", "authority", "revision", "duty_role_id", "state", "cause", "attempts", "waiting", "next_check_at", "deadline_at", "last"],
       "properties": {
         "on_reboot": { "type": "boolean" },
         "on_reset": { "type": "boolean" },
@@ -2345,6 +2345,10 @@
         "pm_role_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
         "authority": { "$ref": "#/$defs/RecoveryAuthority" },
         "revision": { "type": "integer", "minimum": 0 },
+        "duty_role_id": {
+          "description": "The duty role whose agent.relaunch may ask for recovery while the authority is duty.",
+          "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }]
+        },
         "state": { "enum": ["idle", "waiting", "starting", "verifying", "watching"] },
         "cause": { "oneOf": [{ "$ref": "#/$defs/RecoveryCause" }, { "type": "null" }] },
         "attempts": { "type": "integer", "minimum": 0, "maximum": 3 },
@@ -2371,7 +2375,7 @@
       "additionalProperties": false
     },
     "role_recovery_set_args": {
-      "description": "role.recovery.set (owner only, recovery.md): the three switches, the PM that hears of outcomes (omitted: the project's one PM) and the authority. expect_revision is the revision role.list showed.",
+      "description": "role.recovery.set (owner only, recovery.md): the three switches, the PM that hears of outcomes (omitted: the project's one PM) and the authority. expect_revision is the revision role.list showed. With the authority duty, duty_role_id names the duty role that may ask (omitted: the project's one duty role). Leaving the authority outside needs outside_drained: the owner turned the outside launcher and its crash watch off and no launch of it is pending.",
       "type": "object",
       "required": ["role_id", "on_reboot", "on_reset", "on_crash", "authority", "expect_revision"],
       "properties": {
@@ -2381,7 +2385,9 @@
         "on_crash": { "type": "boolean" },
         "pm_role_id": { "$ref": "#/$defs/Uuid7" },
         "authority": { "$ref": "#/$defs/RecoveryAuthority" },
-        "expect_revision": { "type": "integer", "minimum": 0 }
+        "expect_revision": { "type": "integer", "minimum": 0 },
+        "duty_role_id": { "$ref": "#/$defs/Uuid7" },
+        "outside_drained": { "type": "boolean" }
       },
       "additionalProperties": false
     },

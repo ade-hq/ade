@@ -431,6 +431,33 @@ pub(crate) fn start_refusal(
         .find_map(|check| check.refusal(&row.account.id)))
 }
 
+/// Every reached or unknown gate of a start, each with its reason and the
+/// reset it names, for a wait that has to see all of its blockers
+/// (recovery.md, account eligibility).
+pub(crate) fn start_blockers(
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+) -> std::result::Result<Vec<(&'static str, Option<i64>)>, StoreError> {
+    Ok(checks(store, row, project, at)?
+        .into_iter()
+        .filter_map(|check| {
+            let reason = check.reason()?;
+            let reset = (check.gate.state == LimitGateState::At)
+                .then(|| {
+                    check
+                        .gate
+                        .resets_at
+                        .as_deref()
+                        .and_then(parse_limit_timestamp)
+                })
+                .flatten();
+            Some((reason, reset))
+        })
+        .collect())
+}
+
 impl Service {
     /// Refuse a start on an account whose ceiling or project share is reached
     /// or unknown, after one fresh read for an unknown gate (accounts.md 4.4).

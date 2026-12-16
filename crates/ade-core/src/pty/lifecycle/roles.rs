@@ -574,6 +574,11 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        // recovery.md: an integrated duty's recovery request goes through the
+        // recovery admission of the role's open episode, never this relaunch.
+        if let Some(revision) = args.recovery_revision {
+            return crate::supervisor::duty::duty_relaunch(service, store, receipt, args, revision);
+        }
         refuse_handover_arguments(args)?;
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
