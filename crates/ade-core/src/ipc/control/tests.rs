@@ -9,8 +9,8 @@ use std::{
 };
 
 use ade_platform::{
-    CoreLifetime, Environment, Stage, TraceEvent, TraceSink,
-    fake::{self, Event, FakeConfig, FakeContainment, ProcCtx},
+    CoreLifetime, Environment, Platform, Stage, Stopped, TraceEvent, TraceSink,
+    fake::{self, Event, FakeConfig, FakeContainment, FakeHandle, ProcCtx},
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -38,6 +38,7 @@ const FEATURES: &[&str] = &[
     "control",
     "tasks",
     "create_project",
+    "window_close",
 ];
 
 #[derive(Default)]
@@ -64,18 +65,28 @@ struct Core {
     launches: mpsc::Receiver<Launch>,
     trace: Arc<Trace>,
     root: tempfile::TempDir,
+    machine: FakeHandle,
     owner_pid: u32,
 }
 
 impl Core {
     fn start(containment: FakeContainment) -> Self {
+        Self::start_with_config(containment, "")
+    }
+
+    fn start_with_config(containment: FakeContainment, contents: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let trace = Arc::new(Trace::default());
         let mut config = FakeConfig::new(&path);
         config.containment = containment;
         config.trace_sinks.push(trace.clone());
-        let (mut platform, machine) = fake::platform(config).unwrap();
+        let (platform, machine) = fake::platform(config).unwrap();
+        if !contents.is_empty() {
+            let config = &platform.paths.dirs().config;
+            fs::create_dir_all(config).unwrap();
+            fs::write(config.join("config.toml"), contents).unwrap();
+        }
         let bin = path.join("bin");
         fs::create_dir(&bin).unwrap();
         let git = bin.join("git");
@@ -130,21 +141,45 @@ impl Core {
                     input_bytes: input_bytes.clone(),
                 })
                 .unwrap();
-                while let Ok(Event::Input(bytes)) = ctx.next_event(true, BOUND) {
-                    input_bytes.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+                loop {
+                    match ctx.next_event(true, BOUND) {
+                        Ok(Event::Input(bytes)) => {
+                            input_bytes
+                                .fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Ok(Event::Tick | Event::Resize(_)) => {}
+                        Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                    }
                 }
             }),
         );
-        let mut env = platform.shells.base_environment(false).unwrap().env;
-        env.set("PATH", &bin);
-        platform.shells = Arc::new(FixtureShells {
-            delegate: platform.shells,
-            git: Some((git, env)),
-            refresh_pause: None,
-        });
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
+        let (service, thread) = Self::serve(platform, &bin);
+        Self {
+            service,
+            lifetime,
+            thread: Some(thread),
+            launches,
+            trace,
+            root,
+            machine,
+            owner_pid,
+        }
+    }
+
+    fn serve(
+        mut platform: Platform,
+        bin: &std::path::Path,
+    ) -> (Arc<Service>, thread::JoinHandle<Result<(), StartError>>) {
+        let mut env = platform.shells.base_environment(false).unwrap().env;
+        env.set("PATH", bin);
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            git: Some((bin.join("git"), env)),
+            refresh_pause: None,
+        });
         let (send, receive) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || {
             run_service(
@@ -158,15 +193,19 @@ impl Core {
             )
         });
         let service = receive.recv_timeout(BOUND).unwrap();
-        Self {
-            service,
-            lifetime,
-            thread: Some(thread),
-            launches,
-            trace,
-            root,
-            owner_pid,
-        }
+        (service, thread)
+    }
+
+    fn restart(&mut self) {
+        assert!(matches!(
+            self.lifetime.stop(BOUND).unwrap(),
+            Stopped::Graceful
+        ));
+        self.thread.take().unwrap().join().unwrap().unwrap();
+        let bin = self.root.path().canonicalize().unwrap().join("bin");
+        let (service, thread) = Self::serve(self.machine.another_instance(), &bin);
+        self.service = service;
+        self.thread = Some(thread);
     }
 
     async fn owner(&self) -> Client {
@@ -312,8 +351,10 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        self.lifetime.stop(BOUND).unwrap();
-        self.thread.take().unwrap().join().unwrap().unwrap();
+        if let Some(thread) = self.thread.take() {
+            self.lifetime.stop(BOUND).unwrap();
+            thread.join().unwrap().unwrap();
+        }
     }
 }
 

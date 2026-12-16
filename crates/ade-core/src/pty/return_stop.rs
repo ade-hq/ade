@@ -342,10 +342,11 @@ mod tests {
     }
 
     #[test]
-    fn claude_and_qwen_keep_a_queued_prompt_and_a_newer_draft() {
-        for source in [
-            AdapterReportSource::ClaudeHook,
-            AdapterReportSource::QwenHook,
+    fn prompt_hooks_keep_a_queued_prompt_and_a_newer_draft() {
+        for (source, prompt_event) in [
+            (AdapterReportSource::ClaudeHook, "UserPromptSubmit"),
+            (AdapterReportSource::QwenHook, "UserPromptSubmit"),
+            (AdapterReportSource::AntigravityHook, "PreInvocation"),
         ] {
             let mut evidence = Evidence::default();
             let before = OwnerInput::default();
@@ -362,7 +363,7 @@ mod tests {
             observe(
                 &mut evidence,
                 source,
-                "UserPromptSubmit",
+                prompt_event,
                 json!({"prompt": "original"}),
                 before,
                 None,
@@ -373,7 +374,7 @@ mod tests {
             observe(
                 &mut evidence,
                 source,
-                "UserPromptSubmit",
+                prompt_event,
                 json!({"prompt": "follow up", "prompt_id": "second"}),
                 queued,
                 None,

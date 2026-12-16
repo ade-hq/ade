@@ -252,6 +252,15 @@ impl Service {
         let mut summary = Vec::new();
         if cancel || list.committed {
             for entry in &list.roles {
+                // The task queue owns the next launch for a returned generation.
+                if store
+                    .lock()
+                    .expect("store poisoned")
+                    .return_stop(&entry.terminal_id, entry.generation)?
+                    .is_some()
+                {
+                    continue;
+                }
                 let left_running = cancel
                     && !matches!(
                         entry.stopped,

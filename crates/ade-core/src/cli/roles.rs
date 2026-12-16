@@ -676,6 +676,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pending_return_stop_exits_with_status_five() {
+        let failure = stop_failure(&json!({"outcome":"pending","terminal":{"survivors":"none"}}))
+            .expect("return stop is pending");
+        assert_eq!(failure.exit, 5);
+        assert_eq!(failure.error.code, "pending");
+    }
+
+    #[test]
     fn stop_with_possible_survivors_is_unconfirmed() {
         let stop = |survivors| json!({"outcome":"forced","terminal":{"survivors":survivors}});
         let failure = stop_failure(&stop("possible")).expect("stop is unconfirmed");

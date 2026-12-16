@@ -163,6 +163,14 @@ impl Manager {
         };
         let session = self.session(&row)?;
         session.refuse_moving()?;
+        let not_idle = || {
+            error(
+                ErrorCode::NotIdle,
+                "The agent did not stop its turn",
+                true,
+                json!({}),
+            )
+        };
         let (fence, outcome) =
             if let Some(fence) = self.window_stop_fence(store, &session, REST_WAIT_MS, None)? {
                 (fence, StopState::AtRest)
@@ -188,21 +196,26 @@ impl Manager {
                     sent_at: now(),
                     transcript,
                 };
-                if let Some(process) = session.running() {
-                    // Escape lets the agent interrupt its own turn and retain its session.
-                    process.writer.priority(vec![0x1b])?;
-                    entry.escape_sent = true;
+                {
+                    // A pending return stop does not send keystrokes. If the owner
+                    // closes anyway, the explicit core shutdown handles this process.
+                    let store = store.lock().expect("store poisoned");
+                    if store
+                        .return_stop(&entry.terminal_id, entry.generation)
+                        .map_err(store_failure)?
+                        .is_some()
+                    {
+                        return Err(not_idle());
+                    }
+                    if let Some(process) = session.running() {
+                        // Escape interrupts a regular window-close turn.
+                        process.writer.priority(vec![0x1b])?;
+                        entry.escape_sent = true;
+                    }
                 }
                 let fence = self
                     .window_stop_fence(store, &session, INTERRUPT_WAIT_MS, Some(&interrupt))?
-                    .ok_or_else(|| {
-                        error(
-                            ErrorCode::NotIdle,
-                            "The agent did not stop its turn",
-                            true,
-                            json!({}),
-                        )
-                    })?;
+                    .ok_or_else(not_idle)?;
                 (fence, StopState::Interrupted)
             };
         if let Some(adapter) = store

@@ -1,7 +1,9 @@
 use super::*;
 
 async fn mutate(client: &mut Client, op: &str, args: Value) -> Value {
-    ok(&client.mutation(op, args, Uuid::now_v7()).await).clone()
+    let response = client.mutation(op, args, Uuid::now_v7()).await;
+    assert_eq!(response["ok"], true, "{op}: {response}");
+    response["result"].clone()
 }
 
 fn dispatch(task_id: &Value, target: &Value, purpose: &str, note: &str) -> Value {
@@ -25,14 +27,23 @@ async fn hook(peer: &mut Client, role: &Value, session: &str, event: &str, extra
     .await;
 }
 
-async fn claude_peer(core: &Core, launch: &Launch, role: &Value) -> Client {
+fn transcript(launch: &Launch) -> PathBuf {
     let home = PathBuf::from(launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
-    let projects = home.join("projects").join("team-fixture");
-    fs::create_dir_all(&projects).unwrap();
-    let transcript = projects.join(format!("{}.jsonl", launch.session));
+    home.join("projects")
+        .join("team-fixture")
+        .join(format!("{}.jsonl", launch.session))
+}
+
+async fn claude_peer(core: &Core, launch: &Launch, role: &Value) -> Client {
+    let transcript = transcript(launch);
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     fs::write(&transcript, b"").unwrap();
     let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
     peer.send(&report(role, &launch.session, &transcript)).await;
+    reason(
+        &peer.req("core.status", json!({})).await,
+        "capability_required",
+    );
     peer
 }
 
@@ -48,8 +59,13 @@ async fn end_turn(peer: &mut Client, role: &Value, launch: &Launch) {
     .await;
 }
 
-async fn approve_dispatch(owner: &mut Client, project: &str, task: &Value, dispatcher: &Value) {
-    let approval = tokio::time::timeout(BOUND, async {
+async fn pending_dispatch(
+    owner: &mut Client,
+    project: &str,
+    task: &Value,
+    dispatcher: &Value,
+) -> Value {
+    tokio::time::timeout(BOUND, async {
         loop {
             let list = owner
                 .req("control.approval.list", json!({"project_id":project}))
@@ -58,11 +74,14 @@ async fn approve_dispatch(owner: &mut Client, project: &str, task: &Value, dispa
                 .req("task.get", json!({"task":{"task_id":task}}))
                 .await;
             let task = &ok(&detail)["task"];
-            let waiting = task["queued_dispatches"]
-                .as_array()
-                .unwrap()
+            let queue = task["queued_dispatches"].as_array().unwrap();
+            let waiting = queue
                 .iter()
                 .find(|item| item["state"] == "queued" && item["reason"] == "approval_pending");
+            assert!(
+                queue.iter().any(|item| item["state"] == "queued"),
+                "{queue:?}"
+            );
             let card = ok(&list)["approvals"]
                 .as_array()
                 .unwrap()
@@ -78,14 +97,25 @@ async fn approve_dispatch(owner: &mut Client, project: &str, task: &Value, dispa
         }
     })
     .await
-    .unwrap();
+    .expect("queued dispatch never requested approval")
+}
+
+async fn decide_dispatch(owner: &mut Client, approval: &Value, decision: &str) -> Value {
     let decided = owner
         .req(
             "control.approval.decide",
-            json!({"approval_id":approval,"decision":"approve"}),
+            json!({"approval_id":approval,"decision":decision}),
         )
         .await;
-    assert_eq!(ok(&decided)["approval"]["state"], "approved");
+    ok(&decided)["approval"].clone()
+}
+
+async fn approve_dispatch(owner: &mut Client, project: &str, task: &Value, dispatcher: &Value) {
+    let approval = pending_dispatch(owner, project, task, dispatcher).await;
+    assert_eq!(
+        decide_dispatch(owner, &approval, "approve").await["state"],
+        "approved"
+    );
 }
 
 fn assert_resume(first: &Launch, resumed: &Launch, brief: &str) {
@@ -98,6 +128,422 @@ fn assert_resume(first: &Launch, resumed: &Launch, brief: &str) {
             .any(|args| args[0] == "--resume" && args[1] == first.session)
     );
     assert!(resumed.args.last().unwrap().contains(brief));
+}
+
+struct Planner {
+    project: String,
+    account: String,
+    pm: Value,
+    lead: Value,
+    pm_client: Client,
+    lead_client: Client,
+}
+
+impl Planner {
+    async fn start(core: &Core, owner: &mut Client) -> Self {
+        let project = core.project("team");
+        let account = core.account(owner).await;
+        let (pm, pm_launch) = core.launch(owner, &project, &account, "pm", "pm").await;
+        let (lead, lead_launch) = core.launch(owner, &project, &account, "lead", "lead").await;
+        let (pm_client, _) = core.capability(&pm_launch).await;
+        let (lead_client, _) = core.capability(&lead_launch).await;
+        Self {
+            project,
+            account,
+            pm,
+            lead,
+            pm_client,
+            lead_client,
+        }
+    }
+
+    async fn returned_worker(
+        &mut self,
+        core: &Core,
+        owner: &mut Client,
+        key: &str,
+    ) -> ReturnedWork {
+        let (worker, launch) = core
+            .launch(owner, &self.project, &self.account, key, "worker")
+            .await;
+        let hook = claude_peer(core, &launch, &worker).await;
+        let (mut client, _) = core.capability(&launch).await;
+        let result = mutate(
+            &mut self.pm_client,
+            "task.create",
+            json!({"project_id":self.project,"kind":"research","title":key}),
+        )
+        .await;
+        let task = result["task"]["id"].clone();
+        mutate(
+            &mut self.pm_client,
+            "task.dispatch",
+            dispatch(&task, &self.lead, "lead", "Coordinate the report"),
+        )
+        .await;
+        mutate(
+            &mut self.lead_client,
+            "task.dispatch",
+            dispatch(&task, &worker, "work", "Write the report"),
+        )
+        .await;
+        mutate(
+            &mut client,
+            "task.return",
+            json!({"task_id":task,"result":"ready","summary":"Ready","report":"Initial report"}),
+        )
+        .await;
+        ReturnedWork {
+            task,
+            worker,
+            launch,
+            hook,
+        }
+    }
+}
+
+struct ReturnedWork {
+    task: Value,
+    worker: Value,
+    launch: Launch,
+    hook: Client,
+}
+
+impl ReturnedWork {
+    async fn queue(&self, lead: &mut Client, op_id: Uuid, brief: &str) -> Value {
+        let response = lead
+            .mutation(
+                "task.dispatch",
+                dispatch(&self.task, &self.worker, "work", brief),
+                op_id,
+            )
+            .await;
+        let result = ok(&response);
+        assert!(result.get("assignment_id").is_none());
+        assert_eq!(result["queued_dispatch"]["op_id"], op_id.to_string());
+        assert_eq!(result["queued_dispatch"]["reason"], "author_running");
+        result.clone()
+    }
+
+    async fn end_turn(&mut self) {
+        end_turn(&mut self.hook, &self.worker, &self.launch).await;
+    }
+}
+
+async fn detail(owner: &mut Client, task: &Value) -> Value {
+    ok(&owner
+        .req("task.get", json!({"task":{"task_id":task}}))
+        .await)["task"]
+        .clone()
+}
+
+fn queue_entry(task: &Value, op_id: Uuid) -> &Value {
+    task["queued_dispatches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["op_id"] == op_id.to_string())
+        .unwrap()
+}
+
+async fn settled(owner: &mut Client, task: &Value, op_id: Uuid, state: &str) -> Value {
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let task = detail(owner, task).await;
+            let entry = queue_entry(&task, op_id);
+            if entry["state"] == state {
+                return task;
+            }
+            assert_eq!(entry["state"], "queued", "{entry}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("dispatch {op_id} never became {state}"))
+}
+
+async fn settlement_notice(owner: &mut Client, planner: &Planner, op_id: Uuid) -> Value {
+    let result = owner.req("mail.list", json!({
+        "project_id":planner.project, "holder":{"kind":"role","role_id":planner.lead["role"]["id"]},
+    })).await;
+    let notices: Vec<_> = ok(&result)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message.get("notice"))
+        .filter(|notice| {
+            notice["event"] == "dispatch_settled"
+                && notice["queued_dispatch_id"] == op_id.to_string()
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    notices[0].clone()
+}
+
+fn work_assignments(task: &Value) -> Vec<&Value> {
+    task["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|assignment| assignment["purpose"] == "work")
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deliberate_close_preserves_queued_resume_and_reasks_after_restart() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = planner.returned_worker(&core, &mut owner, "worker").await;
+    let op_id = Uuid::now_v7();
+    let brief = "Use the second count after restart";
+    work.queue(&mut planner.lead_client, op_id, brief).await;
+    for role in [&planner.pm, &planner.lead] {
+        mutate(&mut owner, "agent.stop", stop(role)).await;
+    }
+    let stopped = mutate(&mut owner, "core.prepare_window_close", json!({})).await;
+    assert_eq!(stopped["failures"], json!([]));
+    let roles = stopped["stopped"].as_array().unwrap();
+    assert_eq!(roles.len(), 1);
+    assert_eq!(roles[0]["role_id"], work.worker["role"]["id"]);
+    assert_eq!(roles[0]["interrupted"], false);
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let first = pending_dispatch(
+        &mut owner,
+        &planner.project,
+        &work.task,
+        &planner.lead["role"]["id"],
+    )
+    .await;
+    assert!(
+        core.launches.try_recv().is_err(),
+        "launched before approval"
+    );
+    assert_eq!(
+        work_assignments(&detail(&mut owner, &work.task).await).len(),
+        1
+    );
+
+    let stopped = mutate(&mut owner, "core.prepare_window_close", json!({})).await;
+    assert_eq!(stopped["failures"], json!([]));
+    assert_eq!(stopped["stopped"], json!([]));
+    core.restart();
+    let mut owner = core.owner().await;
+    let second = pending_dispatch(
+        &mut owner,
+        &planner.project,
+        &work.task,
+        &planner.lead["role"]["id"],
+    )
+    .await;
+    assert_ne!(first, second);
+    assert!(
+        core.launches.try_recv().is_err(),
+        "launched before renewed approval"
+    );
+    assert_eq!(
+        decide_dispatch(&mut owner, &second, "approve").await["state"],
+        "approved"
+    );
+    let resumed = core.launches.recv_timeout(BOUND).expect("approved launch");
+    assert_resume(&work.launch, &resumed, brief);
+    let (_, welcome) = core.capability(&resumed).await;
+    assert_eq!(welcome["principal"]["generation"], 2);
+    let task = settled(&mut owner, &work.task, op_id, "admitted").await;
+    let assignment = &queue_entry(&task, op_id)["assignment_id"];
+    let assigned = work_assignments(&task);
+    assert_eq!(assigned.len(), 2);
+    let admitted = assigned
+        .into_iter()
+        .find(|entry| &entry["id"] == assignment)
+        .unwrap();
+    assert_eq!(admitted["generations"].as_array().unwrap().len(), 1);
+    assert_eq!(admitted["generations"][0]["generation"], 2);
+    let notice = settlement_notice(&mut owner, &planner, op_id).await;
+    assert_eq!(notice["assignment_id"], *assignment);
+    assert_eq!(notice["result"], "admitted");
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let task = detail(&mut owner, &work.task).await;
+    assert_eq!(&queue_entry(&task, op_id)["assignment_id"], assignment);
+    assert_eq!(work_assignments(&task).len(), 2);
+    assert_eq!(settlement_notice(&mut owner, &planner, op_id).await, notice);
+    assert!(
+        core.launches.try_recv().is_err(),
+        "restarted an admitted dispatch"
+    );
+    for launch in [&work.launch, &resumed] {
+        assert_eq!(
+            launch
+                .input_bytes
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_close_sends_no_escape_to_a_returned_worker_still_in_its_turn() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let mut work = planner.returned_worker(&core, &mut owner, "worker").await;
+    for role in [&planner.pm, &planner.lead] {
+        mutate(&mut owner, "agent.stop", stop(role)).await;
+    }
+    hook(
+        &mut work.hook,
+        &work.worker,
+        &work.launch.session,
+        "UserPromptSubmit",
+        json!({"prompt":"The vendor has another turn"}),
+    )
+    .await;
+    reason(
+        &work.hook.req("core.status", json!({})).await,
+        "capability_required",
+    );
+    let result = mutate(&mut owner, "core.prepare_window_close", json!({})).await;
+    assert_eq!(result["stopped"], json!([]));
+    let failures = result["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["role_id"], work.worker["role"]["id"]);
+    assert_eq!(failures[0]["reason"], "not_idle");
+    assert_eq!(failures[0]["interrupted"], false);
+    assert_eq!(
+        work.launch
+            .input_bytes
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn denied_expired_and_unresumable_dispatches_notify_the_dispatcher_once() {
+    let core = Core::start_with_config(FakeContainment::Cgroup, "approval_pending_ms = 2000\n");
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    for (key, code, reason) in [
+        ("denied", "approval_invalid", "denied"),
+        ("expired", "approval_invalid", "expired"),
+        ("missing", "not_resumable", "missing"),
+    ] {
+        let mut work = planner.returned_worker(&core, &mut owner, key).await;
+        let op_id = Uuid::now_v7();
+        let reply = work
+            .queue(&mut planner.lead_client, op_id, "Run the second attempt")
+            .await;
+        if key == "missing" {
+            fs::remove_file(transcript(&work.launch)).unwrap();
+        }
+        work.end_turn().await;
+        if key == "denied" {
+            let approval = pending_dispatch(
+                &mut owner,
+                &planner.project,
+                &work.task,
+                &planner.lead["role"]["id"],
+            )
+            .await;
+            assert_eq!(
+                decide_dispatch(&mut owner, &approval, "deny").await["state"],
+                "denied"
+            );
+        }
+        let task = settled(&mut owner, &work.task, op_id, "refused").await;
+        assert_eq!(
+            task["holder"]["holder"]["role_id"],
+            planner.lead["role"]["id"]
+        );
+        assert_eq!(work_assignments(&task).len(), 1);
+        let error = &queue_entry(&task, op_id)["error"];
+        assert_eq!(error["code"], code);
+        assert_eq!(error["details"]["reason"], reason);
+        assert_eq!(
+            work.queue(&mut planner.lead_client, op_id, "Run the second attempt")
+                .await,
+            reply
+        );
+        let notice = settlement_notice(&mut owner, &planner, op_id).await;
+        assert_eq!(notice["result"], "refused");
+        assert_eq!(&notice["error"], error);
+        assert!(
+            core.launches.try_recv().is_err(),
+            "refused dispatch started a process"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recall_close_removal_and_replacement_settle_the_original_dispatch() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    for key in ["recall", "close", "remove", "replace"] {
+        let work = planner.returned_worker(&core, &mut owner, key).await;
+        let op_id = Uuid::now_v7();
+        work.queue(&mut planner.lead_client, op_id, "Original brief")
+            .await;
+        let state = match key {
+            "recall" => {
+                mutate(
+                    &mut planner.lead_client,
+                    "task.recall",
+                    json!({
+                        "queued_dispatch_id":op_id, "why":"The first request was withdrawn",
+                    }),
+                )
+                .await;
+                let mut args = stop(&work.worker);
+                args["stop_now"] = json!(true);
+                let stopped = mutate(&mut owner, "agent.stop", args).await;
+                assert_eq!(stopped["terminal"]["state"], "exited");
+                "withdrawn"
+            }
+            "close" => {
+                mutate(
+                    &mut owner,
+                    "task.close",
+                    json!({
+                        "task_id":work.task, "outcome":"abandoned", "note":"No further work",
+                    }),
+                )
+                .await;
+                "withdrawn"
+            }
+            "remove" => {
+                mutate(
+                    &mut owner,
+                    "role.remove",
+                    json!({"role_id":work.worker["role"]["id"]}),
+                )
+                .await;
+                "withdrawn"
+            }
+            _ => {
+                let replacement = Uuid::now_v7();
+                work.queue(&mut planner.lead_client, replacement, "Revised brief")
+                    .await;
+                let task = detail(&mut owner, &work.task).await;
+                assert_eq!(queue_entry(&task, replacement)["state"], "queued");
+                assert!(queue_entry(&task, op_id)["superseded_at"].is_string());
+                "superseded"
+            }
+        };
+        let task = settled(&mut owner, &work.task, op_id, state).await;
+        assert_eq!(work_assignments(&task).len(), 1);
+        assert_eq!(
+            settlement_notice(&mut owner, &planner, op_id).await["result"],
+            state
+        );
+        assert!(
+            core.launches.try_recv().is_err(),
+            "settled dispatch started a process"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

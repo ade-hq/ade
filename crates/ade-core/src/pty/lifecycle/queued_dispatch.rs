@@ -236,7 +236,8 @@ fn settle(
     if matches!(
         error.code,
         ErrorCode::ShuttingDown | ErrorCode::StoreUnavailable | ErrorCode::NotReady
-    ) {
+    ) || (error.code == ErrorCode::NotResumable && error.details["reason"] == "lease_held")
+    {
         return Ok(());
     }
     let Some(mut current) = store

@@ -2323,6 +2323,17 @@ for (const width of [390, 1024, 1200, 1440]) {
       path: info.outputPath(`return-stop-unread-${width}.png`),
       animations: "disabled",
     });
+    if (width === 1024) {
+      await page.getByRole("button", { name: "Меню", exact: true }).click();
+      const menu = page.getByRole("dialog", { name: "Меню", exact: true });
+      await expect(menu).toBeVisible();
+      await shot(page, {
+        path: info.outputPath("return-stop-unread-1024-drawer.png"),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      await expect(menu).toBeHidden();
+    }
 
     const stop = header.getByRole("button", {
       name: "Остановить сейчас",
@@ -2346,5 +2357,15 @@ for (const width of [390, 1024, 1200, 1440]) {
       path: info.outputPath(`agents-unread-${width}.png`),
       animations: "disabled",
     });
+    if (width === 1024) {
+      await page.getByRole("button", { name: "Меню", exact: true }).click();
+      await expect(
+        page.getByRole("dialog", { name: "Меню", exact: true }),
+      ).toBeVisible();
+      await shot(page, {
+        path: info.outputPath("agents-unread-1024-drawer.png"),
+        animations: "disabled",
+      });
+    }
   });
 }
