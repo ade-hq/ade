@@ -1,8 +1,7 @@
 use crate::wire::local_models::{FitProfile, GpuMemory, MemoryFit, ReviewedFit};
 
 const GIB: u64 = 1024 * 1024 * 1024;
-// The driver may reserve part of the advertised capacity before reporting total VRAM.
-const VRAM_CLASS_TOLERANCE: u64 = 64 * 1024 * 1024;
+const VRAM_DRIVER_RESERVE: u64 = 64 * 1024 * 1024;
 
 pub(super) fn estimate(required: u64, available: Option<u64>) -> MemoryFit {
     match available {
@@ -55,10 +54,12 @@ fn gpu_fit(cards: u8, vram_gib: u16, sorted_gpus: &[GpuMemory]) -> MemoryFit {
         return MemoryFit::Unknown;
     }
     let class_bytes = u64::from(vram_gib) * GIB;
+    // Reported total VRAM can exclude both ECC parity (1/16) and driver reservations.
+    let minimum_total = class_bytes.saturating_sub(class_bytes / 16 + VRAM_DRIVER_RESERVE);
     let card = cards.checked_sub(1).and_then(|index| {
         sorted_gpus
             .iter()
-            .filter(|gpu| gpu.total_bytes >= class_bytes.saturating_sub(VRAM_CLASS_TOLERANCE))
+            .filter(|gpu| gpu.total_bytes >= minimum_total)
             .nth(usize::from(index))
     });
     match card {
