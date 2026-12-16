@@ -3851,8 +3851,7 @@ export const en = {
       paused:
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
-      pinPolicy:
-        "ADE selects an explicit account first, then the saved role account, then the first matching client in this list, then the client default. A ceiling can stop a running generation.",
+      pinPolicy: `${appName} selects an explicit account first, then the saved role account, then the first matching client in this list, then the client default. A ceiling can stop a running generation.`,
       sourceOrder: "Source order",
       currentOrder: "Current order",
       proposedOrder: "Available in source order",
@@ -3916,8 +3915,7 @@ export const en = {
         expected_string_or_array: "Expected a string or array.",
         expected_path_string_or_object: "Expected a path string or object.",
         source_changed: "The selected files changed. Preview them again.",
-        destination_changed:
-          "ADE settings or folder identities changed. Review a new preview.",
+        destination_changed: `${appName} settings or folder identities changed. Review a new preview.`,
         preview_expired: "This preview expired. Review it again.",
         choices_required:
           "Complete the required choices and review them again.",
@@ -3925,8 +3923,7 @@ export const en = {
         home_taken: "A different client owns this home.",
         home_changed: "The saved home identity changed.",
         duplicate_home: "More than one source account claims this home.",
-        removed_account:
-          "ADE previously removed this account. Resolve it in Accounts or skip it.",
+        removed_account: `${appName} previously removed this account. Resolve it in Accounts or skip it.`,
         fixed_home: "Antigravity supports one account in its fixed home.",
         choose_kind_overage: "Confirm the kind and overage policy.",
         choose_client_default: "Choose one default for this client.",
@@ -3941,15 +3938,13 @@ export const en = {
         project_paused:
           "The source project is paused. Skip this row or lift the source pause.",
         duplicate_project: "Multiple pins match this project.",
-        project_unavailable:
-          "Register or repair the project in ADE, then preview again.",
+        project_unavailable: `Register or repair the project in ${appName}, then preview again.`,
         pin_empty:
           "No usable account in this pin. Skip it or resolve an account.",
         confirm_reduced_pin: "Approve the reduced list or skip this pin.",
         invalid_share: "Use a whole-number share from 0 to 100.",
         choose_role_project: "Choose the role’s project.",
-        source_project_unavailable:
-          "Register the role’s source project in ADE, then review again.",
+        source_project_unavailable: `Register the role’s source project in ${appName}, then review again.`,
         choose_role_account: "Explicitly select the role’s account.",
         duplicate_role_key: "Multiple roles claim this project key.",
         ambiguous_seat: "Choose PM, lead or a worker key.",
@@ -3960,8 +3955,7 @@ export const en = {
           "The existing role uses a different client or control set.",
         role_session_conflict:
           "The existing role has a different session binding.",
-        role_occupied:
-          "The native role is occupied. Resolve it in ADE or skip this row.",
+        role_occupied: `The native role is occupied. Resolve it in ${appName} or skip this row.`,
         session_already_pending:
           "A different role already has this pending session.",
         read_path_not_absolute:
