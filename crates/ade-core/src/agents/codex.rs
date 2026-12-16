@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::{
     accounts::CODEX_OVERRIDES,
     claude::{Generation, LaunchPlan, LaunchRequest, LaunchedGeneration},
+    homes::codex_hooks,
     supervisor::timestamp,
     wire::{
         accounts::AccountKind,
@@ -215,4 +216,30 @@ impl LaunchPlan {
     pub fn build_codex(request: LaunchRequest<'_>, env: Environment, at: i64) -> io::Result<Self> {
         launch(request, env, at)
     }
+
+    pub(crate) fn install_scoped_codex_hooks(&mut self, data: &Path, version: Option<&str>) {
+        if !version.is_some_and(supports_scoped_hooks) {
+            return;
+        }
+        let flags = codex_hooks::session_flags(data);
+        self.spec.args.splice(0..0, flags.iter().map(Into::into));
+        if let Some(recorded) = self.recorded["args"].as_array_mut() {
+            recorded.splice(0..0, flags.into_iter().map(Into::into));
+        }
+        self.generation.codex_scoped_hooks = true;
+    }
+}
+
+fn supports_scoped_hooks(version: &str) -> bool {
+    let Some(number) = version.trim().strip_prefix("codex-cli ") else {
+        return false;
+    };
+    let mut parts = number.split('.');
+    matches!(
+        (
+            parts.next().and_then(|major| major.parse::<u64>().ok()),
+            parts.next().and_then(|minor| minor.parse::<u64>().ok())
+        ),
+        (Some(0), Some(178..)) | (Some(1..), Some(_))
+    )
 }

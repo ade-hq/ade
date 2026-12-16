@@ -101,8 +101,11 @@ impl LaunchAccount {
                     Ok,
                 )
                 .map_err(|_| client_not_installed(args.client))?;
-            let version = client
-                .launch_version_probe
+            // Kept Codex accounts use launch-scoped hooks on supported clients.
+            let probe = client.launch_version_probe
+                || (args.client == AccountClient::Codex
+                    && account.projection != crate::wire::accounts::Projection::Ade);
+            let version = probe
                 .then(|| detect_version(platform, &program, cwd, env))
                 .flatten();
             (program, version)
@@ -164,7 +167,7 @@ fn detect_version(
         args: vec!["--version".into()],
         cwd: cwd.to_owned(),
         env: env.clone(),
-        tag: "claude-version".into(),
+        tag: "role-client-version".into(),
         sandbox: None,
     };
     let child = platform
@@ -461,6 +464,7 @@ impl LaunchPlan {
                 },
                 generation,
                 home,
+                codex_scoped_hooks: false,
                 client_version: account.client_version.clone(),
                 confirmation: None,
                 clear_transcript_path: None,
