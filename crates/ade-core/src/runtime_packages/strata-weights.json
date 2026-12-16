@@ -1,0 +1,28 @@
+{
+  "id": "inkling-2-mini-sq-15",
+  "repository": "strata-engine/Inkling-2-Mini-Strata",
+  "revision": "5623ceb47d7a01db827460ce1c23e7818a75661b",
+  "license": "Apache-2.0",
+  "files": [
+    {
+      "name": "Inkling-2-Mini-SQ-15.strata",
+      "bytes": 14348316672,
+      "sha256": "2ea32eed533afba257e2cbee7b073dc2c3da80fe55d1d2d794779b5498e30737"
+    },
+    {
+      "name": "tokenizer.json",
+      "bytes": 26178678,
+      "sha256": "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"
+    },
+    {
+      "name": "chat_template.jinja",
+      "bytes": 6868,
+      "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
+    }
+  ],
+  "optional_vision": {
+    "name": "Inkling-2-Mini-Vision-v2.strata",
+    "bytes": 636551168,
+    "sha256": "34a176505276729b58744fc9ee40a5005bbff9a590d8e1f7dbe82baf33ef07d5"
+  }
+}
