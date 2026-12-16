@@ -178,7 +178,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
 
   async function captureScrolled(name, selector) {
     const target = await requireView(selector);
-    const header = await requireView(".project-head-run");
+    const header = await requireView("#project-title");
     paneTop();
     await settleLayout();
     const scroller =
@@ -535,6 +535,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   });
 
   await projectPanel(labels.settings);
+  await requireView(".project-settings-remove .core-removal > button");
   await capture("project-settings-top", ".project-settings");
   await captureScrolled("project-settings-scrolled", ".project-settings");
 

@@ -2681,7 +2681,6 @@ export const en = {
     notificationsNew: "Notifications: unread",
     later: {
       voice: "Voice input is coming later.",
-      notifications: "Notifications are coming later.",
       profile: "Profiles and accounts are coming later.",
       ide: "Open in IDE is coming later.",
       run: "Start is coming later.",

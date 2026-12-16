@@ -1,7 +1,7 @@
 // «Настройки»: the project's record as ADE keeps it, and what the overview
 // shows. Removing a project from the list comes with `project.remove`.
 import type { JSX } from "@solidjs/web";
-import { Show, createUniqueId } from "solid-js";
+import { Show, createMemo, createUniqueId } from "solid-js";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { createAction, ErrorMessage } from "../core/parts";
@@ -9,6 +9,7 @@ import { useControlActions } from "../core/ApprovalRows";
 import { ProjectConsents, ProjectMode } from "../core/ProjectControl";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
+import { showPlaceholderControls } from "../shell/placeholder-controls";
 import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { saveDeployPreference } from "./deploy-preference";
@@ -22,10 +23,11 @@ export function SettingsTab(props: {
   project: Project;
   core?: CoreActions;
   open: boolean;
-  /** The real source's removal (ADE-10o); the demo says it comes later. */
+  /** The removal control provided by the project source. */
   remove?: JSX.Element;
 }) {
   const notice = useNotice();
+  const remove = createMemo(() => props.remove);
   const action = createAction(props.core);
   // control.md section 10: on a core that offers role control.
   const control = useControlActions();
@@ -164,31 +166,35 @@ export function SettingsTab(props: {
           />
         )}
       </Show>
-      <section class="settings-section" aria-labelledby={removeId}>
-        <h4 id={removeId}>{text.removeTitle}</h4>
-        <div class="settings-group">
-          <div class="settings-row project-settings-remove">
-            {/* The button names the action; this is its hint, small as the
-                other rows' hints. */}
-            <span class="settings-row-text">
-              <span class="muted">
-                {props.project.sandbox
-                  ? text.removeSandboxHint
-                  : text.removeHint}
+      <Show when={remove() || showPlaceholderControls}>
+        <section class="settings-section" aria-labelledby={removeId}>
+          <h4 id={removeId}>{text.removeTitle}</h4>
+          <div class="settings-group">
+            <div class="settings-row project-settings-remove">
+              {/* The button names the action; this is its hint, small as the
+                  other rows' hints. */}
+              <span class="settings-row-text">
+                <span class="muted">
+                  {props.project.sandbox
+                    ? text.removeSandboxHint
+                    : text.removeHint}
+                </span>
               </span>
-            </span>
-            {props.remove ?? (
-              <button
-                type="button"
-                class="ov-button quiet"
-                onClick={() => notice.say(strings.shell.later.remove)}
-              >
-                {text.remove}
-              </button>
-            )}
+              {remove() ?? (
+                <Show when={showPlaceholderControls}>
+                  <button
+                    type="button"
+                    class="ov-button quiet"
+                    onClick={() => notice.say(strings.shell.later.remove)}
+                  >
+                    {text.remove}
+                  </button>
+                </Show>
+              )}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </Show>
     </section>
   );
 }

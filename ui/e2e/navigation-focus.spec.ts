@@ -150,11 +150,9 @@ for (const width of [390, 1440]) {
       await inactive.focus();
       await expectKeyboardRing(inactive);
 
-      await page.getByRole("button", { name: "Start", exact: true }).click();
-      await expect(page.locator(".notice-region")).toHaveText(
-        "Start is coming later.",
-      );
-      await shot(page, { path: info.outputPath("start-notice.png") });
+      await expect(
+        page.getByRole("button", { name: "Start", exact: true }),
+      ).toBeHidden();
     });
   });
 }
