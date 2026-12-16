@@ -16,6 +16,7 @@ mod security;
 mod session_window;
 mod shell;
 mod spawn;
+mod win;
 
 use std::sync::Arc;
 

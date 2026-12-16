@@ -37,6 +37,8 @@ pub use world::{Event, FakeContainment, FakeProgram, Gone, ProcCtx};
 use world::World;
 
 pub use ipc::OtherUserServer;
+#[cfg(windows)]
+pub(crate) use paths::canonical_path;
 pub use paths::test_paths;
 
 /// What the fake machine looks like.

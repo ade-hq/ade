@@ -1,50 +1,680 @@
-//! Windows process trees and survivors (contract 1.5). Owned by card W1; this is P0's stub (contract section 10).
+//! Windows process trees and survivors (contract 1.5): one job per tree, a waiter thread per root
+//! that owns the process handle, and identity by pid plus creation time.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::windows::io::OwnedHandle;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crate::{
-    BootId, ExactSurvivor, KillOutcome, LaunchSpec, NativeContext, PipedChild, PipedStdio,
-    PlatformError, ProcessIdentity, ProcessSupervisor, RecordedTree, Survivors, UserId,
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE,
+    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
+use super::job::Job;
+use super::pipes::{anonymous, null_device};
+use super::security::{self, Sid};
+use super::spawn::{self, ChildStdio, Started};
+use super::win::{check, is_code, owned, raw, signaled};
+use crate::api::process::{KILL_WAIT, MEMBERS_BOUND, SUPERVISOR_BOUND};
+use crate::{
+    BootId, Containment, ExactSurvivor, ExitStatus, KillOutcome, LaunchSpec, Members,
+    NativeContext, PipedChild, PipedStdio, PlatformError, ProcessIdentity, ProcessSupervisor,
+    ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace, UnitState, UserId,
+};
+
+const POLL: Duration = Duration::from_millis(10);
+
 pub(crate) fn supervisor(
-    _ctx: &Arc<NativeContext>,
+    ctx: &Arc<NativeContext>,
 ) -> Result<Arc<dyn ProcessSupervisor>, PlatformError> {
-    Ok(Arc::new(Stub))
+    Ok(Arc::new(WinSupervisor {
+        host: Host::new(ctx)?,
+    }))
 }
 
-struct Stub;
+/// The trees this platform instance started and still holds (1.5.2).
+#[derive(Default)]
+struct Registry(Mutex<Vec<Weak<Tree>>>);
 
-const WHAT: &str = "Windows process trees (card W1)";
+/// What the PTY and the supervisor share: the trace, the registry and the user.
+#[derive(Clone)]
+pub(super) struct Host {
+    pub(super) trace: Arc<Trace>,
+    registry: Arc<Registry>,
+    pub(super) user: Sid,
+    user_text: String,
+}
 
-impl ProcessSupervisor for Stub {
+impl Host {
+    pub(super) fn new(ctx: &NativeContext) -> Result<Host, PlatformError> {
+        let user =
+            security::current_user().map_err(|e| PlatformError::io("read the user SID", e))?;
+        let user_text = user
+            .to_text()
+            .map_err(|e| PlatformError::io("format the user SID", e))?;
+        Ok(Host {
+            trace: ctx.trace.clone(),
+            registry: ctx.shared(),
+            user,
+            user_text,
+        })
+    }
+
+    /// Adopts a started child: reads its identity, starts its waiter, registers the tree. On
+    /// failure the job is killed, so nothing of the child outlives the error.
+    pub(super) fn adopt(
+        &self,
+        spec: &LaunchSpec,
+        job: Job,
+        started: Started,
+    ) -> Result<Arc<Tree>, PlatformError> {
+        let created = match creation_time(raw(&started.process)) {
+            Ok(created) => created,
+            Err(error) => {
+                let _ = job.terminate(1);
+                return Err(PlatformError::io("read the child's creation time", error));
+            }
+        };
+        let identity = identity(started.pid, created);
+        let exit = Arc::new(Exit::default());
+        let tree = Arc::new(Tree {
+            tag: spec.tag.clone(),
+            identity,
+            containment: Containment::Job,
+            job,
+            trace: self.trace.clone(),
+            exit: exit.clone(),
+        });
+        tree.emit(Stage::ProcessCreated);
+        tree.emit(Stage::Contained);
+        let process = started.process;
+        let trace = self.trace.clone();
+        let (tag, pid) = (spec.tag.clone(), started.pid);
+        let waiter = thread::Builder::new()
+            .name("ade-process-waiter".into())
+            .spawn(move || {
+                // SAFETY: the waiter owns the process handle until the process has ended.
+                let status = unsafe {
+                    WaitForSingleObject(raw(&process), INFINITE);
+                    let mut code = 0u32;
+                    if GetExitCodeProcess(raw(&process), &mut code) != 0 {
+                        ExitStatus::WindowsCode { code }
+                    } else {
+                        ExitStatus::Unknown
+                    }
+                };
+                // Close our reference first: the job counts an ended process until the last
+                // handle to it is gone (1.5.1, "Unit empty").
+                drop(process);
+                trace.emit(&tag, Some(pid), Stage::Exit(status.clone()));
+                exit.record(status);
+            });
+        if let Err(error) = waiter {
+            let _ = tree.job.terminate(1);
+            return Err(PlatformError::io("start the process waiter", error));
+        }
+        let mut registry = self.registry.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry.retain(|tree| tree.strong_count() != 0);
+        registry.push(Arc::downgrade(&tree));
+        Ok(tree)
+    }
+
+    fn live_trees(&self) -> Vec<Arc<Tree>> {
+        self.registry
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+}
+
+/// The root's status, recorded once by its waiter.
+#[derive(Default)]
+struct Exit {
+    status: Mutex<Option<ExitStatus>>,
+    changed: Condvar,
+}
+
+impl Exit {
+    fn record(&self, status: ExitStatus) {
+        let mut slot = self.status.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_none() {
+            *slot = Some(status);
+        }
+        self.changed.notify_all();
+    }
+}
+
+pub(super) struct Tree {
+    pub(super) tag: String,
+    pub(super) identity: ProcessIdentity,
+    containment: Containment,
+    pub(super) job: Job,
+    trace: Arc<Trace>,
+    exit: Arc<Exit>,
+}
+
+impl Tree {
+    pub(super) fn emit(&self, stage: Stage) {
+        self.trace.emit(&self.tag, Some(self.identity.pid), stage);
+    }
+
+    pub(super) fn status(&self) -> Option<ExitStatus> {
+        self.exit
+            .status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub(super) fn wait(&self, timeout: Duration) -> Option<ExitStatus> {
+        let slot = self.exit.status.lock().unwrap_or_else(|p| p.into_inner());
+        let (slot, _) = self
+            .exit
+            .changed
+            .wait_timeout_while(slot, timeout, |slot| slot.is_none())
+            .unwrap_or_else(|p| p.into_inner());
+        slot.clone()
+    }
+
+    /// `TerminateJobObject(job, 1)` (1.6).
+    pub(super) fn kill(&self) -> Result<(), PlatformError> {
+        self.emit(Stage::Kill);
+        self.job
+            .terminate(1)
+            .map_err(|e| PlatformError::io("terminate the job", e))
+    }
+
+    /// True once the root's status is recorded and the job counts no process, polled until
+    /// `deadline`.
+    pub(super) fn settle(&self, deadline: Instant) -> bool {
+        loop {
+            if self.status().is_some() && matches!(self.job.active(), Ok(0)) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
+        }
+    }
+
+    pub(super) fn members(&self) -> Members {
+        let deadline = Instant::now() + MEMBERS_BOUND;
+        let (pids, whole) = match self.job.pids(deadline) {
+            Ok(found) => found,
+            Err(_) => {
+                return Members {
+                    processes: Vec::new(),
+                    complete: false,
+                };
+            }
+        };
+        let mut complete = whole;
+        let mut processes = Vec::with_capacity(pids.len());
+        for pid in pids {
+            match live_identity(pid) {
+                Ok(Some(identity)) => processes.push(identity),
+                Ok(None) => {}
+                Err(_) => complete = false,
+            }
+            if Instant::now() >= deadline {
+                complete = false;
+                break;
+            }
+        }
+        Members {
+            processes,
+            complete,
+        }
+    }
+
+    /// The job's state (1.5.1): Empty only when `ActiveProcesses` reads 0. A process that has
+    /// just ended can still count, and still be listed, for a moment; within the bound that is
+    /// waited out, so only a live member makes the unit Live.
+    pub(super) fn unit(&self) -> UnitState {
+        let deadline = Instant::now() + MEMBERS_BOUND;
+        loop {
+            match self.job.active() {
+                Ok(0) => return UnitState::Empty,
+                Ok(_) => {}
+                Err(_) => {
+                    return UnitState::Unknown {
+                        reason: "the job's accounting could not be read",
+                    };
+                }
+            }
+            let Ok((pids, _)) = self.job.pids(deadline) else {
+                return UnitState::Unknown {
+                    reason: "the job's process list could not be read",
+                };
+            };
+            let mut live = 0;
+            let mut unreadable = false;
+            for pid in pids {
+                match live_identity(pid) {
+                    Ok(Some(_)) => live += 1,
+                    Ok(None) => {}
+                    Err(_) => unreadable = true,
+                }
+            }
+            if live != 0 {
+                return UnitState::Live { members: live };
+            }
+            if Instant::now() >= deadline {
+                return UnitState::Unknown {
+                    reason: if unreadable {
+                        "a member of the job could not be opened"
+                    } else {
+                        "the job still counts processes that have ended"
+                    },
+                };
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    /// The piped stop of 1.6: nothing is sent first; up to `grace` for the root to end and the
+    /// job to empty, then the job is killed and given `KILL_WAIT`.
+    fn stop_piped(&self, grace: Duration) -> Result<StopReport, PlatformError> {
+        let mut forced = false;
+        if !self.settle(Instant::now() + grace) {
+            forced = true;
+            self.kill()?;
+            self.settle(Instant::now() + KILL_WAIT);
+        }
+        Ok(StopReport {
+            root: self.status().unwrap_or(ExitStatus::Unknown),
+            forced,
+            unit: self.unit(),
+        })
+    }
+
+    pub(super) fn record(&self) -> RecordedTree {
+        RecordedTree {
+            tag: self.tag.clone(),
+            containment: self.containment.clone(),
+            root: self.identity.clone(),
+            members: self.members().processes,
+        }
+    }
+}
+
+/// How a tree stops: a piped tree directly, a PTY tree through its close sequence (1.4.3).
+pub(super) trait StopTree: Send + Sync {
+    fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError>;
+    /// Wire HUP (1.6): a PTY tree queues its close; a piped tree has no hangup.
+    fn hangup(&self) -> Result<(), PlatformError>;
+    fn drop_tree(&self);
+}
+
+pub(super) struct ProcessHandle {
+    pub(super) tree: Arc<Tree>,
+    pub(super) stop: Arc<dyn StopTree>,
+}
+
+impl ProcessTree for ProcessHandle {
+    fn identity(&self) -> &ProcessIdentity {
+        &self.tree.identity
+    }
+
+    fn containment(&self) -> &Containment {
+        &self.tree.containment
+    }
+
+    fn members(&self) -> Result<Members, PlatformError> {
+        Ok(self.tree.members())
+    }
+
+    fn signal(&self, signal: Signal) -> Result<(), PlatformError> {
+        match signal {
+            Signal::Kill => self.tree.kill(),
+            Signal::Hangup => self.stop.hangup(),
+            Signal::Interrupt | Signal::Terminate => Err(PlatformError::unsupported(
+                "INT and TERM for a Windows process tree (1.6)",
+            )),
+        }
+    }
+
+    fn try_wait(&self) -> Result<Option<ExitStatus>, PlatformError> {
+        Ok(self.tree.status())
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<Option<ExitStatus>, PlatformError> {
+        Ok(self.tree.wait(timeout))
+    }
+
+    fn unit(&self) -> Result<UnitState, PlatformError> {
+        Ok(self.tree.unit())
+    }
+
+    fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
+        self.stop.stop(first, grace)
+    }
+
+    fn record(&self) -> Result<RecordedTree, PlatformError> {
+        Ok(self.tree.record())
+    }
+}
+
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        self.stop.drop_tree();
+    }
+}
+
+/// A piped tree's stop: run once, then answered from the first report (idempotent).
+struct PipedStop {
+    tree: Arc<Tree>,
+    done: Mutex<Option<StopReport>>,
+}
+
+impl StopTree for PipedStop {
+    fn stop(&self, _first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
+        let mut done = self.done.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(report) = &*done {
+            return Ok(report.clone());
+        }
+        let report = self.tree.stop_piped(grace)?;
+        *done = Some(report.clone());
+        Ok(report)
+    }
+
+    fn hangup(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported(
+            "HUP for a piped Windows process tree (1.6)",
+        ))
+    }
+
+    fn drop_tree(&self) {
+        if self.tree.status().is_none() || !matches!(self.tree.job.active(), Ok(0)) {
+            let _ = self.tree.kill();
+        }
+    }
+}
+
+/// The stop of a PTY tree, shared by `close`, `stop` and drop (1.4.3).
+#[derive(Default)]
+pub(super) struct StopStatus {
+    requested: Mutex<bool>,
+    report: Mutex<Option<Result<StopReport, String>>>,
+    finished: Condvar,
+}
+
+impl StopStatus {
+    /// Runs `start` for the first request only.
+    pub(super) fn request(&self, start: impl FnOnce()) {
+        let mut requested = self.requested.lock().unwrap_or_else(|p| p.into_inner());
+        if !*requested {
+            *requested = true;
+            start();
+        }
+    }
+
+    pub(super) fn finish(&self, report: Result<StopReport, PlatformError>) {
+        *self.report.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(report.map_err(|error| error.to_string()));
+        self.finished.notify_all();
+    }
+
+    pub(super) fn wait(
+        &self,
+        what: &'static str,
+        after: Duration,
+    ) -> Result<StopReport, PlatformError> {
+        let report = self.report.lock().unwrap_or_else(|p| p.into_inner());
+        let (report, _) = self
+            .finished
+            .wait_timeout_while(report, after, |slot| slot.is_none())
+            .unwrap_or_else(|p| p.into_inner());
+        match &*report {
+            Some(Ok(report)) => Ok(report.clone()),
+            Some(Err(reason)) => Err(PlatformError::Containment {
+                reason: reason.clone(),
+            }),
+            None => Err(PlatformError::Timeout { what, after }),
+        }
+    }
+}
+
+struct WinSupervisor {
+    host: Host,
+}
+
+/// One standard stream of a piped child: the child's end, and ADE's when the stream is piped.
+fn stream(piped: bool, child_reads: bool) -> io::Result<(OwnedHandle, Option<OwnedHandle>)> {
+    if !piped {
+        return Ok((null_device()?, None));
+    }
+    let (read, write) = anonymous()?;
+    Ok(if child_reads {
+        (read, Some(write))
+    } else {
+        (write, Some(read))
+    })
+}
+
+impl ProcessSupervisor for WinSupervisor {
     fn spawn_piped(
         &self,
-        _spec: &LaunchSpec,
-        _stdio: PipedStdio,
+        spec: &LaunchSpec,
+        stdio: PipedStdio,
     ) -> Result<PipedChild, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+        spec.check()?;
+        self.host.trace.emit(&spec.tag, None, Stage::SpawnBegin);
+        let pipe_error = |e| PlatformError::io("create the child's pipes", e);
+        let (child_in, ade_in) = stream(stdio.stdin, true).map_err(pipe_error)?;
+        let (child_out, ade_out) = stream(stdio.stdout, false).map_err(pipe_error)?;
+        let (child_err, ade_err) = stream(stdio.stderr, false).map_err(pipe_error)?;
+        let job = Job::new().map_err(|e| PlatformError::Containment {
+            reason: format!("create the job: {e}"),
+        })?;
+        let started = spawn::create(
+            spec,
+            &job,
+            ChildStdio::Pipes([raw(&child_in), raw(&child_out), raw(&child_err)]),
+        )?;
+        drop((child_in, child_out, child_err));
+        let tree = self.host.adopt(spec, job, started)?;
+        let reader = |handle: Option<OwnedHandle>| {
+            handle.map(|handle| Box::new(File::from(handle)) as Box<dyn Read + Send>)
+        };
+        Ok(PipedChild {
+            stdin: ade_in.map(|handle| Box::new(File::from(handle)) as Box<dyn Write + Send>),
+            stdout: reader(ade_out),
+            stderr: reader(ade_err),
+            tree: Box::new(ProcessHandle {
+                tree: tree.clone(),
+                stop: Arc::new(PipedStop {
+                    tree,
+                    done: Mutex::new(None),
+                }),
+            }),
+        })
     }
 
-    fn find_survivors(&self, _recorded: &[RecordedTree]) -> Result<Vec<Survivors>, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+    fn find_survivors(&self, recorded: &[RecordedTree]) -> Result<Vec<Survivors>, PlatformError> {
+        let deadline = Instant::now() + SUPERVISOR_BOUND;
+        let live = self.host.live_trees();
+        Ok(recorded
+            .iter()
+            .map(
+                |record| match live.iter().find(|tree| tree.identity == record.root) {
+                    Some(tree) => from_live_tree(tree, record, deadline),
+                    None => from_record(record),
+                },
+            )
+            .collect())
     }
 
-    fn kill_survivor(&self, _survivor: &ExactSurvivor) -> Result<KillOutcome, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+    fn kill_survivor(&self, survivor: &ExactSurvivor) -> Result<KillOutcome, PlatformError> {
+        let identity = survivor.identity();
+        let Ok(started) = identity.started.parse::<u64>() else {
+            return Ok(KillOutcome::NotSameProcess);
+        };
+        let access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        let process = match open_process(identity.pid, access) {
+            Ok(Some(process)) => process,
+            Ok(None) => return Ok(KillOutcome::AlreadyGone),
+            // A pid ADE may not open is another account's process now, not the recorded one.
+            Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => {
+                return Ok(KillOutcome::NotSameProcess);
+            }
+            Err(error) => return Err(PlatformError::io("open the survivor", error)),
+        };
+        if signaled(raw(&process)) {
+            return Ok(KillOutcome::AlreadyGone);
+        }
+        let created = creation_time(raw(&process))
+            .map_err(|e| PlatformError::io("read the survivor's creation time", e))?;
+        if created != started {
+            return Ok(KillOutcome::NotSameProcess);
+        }
+        // SAFETY: the handle refers to the process just checked, so a reused pid is never hit.
+        if let Err(error) = check(unsafe { TerminateProcess(raw(&process), 1) }) {
+            if signaled(raw(&process)) {
+                return Ok(KillOutcome::AlreadyGone);
+            }
+            return Err(PlatformError::io("terminate the survivor", error));
+        }
+        Ok(KillOutcome::Killed)
     }
 
     fn current(&self) -> Result<ProcessIdentity, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+        // SAFETY: the pseudo handle of this process needs no closing.
+        let created = creation_time(unsafe { GetCurrentProcess() })
+            .map_err(|e| PlatformError::io("read this process's creation time", e))?;
+        // SAFETY: no arguments.
+        Ok(identity(unsafe { GetCurrentProcessId() }, created))
     }
 
-    /// Stub: Unknown, which disables every reboot-dependent path (decision 18).
     fn boot_id(&self) -> BootId {
         BootId::Unknown
     }
 
-    /// Stub: the NULL SID, which equals no real user, so a comparison fails closed.
     fn current_user(&self) -> UserId {
-        UserId::Sid("S-1-0-0".into())
+        UserId::Sid(self.host.user_text.clone())
     }
+}
+
+/// A tree this instance still holds: answered from its job (1.5.2).
+fn from_live_tree(tree: &Tree, record: &RecordedTree, deadline: Instant) -> Survivors {
+    let mut answer = Survivors {
+        tag: record.tag.clone(),
+        exact: Vec::new(),
+        related: Vec::new(),
+        complete: false,
+    };
+    let Ok(active) = tree.job.active() else {
+        return answer;
+    };
+    if active == 0 {
+        answer.complete = true;
+        return answer;
+    }
+    let Ok((pids, whole)) = tree.job.pids(deadline) else {
+        return answer;
+    };
+    let mut opened_all = true;
+    for pid in pids {
+        match live_identity(pid) {
+            Ok(Some(found)) => {
+                if found == record.root || record.members.contains(&found) {
+                    answer
+                        .exact
+                        .push(ExactSurvivor::new(found, record.tag.clone()));
+                } else {
+                    answer.related.push(found);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => opened_all = false,
+        }
+    }
+    let listed = answer.exact.len() + answer.related.len();
+    answer.complete = whole && opened_all && listed >= active as usize;
+    answer
+}
+
+/// A record of an earlier instance: its job closed with that instance and took its processes
+/// with it (`KILL_ON_JOB_CLOSE`), so each recorded identity still alive is listed as exact.
+fn from_record(record: &RecordedTree) -> Survivors {
+    let mut answer = Survivors {
+        tag: record.tag.clone(),
+        exact: Vec::new(),
+        related: Vec::new(),
+        complete: matches!(record.containment, Containment::Job),
+    };
+    let mut seen = HashSet::new();
+    for recorded in std::iter::once(&record.root).chain(&record.members) {
+        if !seen.insert(recorded.pid) {
+            continue;
+        }
+        match live_identity(recorded.pid) {
+            Ok(Some(found)) if found == *recorded => answer
+                .exact
+                .push(ExactSurvivor::new(found, record.tag.clone())),
+            Ok(_) => {}
+            Err(_) => answer.complete = false,
+        }
+    }
+    answer
+}
+
+pub(super) fn identity(pid: u32, created: u64) -> ProcessIdentity {
+    ProcessIdentity {
+        pid,
+        started: created.to_string(),
+        boot: BootId::Unknown.as_str().to_owned(),
+    }
+}
+
+/// Creation time in 100 ns units since 1601-01-01 UTC (1.3).
+pub(super) fn creation_time(process: HANDLE) -> io::Result<u64> {
+    let mut times = [FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    }; 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: a process handle with query access and four output structures.
+    check(unsafe { GetProcessTimes(process, created, exited, kernel, user) })?;
+    Ok((u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
+}
+
+/// The process `pid`, or None when no process has that id.
+pub(super) fn open_process(
+    pid: u32,
+    access: PROCESS_ACCESS_RIGHTS,
+) -> io::Result<Option<OwnedHandle>> {
+    // SAFETY: the result is checked; a null handle is the call's failure.
+    match owned(unsafe { OpenProcess(access, 0, pid) }) {
+        Ok(handle) => Ok(Some(handle)),
+        Err(error) if is_code(&error, ERROR_INVALID_PARAMETER) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The identity of `pid` while it runs; None once it has ended or no such process exists.
+/// A process ADE may not open belongs to another account, so it is none of ADE's.
+pub(super) fn live_identity(pid: u32) -> io::Result<Option<ProcessIdentity>> {
+    let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        Ok(Some(process)) => process,
+        Ok(None) => return Ok(None),
+        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if signaled(raw(&process)) {
+        return Ok(None);
+    }
+    Ok(Some(identity(pid, creation_time(raw(&process))?)))
 }
