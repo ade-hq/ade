@@ -279,6 +279,15 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
           bun run e2e:phone
 
+      - name: Upload phone e2e screenshots
+        if: always()
+        uses: *upload-browser-artifact
+        with:
+          name: ade-phone-screenshots-attempt-${{ github.run_attempt }}
+          path: artifacts/phone/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
   unit:
     name: ${{ matrix.name }}
     needs: plan
