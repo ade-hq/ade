@@ -5,6 +5,7 @@
    where they do not fit, the bar scrolls sideways instead of wrapping. */
 
 .project-tabs-frame {
+  position: relative;
   display: flex;
   align-items: start;
   gap: var(--space-1);
@@ -15,6 +16,7 @@
    one in the accent's gradient, each pill 36 px tall inside its 44 px
    target. */
 .project-tabs {
+  --tab-start-fade: calc(var(--touch-target) + var(--space-3));
   --tab-fade: 2rem;
   display: flex;
   flex: 1;
@@ -22,7 +24,7 @@
   gap: 0.375rem;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scroll-padding-inline: var(--tab-fade);
+  scroll-padding-inline: var(--tab-start-fade) var(--tab-fade);
   scrollbar-width: thin;
 }
 
@@ -35,6 +37,15 @@
 
 .project-tabs-frame[data-overflow] > .project-tabs-scroll {
   display: grid;
+}
+
+/* The start button covers the clipped edge. The tabs stay aligned with the
+   pane when it disappears, and scrolling does not change the viewport width. */
+.project-tabs-scroll-start {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 1;
 }
 
 .project-tabs-frame:has(> .project-tabs[data-more-start])
@@ -2361,8 +2372,8 @@ textarea.role-input {
 .project-tabs[data-more-start] {
   mask-image: linear-gradient(
     to right,
-    transparent,
-    var(--text) var(--tab-fade)
+    transparent var(--touch-target),
+    var(--text) var(--tab-start-fade)
   );
 }
 
@@ -2377,8 +2388,8 @@ textarea.role-input {
 .project-tabs[data-more-start][data-more-end] {
   mask-image: linear-gradient(
     to right,
-    transparent,
-    var(--text) var(--tab-fade),
+    transparent var(--touch-target),
+    var(--text) var(--tab-start-fade),
     var(--text) calc(100% - var(--tab-fade)),
     transparent
   );

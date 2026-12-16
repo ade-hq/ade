@@ -162,9 +162,10 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
     if (!row || !button) return;
     const viewport = row.getBoundingClientRect();
     const target = button.getBoundingClientRect();
-    const padding = parseFloat(getComputedStyle(row).scrollPaddingLeft);
-    const left = target.left - viewport.left - padding;
-    const right = target.right - viewport.right + padding;
+    const { scrollPaddingLeft, scrollPaddingRight } = getComputedStyle(row);
+    const left = target.left - viewport.left - parseFloat(scrollPaddingLeft);
+    const right =
+      target.right - viewport.right + parseFloat(scrollPaddingRight);
     // Scroll just the tabs. Opening a deep link must leave the pane in place.
     if (left < 0) row.scrollLeft += left;
     else if (right > 0) row.scrollLeft += right;
@@ -173,8 +174,8 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
 
   const updateLayout = () => {
     if (!frame || !row) return;
-    // Compare with the whole frame so reserving space for the arrows does not
-    // keep them visible after the tabs fit again.
+    // Compare with the whole frame so the space reserved for the end button
+    // does not keep the controls visible after the tabs fit again.
     frame.toggleAttribute("data-overflow", row.scrollWidth > frame.clientWidth);
     revealSelected(props.tabs.selected());
   };

@@ -4,6 +4,7 @@ import type {
   Common_Account,
   Common_AccountProjectSettings,
   Common_AccountProjectShare,
+  Common_dialogue_read_result,
   Common_Project,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -316,6 +317,20 @@ function coreBridge({
                     },
                   ],
                 });
+                break;
+              case "dialogue.read":
+                reply(frame.id, {
+                  state: "available",
+                  client: terminal.agent?.client ?? "claude_code",
+                  session_id: terminal.agent?.session?.id ?? undefined,
+                  generation: terminal.generation,
+                  items: [],
+                  start: 0,
+                  end: 0,
+                  size: 0,
+                  older: false,
+                  more: false,
+                } satisfies Common_dialogue_read_result);
                 break;
               case "account.project.get":
                 reply(frame.id, {
@@ -883,6 +898,16 @@ for (const width of [390, 1024, 1200, 1440]) {
           );
         }
 
+        if (width >= 1200) {
+          await expect(
+            page.getByText(
+              ru
+                ? "В записи сессии пока нет сообщений."
+                : "The session's record has no messages yet.",
+              { exact: true },
+            ),
+          ).toBeVisible();
+        }
         await shot(page, {
           path: info.outputPath(
             `${info.project.name}-ade-250-${language}-${width}.png`,
@@ -902,6 +927,20 @@ for (const width of [390, 1024, 1200, 1440]) {
         }
 
         await selected.focus();
+        await page.keyboard.press("Home");
+        const first = row.getByRole("tab").first();
+        await expect(first).toBeFocused();
+        await expect(earlier).toBeHidden();
+        const startInset = await first.evaluate((el) => {
+          const frame = el.closest(".project-tabs-frame")!;
+          return (
+            el.getBoundingClientRect().left - frame.getBoundingClientRect().left
+          );
+        });
+        expect(
+          Math.abs(startInset),
+          "the first tab aligns with the pane",
+        ).toBeLessThanOrEqual(1);
         await page.keyboard.press("End");
         await expect(last).toBeFocused();
         await expect(last).toHaveAttribute("aria-selected", "true");
