@@ -638,7 +638,18 @@ fn an_unattended_codex_recovery_launches_on_the_checked_subscription_route() {
         "{args:?}"
     );
     assert!(env.get(shell_key).is_none());
-    assert_eq!(args[..2], ["-c", "model_provider=\"openai\""], "{args:?}");
+    // The launch puts its folder-trust override first; the pin is a `-c`
+    // pair of its own and the only provider override, so none replaces it.
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-c", "model_provider=\"openai\""]),
+        "{args:?}"
+    );
+    let providers: Vec<&String> = args
+        .iter()
+        .filter(|arg| arg.starts_with("model_provider="))
+        .collect();
+    assert_eq!(providers, ["model_provider=\"openai\""], "{args:?}");
     let tab = &setup.fixture.listed()[0];
     assert_eq!(tab["generation"], 2);
     assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
