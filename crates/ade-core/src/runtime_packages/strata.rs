@@ -2,7 +2,6 @@
 
 use std::{
     ffi::OsString,
-    fs,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -16,7 +15,7 @@ use tokio::runtime::Handle;
 
 use super::{
     Failure, INVENTORY, InstallJob, Inventory, Package, Slot, Store,
-    install::{ArchiveFormat, ArchivePin, executable, stage_package},
+    install::{ArchiveFormat, ArchivePin, executable, invalid_archive, stage_package},
 };
 
 const RELEASE: &str = "0.2.33";
@@ -212,34 +211,62 @@ struct RunConfig {
 impl RunConfig {
     fn check_components(&self, root: &Path) -> Result<(), Failure> {
         let control = root.join(CONTROL);
-        let version = read_small(&control.join("VERSION"), 128)?;
+        let version = read_small(&control, CONTROL, "VERSION", 128)?;
         if std::str::from_utf8(&version).map(str::trim) != Ok(self.component_version.as_str()) {
-            return Err(Failure::InvalidArchive);
+            return Err(invalid_archive(
+                CONTROL,
+                "VERSION differs from the pinned component version",
+            ));
         }
-        open_regular_nofollow(&control.join("strata.py")).map_err(|_| Failure::InvalidArchive)?;
-        open_regular_nofollow(&control.join("strata_control/management.py"))
-            .map_err(|_| Failure::InvalidArchive)?;
-        executable(root, &self.engine).map_err(|_| Failure::InvalidArchive)?;
+        open_regular_nofollow(&control.join("strata.py")).map_err(|_| {
+            invalid_archive(CONTROL, "strata.py is missing or is not a regular file")
+        })?;
+        open_regular_nofollow(&control.join("strata_control/management.py")).map_err(|_| {
+            invalid_archive(
+                CONTROL,
+                "strata_control/management.py is missing or is not a regular file",
+            )
+        })?;
+        executable(root, &self.engine).map_err(|_| {
+            invalid_archive(
+                ENGINE,
+                "the pinned engine entrypoint is missing or not executable",
+            )
+        })?;
 
         let manifest = read_small(
-            &root.join(ENGINE).join("engine-component.json"),
+            &root.join(ENGINE),
+            ENGINE,
+            "engine-component.json",
             1024 * 1024,
         )?;
         if hex::encode(Sha256::digest(&manifest)) != self.engine_manifest_sha256 {
-            return Err(Failure::InvalidArchive);
+            return Err(invalid_archive(
+                ENGINE,
+                "engine-component.json SHA-256 differs from the pin",
+            ));
         }
-        let manifest: EngineManifest =
-            serde_json::from_slice(&manifest).map_err(|_| Failure::InvalidArchive)?;
-        if manifest.schema_version != 2
-            || manifest.id != "strata-inkling"
-            || manifest.shape != "inkling2"
-            || manifest.version != self.component_version
-            || manifest.platform != self.platform
-            || manifest.backend != self.backend
-            || manifest.variant != self.variant
-            || Some(manifest.entrypoint.as_os_str()) != self.engine.file_name()
-        {
-            return Err(Failure::InvalidArchive);
+        let manifest: EngineManifest = serde_json::from_slice(&manifest)
+            .map_err(|_| invalid_archive(ENGINE, "engine-component.json has an invalid format"))?;
+        for (matches, field) in [
+            (manifest.schema_version == 2, "schema_version"),
+            (manifest.id == "strata-inkling", "id"),
+            (manifest.shape == "inkling2", "shape"),
+            (manifest.version == self.component_version, "version"),
+            (manifest.platform == self.platform, "platform"),
+            (manifest.backend == self.backend, "backend"),
+            (manifest.variant == self.variant, "variant"),
+            (
+                Some(manifest.entrypoint.as_os_str()) == self.engine.file_name(),
+                "entrypoint",
+            ),
+        ] {
+            if !matches {
+                return Err(invalid_archive(
+                    ENGINE,
+                    &format!("engine-component.json {field} differs from the pin"),
+                ));
+            }
         }
         Ok(())
     }
@@ -402,29 +429,43 @@ impl StrataPackages {
 }
 
 fn read_config(root: &Path, package: &Package) -> Result<RunConfig, Failure> {
-    let bytes = read_small(&root.join(CONFIG), 8192)?;
+    let bytes = read_small(root, RUNTIME, CONFIG, 8192)?;
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     if digest != package.sha256 {
         return Err(Failure::DigestMismatch);
     }
-    let config: RunConfig = serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidArchive)?;
+    let config: RunConfig = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid_archive(RUNTIME, "run-config.json has an invalid format"))?;
     if config.schema_version != 1
         || config.release != package.version
         || config.python != package.executable
     {
-        return Err(Failure::InvalidArchive);
+        return Err(invalid_archive(
+            RUNTIME,
+            "run-config.json differs from the retained package",
+        ));
     }
     config.check_components(root)?;
     Ok(config)
 }
 
-fn read_small(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Failure> {
+fn read_small(
+    root: &Path,
+    component: &str,
+    file: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, Failure> {
     let mut bytes = Vec::new();
-    open_regular_nofollow(path)
+    open_regular_nofollow(&root.join(file))
         .and_then(|file| file.take(max_bytes + 1).read_to_end(&mut bytes))
-        .map_err(|_| Failure::InvalidArchive)?;
+        .map_err(|error| {
+            invalid_archive(component, &format!("cannot read {file}: {}", error.kind()))
+        })?;
     if bytes.len() as u64 > max_bytes {
-        return Err(Failure::InvalidArchive);
+        return Err(invalid_archive(
+            component,
+            &format!("{file} exceeds its size limit"),
+        ));
     }
     Ok(bytes)
 }

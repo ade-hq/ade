@@ -236,7 +236,13 @@ fn extract<R: Read>(
             .write(true)
             .create_new(true)
             .open(&place)
-            .map_err(|_| ArchiveError("an entry names a path twice"))?;
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    ArchiveError("an entry names a path twice")
+                } else {
+                    ArchiveError("cannot create the extracted file")
+                }
+            })?;
         let mut copied = 0u64;
         let mut block = vec![0u8; 1 << 16];
         loop {
@@ -310,10 +316,19 @@ fn write_links(
             return Err(ArchiveError("the archive has a link cycle"));
         }
         let source = dest.join(source);
-        if !fs::symlink_metadata(&source).map_err(io_error)?.is_file() {
+        let metadata = fs::symlink_metadata(&source)
+            .map_err(|_| ArchiveError("cannot read the archive link target"))?;
+        if !metadata.is_file() {
             return Err(ArchiveError("an archive link needs a regular file"));
         }
-        fs::hard_link(source, dest.join(path)).map_err(io_error)?;
+        let alias = dest.join(path);
+        let parent = alias
+            .parent()
+            .expect("archive alias has a parent directory");
+        fs::create_dir_all(parent)
+            .map_err(|_| ArchiveError("cannot create the archive link parent directory"))?;
+        fs::hard_link(source, alias)
+            .map_err(|_| ArchiveError("cannot materialize the archive link"))?;
     }
     Ok(())
 }
