@@ -38,25 +38,61 @@ export function isMacOSAcquisitionCancellation(job, annotations, run) {
   );
 }
 
+export function selectUnassignedMacOS(jobs, run) {
+  const matches = jobs.filter((job) => isUnassignedMacOS(job, run));
+  if (matches.length !== 1) return undefined;
+  const [macOS] = matches;
+  // The dependent gate has already failed on macOS and will run again.
+  const gates = jobs.filter((job) => job.name === "gate");
+  if (
+    gates.length !== 1 ||
+    gates[0].status !== "completed" ||
+    gates[0].conclusion !== "failure"
+  ) {
+    return undefined;
+  }
+  return jobs.every(
+    (job) =>
+      job === macOS ||
+      job === gates[0] ||
+      (job.status === "completed" && job.conclusion === "success"),
+  )
+    ? macOS
+    : undefined;
+}
+
+class GitHubRequestError extends Error {}
+
 function gh(path, args = []) {
-  let output;
   try {
-    output = execFileSync("gh", ["api", ...args, `${repo}/${path}`], {
+    const output = execFileSync("gh", ["api", ...args, `${repo}/${path}`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 20_000,
     });
+    return output.trim() ? JSON.parse(output) : undefined;
   } catch {
-    throw new Error(`GitHub request failed for ${path}`);
+    throw new GitHubRequestError(`GitHub request failed for ${path}`);
   }
-  return output.trim() ? JSON.parse(output) : undefined;
 }
 
 async function waitForAttempt(getRun, attempt) {
   const deadline = Date.now() + 2 * 60 * 60 * 1000;
+  const toleratedErrors = 3;
+  let consecutiveErrors = 0;
   do {
-    const run = getRun();
-    if (run.run_attempt >= attempt && run.status === "completed") return run;
+    try {
+      const run = getRun();
+      consecutiveErrors = 0;
+      if (run.run_attempt >= attempt && run.status === "completed") return run;
+    } catch (error) {
+      if (!(error instanceof GitHubRequestError)) throw error;
+      consecutiveErrors++;
+      if (consecutiveErrors > toleratedErrors) throw error;
+      console.warn(
+        `${error.message} (${consecutiveErrors}/${toleratedErrors}, polling again)`,
+      );
+    }
     await sleep(60_000);
   } while (Date.now() < deadline);
   throw new Error(`timed out waiting for attempt ${attempt}`);
@@ -68,11 +104,10 @@ function retryableJob(run) {
     "--paginate",
     "--slurp",
   ]);
-  const matches = pages
-    .flatMap(({ jobs }) => jobs)
-    .filter((job) => isUnassignedMacOS(job, run));
-  if (matches.length !== 1) return undefined;
-  const [job] = matches;
+  const jobs = pages.flatMap((page) => page.jobs);
+  if (jobs.length !== pages[0]?.total_count) return undefined;
+  const job = selectUnassignedMacOS(jobs, run);
+  if (!job) return undefined;
   const annotations = gh(`check-runs/${job.id}/annotations?per_page=100`, [
     "--paginate",
     "--slurp",
@@ -143,7 +178,7 @@ async function main() {
   if (run.conclusion !== "success") process.exitCode = 1;
 }
 
-if (import.meta.main) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     await main();
   } catch (error) {

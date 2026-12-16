@@ -1,0 +1,101 @@
+{
+  "jobs": [
+    {
+      "name": "Plan and quick checks",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Build phone wasm and run phone e2e",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Desktop smoke",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Browser e2e (WebKit) shard 2/2",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Check Windows and macOS targets",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Unit tests (loopback and desktop)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Desktop real-core e2e",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "History and dependencies",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Unit tests",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 153332999690,
+      "name": "macOS check and unit tests",
+      "labels": ["macos-15"],
+      "run_id": 49771466999,
+      "run_attempt": 1,
+      "head_sha": "2a3dda636a00e9cc57375df77f9eadf20c3384f5",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "runner_id": 0,
+      "steps": []
+    },
+    {
+      "name": "Browser e2e (WebKit) shard 1/2",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Browser e2e (Chromium) shard 1/2",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Browser e2e (Chromium) shard 2/2",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "Windows check and unit tests",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "gate",
+      "status": "completed",
+      "conclusion": "failure"
+    }
+  ],
+  "annotations": [
+    {
+      "annotation_level": "failure",
+      "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+    },
+    {
+      "annotation_level": "notice",
+      "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+    }
+  ]
+}
