@@ -42,7 +42,7 @@ jobs:
           fi
 
   rocm:
-    name: vLLM ROCm wheelhouse and package
+    name: vLLM ROCm lock and installer qualification
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.package == 'true'
     runs-on: ubuntu-24.04
@@ -62,19 +62,52 @@ jobs:
         if: hashFiles('scripts/ci/vllm/wheel-lock.json') == ''
         run: python3 scripts/ci/vllm/package.py discover "$RUNNER_TEMP/ade-vllm-work" "$RUNNER_TEMP/ade-vllm-output"
 
-      - name: Verify the reviewed lock and assemble the candidate
+      - name: Convert the pinned ROCm sdist for review
         if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: python3 scripts/ci/vllm/package.py build "$RUNNER_TEMP/ade-vllm-work" "$RUNNER_TEMP/ade-vllm-output"
+        run: |
+          python3 scripts/ci/vllm/package.py build-metawheel \
+            "$RUNNER_TEMP/ade-vllm-build" "$RUNNER_TEMP/ade-vllm-metawheel"
+
+      - name: Install the pinned wheel closure from upstream
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        run: |
+          python3 scripts/ci/vllm/package.py install "$RUNNER_TEMP" "$RUNNER_TEMP/ade-vllm-runtime" \
+            --metawheel "$RUNNER_TEMP/ade-vllm-metawheel/rocm-10.0.0-py3-none-any.whl"
+
+      - name: Assemble a runner-local archive for extraction checks
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        run: |
+          python3 scripts/ci/vllm/package.py archive \
+            "$RUNNER_TEMP/ade-vllm-runtime" "$RUNNER_TEMP/ade-vllm-qualification"
+          rm -r -- "$RUNNER_TEMP/ade-vllm-runtime"
 
       - name: Verify archive staging and imports from two prefixes
         if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: python3 scripts/ci/vllm/verify.py "$RUNNER_TEMP/ade-vllm-output" "$RUNNER_TEMP"
+        run: python3 scripts/ci/vllm/verify.py "$RUNNER_TEMP/ade-vllm-qualification" "$RUNNER_TEMP"
 
-      - name: Upload wheel lock or verified package evidence
+      - name: Upload the candidate wheel lock
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ade-vllm-rocm-${{ github.sha }}
-          path: ${{ runner.temp }}/ade-vllm-output/
+          path: ${{ runner.temp }}/ade-vllm-output/candidate-wheel-lock.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the converted metawheel and qualification evidence
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-vllm-rocm-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ade-vllm-metawheel/rocm-10.0.0-py3-none-any.whl
+            ${{ runner.temp }}/ade-vllm-metawheel/rocm-10.0.0.tar.gz
+            ${{ runner.temp }}/ade-vllm-metawheel/LICENSE
+            ${{ runner.temp }}/ade-vllm-qualification/build-manifest.json
+            ${{ runner.temp }}/ade-vllm-qualification/sbom.cdx.json
+            ${{ runner.temp }}/ade-vllm-qualification/licenses.json
+            ${{ runner.temp }}/ade-vllm-qualification/install-sizes.json
+            ${{ runner.temp }}/ade-vllm-qualification/archive-verification.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

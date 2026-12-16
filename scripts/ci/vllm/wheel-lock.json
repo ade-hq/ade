@@ -2856,6 +2856,9 @@
       ],
       "reviewed_license": "BSD-3-Clause",
       "sha256": "0d8163f43acde9a73c2a33605353a4f1bc4798745a8b1d73183b28e5b435ae28",
+      "upstream_licence_urls": [
+        "https://github.com/numpy/numpy/blob/v2.3.5/LICENSE.txt"
+      ],
       "url": "https://files.pythonhosted.org/packages/b6/23/2a1b231b8ff672b4c450dac27164a8b2ca7d9b7144f9c02d2396518352eb/numpy-2.3.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "version": "2.3.5"
     },
@@ -3090,6 +3093,9 @@
       ],
       "reviewed_license": "Apache-2.0",
       "sha256": "7d387d4a64abe0c737440d38b5a90822f9bbcc10c8ce06a35904d6ecf7a2fb30",
+      "upstream_licence_urls": [
+        "https://github.com/opencv/opencv-python/blob/95/LICENSE-3RD-PARTY.txt"
+      ],
       "url": "https://files.pythonhosted.org/packages/c2/be/cdf44e32b580af6c0e8f237665c538e6a5a37872f865e92e08fb854d5fd9/opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl",
       "version": "5.1.0.95"
     },
@@ -4117,6 +4123,10 @@
       "source_urls": [
         "https://github.com/ROCm/rocm-systems/tree/908a970f7102b1a6baab4430db03876459d4e9bc/python/rocm-bootstrap"
       ],
+      "upstream_licence_urls": [
+        "https://github.com/ROCm/rocm-systems/blob/908a970f7102b1a6baab4430db03876459d4e9bc/python/rocm-bootstrap/pyproject.toml",
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html"
+      ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-bootstrap/rocm_bootstrap-0.3.0-py3-none-any.whl",
       "version": "0.3.0"
     },
@@ -4568,6 +4578,10 @@
       ],
       "reviewed_license": "MIT AND NCSA AND Apache-2.0 WITH LLVM-exception",
       "sha256": "3bf4a72d11aa2a4ee1e90572c73630f937d38c1b7af4dda45b483b54655138a7",
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
+      ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
     },
@@ -4649,6 +4663,10 @@
           "sha256": "f72b120d1385408e9e380acc020756eb6ba1b461d66c328ea67327ba08d7dcfd",
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
+      ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
       ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1100/rocm_sdk_device_gfx1100-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
@@ -4732,6 +4750,10 @@
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
       ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
+      ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1101/rocm_sdk_device_gfx1101-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
     },
@@ -4813,6 +4835,10 @@
           "sha256": "f72b120d1385408e9e380acc020756eb6ba1b461d66c328ea67327ba08d7dcfd",
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
+      ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
       ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1150/rocm_sdk_device_gfx1150-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
@@ -4896,6 +4922,10 @@
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
       ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
+      ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1151/rocm_sdk_device_gfx1151-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
     },
@@ -4977,6 +5007,10 @@
           "sha256": "f72b120d1385408e9e380acc020756eb6ba1b461d66c328ea67327ba08d7dcfd",
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
+      ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
       ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1200/rocm_sdk_device_gfx1200-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
@@ -5060,6 +5094,10 @@
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
       ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
+      ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1201/rocm_sdk_device_gfx1201-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
     },
@@ -5141,6 +5179,10 @@
           "sha256": "f72b120d1385408e9e380acc020756eb6ba1b461d66c328ea67327ba08d7dcfd",
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
+      ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
       ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx90a/rocm_sdk_device_gfx90a-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
@@ -5224,6 +5266,10 @@
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
       ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
+      ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx942/rocm_sdk_device_gfx942-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
     },
@@ -5305,6 +5351,10 @@
           "sha256": "f72b120d1385408e9e380acc020756eb6ba1b461d66c328ea67327ba08d7dcfd",
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
+      ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
       ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx950/rocm_sdk_device_gfx950-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
@@ -5432,6 +5482,10 @@
           "sha256": "f72b120d1385408e9e380acc020756eb6ba1b461d66c328ea67327ba08d7dcfd",
           "url": "https://raw.githubusercontent.com/NVIDIA/NVTX/e170594ac7cf1dac584da473d4ca9301087090c1/LICENSE.txt"
         }
+      ],
+      "upstream_licence_urls": [
+        "https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html",
+        "https://github.com/ROCm/TheRock/blob/16adc4d875fd4f65ea23c7c84e1c66706fde3047/LICENSE"
       ],
       "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.0.0-py3-none-linux_x86_64.whl",
       "version": "10.0.0"
@@ -5626,6 +5680,9 @@
       ],
       "reviewed_license": "BSD-3-Clause",
       "sha256": "f55fa87b6c612ecd6b058f167c53231b1d14e412efe361d3d6e38b3631c73218",
+      "upstream_licence_urls": [
+        "https://github.com/scipy/scipy/blob/v1.18.1/LICENSE.txt"
+      ],
       "url": "https://files.pythonhosted.org/packages/df/64/ff35eb9e54894cf471ff4716abd3c81eb0a0626869217ce3e6ba4ccf17d7/scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "version": "1.18.1"
     },

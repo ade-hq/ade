@@ -68,28 +68,25 @@ fn prerequisites_identify_which_host_input_failed() {
 }
 
 #[test]
-fn reviewed_manifest_sets_the_existing_staging_budget_and_digest() {
-    let profile = RocmProfile::select(HostOs::Linux, "x86_64").unwrap();
-    let url: url::Url = "https://example.invalid/vllm.tar.zst".parse().unwrap();
+fn qualification_manifest_validates_staging_budget_and_digest() {
     let mut manifest = manifest();
-    let pin = profile.package_pin(&manifest, url.clone()).unwrap();
     assert_eq!(
-        pin.download_bytes + pin.unpacked_limit,
+        manifest.sizes.compressed_bytes + manifest.sizes.unpack_limit_bytes,
         manifest.sizes.peak_staging_bytes
     );
-    assert_eq!(pin.sha256, [0x9f; 32]);
-    assert_eq!(pin.executable, std::path::Path::new(ENTRYPOINT));
-    assert_eq!(pin.version, VERSION);
+    assert_eq!(manifest.qualification_digest().unwrap(), [0x9f; 32]);
+    assert_eq!(manifest.entrypoint, ENTRYPOINT);
+    assert_eq!(manifest.version, VERSION);
 
     manifest.sizes.peak_staging_bytes = 899;
     assert!(matches!(
-        profile.package_pin(&manifest, url.clone()),
+        manifest.qualification_digest(),
         Err(Failure::InvalidPin)
     ));
     manifest.sizes.peak_staging_bytes = 900;
     manifest.sha256 = "not-a-digest".into();
     assert!(matches!(
-        profile.package_pin(&manifest, url),
+        manifest.qualification_digest(),
         Err(Failure::InvalidPin)
     ));
 }
@@ -105,9 +102,17 @@ fn hosted_archive_uses_the_store_extractor() {
     .unwrap();
     let bundle = File::open(env::var_os("ADE_VLLM_ARCHIVE").expect("hosted archive path")).unwrap();
     let dest = PathBuf::from(env::var_os("ADE_VLLM_PREFIX").expect("hosted extraction prefix"));
-    let profile = RocmProfile::current().unwrap();
-    let url = "https://example.invalid/vllm.tar.zst".parse().unwrap();
-    let pin = profile.package_pin(&manifest, url).unwrap();
+    let pin = super::super::PackagePin {
+        runtime: "vllm".into(),
+        version: manifest.version.clone(),
+        os: HostOs::Linux,
+        arch: "x86_64".into(),
+        url: "https://example.invalid/vllm.tar.zst".parse().unwrap(),
+        sha256: manifest.qualification_digest().unwrap(),
+        download_bytes: manifest.sizes.compressed_bytes,
+        unpacked_limit: manifest.sizes.unpack_limit_bytes,
+        executable: manifest.entrypoint.into(),
+    };
     super::super::install::extract_bundle(bundle, &dest, &pin).unwrap();
     assert!(dest.join(pin.executable).is_file());
 }
