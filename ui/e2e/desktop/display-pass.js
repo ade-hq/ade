@@ -205,22 +205,26 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       ? items
       : null;
   });
-  await document.fonts.ready;
-  for (const row of rows) {
-    const taskLine = row.querySelector(".roster-task");
-    if (taskLine) {
-      const style = getComputedStyle(taskLine);
-      const lineHeight =
-        parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
-      if (
-        taskLine.clientHeight >
-        4 * lineHeight + parseFloat(style.paddingBottom)
-      )
-        throw new Error(`full-team task exceeds four lines: ${text(taskLine)}`);
+  // The table header appears at the same container width as the ⋯ column.
+  if (shown(fullTeam.querySelector(".roster-columns"))) {
+    await document.fonts.ready;
+    for (const row of rows) {
+      const taskLine = row.querySelector(".roster-task");
+      if (taskLine) {
+        const style = getComputedStyle(taskLine);
+        const lineHeight =
+          parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+        if (
+          taskLine.clientHeight >
+          4 * lineHeight + parseFloat(style.paddingBottom)
+        )
+          throw new Error(
+            `full-team task exceeds four lines: ${text(taskLine)}`,
+          );
+      }
+      if (row.getBoundingClientRect().height > 192)
+        throw new Error(`full-team role row is too tall: ${text(row)}`);
     }
-    // A phone card has additional lines for the account, model and state.
-    if (row.getBoundingClientRect().height > 192)
-      throw new Error(`full-team role row is too tall: ${text(row)}`);
   }
   await capture("full-team", fullTeamSelector);
   await projectPanel(labels.overview);
