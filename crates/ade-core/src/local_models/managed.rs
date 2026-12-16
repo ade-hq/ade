@@ -21,21 +21,38 @@ use crate::wire::local_models::Action;
 
 pub(super) const LLAMA_SLOT: &str = "llama-server";
 const LLAMA_VERSION: &str = "b13361";
-const LLAMA_SHA256: &str = "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274";
+const LLAMA_LINUX_SHA256: &str = "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274";
+const LLAMA_MACOS_SHA256: &str = "37b5ee4943c0beba867aa256c050c895eaf85ba7c238afbe09a3bf4e75568dc9";
 
 pub(super) fn llama_pin() -> Option<PackagePin> {
-    if host_os() != HostOs::Linux || std::env::consts::ARCH != "x86_64" {
-        return None;
-    }
+    let os = host_os();
+    let arch = std::env::consts::ARCH;
+    let (asset, sha256, download_bytes, unpacked_bytes) = match (os, arch) {
+        (HostOs::Linux, "x86_64") => (
+            "ubuntu-vulkan-x64",
+            LLAMA_LINUX_SHA256,
+            28_895_798,
+            75_991_040,
+        ),
+        (HostOs::Macos, "aarch64") => ("macos-arm64", LLAMA_MACOS_SHA256, 17_622_670, 45_673_472),
+        _ => return None,
+    };
     Some(PackagePin {
         runtime: LLAMA_SLOT.into(),
         version: LLAMA_VERSION.into(),
-        os: HostOs::Linux,
-        arch: "x86_64".into(),
-        url: format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_VERSION}/llama-{LLAMA_VERSION}-bin-ubuntu-vulkan-x64.tar.gz").parse().expect("reviewed llama.cpp URL"),
-        sha256: hex::decode(LLAMA_SHA256).expect("reviewed llama.cpp digest").try_into().expect("SHA-256 length"),
-        download_bytes: 28_895_798,
-        unpacked_limit: 75_991_040 + INSTALL_MARGIN,
+        os,
+        arch: arch.into(),
+        url: format!(
+            "https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_VERSION}/llama-{LLAMA_VERSION}-bin-{asset}.tar.gz"
+        )
+        .parse()
+        .expect("reviewed llama.cpp URL"),
+        sha256: hex::decode(sha256)
+            .expect("reviewed llama.cpp digest")
+            .try_into()
+            .expect("SHA-256 length"),
+        download_bytes,
+        unpacked_limit: unpacked_bytes + INSTALL_MARGIN,
         executable: format!("llama-{LLAMA_VERSION}/llama-server").into(),
     })
 }

@@ -162,7 +162,7 @@ async fn package(version: &str, advertised: &str) -> PackagePin {
     PackagePin {
         runtime: LLAMA_SLOT.into(),
         version: version.into(),
-        os: HostOs::Linux,
+        os: host_os(),
         arch: std::env::consts::ARCH.into(),
         sha256: Sha256::digest(&archive).into(),
         download_bytes: archive.len() as u64,
@@ -252,7 +252,7 @@ fn running(view: &LlamaView, version: &str) -> bool {
 
 #[tokio::test]
 async fn install_start_stop_restart_after_crash_and_rollback() {
-    if host_os() != HostOs::Linux {
+    if host_os() == HostOs::Windows {
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -345,7 +345,7 @@ async fn install_start_stop_restart_after_crash_and_rollback() {
 
 #[tokio::test]
 async fn cancel_or_bad_shard_never_publishes_partial_weights() {
-    if host_os() != HostOs::Linux {
+    if host_os() == HostOs::Windows {
         return;
     }
     let root = tempfile::tempdir().unwrap();

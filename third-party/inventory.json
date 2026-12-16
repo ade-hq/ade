@@ -11,7 +11,9 @@
       "notice": "third-party/notices/llama-server.md",
       "noticeContains": [
         "https://github.com/ggml-org/llama.cpp/releases/tag/b13361",
-        "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274"
+        "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274",
+        "37b5ee4943c0beba867aa256c050c895eaf85ba7c238afbe09a3bf4e75568dc9",
+        "1f5697de2e5a40aedc7ac3397603e1ff48babf8ee0e9fdabbb48155e68ba30dd"
       ],
       "pins": [
         {
@@ -21,8 +23,13 @@
         },
         {
           "file": "crates/ade-core/src/local_models/managed.rs",
-          "pattern": "const LLAMA_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
+          "pattern": "const LLAMA_LINUX_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
           "value": "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274"
+        },
+        {
+          "file": "crates/ade-core/src/local_models/managed.rs",
+          "pattern": "const LLAMA_MACOS_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
+          "value": "37b5ee4943c0beba867aa256c050c895eaf85ba7c238afbe09a3bf4e75568dc9"
         }
       ]
     },

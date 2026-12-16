@@ -103,17 +103,7 @@ fn install(
     // An incomplete directory may remain after external changes. A successful
     // retry replaces it only once all of the pinned files are ready.
     let required = pin.bytes().saturating_add(DISK_MARGIN);
-    let available = slot
-        .disk
-        .disk_space(&slot.path)
-        .map_err(|_| Failure::Storage)?
-        .available_bytes;
-    if available < required {
-        return Err(Failure::DiskShortage {
-            required,
-            available,
-        });
-    }
+    slot.require_space(required)?;
     slot.ensure_private_dir(stage)?;
     let mut offset = 0;
     for source in &pin.files {

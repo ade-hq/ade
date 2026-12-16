@@ -387,17 +387,7 @@ fn install_into(
     // may still reference after a power loss.
     slot.sync_dir(&slot.path)?;
     prune_packages(&packages, &inventory)?;
-    let available = slot
-        .disk
-        .disk_space(&slot.path)
-        .map_err(|_| Failure::Storage)?
-        .available_bytes;
-    if available < required {
-        return Err(Failure::DiskShortage {
-            required,
-            available,
-        });
-    }
+    slot.require_space(required)?;
     let bundle = stage.join("bundle");
     let unpacked = stage.join("unpacked");
     slot.ensure_private_dir(stage)?;

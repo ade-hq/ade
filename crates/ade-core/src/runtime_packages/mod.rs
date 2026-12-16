@@ -31,6 +31,7 @@ const INVENTORY: &str = "inventory.json";
 #[serde(rename_all = "snake_case")]
 pub enum Qualification {
     Linux,
+    Macos,
     Windows,
     Unqualified,
 }
@@ -108,9 +109,8 @@ impl Store {
     pub fn qualification() -> Qualification {
         match host_os() {
             HostOs::Linux => Qualification::Linux,
-            // ADE-276: zip packages, directory flushes and the free-space read exist there.
+            HostOs::Macos => Qualification::Macos,
             HostOs::Windows => Qualification::Windows,
-            _ => Qualification::Unqualified,
         }
     }
 
@@ -253,6 +253,21 @@ impl Slot {
         }
         result
     }
+    fn require_space(&self, required: u64) -> Result<(), Failure> {
+        let available = self
+            .disk
+            .disk_space(&self.path)
+            .map_err(|_| Failure::Storage)?
+            .available_bytes;
+        if available < required {
+            return Err(Failure::DiskShortage {
+                required,
+                available,
+            });
+        }
+        Ok(())
+    }
+
     fn sync_dir(&self, path: &Path) -> Result<(), Failure> {
         self.paths.sync_dir(path).map_err(|_| Failure::Storage)
     }
