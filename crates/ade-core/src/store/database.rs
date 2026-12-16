@@ -795,10 +795,22 @@ mod tests {
         drop(legacy);
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(18));
+        assert_eq!(store.status().unwrap().schema_version, Some(SCHEMA_VERSION));
         let backup = PathBuf::from(store.status().unwrap().last_backup.unwrap());
         assert!(matches!(
-            verify_backup(&backup, Some(17)).unwrap(),
+            verify_backup(&backup, Some(SCHEMA_VERSION - 1)).unwrap(),
+            Verdict::Valid
+        ));
+        let rebuild_backup: String = store
+            .connection
+            .query_row(
+                "SELECT path FROM backups WHERE from_version = 17 AND to_version = 18",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(matches!(
+            verify_backup(&backup.with_file_name(rebuild_backup), Some(17)).unwrap(),
             Verdict::Valid
         ));
         assert_eq!(tables.map(|table| rows(&store.connection, table)), original);
@@ -1071,24 +1083,11 @@ mod tests {
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
         let status = store.status().unwrap();
-        assert_eq!(status.schema_version, Some(18));
+        assert_eq!(status.schema_version, Some(SCHEMA_VERSION));
         assert!(!status.last_backup_missing);
         let latest_backup = PathBuf::from(status.last_backup.unwrap());
         assert!(matches!(
             verify_backup(&latest_backup, Some(SCHEMA_VERSION - 1)).unwrap(),
-            Verdict::Valid
-        ));
-        let original_backup: String = store
-            .connection
-            .query_row(
-                "SELECT path FROM backups WHERE from_version = 16 AND to_version = 17",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let backup_path = state.join(BACKUPS).join(original_backup);
-        assert!(matches!(
-            verify_backup(&backup_path, Some(17)).unwrap(),
             Verdict::Valid
         ));
         let legacy_backup: String = store
@@ -1099,11 +1098,12 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        let backup = connect(
-            &backup_path.with_file_name(legacy_backup),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        let backup_path = latest_backup.with_file_name(legacy_backup);
+        assert!(matches!(
+            verify_backup(&backup_path, Some(16)).unwrap(),
+            Verdict::Valid
+        ));
+        let backup = connect(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let original_board: String = backup
             .query_row("SELECT board FROM tasks WHERE id = ?1", [OPEN], |row| {
                 row.get(0)
@@ -1331,7 +1331,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(shell, None);
-        assert_eq!(store.status().unwrap().schema_version, Some(18));
+        assert_eq!(store.status().unwrap().schema_version, Some(SCHEMA_VERSION));
     }
 
     #[test]
