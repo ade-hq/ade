@@ -191,8 +191,7 @@ for step in "$@"; do
     bun | gitleaks | cargo-deny | fedora) ;;
     build) packages+=("${build_packages[@]}") ;;
     cross) packages+=(gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 clang llvm) ;;
-    # ADE-280, round 1 only: foot and JetBrains Mono for the native terminal reference.
-    display) packages+=(weston xvfb xauth foot fonts-jetbrains-mono) ;;
+    display) packages+=(weston xvfb xauth) ;;
     keyring) packages+=(gnome-keyring dbus libglib2.0-bin) ;;
     locales) packages+=(locales) ;;
     # The per-user D-Bus socket at /run/user/<uid>/bus.

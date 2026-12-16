@@ -20,6 +20,9 @@ export function terminalTheme(): ITheme {
     scrollbarSliderBackground: token("scrollbar"),
     scrollbarSliderHoverBackground: token("scrollbar-hover"),
     scrollbarSliderActiveBackground: token("scrollbar-active"),
+    // xterm draws a one-pixel rule down the left edge of the scrollbar's
+    // ruler in this colour, white unless set; the terminal shows none.
+    overviewRulerBorder: background,
     black: token("black"),
     red: token("red"),
     green: token("green"),

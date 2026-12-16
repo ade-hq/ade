@@ -1,6 +1,6 @@
 // ADE-280: shots of the terminal's rendering for the side-by-side comparison
-// with a native terminal (the same sample in foot on the CI runner). The demo
-// terminal draws research-terminal-render.sample.ts at device pixel ratios 1,
+// with a native terminal (the same sample in foot, captured once on the CI
+// runner while ADE-280 was open). The demo terminal draws research-terminal-render.sample.ts at device pixel ratios 1,
 // 1.25 and 1.5, with the WebGL renderer and with the DOM one it falls back to,
 // and the page at the four window widths. Each test writes what the renderer
 // measured (columns, rows, the cell in CSS and device pixels, the WebGL glyph
@@ -138,65 +138,98 @@ function expectWholeGrid(metrics: Metrics | null) {
   ).toBeLessThanOrEqual(1);
 }
 
-for (const dpr of [1, 1.25, 1.5]) {
-  test.describe(`terminal rendering at device pixel ratio ${dpr}`, () => {
-    test.use({
-      deviceScaleFactor: dpr,
-      viewport: { width: 1024, height: 1100 },
-      // Chromium's device-pixel observer, which sizes the WebGL glyph canvas,
-      // follows the browser's own scale rather than the emulated one: at an
-      // emulated 1.25 the canvas was backed at its CSS size, stretched, and
-      // cut the grid at a fifth from the right. Chromium starts at the scale
-      // it emulates, as a display at that scale would run it.
-      launchOptions: [
-        async ({ browserName }, use) => {
-          await use(
-            browserName === "chromium"
-              ? { args: [`--force-device-scale-factor=${dpr}`] }
-              : {},
-          );
-        },
-        { scope: "worker" },
+/**
+ * A page at a device pixel ratio, in a browser of its own. Chromium's
+ * device-pixel observer, which sizes the WebGL glyph canvas, follows the
+ * browser's own scale rather than the emulated one: at an emulated 1.25 the
+ * canvas was backed at its CSS size, stretched, and cut the grid a fifth from
+ * the right. So Chromium starts at the scale it emulates, as a display at that
+ * scale would run it. Launch options are fixed per worker, so the browser is
+ * started here, per test, rather than through the shared one.
+ */
+const scaled = test.extend<{ dpr: number; scaledPage: Page }>({
+  dpr: [1, { option: true }],
+  scaledPage: async (
+    {
+      dpr,
+      browserName,
+      playwright,
+      launchOptions,
+      baseURL,
+      colorScheme,
+      locale,
+    },
+    use,
+  ) => {
+    const browser = await playwright[browserName].launch({
+      ...launchOptions,
+      args: [
+        ...(launchOptions.args ?? []),
+        ...(browserName === "chromium"
+          ? [`--force-device-scale-factor=${dpr}`]
+          : []),
       ],
     });
+    try {
+      const context = await browser.newContext({
+        baseURL,
+        colorScheme,
+        locale,
+        deviceScaleFactor: dpr,
+        viewport: { width: 1024, height: 1100 },
+      });
+      await use(await context.newPage());
+    } finally {
+      await browser.close();
+    }
+  },
+});
+
+for (const dpr of [1, 1.25, 1.5]) {
+  scaled.describe(`terminal rendering at device pixel ratio ${dpr}`, () => {
+    scaled.use({ dpr });
 
     for (const renderer of ["webgl", "dom"] as const) {
-      test(`the sample with the ${renderer} renderer`, async ({
-        page,
-      }, info) => {
-        const screen = await openSample(page, renderer);
-        const name = `dpr${dpr}-${renderer}`;
-        const metrics = await measure(page, info, name);
-        await shot(screen, {
-          path: info.outputPath(`${info.project.name}-${name}.png`),
-        });
-        // The whole sample is on screen, unwrapped, after the shot is kept.
-        expect(metrics?.rows ?? 0).toBeGreaterThanOrEqual(sampleLines.length);
-        expect(metrics?.cols ?? 0).toBeGreaterThanOrEqual(widest);
-        expectWholeGrid(metrics);
+      scaled(
+        `the sample with the ${renderer} renderer`,
+        async ({ scaledPage: page }, info) => {
+          const screen = await openSample(page, renderer);
+          const name = `dpr${dpr}-${renderer}`;
+          const metrics = await measure(page, info, name);
+          await shot(screen, {
+            path: info.outputPath(`${info.project.name}-${name}.png`),
+          });
+          // The page ran at the scale asked for, and the whole sample is on
+          // screen, unwrapped; checked after the shot is kept.
+          expect(metrics?.dpr, "the page's device pixel ratio").toBe(dpr);
+          expect(metrics?.rows ?? 0).toBeGreaterThanOrEqual(sampleLines.length);
+          expect(metrics?.cols ?? 0).toBeGreaterThanOrEqual(widest);
+          expectWholeGrid(metrics);
 
-        if (dpr !== 1 || renderer !== "webgl" || !metrics) return;
-        // A selection over three lines of the listing, the pointer left on
-        // the terminal so its scrollbar shows.
-        const grid = await screen.locator(".xterm-screen").boundingBox();
-        if (!grid) return;
-        const { width, height } = metrics.cssCell;
-        const row = (line: number) => metrics.rows - sampleLines.length + line;
-        const at = (col: number, line: number) => ({
-          x: grid.x + (col + 0.5) * width,
-          y: grid.y + (row(line) + 0.5) * height,
-        });
-        const start = at(0, 22);
-        const end = at(44, 24);
-        await page.mouse.move(start.x, start.y);
-        await page.mouse.down();
-        await page.mouse.move(end.x, end.y, { steps: 6 });
-        await page.mouse.up();
-        await settle(page);
-        await shot(screen, {
-          path: info.outputPath(`${info.project.name}-${name}-selection.png`),
-        });
-      });
+          if (dpr !== 1 || renderer !== "webgl" || !metrics) return;
+          // A selection over three lines of the listing, the pointer left on
+          // the terminal so its scrollbar shows.
+          const grid = await screen.locator(".xterm-screen").boundingBox();
+          if (!grid) return;
+          const { width, height } = metrics.cssCell;
+          const row = (line: number) =>
+            metrics.rows - sampleLines.length + line;
+          const at = (col: number, line: number) => ({
+            x: grid.x + (col + 0.5) * width,
+            y: grid.y + (row(line) + 0.5) * height,
+          });
+          const start = at(0, 22);
+          const end = at(44, 24);
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(end.x, end.y, { steps: 6 });
+          await page.mouse.up();
+          await settle(page);
+          await shot(screen, {
+            path: info.outputPath(`${info.project.name}-${name}-selection.png`),
+          });
+        },
+      );
     }
   });
 }
