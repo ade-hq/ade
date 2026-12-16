@@ -82,7 +82,9 @@ impl InstallJob {
 }
 
 impl Store {
+    /// The Tokio runtime supplying this handle must stay driven until the job finishes.
     pub fn install(&self, handle: &Handle, pin: PackagePin) -> Result<InstallJob, Failure> {
+        Self::require_qualification()?;
         let transport = download_transport(&pin.url).ok_or(Failure::InvalidPin)?;
         if pin.os != host_os()
             || pin.arch != std::env::consts::ARCH
@@ -108,7 +110,7 @@ impl Store {
         let runtime = handle.clone();
         handle.spawn_blocking(move || {
             let stage = slot.path.join("stage");
-            let result = remove_dir(&stage).and_then(|()| {
+            let result = remove_dir(&stage).map_err(Failure::from).and_then(|()| {
                 let result = install(&runtime, &slot, &stage, pin, transport, &worker);
                 let _ = remove_dir(&stage);
                 result

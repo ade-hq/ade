@@ -128,10 +128,15 @@ impl Store {
         Ok(self.paths.dirs().data.join("runtimes").join(runtime))
     }
 
-    fn lock(&self, runtime: &str) -> Result<Slot, Failure> {
+    fn require_qualification() -> Result<(), Failure> {
         if Self::qualification() == Qualification::Unqualified {
             return Err(Failure::Unqualified);
         }
+        Ok(())
+    }
+
+    fn lock(&self, runtime: &str) -> Result<Slot, Failure> {
+        Self::require_qualification()?;
         let path = self.directory(runtime)?;
         self.paths
             .ensure_private_dir(&self.paths.dirs().data.join("runtimes"))

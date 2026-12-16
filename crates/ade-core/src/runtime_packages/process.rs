@@ -1,8 +1,14 @@
-use std::{ffi::OsString, future::Future, sync::Arc, time::Duration};
+use std::{
+    ffi::OsString,
+    future::Future,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use ade_platform::{
     BootId, Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, ProcessSupervisor,
-    ProcessTree, RecordedTree, Signal, UnitState,
+    ProcessTree, RecordedTree, Signal, Survivors, UnitState,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,6 +20,8 @@ use super::{
 const PROCESS: &str = "process.json";
 const READY_BOUND: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(2);
+const RECOVERY_GRACE: Duration = Duration::from_secs(2);
+const RECOVERY_BACKOFF: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Copy, Debug)]
 pub enum StartPackage {
@@ -132,6 +140,32 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Clear an ambiguous ownership record after a deliberate adapter or owner check.
+    /// The callback confirms the old runtime is quiescent independently of the record.
+    /// Observed live processes always block this action. It never signals a process.
+    pub fn reset_recovery(
+        &mut self,
+        confirm_quiescent: impl FnOnce() -> bool,
+    ) -> Result<(), Failure> {
+        let slot = self.store.lock(&self.runtime)?;
+        if let Some(ownership) = read_state::<Ownership>(&slot.path.join(PROCESS))? {
+            if !rebooted(self.processes.as_ref(), &ownership) {
+                if let Ownership::Recorded { tree } = ownership {
+                    let survivors = inspect(self.processes.as_ref(), &[tree])?;
+                    if !survivors.exact.is_empty() || !survivors.related.is_empty() {
+                        return Err(Failure::RecoveryRequired);
+                    }
+                }
+                if !confirm_quiescent() {
+                    return Err(Failure::RecoveryRequired);
+                }
+            }
+            clear_record(&slot)?;
+        }
+        self.state = ProcessState::Stopped;
+        Ok(())
+    }
+
     pub async fn restart<F, Check>(
         &mut self,
         args: Vec<OsString>,
@@ -158,7 +192,13 @@ impl Supervisor {
         F: Future<Output = Result<(), Failure>>,
     {
         let slot = self.store.lock(&self.runtime)?;
-        reconcile(&slot, self.processes.as_ref())?;
+        let processes = self.processes.clone();
+        let slot = tokio::task::spawn_blocking(move || {
+            reconcile(&slot, processes.as_ref())?;
+            Ok::<_, Failure>(slot)
+        })
+        .await
+        .map_err(|_| Failure::Process)??;
         let mut inventory = slot.inventory()?;
         let package = match which {
             StartPackage::Active => inventory.active.clone(),
@@ -190,12 +230,9 @@ impl Supervisor {
         );
         let tree = match child {
             Ok(child) => child.tree,
-            // A bounded spawn can return before its platform worker finishes. Keep the
-            // marker when a timeout makes ownership uncertain.
-            Err(ade_platform::PlatformError::Timeout { .. }) => {
-                return Err(Failure::RecoveryRequired);
-            }
             Err(_) => {
+                // The Linux platform's spawn worker terminates an abandoned child
+                // when it cannot transfer the handle, including on a spawn timeout.
                 clear_record(&slot)?;
                 return Err(Failure::Process);
             }
@@ -272,24 +309,14 @@ fn reconcile(slot: &Slot, processes: &dyn ProcessSupervisor) -> Result<(), Failu
     let Some(ownership) = read_state::<Ownership>(&slot.path.join(PROCESS))? else {
         return Ok(());
     };
-    if let BootId::Known(boot) = processes.boot_id()
-        && ownership.boot() != "unknown"
-        && ownership.boot() != boot
-    {
+    if rebooted(processes, &ownership) {
         return clear_record(slot);
     }
     let Ownership::Recorded { tree } = ownership else {
         return Err(Failure::RecoveryRequired);
     };
     let record = [tree];
-    let inspect = || {
-        processes
-            .find_survivors(&record)
-            .map_err(|_| Failure::RecoveryRequired)?
-            .pop()
-            .ok_or(Failure::RecoveryRequired)
-    };
-    let survivors = inspect()?;
+    let mut survivors = inspect(processes, &record)?;
     if !survivors.related.is_empty() {
         return Err(Failure::RecoveryRequired);
     }
@@ -298,14 +325,31 @@ fn reconcile(slot: &Slot, processes: &dyn ProcessSupervisor) -> Result<(), Failu
             .kill_survivor(exact)
             .map_err(|_| Failure::RecoveryRequired)?;
     }
-    let final_state = if survivors.exact.is_empty() {
-        survivors
-    } else {
-        inspect()?
-    };
-    if final_state.complete && final_state.exact.is_empty() && final_state.related.is_empty() {
+    let deadline = Instant::now() + RECOVERY_GRACE;
+    while !survivors.exact.is_empty() && survivors.related.is_empty() && Instant::now() < deadline {
+        thread::sleep(RECOVERY_BACKOFF);
+        survivors = inspect(processes, &record)?;
+    }
+    if survivors.complete && survivors.exact.is_empty() && survivors.related.is_empty() {
         clear_record(slot)
     } else {
         Err(Failure::RecoveryRequired)
     }
+}
+
+fn rebooted(processes: &dyn ProcessSupervisor, ownership: &Ownership) -> bool {
+    processes
+        .boot_id()
+        .proves_reboot_since(&BootId::parse(ownership.boot()))
+}
+
+fn inspect(
+    processes: &dyn ProcessSupervisor,
+    record: &[RecordedTree; 1],
+) -> Result<Survivors, Failure> {
+    processes
+        .find_survivors(record)
+        .map_err(|_| Failure::RecoveryRequired)?
+        .pop()
+        .ok_or(Failure::RecoveryRequired)
 }

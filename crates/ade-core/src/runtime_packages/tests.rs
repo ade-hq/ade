@@ -159,10 +159,17 @@ async fn wrong_digest_cannot_publish_and_interrupted_staging_is_cleaned() {
         (Body::Truncated, Failure::Download),
         (Body::Full, Failure::DigestMismatch),
     ] {
-        let (url, worker) = fixture(bytes.clone(), body).await;
-        let mut pin = pin("2", url, &bytes);
-        pin.sha256[0] ^= 1;
-        let job = store.install(&Handle::current(), pin).unwrap();
+        // The complete body has the right length but is invalid gzip. A digest
+        // failure proves the downloader rejected it before unpacking.
+        let served = if matches!(body, Body::Full) {
+            vec![0; bytes.len()]
+        } else {
+            bytes.clone()
+        };
+        let (url, worker) = fixture(served, body).await;
+        let job = store
+            .install(&Handle::current(), pin("2", url, &bytes))
+            .unwrap();
         assert_eq!(complete(&job).await.failure, Some(expected));
         worker.await.unwrap();
         assert!(!staging.exists());
@@ -321,4 +328,128 @@ async fn promotes_ready_children_restarts_reports_crash_and_rolls_back() {
         .await
         .unwrap();
     supervisor.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recovers_a_recorded_child_or_allows_a_confirmed_session_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(platform) = linux_platform(root.path()) else {
+        return;
+    };
+    let store = Store::new(&platform);
+    install_fixture(&store, "1").await;
+    let child = platform
+        .processes
+        .spawn_piped(
+            &ade_platform::LaunchSpec {
+                program: "/bin/sleep".into(),
+                args: vec!["30".into()],
+                cwd: root.path().to_owned(),
+                env: Environment::new(),
+                tag: format!("runtime-{}", Uuid::now_v7()),
+                sandbox: None,
+            },
+            ade_platform::PipedStdio {
+                stdin: false,
+                stdout: false,
+                stderr: false,
+            },
+        )
+        .unwrap();
+    let tree = child.tree.record().unwrap();
+    let session = matches!(tree.containment, ade_platform::Containment::Session { .. });
+    // Simulate the journal left by a core crash. Keep the fixture handle solely
+    // to verify exit and to clean up if the test fails before recovery.
+    store
+        .lock(RUNTIME)
+        .unwrap()
+        .save(
+            "process.json",
+            &serde_json::json!({"state": "recorded", "tree": tree}),
+        )
+        .unwrap();
+
+    let restarted_platform = linux_platform(root.path()).expect("platform remains Linux");
+    let mut supervisor = Supervisor::new(&restarted_platform, RUNTIME.into());
+    assert_eq!(
+        supervisor.reset_recovery(|| panic!("confirmation must not override a live process")),
+        Err(Failure::RecoveryRequired)
+    );
+    let trigger = root.path().join("exit");
+    let ready = root.path().join("ready");
+    let result = supervisor
+        .start(
+            StartPackage::Staged,
+            args(&trigger, &ready),
+            Environment::new(),
+            |package| readiness(&ready, package.version),
+        )
+        .await;
+    assert!(matches!(
+        child.tree.wait(WAIT).unwrap(),
+        Some(ExitStatus::UnixSignal { signal: 9, .. })
+    ));
+
+    if session {
+        assert_eq!(result, Err(Failure::RecoveryRequired));
+        assert_eq!(
+            supervisor.reset_recovery(|| false),
+            Err(Failure::RecoveryRequired)
+        );
+        supervisor.reset_recovery(|| true).unwrap();
+        supervisor
+            .start(
+                StartPackage::Staged,
+                args(&trigger, &ready),
+                Environment::new(),
+                |package| readiness(&ready, package.version),
+            )
+            .await
+            .unwrap();
+    } else {
+        result.unwrap();
+    }
+    assert_eq!(
+        supervisor.status(),
+        ProcessState::Running {
+            version: "1".into()
+        }
+    );
+    supervisor.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_boot_start_marker_requires_confirmation_and_reset_opens_the_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(platform) = linux_platform(root.path()) else {
+        return;
+    };
+    let store = Store::new(&platform);
+    store
+        .lock(RUNTIME)
+        .unwrap()
+        .save(
+            "process.json",
+            &serde_json::json!({"state": "starting", "boot": platform.processes.boot_id().as_str()}),
+        )
+        .unwrap();
+    let mut supervisor = Supervisor::new(&platform, RUNTIME.into());
+    let start = |_: Package| std::future::ready(Err(Failure::Readiness));
+    assert_eq!(
+        supervisor
+            .start(StartPackage::Active, Vec::new(), Environment::new(), start)
+            .await,
+        Err(Failure::RecoveryRequired)
+    );
+    assert_eq!(
+        supervisor.reset_recovery(|| false),
+        Err(Failure::RecoveryRequired)
+    );
+    supervisor.reset_recovery(|| true).unwrap();
+    assert_eq!(
+        supervisor
+            .start(StartPackage::Active, Vec::new(), Environment::new(), start)
+            .await,
+        Err(Failure::PackageMissing)
+    );
 }
