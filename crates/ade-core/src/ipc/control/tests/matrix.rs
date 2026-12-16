@@ -638,3 +638,191 @@ async fn an_assigned_duty_recovers_only_through_the_recovery_admission() {
     assert_eq!(conflict_reason(&old), "stale_revision");
     drop(peer);
 }
+
+/// recovery.md, reconcile and resume: the duty's requests are transitions of
+/// the episode under the writer's fence. A request before the scheduled check
+/// waits without probing, the writer keeps that schedule, and of two
+/// overlapping requests one starts the resume and the other finds the
+/// attempt in flight instead of cancelling it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_duty_requests_start_one_resume_and_cancel_nothing() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+    );
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id": account, "overage": "none"}),
+        )
+        .await);
+    let (duty, _) = core
+        .launch(&mut owner, &project, &account, "duty", "duty")
+        .await;
+    let (worker, worker_launch) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let role = worker["role"]["id"].clone();
+    let home = PathBuf::from(
+        worker_launch
+            .env
+            .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+            .unwrap(),
+    );
+    let transcript = home
+        .join("projects")
+        .join("team-fixture")
+        .join(format!("{}.jsonl", worker_launch.session));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, b"").unwrap();
+    let (mut peer, _) = core.hello(worker_launch.pid, None, FEATURES).await;
+    peer.send(&report(&worker, &worker_launch.session, &transcript))
+        .await;
+    role_until(
+        &mut owner,
+        &project,
+        &role,
+        "the verified binding",
+        |view| {
+            view["session"]["verification"] == "verified" && view["session"]["resumable"] == true
+        },
+    )
+    .await;
+    // The account's window is full and resets in an hour.
+    let plant = |core: &Core, verdict: &str, reached: bool| {
+        let read_at = chrono::Utc::now();
+        let reading = json!({
+            "source":"claude_statusline","read_at":read_at.to_rfc3339(),"verdict":verdict,
+            "windows":[{"name":"five_hour","used_percent":if reached {100} else {10},
+                        "resets_at":(read_at + chrono::TimeDelta::hours(1)).to_rfc3339(),
+                        "window_minutes":null,"reached":reached}],
+        });
+        core.db()
+            .execute(
+                "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+                params![account, reading.to_string(), read_at.timestamp_millis()],
+            )
+            .unwrap();
+    };
+    plant(&core, "full", true);
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": role, "on_reboot": true, "on_reset": false, "on_crash": false,
+                   "authority": "duty", "expect_revision": 0}),
+        )
+        .await);
+
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    ok(&owner
+        .mutation(
+            "agent.relaunch",
+            json!({"role_id": duty["role"]["id"], "expect_generation": 1, "session": "new"}),
+            Uuid::now_v7(),
+        )
+        .await);
+    let duty_launch = core.launches.recv_timeout(BOUND).unwrap();
+    let (mut desk, _) = core.capability(&duty_launch).await;
+    let (mut second, _) = core.capability(&duty_launch).await;
+
+    // The full window holds the first request until its reset.
+    let full = desk
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(conflict_reason(&full), "recovery_waiting");
+    assert_eq!(full["error"]["details"]["wait"], "limit");
+    // The writer's ticks keep the scheduled check: no later than the dated
+    // recheck, well before the episode's deadline.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let waiting = role_view(&mut owner, &project, &role).await;
+    assert_eq!(waiting["recovery"]["waiting"], "limit", "{waiting}");
+    let next = waiting["recovery"]["next_check_at"].clone();
+    let next_at = chrono::DateTime::parse_from_rfc3339(next.as_str().unwrap()).unwrap();
+    assert!(
+        next_at <= chrono::Utc::now() + chrono::TimeDelta::minutes(16),
+        "{waiting}"
+    );
+    assert_ne!(next, waiting["recovery"]["deadline_at"]);
+    // A repeat before that check waits for it without another probe.
+    let early = second
+        .mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({})),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(conflict_reason(&early), "recovery_waiting");
+    assert_eq!(early["error"]["details"]["until"], next);
+    assert!(core.launches.try_recv().is_err());
+
+    // A newer reading with room wakes the episode; two requests overlap.
+    plant(&core, "room", false);
+    let (one, two) = tokio::join!(
+        desk.mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({})),
+            Uuid::now_v7(),
+        ),
+        second.mutation(
+            "agent.relaunch",
+            recovery_request(&role, 1, Some(1), json!({})),
+            Uuid::now_v7(),
+        ),
+    );
+    let (started, refused) = if one["ok"] == true {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    let resumed = ok(&started).clone();
+    assert_eq!(resumed["terminal"]["generation"], 2);
+    assert_eq!(conflict_reason(&refused), "attempt_in_flight");
+    assert_eq!(refused["error"]["retryable"], true);
+    let launch = core.launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(launch.session, worker_launch.session);
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(300))
+            .is_err(),
+        "a second resume started"
+    );
+    let verifying = role_view(&mut owner, &project, &role).await;
+    assert_eq!(verifying["recovery"]["state"], "verifying", "{verifying}");
+
+    // The admitted attempt proves itself and ends recovered.
+    let mut proof = report(&resumed, &launch.session, &transcript);
+    proof["args"]["payload"]["source"] = json!("resume");
+    proof["args"]["payload_bytes"] = json!(proof["args"]["payload"].to_string().len());
+    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    peer.send(&proof).await;
+    role_until(&mut owner, &project, &role, "recovered", |view| {
+        view["recovery"]["last"]["outcome"] == "recovered"
+    })
+    .await;
+    let history = owner
+        .req("role.recovery.history", json!({"role_id": role}))
+        .await;
+    let kinds: Vec<_> = ok(&history)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "attempt").count(),
+        1,
+        "{kinds:?}"
+    );
+    assert!(!kinds.contains(&json!("cancelled")), "{kinds:?}");
+    drop(peer);
+}

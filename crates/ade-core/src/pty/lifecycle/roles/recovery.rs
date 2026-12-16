@@ -4,6 +4,7 @@
 
 use crate::{
     accounts::moves::BillingCheck,
+    claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
     store::{Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite},
@@ -187,6 +188,39 @@ impl Admission {
 }
 
 /// The latest reset among the reached windows, when every one has a known end.
+/// Whether ADE's adapter finds the session's transcript now, under the home
+/// the resume would use: the cached flag only says it once did.
+fn transcript_visible(
+    service: &Service,
+    store: &Store,
+    row: &TerminalRecord,
+    binding: &AdapterSession,
+) -> Result<bool> {
+    if binding.client == AccountClient::OpenCode2 {
+        // Its sessions live in the account's server, which the resume asks.
+        return Ok(true);
+    }
+    let account = resume_source(store, row, binding)?
+        .map(|id| store.account(&id))
+        .transpose()
+        .map_err(store_failure)?
+        .flatten();
+    let account_home = account
+        .filter(|record| {
+            record.account.home.location != crate::wire::accounts::HomeLocation::ClientDefault
+        })
+        .and_then(|record| record.account.home.canonical_path.map(PathBuf::from));
+    let env = super::super::terminal_environment(service)?;
+    let home = resume_home(
+        binding.client,
+        &env,
+        row.cwd_canonical.as_path(),
+        service.platform.paths.home(),
+        account_home.as_deref(),
+    );
+    Ok(check_transcript(&home, binding).is_ok())
+}
+
 fn reading_reset(account: &crate::store::AccountRecord) -> Option<i64> {
     let reading = account.account.limits.as_ref()?;
     let mut latest = None;
@@ -289,16 +323,26 @@ impl Manager {
                 account = fresh;
             }
         }
+        // The vendor's reset the ended generation recorded with its limit
+        // schedules the check when the reading names none; only a reading
+        // with room admits (recovery.md, account eligibility).
+        let recorded_reset = store
+            .lock()
+            .expect("store poisoned")
+            .recovery_mark(&episode.terminal_id, episode.current_generation)
+            .map_err(store_failure)?
+            .resets_at
+            .filter(|reset| *reset > now());
         let verdict = service.recovery_verdict(&account);
         if verdict == LimitVerdict::Unknown {
-            return Ok(wait("reading", None, false));
+            return Ok(wait("reading", recorded_reset, recorded_reset.is_some()));
         }
         // Every blocker counts: the latest known reset among the reached
         // windows and the gates schedules the wake when all of them have one
         // (recovery.md, account eligibility).
         let mut blockers: Vec<(&'static str, Option<i64>)> = Vec::new();
         if verdict == LimitVerdict::Full {
-            blockers.push(("limit", reading_reset(&account)));
+            blockers.push(("limit", reading_reset(&account).or(recorded_reset)));
         }
         blockers.extend(
             crate::accounts::gate::start_blockers(
@@ -323,12 +367,13 @@ impl Manager {
             .claude_generation(&row.id, row.generation)
             .map_err(store_failure)?;
         let env = super::super::moves::billing_environment(service, binding.client)?;
+        let codex_openai_thread = binding.client == AccountClient::Codex
+            && adapter
+                .as_ref()
+                .is_some_and(|adapter| super::super::moves::codex_openai_thread(service, adapter));
         let billing = BillingCheck {
             env: &env,
-            codex_openai_thread: binding.client == AccountClient::Codex
-                && adapter.as_ref().is_some_and(|adapter| {
-                    super::super::moves::codex_openai_thread(service, adapter)
-                }),
+            codex_openai_thread,
         };
         match service.recovery_route(&account, row.cwd_canonical.as_path(), billing) {
             Ok(()) => {}
@@ -362,6 +407,17 @@ impl Manager {
             Err(failure) if failure.retryable => return Ok(wait("busy", None, false)),
             Err(failure) => return Err(failure),
         };
+        // The route the check proved is the one this spawn gets: the billing
+        // preparation edits the launch's own environment, as R3 does for its
+        // target, before the admission commits.
+        if !super::super::moves::pin_billing_route(
+            service,
+            &account,
+            &mut launch.plan,
+            codex_openai_thread,
+        ) {
+            return Ok(Attempt::GiveUp("billing_route".into()));
+        }
         // The saved account stays the role's preference; the binding's
         // account is used, as a manual resume uses it.
         launch.saves_account = false;
@@ -465,10 +521,21 @@ impl Manager {
             || binding.session_mode != AdapterSessionMode::Resume
             || binding.session.id.as_deref() != Some(id.as_str())
             || binding.state == AdapterState::Ended
-            // A pending binding with no start report, as a move requires.
-            || adapter.confirmation.is_some()
         {
             return Some(false);
+        }
+        // The adapter state is read again here, so the first turn's hook may
+        // have committed since the caller looked (ADE-265: Codex reports
+        // SessionStart at the first prompt). The same resumed session is the
+        // proof, as R3 accepts it; any other report is not.
+        match (&adapter.confirmation, binding.session.verification) {
+            (None, AdapterVerification::Pending) => {}
+            (Some(Confirmation::Confirmed(evidence)), AdapterVerification::Verified)
+                if evidence.source == StartSource::Resume && evidence.session_id == *id =>
+            {
+                return Some(true);
+            }
+            _ => return Some(false),
         }
         let native = match running.codex_native.get() {
             Some(Recorded::Native(native)) => *native,
@@ -822,17 +889,26 @@ impl Manager {
             if current.authority == RecoveryAuthority::Outside
                 && args.authority != RecoveryAuthority::Outside
             {
-                // Cutover: the owner turned the outside launcher and its crash
-                // watch off and drained its launches; the session is visible to
-                // ADE's adapter and no ADE generation holds it.
+                // Cutover: the owner attests that the outside launcher and its
+                // crash watch are off and every process it started for the
+                // role has exited, which ADE cannot see itself; ADE's adapter
+                // sees the session's transcript now, and no ADE generation
+                // holds it.
                 if !args.outside_drained {
                     return Err(busy(
                         "outside_not_drained",
-                        "Turn the outside launcher off and let its launches finish first",
+                        "Turn the outside launcher and its crash watch off and let every process it started for this role exit first",
                     ));
                 }
                 let binding = verified_binding(&role)?;
-                if !binding.resumable {
+                if !binding.resumable
+                    || !transcript_visible(
+                        service,
+                        &store,
+                        &role_terminal(&store, &role)?,
+                        binding,
+                    )?
+                {
                     return Err(not_resumable("session_not_visible"));
                 }
                 if held(&store, binding)? {

@@ -4733,9 +4733,10 @@ export const en = {
       authority: "Who brings the role back",
       dutyRole: "Which duty role",
       dutyDefault: "The project's duty role",
-      drained: "The outside launcher is off and its launches have finished",
+      drained:
+        "The outside launcher and its crash watch are off, and every process it started for this role has exited",
       drainedHint:
-        "adehq takes the session back only then, so two launchers never run it at once.",
+        "adehq then checks that it sees the session and only then takes it back, so two launchers never run it at once.",
       authorities: {
         none: "Nobody",
         ade: "adehq",

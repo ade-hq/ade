@@ -539,6 +539,22 @@ fn one_recovery_authority_fences_the_session() {
         failed(undrained, "conflict", false)["reason"],
         "outside_not_drained"
     );
+    // ADE's adapter must see the session now, not only once: a transcript
+    // that is gone keeps the authority outside, whatever the owner attests.
+    let transcript = fixture.transcript(&first);
+    let moved = transcript.with_extension("moved");
+    fs::rename(&transcript, &moved).unwrap();
+    let unseen = fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":1,
+               "outside_drained":true}),
+    );
+    assert_eq!(
+        failed(unseen, "not_resumable", false),
+        json!({"reason":"session_not_visible"})
+    );
+    assert_eq!(fixture.role_view(&role)["recovery"]["authority"], "outside");
+    fs::rename(&moved, &transcript).unwrap();
     // Taken back, ADE's own resume works again under the new revision.
     let back = ok(fixture.recovery_policy(
         &role,
@@ -710,4 +726,282 @@ fn a_core_crash_during_an_admitted_attempt_counts_it_and_tries_again() {
         [json!("core_restart"), json!("verified")]
     );
     assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 1);
+}
+
+/// The fixture's `claude` and `bash` on another fake machine over the same
+/// folders, as `Fixture::with_core` registers them.
+#[cfg(feature = "test-loopback")]
+fn fixture_programs(machine: &FakeHandle, bin: &Path, status_home: PathBuf) {
+    machine.register_program(
+        bin.join("claude"),
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                return;
+            }
+            if args == ["auth", "status"] {
+                let status = json!({"configDirectory":status_home,"authMethod":"claude.ai"});
+                process.write_out(status.to_string().as_bytes()).unwrap();
+                return;
+            }
+            process.write_out(b"ADE role fixture\n").unwrap();
+            let _ = process.sleep(Duration::from_secs(60));
+        }),
+    );
+    machine.register_program(
+        bin.join("bash"),
+        Arc::new(|process, _| {
+            let _ = process.sleep(Duration::from_secs(60));
+        }),
+    );
+}
+
+/// recovery.md, lost spawn result: the core dies after the platform created
+/// the recovered process and before its result and process tree are
+/// recorded. The next core on the same boot cannot prove that process gone,
+/// so the attempt counts, the possible survivor fences the role and nothing
+/// starts a second time.
+#[cfg(feature = "test-loopback")]
+#[test]
+fn a_lost_spawn_result_fences_the_role_and_starts_nothing_twice() {
+    const ROOT: &str = "ADE_RECOVERY_LOST_SPAWN_ROOT";
+    let config = "recovery_confirm_ms = 5000\nrecovery_watch_ms = 300\nrecovery_retry_ms = 10\n";
+    if let Some(root) = std::env::var_os(ROOT) {
+        // The doomed core's machine: everything lives under the shared root.
+        let root = PathBuf::from(root);
+        let mut fixture = Fixture::with_config(FakeContainment::Cgroup, None, move |fake| {
+            fake.root = root;
+            let dir = fake.root.join("ade/config");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.toml"), config).unwrap();
+        });
+        let account = fixture.plan_account();
+        let first = fixture.start();
+        fixture.verify(&first, "startup");
+        let role = first["role"]["id"].clone();
+        ok(fixture.recovery_policy(
+            &role,
+            json!({"on_reboot":true,"on_reset":false,"on_crash":true,"authority":"ade","expect_revision":0}),
+        ));
+        fixture.room(&account);
+        // The writer admits generation 2 and the core stops at its spawn.
+        fixture.recover(&first, true, || {});
+        std::thread::sleep(RECOVERY_BOUND);
+        panic!("the core did not stop at the spawn of generation 2");
+    }
+    let shared = tempfile::tempdir().unwrap();
+    let root = shared.path().canonicalize().unwrap();
+    let name = format!(
+        "{}::a_lost_spawn_result_fences_the_role_and_starts_nothing_twice",
+        module_path!().split_once("::").unwrap().1
+    );
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(ROOT, &root)
+        .env("ADE_TEST_CREATE_FAULT", "role_spawned_2=crash")
+        .output()
+        .unwrap();
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(!child.status.success(), "{output}");
+    assert!(!output.contains("panicked"), "{output}");
+
+    // The same machine after the core's loss, on the same boot.
+    let mut fake = FakeConfig::new(&root);
+    fake.containment = FakeContainment::Cgroup;
+    let (platform, machine) = platform(fake).unwrap();
+    let machine = Arc::new(machine);
+    machine.set_boot(BootId::parse("fixture-reboot"));
+    let state = platform.paths.dirs().state.clone();
+    let account_home = platform.paths.home().join(".claude");
+    let bin = root.join("bin");
+    fixture_programs(&machine, &bin, account_home.clone());
+    let db = Connection::open(state.join("ade.sqlite3")).unwrap();
+    // What the dead core left: an admitted attempt and a spawning
+    // generation without a process or a tree.
+    let (spawning, process, tree): (String, Option<String>, Option<String>) = db
+        .query_row(
+            "SELECT state, process, tree FROM generations WHERE n = 2",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(spawning, "spawning");
+    assert!(process.is_none() && tree.is_none());
+    let (episode, attempts): (String, i64) = db
+        .query_row("SELECT state, attempts FROM recovery_episodes", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((episode.as_str(), attempts), ("starting", 1));
+    let project: String = db
+        .query_row("SELECT id FROM projects WHERE key = 'fixture'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    drop(db);
+
+    let (core, connection) = connect(platform, &machine, &bin);
+    let mut fixture = Fixture {
+        core,
+        connection,
+        machine,
+        project,
+        state,
+        account_home,
+        bin,
+        _root: shared,
+    };
+    let tab = fixture.listed().remove(0);
+    let role = tab["agent"]["role_id"].clone();
+    let view = poll("the give-up", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["last"]["outcome"] == "failed").then_some(view)
+    });
+    assert_eq!(view["recovery"]["last"]["reason"], "possible_survivors");
+    let history = fixture.recovery_history(&role);
+    assert_eq!(reasons(&history, "attempt").len(), 1);
+    assert_eq!(reasons(&history, "proof"), [json!("core_restart")]);
+    assert_eq!(reasons(&history, "failed"), [json!("possible_survivors")]);
+    // No second start: the tab still shows the lost attempt's generation.
+    let tab = fixture.listed().remove(0);
+    assert_eq!(tab["generation"], 2);
+    assert_eq!(tab["state"], "lost");
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM generations WHERE survivors = 'possible' AND n = 2"),
+        1
+    );
+}
+
+impl Fixture {
+    /// The machine loses power while the role sits at its vendor limit:
+    /// nothing of an orderly stop is left, and the generation still holds
+    /// `limit` when the next boot settles it.
+    fn power_loss_at_limit(&mut self, first: &Value, limit: &str) {
+        let terminal = first["terminal"]["id"].as_str().unwrap().to_owned();
+        let db = self.db();
+        let limit = limit.to_owned();
+        self.recover(first, true, || {
+            db.execute_batch("DELETE FROM recovery_marks; DELETE FROM recovery_drains;")
+                .unwrap();
+            db.execute(
+                "UPDATE generations SET launch = json_set(launch,
+                   '$.adapter.binding.state', 'at_limit', '$.adapter.binding.limit', json(?2))
+                 WHERE terminal_id = ?1 AND n = 1",
+                params![terminal, limit],
+            )
+            .unwrap();
+        });
+    }
+
+    /// The role's verified vendor limit, from a rate-limit stop of its first turn.
+    fn at_limit(&mut self, first: &Value) -> String {
+        let session = first["terminal"]["agent"]["session"]["id"].clone();
+        self.hook(
+            first,
+            "StopFailure",
+            json!({"hook_event_name":"StopFailure","error":"rate_limit","session_id":session}),
+        );
+        poll("at_limit", || {
+            (self.listed()[0]["agent"]["state"] == "at_limit").then_some(())
+        });
+        self.db()
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.binding.limit') FROM generations WHERE n = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+/// recovery.md, qualifying stops: a power loss while the role sits at its
+/// vendor limit is a limit stop. Start-up settlement records the limit before
+/// the adapter's end clears it, so an owner who left reset recovery off gets
+/// no launch, although reboot recovery is on and the reading shows room.
+#[test]
+fn a_power_loss_at_the_limit_follows_the_reset_switch() {
+    let (mut fixture, traces) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":false,"on_crash":true,"authority":"ade","expect_revision":0}),
+    ));
+    let limit = fixture.at_limit(&first);
+    fixture.room(&account);
+    fixture.power_loss_at_limit(&first, &limit);
+    assert_eq!(
+        fixture.count(
+            "SELECT COUNT(*) FROM recovery_marks WHERE generation = 1 AND at_limit = 1 AND stop_reason IS NULL"
+        ),
+        1
+    );
+    // Start-up reconciles before Ready, and the writer's ticks open nothing later.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
+    assert_eq!(traces.count("recovery.opened"), 0);
+    assert_eq!(fixture.listed()[0]["generation"], 1);
+}
+
+/// recovery.md, account eligibility: a full reading that names no reset
+/// leaves the vendor's reset, which the ended generation recorded with its
+/// limit, to schedule the check.
+#[test]
+fn the_recorded_vendor_reset_schedules_the_check_when_the_reading_has_none() {
+    let (mut fixture, _) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":false,"on_reset":true,"on_crash":false,"authority":"ade","expect_revision":0}),
+    ));
+    let limit = fixture.at_limit(&first);
+    let resets_at = chrono::Utc::now() + chrono::TimeDelta::minutes(10);
+    let limit: String = fixture
+        .db()
+        .query_row(
+            "SELECT json_set(json(?1), '$.resets_at', ?2)",
+            params![
+                limit,
+                resets_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            ],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let read_at = chrono::Utc::now();
+    let reading = json!({
+        "source":"claude_statusline","read_at":read_at.to_rfc3339(),"verdict":"full",
+        "windows":[{"name":"five_hour","used_percent":100,"resets_at":null,
+                    "window_minutes":null,"reached":true}],
+    });
+    fixture
+        .db()
+        .execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+            params![account.as_str().unwrap(), reading.to_string(), read_at.timestamp_millis()],
+        )
+        .unwrap();
+    fixture.power_loss_at_limit(&first, &limit);
+    let waiting = poll("a wait for the recorded reset", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["state"] == "waiting" && view["recovery"]["waiting"] == "limit")
+            .then_some(view)
+    });
+    assert_eq!(waiting["recovery"]["cause"], "reset");
+    let next = chrono::DateTime::parse_from_rfc3339(
+        waiting["recovery"]["next_check_at"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(next.timestamp_millis(), resets_at.timestamp_millis());
+    assert_eq!(fixture.listed()[0]["generation"], 1);
 }

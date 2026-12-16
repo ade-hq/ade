@@ -149,11 +149,32 @@ pub(crate) fn tick(service: &Arc<Service>) {
         return;
     };
     let at = now();
+    // An integrated duty's episode waits for the duty's request; the writer
+    // looks at it only at its deadline.
+    let duty_roles: HashSet<String> = if episodes.is_empty() {
+        HashSet::new()
+    } else {
+        match store.lock().expect("store poisoned").recovery_policies() {
+            Ok(policies) => policies
+                .into_iter()
+                .filter(|policy| policy.authority == RecoveryAuthority::Duty)
+                .map(|policy| policy.role_id)
+                .collect(),
+            Err(_) => {
+                service.trace("recovery.read_failed");
+                return;
+            }
+        }
+    };
     let mut stepped = false;
     for episode in episodes {
         let due = match episode.state {
+            EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
+                at >= episode.deadline_at
+            }
             EpisodeState::Waiting => {
-                episode.due_at.is_none_or(|due| due <= at) || newer_evidence(&store, &episode)
+                episode.due_at.is_none_or(|due| due <= at)
+                    || newer_evidence(&store.lock().expect("store poisoned"), &episode)
             }
             EpisodeState::Starting | EpisodeState::Verifying | EpisodeState::Watching => true,
             _ => false,
@@ -175,7 +196,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
 /// A wait on the account wakes before its due time when the account has a
 /// newer reading or the owner changed it since the wait last looked
 /// (recovery.md, account eligibility).
-fn newer_evidence(store: &Arc<Mutex<Store>>, episode: &Episode) -> bool {
+fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     let (Some(account), Some(checked)) = (episode.account_id.as_deref(), episode.checked_at) else {
         return false;
     };
@@ -185,7 +206,7 @@ fn newer_evidence(store: &Arc<Mutex<Store>>, episode: &Episode) -> bool {
     ) {
         return false;
     }
-    let Ok(Some(record)) = store.lock().expect("store poisoned").account(account) else {
+    let Ok(Some(record)) = store.account(account) else {
         return false;
     };
     let read = record
@@ -327,8 +348,8 @@ fn open(
     let at = now();
     let stopped = generation.ended_at.unwrap_or(at);
     let deadline = stopped.saturating_add(DEADLINE_MS);
-    // An integrated duty's episode waits for the duty's request; the writer
-    // only enforces its deadline.
+    // An integrated duty's episode waits for the duty's request, which may
+    // come at once; the writer only enforces its deadline.
     let duty = policy.authority == RecoveryAuthority::Duty;
     let account = store
         .claude_account(&generation.terminal_id, generation.n)?
@@ -354,7 +375,7 @@ fn open(
         wait_started_at: None,
         probe: 0,
         checked_at: None,
-        due_at: Some(if duty { deadline } else { at }),
+        due_at: Some(at),
         deadline_at: deadline,
         op_id: None,
         target_generation: None,
@@ -458,7 +479,8 @@ pub(crate) enum By<'a> {
 }
 
 /// A due waiting episode of the writer's tick. An integrated duty's episode
-/// waits for the duty's request: the writer keeps only its deadline.
+/// waits for the duty's request: the writer enforces only its deadline and
+/// leaves the due time, the duty's not-before time, as the last wait set it.
 fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
     let authority = store
         .lock()
@@ -468,18 +490,6 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
     if authority == Some(RecoveryAuthority::Duty) {
         if now() >= episode.deadline_at {
             return fail(service, store, &episode.id, "deadline");
-        }
-        // Wake only at the deadline; a wait the duty's own request recorded
-        // keeps its reason for the duty to read.
-        let newer = newer_evidence(store, &episode);
-        let mut guard = store.lock().expect("store poisoned");
-        if let Some(mut current) = reread(&guard, &episode)?
-            && (current.due_at != Some(current.deadline_at) || newer)
-        {
-            current.due_at = Some(current.deadline_at);
-            current.checked_at = Some(now());
-            current.wait_reason.get_or_insert_with(|| "duty".into());
-            write(&mut guard, &current, Vec::new())?;
         }
         return Ok(());
     }
@@ -510,9 +520,21 @@ fn advance(
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
     let mut guard = store.lock().expect("store poisoned");
+    // The outcome belongs to the state this attempt read: its own admission
+    // for a start or an admitted failure, the unchanged wait otherwise. Any
+    // other transition meanwhile (a stop, a supersede, another attempt) wins.
+    let ours = |current: &Episode| match &result {
+        Attempt::Started { .. } | Attempt::Failed(_) => {
+            current.state == EpisodeState::Starting
+                && current.op_id.as_deref() == Some(op_id.as_str())
+        }
+        Attempt::Wait { .. } | Attempt::GiveUp(_) | Attempt::Cancel(_) => {
+            current.state == EpisodeState::Waiting && current.attempts == episode.attempts
+        }
+    };
     let Some(mut current) = guard
         .open_episode(&episode.role_id)?
-        .filter(|current| current.id == episode.id)
+        .filter(|current| current.id == episode.id && ours(current))
     else {
         return Ok(result);
     };
@@ -544,8 +566,9 @@ fn advance(
             publish_role(service, store, &episode);
         }
         Attempt::GiveUp(reason) => {
+            finish_failed(service, &mut guard, &mut current, reason, Vec::new(), at)?;
             drop(guard);
-            fail(service, store, &episode.id, reason)?;
+            publish_role(service, store, &episode);
         }
         Attempt::Cancel(reason) => {
             finish_cancelled(service, &mut guard, &mut current, reason, at)?;
@@ -553,10 +576,7 @@ fn advance(
             publish_role(service, store, &episode);
         }
         Attempt::Failed(reason) => {
-            if current.state == EpisodeState::Starting
-                && current.op_id.as_deref() == Some(op_id.as_str())
-                && let Some(target) = current.target_generation
-            {
+            if let Some(target) = current.target_generation {
                 current.current_generation = target;
             }
             attempt_failed(service, &mut guard, current, reason, at)?;
@@ -602,6 +622,15 @@ pub(crate) fn duty_relaunch(
         .role_id
         .clone()
         .unwrap_or_default();
+    // The writer's own fence: the duty's checks, its due time and the attempt
+    // run as one transition of the episode, so a repeated or overlapping
+    // request reads the state the first one left (recovery.md, reconcile and
+    // resume). The tick takes the same fence.
+    let _turn = service
+        .recovery
+        .running
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let episode = {
         let guard = store.lock().expect("store poisoned");
         if let Some(result) = receipt.check(&*guard)? {
@@ -633,6 +662,21 @@ pub(crate) fn duty_relaunch(
                 "The terminal generation changed",
                 false,
                 serde_json::json!({"current": episode.current_generation}),
+            ));
+        }
+        // A retry delay or a scheduled wait holds the duty as it holds the
+        // writer; a newer account reading or an owner change wakes it sooner.
+        if let Some(due) = episode.due_at
+            && due > now()
+            && !newer_evidence(&guard, &episode)
+        {
+            return Err(conflict(
+                "recovery_waiting",
+                true,
+                serde_json::json!({
+                    "wait": episode.wait_reason,
+                    "until": super::timestamp(due),
+                }),
             ));
         }
         episode

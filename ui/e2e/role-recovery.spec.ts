@@ -28,7 +28,8 @@ const labels = {
     authority: "Кто возвращает роль",
     ade: "adehq",
     outside: "Запуск вне adehq",
-    drained: "Запуск вне adehq выключен, его запуски завершились",
+    drained:
+      "Запуск вне adehq и его перезапуск после сбоев выключены, все запущенные им процессы этой роли завершились",
     save: "Сохранить",
   },
   en: {
@@ -41,7 +42,8 @@ const labels = {
     authority: "Who brings the role back",
     ade: "adehq",
     outside: "A launcher outside adehq",
-    drained: "The outside launcher is off and its launches have finished",
+    drained:
+      "The outside launcher and its crash watch are off, and every process it started for this role has exited",
     save: "Save",
   },
 } as const;
