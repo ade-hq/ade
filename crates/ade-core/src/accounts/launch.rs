@@ -290,7 +290,13 @@ impl Service {
     pub(crate) fn apply_qwen_runtime(&self, env: &mut Environment, account_id: &str) -> Result<()> {
         let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let row = get(&store.lock().expect("store poisoned"), account_id)?;
-        if let Some(runtime) = self.qwen_runtime(&row.account)? {
+        self.set_qwen_runtime(env, &row.account)
+    }
+
+    /// `apply_qwen_runtime` for an account already read, for a caller that
+    /// holds the store.
+    pub(crate) fn set_qwen_runtime(&self, env: &mut Environment, account: &Account) -> Result<()> {
+        if let Some(runtime) = self.qwen_runtime(account)? {
             env.set(QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
         }
         Ok(())
