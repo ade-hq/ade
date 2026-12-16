@@ -10,7 +10,7 @@ import {
 } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
-import { prepareOperation } from "../ipc/client";
+import { CoreError, prepareOperation } from "../ipc/client";
 import type {
   Common_AccountClient,
   Common_AccountMove,
@@ -69,6 +69,10 @@ export function createProjectTerminals(
     "creating" | "launching" | "closing" | "changingRole"
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
+  const [relaunchFailure, setRelaunchFailure] = createSignal<{
+    args: Args<"agent.relaunch">;
+    error: unknown;
+  }>();
   const action = createAction(core);
   const client = () => core.terminalClient();
   // Read at once from what the core published: the checkout choice never
@@ -106,6 +110,57 @@ export function createProjectTerminals(
   const roleAvailable = () =>
     client()?.welcome.features.includes("agents") ?? false;
 
+  function managedVersionError() {
+    const failed = relaunchFailure();
+    const error = action.error();
+    if (
+      !failed ||
+      failed.error !== error ||
+      !(error instanceof CoreError) ||
+      error.code !== "unsupported"
+    )
+      return;
+    const { args } = failed;
+    const details = error.payload.details;
+    if (
+      details.what !== "managed_dialogue" ||
+      details.reason !== "client_version" ||
+      typeof details.supported_version !== "string"
+    )
+      return;
+    return {
+      installed:
+        typeof details.installed_version === "string"
+          ? details.installed_version
+          : null,
+      supported: details.supported_version,
+      args: {
+        role_id: args.role_id,
+        expect_generation: args.expect_generation,
+        session:
+          details.terminal_resume_supported === false ? "new" : args.session,
+        ...(args.account_id ? { account_id: args.account_id } : {}),
+        managed: false,
+      } satisfies Args<"agent.relaunch">,
+    };
+  }
+
+  function managedVersionFor(tab: Common_Terminal) {
+    const refusal = managedVersionError();
+    return refusal?.args.role_id === tab.agent?.role_id &&
+      refusal?.args.expect_generation === tab.generation
+      ? refusal
+      : undefined;
+  }
+
+  function runRoleInTerminal(tab: Common_Terminal) {
+    const refusal = managedVersionFor(tab);
+    if (refusal)
+      mutateRole("agent.relaunch", refusal.args, () => setRoleView("terminal"));
+  }
+
+  const operationError = () => (managedVersionError() ? null : action.error());
+
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
   >(
@@ -117,12 +172,19 @@ export function createProjectTerminals(
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
+    setRelaunchFailure(undefined);
     setActivity("changingRole");
     void action
       .run(async (track) => {
         const operation = prepareOperation(op, args);
         track(operation.opId);
-        const result = await operation.attempt(connected);
+        const result = await operation
+          .attempt(connected)
+          .catch((error: unknown) => {
+            if (op === "agent.relaunch" && "session" in args)
+              setRelaunchFailure({ args, error });
+            throw error;
+          });
         if ("terminal" in result) setChosen(result.terminal.id);
         onSuccess?.(result);
       })
@@ -316,6 +378,7 @@ export function createProjectTerminals(
     /** The core's accounts, when it negotiated them (accounts.md 6.1). */
     accounts,
     action,
+    operationError,
     activity,
     attemptedAgent,
     busy,
@@ -325,6 +388,8 @@ export function createProjectTerminals(
     roleAvailable,
     roleTab,
     mutateRole,
+    managedVersionFor,
+    runRoleInTerminal,
     moveAccount,
     moved,
     setMoved,
@@ -602,7 +667,7 @@ export function ProjectTerminals(props: {
         </Show>
       </Show>
       <Progress action={action} what={text[props.controls.activity()]} />
-      <Show when={action.error()}>
+      <Show when={props.controls.operationError()}>
         {(error) => (
           <Show
             when={launchError()}

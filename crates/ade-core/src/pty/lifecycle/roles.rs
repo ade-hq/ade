@@ -1767,6 +1767,13 @@ pub(super) fn plan_role(
         }
         (account, None)
     };
+    if managed {
+        super::super::managed::check_launch_version(
+            role.client,
+            account.client_version.as_deref(),
+            scenario.is_some(),
+        )?;
+    }
     let owner_home = service.platform.paths.home();
     if let Some(session) = options
         .resume
@@ -1819,8 +1826,6 @@ pub(super) fn plan_role(
             service.platform.paths.as_ref(),
             project.canonical_path.as_path(),
             &mut plan,
-            account.client_version.as_deref(),
-            scenario.is_some(),
             location.checkout_root && service.skip_folder_trust(),
             options.prompt,
         )?;

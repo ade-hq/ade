@@ -142,7 +142,7 @@ export function SingleAgent(props: {
             action={action}
             what={strings.terminal[props.controls.activity()]}
           />
-          <Show when={action.error()}>
+          <Show when={props.controls.operationError()}>
             {(error) => <ErrorMessage error={error()} />}
           </Show>
           <Show when={!anyWaiting()}>
