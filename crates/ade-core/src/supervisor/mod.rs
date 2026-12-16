@@ -270,6 +270,7 @@ impl Service {
                 }),
             },
         );
+        let local_models = crate::local_models::Registry::new(&platform);
         Ok(Self {
             control_availability,
             approvals: Default::default(),
@@ -304,7 +305,7 @@ impl Service {
             meetings,
             accounts: crate::accounts::Registry::default(),
             usage: crate::usage::Usage::load(),
-            local_models: Default::default(),
+            local_models,
             handover_confirm_default: Default::default(),
             handover_build: Duration::from_secs(30),
             worker_ended_quiet_ms: 300_000,

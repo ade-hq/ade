@@ -6,6 +6,12 @@ pub enum Action {
     Refresh,
     Connect,
     Disconnect,
+    InstallManaged,
+    CancelInstall,
+    StartManaged,
+    ActivateManaged,
+    StopManaged,
+    RollbackManaged,
     Pull {
         tag: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,4 +199,8 @@ pub struct View {
     pub licence_exclusions: Vec<LicenceExclusion>,
     pub job: Option<Job>,
     pub problem: Option<Problem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) managed: Option<crate::local_models::ManagedView>,
+    #[serde(default)]
+    pub using_managed: bool,
 }

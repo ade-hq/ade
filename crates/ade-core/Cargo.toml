@@ -78,6 +78,8 @@ uuid = { version = "1", features = ["v7", "serde"] }
 vt100 = "0.18.1"
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hex = "0.4"
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # The remote endpoint's tests run their own relay on loopback, never n0's or ours.

@@ -1,11 +1,11 @@
-//! Reading a `.tar.gz` into a folder, and the two hashes the downloads are checked with.
+//! Bounded tar extraction and the hashes checked by the package installers.
 //!
 //! The reader never calls `unpack`: it takes the entries one by one, accepts only plain files and
 //! folders, refuses every path that leaves the destination, and creates each file new. A link is
-//! skipped (Node's archive holds a few it does not need) or refused (an npm package must hold
-//! none), as the caller says.
+//! skipped, refused or resolved to a regular file within the archive as the caller allows.
 
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
@@ -55,6 +55,7 @@ pub fn file_sha256(path: &Path) -> io::Result<String> {
 pub enum Links {
     Skip,
     Refuse,
+    WithinArchive,
 }
 
 pub struct Rule<'a> {
@@ -111,7 +112,7 @@ pub fn extract_tgz(
     dest: &Path,
     rule: &Rule<'_>,
 ) -> Result<Vec<PathBuf>, ArchiveError> {
-    extract(archive, dest, rule).map(|(written, _)| written)
+    extract(flate2::read::GzDecoder::new(archive), dest, rule).map(|(written, _)| written)
 }
 
 pub(crate) fn extract_tgz_stream(
@@ -119,8 +120,16 @@ pub(crate) fn extract_tgz_stream(
     dest: &Path,
     rule: &Rule<'_>,
 ) -> Result<(), ArchiveError> {
-    let (_, mut stream) = extract(archive, dest, rule)?;
-    // Tar stops at its end marker. Drain gzip to validate the trailer and apply the limit
+    extract_tar_stream(flate2::read::GzDecoder::new(archive), dest, rule)
+}
+
+pub(crate) fn extract_tar_stream(
+    decoder: impl Read,
+    dest: &Path,
+    rule: &Rule<'_>,
+) -> Result<(), ArchiveError> {
+    let (_, mut stream) = extract(decoder, dest, rule)?;
+    // Tar stops at its end marker. Drain the decoder and apply the limit
     // to padding as well as entries.
     io::copy(&mut stream, &mut io::sink()).map_err(io_error)?;
     if stream.limit() == 0 {
@@ -129,17 +138,16 @@ pub(crate) fn extract_tgz_stream(
     Ok(())
 }
 
-type TarStream<R> = io::Take<flate2::read::GzDecoder<R>>;
-
 fn extract<R: Read>(
-    archive: R,
+    decoder: R,
     dest: &Path,
     rule: &Rule<'_>,
-) -> Result<(Vec<PathBuf>, TarStream<R>), ArchiveError> {
-    let decoder = flate2::read::GzDecoder::new(archive).take(rule.stream_limit.saturating_add(1));
+) -> Result<(Vec<PathBuf>, io::Take<R>), ArchiveError> {
+    let decoder = decoder.take(rule.stream_limit.saturating_add(1));
     let mut tar = tar::Archive::new(decoder);
     let mut written = Vec::new();
     let mut total = 0u64;
+    let mut links = Vec::new();
     for entry in tar
         .entries()
         .map_err(|_| ArchiveError("the archive is not a readable tar.gz"))?
@@ -149,8 +157,21 @@ fn extract<R: Read>(
         match kind {
             EntryType::XGlobalHeader => continue,
             EntryType::Symlink | EntryType::Link => {
-                if rule.links == Links::Refuse {
-                    return Err(ArchiveError("the archive holds a link"));
+                match rule.links {
+                    Links::Refuse => return Err(ArchiveError("the archive holds a link")),
+                    Links::Skip => {}
+                    Links::WithinArchive => {
+                        let path = entry.path().map_err(io_error)?;
+                        let Some(path) = target(&path, rule)? else {
+                            continue;
+                        };
+                        let to = entry
+                            .link_name()
+                            .map_err(io_error)?
+                            .ok_or(ArchiveError("an archive link has no target"))?
+                            .into_owned();
+                        links.push((path, to, kind == EntryType::Symlink));
+                    }
                 }
                 continue;
             }
@@ -208,5 +229,53 @@ fn extract<R: Read>(
     if stream.limit() == 0 {
         return Err(ArchiveError("the archive unpacks to more than the limit"));
     }
+    write_links(dest, links, rule)?;
     Ok((written, stream))
+}
+
+fn write_links(
+    dest: &Path,
+    links: Vec<(PathBuf, PathBuf, bool)>,
+    rule: &Rule<'_>,
+) -> Result<(), ArchiveError> {
+    // Materialize the names as hard links to regular files. No entry is ever
+    // extracted or looked up through a symbolic link.
+    let mut targets = HashMap::new();
+    for (path, to, symbolic) in links {
+        let source = if symbolic {
+            let mut source = path.parent().expect("archive-relative path").to_path_buf();
+            for part in to.components() {
+                match part {
+                    Component::Normal(part) => source.push(part),
+                    Component::CurDir => {}
+                    Component::ParentDir if source.pop() => {}
+                    _ => return Err(ArchiveError("an archive link leaves the archive")),
+                }
+            }
+            source
+        } else {
+            target(&to, rule)?.ok_or(ArchiveError("an archive link has no target"))?
+        };
+        if targets.insert(path, source).is_some() {
+            return Err(ArchiveError("an entry names a path twice"));
+        }
+    }
+    for (path, target) in &targets {
+        let mut source = target;
+        for _ in 0..targets.len() {
+            match targets.get(source) {
+                Some(next) => source = next,
+                None => break,
+            }
+        }
+        if targets.contains_key(source) {
+            return Err(ArchiveError("the archive has a link cycle"));
+        }
+        let source = dest.join(source);
+        if !fs::symlink_metadata(&source).map_err(io_error)?.is_file() {
+            return Err(ArchiveError("an archive link needs a regular file"));
+        }
+        fs::hard_link(source, dest.join(path)).map_err(io_error)?;
+    }
+    Ok(())
 }

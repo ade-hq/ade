@@ -153,6 +153,14 @@
         "code": "disk_shortage",
         "required": 405116400
       }
+    },
+    {
+      "name": "Managed install accepts no caller package URL",
+      "ref": "local_models.schema.json#/$defs/action",
+      "message": {
+        "action": "install_managed",
+        "url": "https://example.invalid/archive.tar.zst"
+      }
     }
   ]
 }

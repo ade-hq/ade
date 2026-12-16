@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{runtime::Handle, sync::Notify};
 
@@ -14,7 +14,7 @@ use crate::homes::provision::archive::{Links, Rule, extract_tgz_stream};
 
 use super::{Failure, INVENTORY, Package, PackagePin, Slot, Store, host_os, relative, remove_dir};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallPhase {
     Downloading,
@@ -27,7 +27,7 @@ pub enum InstallPhase {
     Failed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InstallProgress {
     pub phase: InstallPhase,
     pub downloaded_bytes: u64,
@@ -172,7 +172,7 @@ fn install(
             available,
         });
     }
-    let bundle = stage.join("bundle.tar.gz");
+    let bundle = stage.join("bundle");
     let unpacked = stage.join("unpacked");
     slot.paths
         .ensure_private_dir(&unpacked)
@@ -195,19 +195,11 @@ fn install(
     drop(file);
 
     job.phase(InstallPhase::Extracting)?;
-    let extraction = extract_tgz_stream(
+    extract_bundle(
         CancellableReader(File::open(&bundle)?, job),
         &unpacked,
-        &Rule {
-            strip_first: false,
-            only: None,
-            links: Links::Refuse,
-            file_limit: pin.unpacked_limit,
-            total_limit: pin.unpacked_limit,
-            stream_limit: pin.unpacked_limit,
-        },
-    );
-    extraction.map_err(|_| Failure::InvalidArchive)?;
+        &pin,
+    )?;
     fs::remove_file(bundle)?;
     executable(&unpacked, &pin.executable).map_err(|_| Failure::InvalidArchive)?;
     sync_tree(&unpacked, slot, job)?;
@@ -230,6 +222,31 @@ fn install(
         let _ = remove_dir(&destination);
     }
     result
+}
+
+fn extract_bundle(archive: impl Read, dest: &Path, pin: &PackagePin) -> Result<(), Failure> {
+    let rule = Rule {
+        strip_first: false,
+        only: None,
+        links: Links::Refuse,
+        file_limit: pin.unpacked_limit,
+        total_limit: pin.unpacked_limit,
+        stream_limit: pin.unpacked_limit,
+    };
+    if pin.url.path().ends_with(".tar.zst") {
+        let decoder = ruzstd::decoding::StreamingDecoder::new(archive)
+            .map_err(|_| Failure::InvalidArchive)?;
+        return crate::homes::provision::archive::extract_tar_stream(
+            decoder,
+            dest,
+            &Rule {
+                links: Links::WithinArchive,
+                ..rule
+            },
+        )
+        .map_err(|_| Failure::InvalidArchive);
+    }
+    extract_tgz_stream(archive, dest, &rule).map_err(|_| Failure::InvalidArchive)
 }
 
 fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), Failure> {

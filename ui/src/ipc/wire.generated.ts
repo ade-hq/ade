@@ -1944,6 +1944,8 @@ export type Local_models_view = {
   problem: Local_models_problem | null;
   ram_available_bytes: number | null;
   vram_available_bytes: number | null;
+  managed?: Local_models_managed;
+  using_managed?: boolean;
 };
 
 export type Local_models_action =
@@ -1973,6 +1975,24 @@ export type Local_models_action =
   | {
       action: "cancel";
       job_id: Common_Uuid7;
+    }
+  | {
+      action: "install_managed";
+    }
+  | {
+      action: "cancel_install";
+    }
+  | {
+      action: "start_managed";
+    }
+  | {
+      action: "activate_managed";
+    }
+  | {
+      action: "stop_managed";
+    }
+  | {
+      action: "rollback_managed";
     };
 
 export type Common_control_context_args = Record<string, never>;
@@ -3682,6 +3702,19 @@ export type Local_models_problem =
       available: number;
     };
 
+export type Local_models_managed = {
+  pin_version: string;
+  download_bytes: number;
+  installed_version: string | null;
+  staged_version: string | null;
+  can_install: boolean;
+  can_rollback: boolean;
+  process: Local_models_managed_process;
+  transition: ("starting" | "stopping" | "rolling_back") | null;
+  install: Local_models_managed_install | null;
+  failure: Local_models_managed_failure | null;
+};
+
 export type Common_Principal = {
   set?: Common_ControlSet;
   session?: Common_Slug;
@@ -5192,6 +5225,82 @@ export type Local_models_catalogue_package = {
   files: Local_models_catalogue_file[];
   optional?: boolean;
 };
+
+export type Local_models_managed_process =
+  | {
+      state: "stopped";
+    }
+  | {
+      state: "running";
+      version: string;
+    }
+  | {
+      state: "crashed";
+      version: string;
+      exit: Common_ExitStatus;
+    }
+  | {
+      state: "failed";
+      failure: Local_models_managed_failure;
+    };
+
+export type Local_models_managed_install = {
+  phase:
+    | "downloading"
+    | "verifying"
+    | "extracting"
+    | "cancelling"
+    | "publishing"
+    | "installed"
+    | "cancelled"
+    | "failed";
+  downloaded_bytes: number;
+  total_bytes: number;
+  failure: Local_models_managed_failure | null;
+};
+
+export type Local_models_managed_failure =
+  | {
+      code: "unqualified";
+    }
+  | {
+      code: "invalid_pin";
+    }
+  | {
+      code: "busy";
+    }
+  | {
+      code: "storage";
+    }
+  | {
+      code: "download";
+    }
+  | {
+      code: "cancelled";
+    }
+  | {
+      code: "digest_mismatch";
+    }
+  | {
+      code: "invalid_archive";
+    }
+  | {
+      code: "package_missing";
+    }
+  | {
+      code: "process";
+    }
+  | {
+      code: "readiness";
+    }
+  | {
+      code: "recovery_required";
+    }
+  | {
+      code: "disk_shortage";
+      required: number;
+      available: number;
+    };
 
 export type Common_ControlRequester =
   | {

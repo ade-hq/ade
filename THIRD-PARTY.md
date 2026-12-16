@@ -23,6 +23,7 @@ The machine-readable inventory is `third-party/inventory.json`, and the notices 
 | serde_yaml_ng 0.10 and unsafe-libyaml 0.2 | MIT | YAML front matter of source rules and skills, read in `ade-core` |
 | tar 0.4 and filetime 0.2 | MIT or Apache-2.0 | Read the tar archives of the Node release and of the npm packages, in `ade-core` |
 | flate2 1 | MIT or Apache-2.0 | Gunzip for the same archives, with its pure Rust backend |
+| ruzstd 0.9 | MIT | Decompress verified Zstandard runtime archives |
 
 The Rust crates compiled into the binaries are listed with their licences in `third-party/rust-crates.tsv` (every registry crate of `Cargo.lock`; the list also holds build-only crates). Their licences are enforced by `cargo deny`.
 
@@ -48,6 +49,7 @@ ADE does not host or ship these files. The core downloads them from the upstream
 
 | Component | Licence | Use |
 | --- | --- | --- |
+| Ollama 0.40.22 (x86-64 and ARM64 Linux) | MIT, with bundled library notices | Runs as a separate local models process from a verified upstream archive. See `third-party/notices/ollama.md`. |
 | whisper.cpp b5907 (v1.9.6 CPU build, x86-64 and ARM64 Linux) | MIT | Runs as a separate local transcription process. Pinned upstream release archive and SHA-256 for each architecture. Licence bundled by upstream. See `third-party/notices/whisper.md`. |
 | Whisper Tiny (multilingual `ggml-tiny.bin`, 77,691,713 bytes) | MIT | Multilingual model weights from OpenAI, converted by the whisper.cpp upstream project. Pinned Hugging Face revision and SHA-256. See `third-party/notices/whisper.md`. |
 | Basic Memory 1.1.0 (PyPI package `basic-memory`, every file checked against the hashes in `crates/ade-memory/runtime/basic-memory-1.1.0.lock`) and its 151 Python dependencies, from the upstream PyPI index | [AGPL-3.0-or-later](https://github.com/basicmachines-co/basic-memory/blob/v1.1.0/LICENSE); the dependencies are mostly permissive, and the exceptions are `unidecode` (GPL-2.0-or-later), `psycopg` (LGPL-3.0-only), `certifi`, `pathspec` and `tqdm` (MPL-2.0), and `numpy`, whose pinned Linux wheel bundles OpenBLAS with libgfortran under GPL-3.0-or-later WITH GCC-exception-3.1 ([source](https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran)). `py-rust-stemmers` declares no licence on PyPI; its wheel carries an MIT licence file. The per-package table is `third-party/basic-memory-closure.tsv`, the notice is `third-party/notices/basic-memory.md` | Memory server, started as a separate program over standard input and output in a private Python environment in ADE's data folder (`runtime/basic-memory/1.1.0/`). ADE never imports or links its code, never changes it, and hosts no wheel or mirror. Its source is at https://github.com/basicmachines-co/basic-memory/tree/v1.1.0. ADE needs Python 3.12 or newer on the machine and does not ship it. The embedding model is never bundled or fetched by ADE |

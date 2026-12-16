@@ -1,6 +1,7 @@
-//! Core registry of external local model runtimes. ADE opens no listener and owns no daemon.
+//! Core registry for attached and adehq-managed local model runtimes.
 
 mod fit;
+mod managed;
 mod ollama;
 mod reviewed;
 #[cfg(test)]
@@ -13,7 +14,7 @@ use std::{
 };
 
 use ade_platform::{
-    HostOs, InferenceMemory, MachineLoadSource, PlatformError, covering_mount, host_os,
+    HostOs, InferenceMemory, MachineLoadSource, Platform, PlatformError, covering_mount, host_os,
     inference_memory,
 };
 use serde_json::json;
@@ -30,6 +31,8 @@ use crate::{
         },
     },
 };
+use managed::Managed;
+pub(crate) use managed::ManagedView;
 use ollama::{Fault, Ollama};
 
 const ENDPOINT: &str = "http://127.0.0.1:11434";
@@ -44,6 +47,7 @@ pub(crate) struct Registry {
     ollama: Ollama,
     state: Arc<Mutex<State>>,
     commands: Mutex<()>,
+    managed: Option<Managed>,
 }
 
 impl Default for Registry {
@@ -62,8 +66,10 @@ impl Default for Registry {
                 job: None,
                 cancel: None,
                 problem: None,
+                managed_api: None,
             })),
             commands: Mutex::new(()),
+            managed: None,
         }
     }
 }
@@ -76,9 +82,18 @@ struct State {
     job: Option<Job>,
     cancel: Option<oneshot::Sender<()>>,
     problem: Option<Problem>,
+    managed_api: Option<Ollama>,
 }
 
 impl State {
+    fn clear_managed(&mut self) {
+        self.managed_api = None;
+        self.runtime = RuntimeState::Unchecked;
+        self.version = None;
+        self.models.clear();
+        self.problem = None;
+    }
+
     fn running(&self) -> bool {
         self.job
             .as_ref()
@@ -116,12 +131,22 @@ impl State {
 }
 
 impl Registry {
+    pub(crate) fn new(platform: &Platform) -> Self {
+        Self {
+            managed: Managed::new(platform),
+            ..Self::default()
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("local models state")
     }
 
     pub(crate) fn view(&self) -> View {
+        let managed = self.managed.as_ref().map(Managed::snapshot);
         let state = self.lock();
+        let lost =
+            state.managed_api.is_some() && managed.as_ref().is_some_and(ManagedView::lost_process);
         let InferenceMemory {
             ram_available_bytes,
             vram_available_bytes,
@@ -133,9 +158,17 @@ impl Registry {
         }
         View {
             runtime: Runtime::Ollama,
-            state: state.runtime,
-            version: state.version.clone(),
-            models: state.models.clone(),
+            state: if lost {
+                RuntimeState::Unchecked
+            } else {
+                state.runtime
+            },
+            version: state.version.clone().filter(|_| !lost),
+            models: if lost {
+                Vec::new()
+            } else {
+                state.models.clone()
+            },
             ram_available_bytes,
             vram_available_bytes,
             catalogue,
@@ -143,6 +176,8 @@ impl Registry {
             licence_exclusions: reviewed::CATALOGUE.exclusions.clone(),
             job: state.job.clone(),
             problem: state.problem.clone(),
+            using_managed: state.managed_api.is_some() && !lost,
+            managed,
         }
     }
 
@@ -156,7 +191,22 @@ impl Registry {
         if self.lock().runtime == RuntimeState::Unsupported {
             return Ok(self.view());
         }
+        if self
+            .managed
+            .as_ref()
+            .is_some_and(|managed| managed.snapshot().lost_process())
+        {
+            let mut state = self.lock();
+            if state.managed_api.is_some() && !state.running() {
+                state.clear_managed();
+            }
+        }
         match action {
+            Action::CancelInstall => {
+                if let Some(managed) = &self.managed {
+                    managed.cancel_install();
+                }
+            }
             Action::Cancel { job_id } => {
                 let mut state = self.lock();
                 if state.job.as_ref().is_some_and(|job| job.id == *job_id)
@@ -168,12 +218,43 @@ impl Registry {
             }
             Action::Refresh if self.lock().running() => {}
             _ if self.lock().running() => return Err(busy()),
+            Action::Refresh
+                if self
+                    .managed
+                    .as_ref()
+                    .is_some_and(Managed::running_operation) => {}
+            _ if self
+                .managed
+                .as_ref()
+                .is_some_and(Managed::running_operation) =>
+            {
+                return Err(busy());
+            }
+            Action::InstallManaged
+            | Action::StartManaged
+            | Action::ActivateManaged
+            | Action::StopManaged
+            | Action::RollbackManaged => {
+                if let Some(managed) = &self.managed {
+                    managed.command(runtime, self.state.clone(), action)?;
+                }
+            }
+            Action::Connect | Action::Disconnect if self.lock().managed_api.is_some() => {
+                return Err(ipc::error(
+                    ErrorCode::Conflict,
+                    "Stop managed Ollama before switching engines",
+                    false,
+                    json!({}),
+                ));
+            }
             Action::Refresh | Action::Connect => {
-                let (probe, memory) = runtime
-                    .block_on(async { tokio::join!(self.ollama.probe(), inference_memory()) });
+                let managed = self.lock().managed_api.clone();
+                let ollama = managed.as_ref().unwrap_or(&self.ollama);
+                let (probe, memory) =
+                    runtime.block_on(async { tokio::join!(ollama.probe(), inference_memory()) });
                 let mut state = self.lock();
                 state.memory = memory;
-                state.detected(probe, *action == Action::Connect);
+                state.detected(probe, managed.is_some() || *action == Action::Connect);
             }
             Action::Disconnect => {
                 let mut state = self.lock();
@@ -192,7 +273,10 @@ impl Registry {
                         json!({}),
                     ));
                 }
-                let work = Work::from_action(action)?;
+                let mut work = Work::from_action(action)?;
+                if self.lock().managed_api.is_some() {
+                    work.model_store = self.managed.as_ref().map(Managed::models_dir);
+                }
                 self.start(runtime, disk.clone(), work);
             }
         }
@@ -217,7 +301,9 @@ impl Registry {
             });
         }
         let state = self.state.clone();
-        let ollama = self.ollama.clone();
+        let managed = self.lock().managed_api.clone();
+        let uses_managed = managed.is_some();
+        let ollama = managed.unwrap_or_else(|| self.ollama.clone());
         runtime.spawn(async move {
             let result = tokio::select! {
                 biased;
@@ -232,7 +318,7 @@ impl Registry {
                 let (_, models) = probe.as_ref().map_err(|_| Problem::Runtime)?;
                 work.confirm(models)
             });
-            state.detected(probe, false);
+            state.detected(probe, uses_managed);
             let job = state.job.as_mut().expect("running local models job");
             (job.state, job.problem) = match result {
                 None => (JobState::Cancelled, None),

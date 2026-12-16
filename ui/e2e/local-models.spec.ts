@@ -89,6 +89,18 @@ function bridge(
     git: { available: true, version: "2.53.0" },
     environment: { source: "login_shell", warning: null, read_at: started },
   };
+  const managed: NonNullable<View["managed"]> = {
+    pin_version: "0.40.22",
+    download_bytes: 1_681_162_041,
+    installed_version: null,
+    staged_version: null,
+    can_install: true,
+    can_rollback: false,
+    process: { state: "stopped" },
+    transition: null,
+    install: null,
+    failure: null,
+  };
   const local: View = {
     runtime: "ollama",
     state: "unchecked",
@@ -109,11 +121,34 @@ function bridge(
     licence_exclusions: setup.licenceExclusions,
     job: null,
     problem: null,
+    managed,
   };
   let checks = 0;
   let cancelRefused = false;
   function modelAction(args: Args<"local_models.action">): View {
     switch (args.action) {
+      case "install_managed":
+        managed.install = {
+          phase: "downloading",
+          downloaded_bytes: 764_000_000,
+          total_bytes: managed.download_bytes,
+          failure: null,
+        };
+        break;
+      case "cancel_install":
+        if (managed.install) managed.install.phase = "cancelled";
+        break;
+      case "start_managed":
+        managed.installed_version = managed.staged_version;
+        managed.staged_version = null;
+        managed.install = null;
+        managed.process = { state: "running", version: managed.pin_version };
+        local.state = "connected";
+        local.version = managed.pin_version;
+        local.using_managed = true;
+        local.models = [];
+        local.job = null;
+        break;
       case "refresh":
         if (local.state === "connected") break;
         local.state = checks++ === 0 ? "unavailable" : "available";
@@ -148,6 +183,18 @@ function bridge(
       local.job.state = "failed";
       local.job.problem = { code: "store_unreadable", path: "/srv/ollama" };
     }
+  });
+  window.addEventListener("ade-fixture-install-error", () => {
+    if (!managed.install) return;
+    managed.install.phase = "failed";
+    managed.install.failure = { code: "digest_mismatch" };
+  });
+  window.addEventListener("ade-fixture-install-ready", () => {
+    if (!managed.install) return;
+    managed.install.phase = "installed";
+    managed.install.downloaded_bytes = managed.download_bytes;
+    managed.staged_version = managed.pin_version;
+    managed.can_install = false;
   });
 
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -432,6 +479,64 @@ async function checkResources(page: Page, info: TestInfo, english: boolean) {
   await capture(page, info, english ? "en-resources" : "ru-resources", name);
 }
 
+async function captureManaged(
+  page: Page,
+  info: TestInfo,
+  language: "ru" | "en",
+) {
+  const ru = language === "ru";
+  const rail = ru ? "Локальные модели" : "Local models";
+  const engine = page.getByRole("region", {
+    name: ru ? "Ollama под управлением adehq" : "Ollama managed by adehq",
+  });
+  const install = engine.getByRole("button", {
+    name: ru ? /^Установить Ollama/ : /^Install Ollama/,
+  });
+  await install.click();
+  await expect(engine.getByRole("progressbar")).toHaveAttribute(
+    "value",
+    "764000000",
+  );
+  await capture(page, info, `${language}-managed-install`, rail);
+  await engine
+    .getByRole("button", { name: ru ? "Отмена" : "Cancel", exact: true })
+    .click();
+  await expect(engine.getByRole("progressbar")).toHaveCount(0);
+  await install.click();
+  await page.evaluate(() =>
+    dispatchEvent(new Event("ade-fixture-install-error")),
+  );
+  await expect(engine.getByRole("alert")).toContainText(
+    ru
+      ? "Контрольная сумма пакета не совпала"
+      : "download failed the checksum check",
+  );
+  await capture(page, info, `${language}-managed-failure`, rail);
+  await install.click();
+  await page.evaluate(() =>
+    dispatchEvent(new Event("ade-fixture-install-ready")),
+  );
+  await expect(engine.getByRole("status")).toHaveText(
+    ru ? "Готова к запуску" : "Ready to start",
+  );
+  await engine
+    .getByRole("button", {
+      name: ru ? "Запустить Ollama" : "Start Ollama",
+      exact: true,
+    })
+    .click();
+  await expect(engine.getByRole("status")).toHaveText(
+    ru ? "Запущена" : "Running",
+  );
+  await expect(
+    page
+      .locator('[data-usage="local-models"]')
+      .getByRole("button", { name: ru ? "Скачать" : "Download", exact: true })
+      .first(),
+  ).toBeEnabled();
+  await capture(page, info, `${language}-managed-ready`, rail);
+}
+
 test("a Resources bookmark opens the new Local Models route", async ({
   page,
 }) => {
@@ -604,4 +709,21 @@ for (const viewport of sizes) {
     ).toBeVisible();
     await capture(page, info, "en-connected", "Local models");
   });
+  for (const language of ["ru", "en"] as const) {
+    test(`Managed Ollama in ${language} at ${viewport.width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize(viewport);
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await addCoreBridge(page, bridge, {
+        catalogue,
+        reviewedCatalogue,
+        licenceExclusions,
+      });
+      await page.goto("/?section=local-models");
+      await captureManaged(page, info, language);
+    });
+  }
 }

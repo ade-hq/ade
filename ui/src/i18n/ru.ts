@@ -3045,6 +3045,54 @@ export const ru: typeof en = {
   localModels: {
     engines: "Движки",
     runtimeName: "Ollama",
+    external: "Внешняя Ollama",
+    managed: {
+      title: "Ollama под управлением adehq",
+      missing: "Доступна для установки",
+      ready: "Готова к запуску",
+      running: "Запущена",
+      crashed: "Ollama неожиданно завершилась",
+      starting: "Запускаем Ollama…",
+      stopping: "Останавливаем Ollama…",
+      rolling_back: "Запускаем предыдущую версию…",
+      install: (size: string) => `Установить Ollama · ${size}`,
+      start: "Запустить Ollama",
+      restart: "Перезапустить Ollama",
+      activate: "Запустить новую версию",
+      stop: "Остановить Ollama",
+      rollback: "Вернуть предыдущую версию",
+      updateReady: (version: string) => `Версия ${version} готова к запуску.`,
+      phases: {
+        downloading: "Скачиваем Ollama…",
+        verifying: "Проверяем скачанный пакет…",
+        extracting: "Распаковываем Ollama…",
+        cancelling: "Отменяем установку…",
+        publishing: "Сохраняем установку…",
+        cancelled: "Установка отменена",
+        failed: "Не удалось установить Ollama",
+      },
+      failures: {
+        unqualified: "Для этой платформы нет пакета Ollama.",
+        invalid_pin: "Данные пакета Ollama неверны.",
+        busy: "Ollama занята. Остановите её перед установкой.",
+        storage:
+          "adehq не удалось прочитать или записать файлы установки Ollama.",
+        download:
+          "Не удалось скачать пакет Ollama. Проверьте подключение и повторите загрузку.",
+        cancelled: "Установка отменена.",
+        digest_mismatch:
+          "Контрольная сумма пакета не совпала. Скачайте его снова.",
+        invalid_archive:
+          "adehq не удалось распаковать проверенный пакет Ollama.",
+        package_missing: "Выбранная версия Ollama отсутствует.",
+        process: "Не удалось запустить или остановить Ollama.",
+        readiness: "Ollama не сообщила ожидаемую версию и список моделей.",
+        recovery_required:
+          "adehq не удалось подтвердить, что прежний процесс Ollama остановился. Перезагрузите компьютер и попробуйте снова.",
+      },
+      diskShortage: (need: string, available: string) =>
+        `Для установки нужно ${need} свободного места. На диске доступно ${available}.`,
+    },
     demo: "Откройте adehq в Linux, чтобы проверить Ollama на своём компьютере.",
     offline: "Ждём подключения к ядру adehq.",
     unsupported: "Подключение к Ollama пока доступно в Linux.",

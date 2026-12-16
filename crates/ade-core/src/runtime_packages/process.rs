@@ -27,9 +27,10 @@ const RECOVERY_BACKOFF: Duration = Duration::from_millis(40);
 pub enum StartPackage {
     Active,
     Staged,
+    Previous,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ProcessState {
     Stopped,
@@ -97,7 +98,7 @@ impl Supervisor {
     }
 
     /// The adapter supplies fixed arguments, explicit environment and a readiness check for
-    /// the expected loopback service. A staged package is promoted after that check succeeds.
+    /// the expected loopback service. Package selection changes after that check succeeds.
     pub async fn start<F, Check>(
         &mut self,
         which: StartPackage,
@@ -203,6 +204,7 @@ impl Supervisor {
         let package = match which {
             StartPackage::Active => inventory.active.clone(),
             StartPackage::Staged => inventory.staged.take(),
+            StartPackage::Previous => inventory.previous.clone(),
         }
         .ok_or(Failure::PackageMissing)?;
         let folder = slot.package_dir(&package);
@@ -258,8 +260,14 @@ impl Supervisor {
         {
             return Err(Failure::Readiness);
         }
-        if matches!(which, StartPackage::Staged) {
-            inventory.previous = inventory.active.replace(package);
+        match which {
+            StartPackage::Active => {}
+            StartPackage::Staged => inventory.previous = inventory.active.replace(package),
+            StartPackage::Previous => {
+                std::mem::swap(&mut inventory.active, &mut inventory.previous);
+            }
+        }
+        if !matches!(which, StartPackage::Active) {
             running.slot.save(INVENTORY, &inventory)?;
         }
         Ok(running)

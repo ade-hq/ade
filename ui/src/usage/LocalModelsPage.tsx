@@ -19,6 +19,7 @@ import type {
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { installing, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
 
 const text = strings.localModels;
@@ -320,9 +321,18 @@ export function LocalModelsPage(props: { title: string }) {
   const [confirm, setConfirm] = createSignal<string>();
 
   const connected = () => view()?.state === "connected";
+  const managed = () => view()?.managed;
+  const usingManaged = () => view()?.using_managed === true;
   const job = () => view()?.job ?? null;
   const working = createMemo(
-    () => job()?.state === "running" || job()?.state === "cancelling",
+    () =>
+      job()?.state === "running" ||
+      job()?.state === "cancelling" ||
+      Boolean(managed()?.transition) ||
+      installing(managed()?.install),
+  );
+  const polling = createMemo(
+    () => working() || managed()?.process.state === "running",
   );
   const disabled = () => pending() || working();
   const installed = (tag: string) =>
@@ -333,6 +343,7 @@ export function LocalModelsPage(props: { title: string }) {
   };
   const showStore = () =>
     connected() &&
+    !usingManaged() &&
     (view()?.models.length === 0 ||
       store() !== "" ||
       job()?.problem?.code === "store_unknown" ||
@@ -385,7 +396,7 @@ export function LocalModelsPage(props: { title: string }) {
     },
   );
 
-  createEffect(working, (running) => {
+  createEffect(polling, (running) => {
     if (!core || !running) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -412,7 +423,7 @@ export function LocalModelsPage(props: { title: string }) {
   });
 
   const download = (tag: string) => {
-    const modelStore = store().trim();
+    const modelStore = usingManaged() ? "" : store().trim();
     void act({
       action: "pull",
       tag,
@@ -450,70 +461,83 @@ export function LocalModelsPage(props: { title: string }) {
         aria-labelledby="local-models-runtime"
       >
         <h3 id="local-models-runtime">{text.engines}</h3>
-        <div class="local-models-line">
-          <div class="local-models-name">
-            <strong>{text.runtimeName}</strong>
-            <p role="status" data-connected={connected() ? "" : undefined}>
-              {runtimeStatus()}
-              <Show when={view()?.version}>
-                {(version) => <span class="muted"> · {version()}</span>}
-              </Show>
-            </p>
+        <Show when={managed()}>
+          {(engine) => (
+            <ManagedOllama
+              engine={engine()}
+              disabled={disabled()}
+              pending={pending()}
+              act={(action) => void act(action)}
+              size={size}
+            />
+          )}
+        </Show>
+        <Show when={!usingManaged()}>
+          <div class="local-models-line">
+            <div class="local-models-name">
+              <strong>{managed() ? text.external : text.runtimeName}</strong>
+              <p role="status" data-connected={connected() ? "" : undefined}>
+                {runtimeStatus()}
+                <Show when={view()?.version}>
+                  {(version) => <span class="muted"> · {version()}</span>}
+                </Show>
+              </p>
+            </div>
+            <div class="local-models-actions">
+              <Switch>
+                <Match when={connected()}>
+                  <button
+                    type="button"
+                    disabled={disabled()}
+                    onClick={() => void act({ action: "refresh" })}
+                  >
+                    {text.refresh}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled()}
+                    onClick={() => void act({ action: "disconnect" })}
+                  >
+                    {text.disconnect}
+                  </button>
+                </Match>
+                <Match when={view()?.state === "available"}>
+                  <button
+                    class="primary"
+                    type="button"
+                    disabled={disabled()}
+                    onClick={() => void act({ action: "connect" })}
+                  >
+                    {text.connect}
+                  </button>
+                </Match>
+                <Match
+                  when={
+                    core?.connection().state === "live" &&
+                    view()?.state !== "unsupported"
+                  }
+                >
+                  <button
+                    type="button"
+                    disabled={pending()}
+                    onClick={() => void act({ action: "refresh" })}
+                  >
+                    {text.refresh}
+                  </button>
+                </Match>
+              </Switch>
+            </div>
           </div>
-          <div class="local-models-actions">
-            <Switch>
-              <Match when={connected()}>
-                <button
-                  type="button"
-                  disabled={disabled()}
-                  onClick={() => void act({ action: "refresh" })}
-                >
-                  {text.refresh}
-                </button>
-                <button
-                  type="button"
-                  disabled={disabled()}
-                  onClick={() => void act({ action: "disconnect" })}
-                >
-                  {text.disconnect}
-                </button>
-              </Match>
-              <Match when={view()?.state === "available"}>
-                <button
-                  class="primary"
-                  type="button"
-                  disabled={pending()}
-                  onClick={() => void act({ action: "connect" })}
-                >
-                  {text.connect}
-                </button>
-              </Match>
-              <Match
-                when={
-                  core?.connection().state === "live" &&
-                  view()?.state !== "unsupported"
-                }
-              >
-                <button
-                  type="button"
-                  disabled={pending()}
-                  onClick={() => void act({ action: "refresh" })}
-                >
-                  {text.refresh}
-                </button>
-              </Match>
-            </Switch>
-          </div>
-        </div>
-        <Show when={view()?.state === "unavailable"}>
-          <p class="muted">{text.install}</p>
-          <a
-            href="https://docs.ollama.com/linux"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {text.linuxGuide}
-          </a>
+          <Show when={!managed() && view()?.state === "unavailable"}>
+            <p class="muted">{text.install}</p>
+            <a
+              href="https://docs.ollama.com/linux"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {text.linuxGuide}
+            </a>
+          </Show>
         </Show>
         <Show when={view()?.problem}>
           {(problem) => <p role="alert">{problemText(problem())}</p>}

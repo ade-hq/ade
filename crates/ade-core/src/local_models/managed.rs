@@ -1,0 +1,344 @@
+//! Ollama adapter for the owned package slot. Endpoints and launch inputs stay in core.
+
+use std::{
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use ade_platform::{Environment, HostOs, Paths, Platform, host_os};
+use serde::{Deserialize, Serialize};
+use tokio::runtime::Handle;
+
+use crate::runtime_packages::{
+    Failure, InstallJob, InstallPhase, InstallProgress, PackagePin, ProcessState, StartPackage,
+    Store, Supervisor,
+};
+
+use super::{Ollama, State, busy};
+use crate::wire::local_models::Action;
+
+const SLOT: &str = "ollama";
+const VERSION: &str = "0.40.22";
+
+fn reviewed_pin() -> Option<PackagePin> {
+    if host_os() != HostOs::Linux {
+        return None;
+    }
+    let arch = std::env::consts::ARCH;
+    let (asset, sha256, download_bytes) = match arch {
+        "x86_64" => (
+            "amd64",
+            "6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2",
+            1_681_162_041,
+        ),
+        "aarch64" => (
+            "arm64",
+            "4bb660af9bfc4314f88ee6645860b95c261be56a1c8eaf1614cc97330dbaad1a",
+            1_739_627_593,
+        ),
+        _ => return None,
+    };
+    Some(PackagePin {
+        runtime: SLOT.into(),
+        version: VERSION.into(),
+        os: HostOs::Linux,
+        arch: arch.into(),
+        url: format!(
+            "https://github.com/ollama/ollama/releases/download/v{VERSION}/ollama-linux-{asset}.tar.zst"
+        )
+        .parse()
+        .expect("reviewed Ollama URL"),
+        sha256: hex::decode(sha256)
+            .expect("reviewed Ollama digest")
+            .try_into()
+            .expect("SHA-256 length"),
+        download_bytes,
+        unpacked_limit: 8 * 1024 * 1024 * 1024,
+        executable: "bin/ollama".into(),
+    })
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Transition {
+    Starting,
+    Stopping,
+    RollingBack,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ManagedView {
+    pin_version: String,
+    download_bytes: u64,
+    installed_version: Option<String>,
+    staged_version: Option<String>,
+    can_install: bool,
+    can_rollback: bool,
+    process: ProcessState,
+    transition: Option<Transition>,
+    install: Option<InstallProgress>,
+    failure: Option<Failure>,
+}
+
+impl ManagedView {
+    pub(super) fn lost_process(&self) -> bool {
+        self.transition.is_none()
+            && matches!(
+                self.process,
+                ProcessState::Crashed { .. } | ProcessState::Failed { .. }
+            )
+    }
+}
+
+#[derive(Default)]
+struct Activity {
+    transition: Option<Transition>,
+    install: Option<InstallJob>,
+    failure: Option<Failure>,
+}
+
+pub(super) struct Managed {
+    paths: Arc<dyn Paths>,
+    pin: PackagePin,
+    store: Store,
+    supervisor: Arc<Mutex<Supervisor>>,
+    activity: Arc<Mutex<Activity>>,
+}
+
+impl Managed {
+    pub(super) fn new(platform: &Platform) -> Option<Self> {
+        reviewed_pin().map(|pin| Self::with_pin(platform, pin))
+    }
+
+    fn with_pin(platform: &Platform, pin: PackagePin) -> Self {
+        Self {
+            paths: platform.paths.clone(),
+            pin,
+            store: Store::new(platform),
+            supervisor: Arc::new(Mutex::new(Supervisor::new(platform, SLOT.into()))),
+            activity: Arc::default(),
+        }
+    }
+
+    pub(super) fn models_dir(&self) -> PathBuf {
+        self.home().join("models")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.paths
+            .dirs()
+            .data
+            .join("runtimes")
+            .join(SLOT)
+            .join("home")
+    }
+
+    pub(super) fn snapshot(&self) -> ManagedView {
+        let activity = self.activity.lock().expect("managed Ollama activity");
+        let transition = activity.transition;
+        let install = activity.install.as_ref().map(InstallJob::progress);
+        let failure = activity.failure;
+        let process = if transition.is_some() {
+            ProcessState::Stopped
+        } else {
+            self.supervisor
+                .lock()
+                .expect("managed Ollama supervisor")
+                .status()
+        };
+        drop(activity);
+        let inventory = self.store.inventory(SLOT);
+        let failure = failure.or_else(|| inventory.as_ref().err().copied());
+        let inventory = inventory.unwrap_or_default();
+        let can_install = ![&inventory.active, &inventory.staged]
+            .into_iter()
+            .flatten()
+            .any(|package| {
+                package.version == self.pin.version && package.sha256 == self.pin.sha256
+            });
+        ManagedView {
+            pin_version: self.pin.version.clone(),
+            download_bytes: self.pin.download_bytes,
+            installed_version: inventory.active.map(|package| package.version),
+            staged_version: inventory.staged.map(|package| package.version),
+            can_install,
+            can_rollback: inventory.previous.is_some(),
+            process,
+            transition,
+            install,
+            failure,
+        }
+    }
+
+    pub(super) fn running_operation(&self) -> bool {
+        let activity = self.activity.lock().expect("managed Ollama activity");
+        activity.transition.is_some()
+            || activity.install.as_ref().is_some_and(|install| {
+                !matches!(
+                    install.progress().phase,
+                    InstallPhase::Installed | InstallPhase::Cancelled | InstallPhase::Failed
+                )
+            })
+    }
+
+    pub(super) fn cancel_install(&self) {
+        if let Some(install) = &self
+            .activity
+            .lock()
+            .expect("managed Ollama activity")
+            .install
+        {
+            install.cancel();
+        }
+    }
+
+    pub(super) fn command(
+        &self,
+        runtime: &Handle,
+        state: Arc<Mutex<State>>,
+        action: &Action,
+    ) -> Result<(), crate::wire::common::Error<crate::wire::common::ErrorCode>> {
+        if self.running_operation() {
+            return Err(busy());
+        }
+        let snapshot = self.snapshot();
+        let mut activity = self.activity.lock().expect("managed Ollama activity");
+        activity.failure = None;
+        if *action == Action::InstallManaged {
+            if snapshot.can_install {
+                activity.install = None;
+                match self.store.install(runtime, self.pin.clone()) {
+                    Ok(job) => activity.install = Some(job),
+                    Err(failure) => activity.failure = Some(failure),
+                }
+            }
+            return Ok(());
+        }
+        let (transition, package) = match action {
+            Action::StartManaged => (
+                Transition::Starting,
+                Some(if snapshot.installed_version.is_some() {
+                    StartPackage::Active
+                } else {
+                    StartPackage::Staged
+                }),
+            ),
+            Action::ActivateManaged => (Transition::Starting, Some(StartPackage::Staged)),
+            Action::StopManaged => (Transition::Stopping, None),
+            Action::RollbackManaged => (Transition::RollingBack, Some(StartPackage::Previous)),
+            _ => unreachable!("only managed runtime commands"),
+        };
+        // Ignore duplicate starts. Activation and rollback explicitly replace the owned child.
+        if *action == Action::StartManaged
+            && matches!(snapshot.process, ProcessState::Running { .. })
+        {
+            return Ok(());
+        }
+        let package_available = match package {
+            Some(StartPackage::Active) => snapshot.installed_version.is_some(),
+            Some(StartPackage::Staged) => snapshot.staged_version.is_some(),
+            Some(StartPackage::Previous) => snapshot.can_rollback,
+            None => true,
+        };
+        if !package_available {
+            activity.failure = Some(Failure::PackageMissing);
+            return Ok(());
+        }
+        // A staged download is now represented by inventory, not the completed progress card.
+        activity.install = None;
+        activity.transition = Some(transition);
+        drop(activity);
+
+        let activity = self.activity.clone();
+        let supervisor = self.supervisor.clone();
+        let paths = self.paths.clone();
+        let home = self.home();
+        let handle = runtime.clone();
+        runtime.spawn_blocking(move || {
+            let mut supervisor = supervisor.lock().expect("managed Ollama supervisor");
+            let mut stopped = false;
+            let result = supervisor.stop().and_then(|()| {
+                stopped = true;
+                package
+                    .map(|which| {
+                        handle.block_on(start(&mut supervisor, which, paths.as_ref(), &home))
+                    })
+                    .transpose()
+            });
+            drop(supervisor);
+            let failure = result.as_ref().err().copied();
+            let mut activity = activity.lock().expect("managed Ollama activity");
+            let mut state = state.lock().expect("local models state");
+            match result {
+                Ok(Some((api, probe))) => {
+                    state.managed_api = Some(api);
+                    state.job = None;
+                    state.detected(Ok(probe), true);
+                }
+                Ok(None) | Err(_) if stopped && state.managed_api.take().is_some() => {
+                    state.clear_managed();
+                }
+                _ => {}
+            }
+            activity.transition = None;
+            activity.failure = failure;
+        });
+        Ok(())
+    }
+}
+
+type Probe = (String, Vec<crate::wire::local_models::InstalledModel>);
+
+async fn start(
+    supervisor: &mut Supervisor,
+    which: StartPackage,
+    paths: &dyn Paths,
+    home: &Path,
+) -> Result<(Ollama, Probe), Failure> {
+    let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|listener| listener.local_addr())
+        .map_err(|_| Failure::Process)?;
+    let models = home.join("models");
+    paths
+        .ensure_private_dir(home)
+        .map_err(|_| Failure::Storage)?;
+    paths
+        .ensure_private_dir(&models)
+        .map_err(|_| Failure::Storage)?;
+    let mut env = Environment::new();
+    env.set("HOME", home.as_os_str());
+    env.set("PATH", "/usr/bin:/bin");
+    env.set("OLLAMA_MODELS", models.as_os_str());
+    env.set("OLLAMA_HOST", address.to_string());
+    env.set("OLLAMA_NO_CLOUD", "1");
+    let client = Ollama::new(format!("http://{address}"));
+    let mut probe = None;
+    let response = &mut probe;
+    let api = &client;
+    supervisor
+        .start(
+            which,
+            vec!["serve".into()],
+            env,
+            move |package| async move {
+                loop {
+                    if let Ok(result) = api.probe().await {
+                        if result.0 != package.version {
+                            return Err(Failure::Readiness);
+                        }
+                        *response = Some(result);
+                        return Ok(());
+                    }
+                    // The supervisor bounds the whole readiness check.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            },
+        )
+        .await?;
+    Ok((client, probe.expect("ready Ollama probe")))
+}
+
+#[cfg(test)]
+mod tests;

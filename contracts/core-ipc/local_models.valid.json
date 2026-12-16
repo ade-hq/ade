@@ -157,6 +157,47 @@
         "required": 405116400,
         "available": 300000000
       }
+    },
+    {
+      "name": "Managed Ollama download snapshot",
+      "ref": "local_models.schema.json#/$defs/get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "runtime": "ollama",
+          "state": "unavailable",
+          "version": null,
+          "models": [],
+          "catalogue": [],
+          "job": null,
+          "problem": null,
+          "ram_available_bytes": null,
+          "vram_available_bytes": null,
+          "using_managed": false,
+          "managed": {
+            "pin_version": "0.40.22",
+            "download_bytes": 1681162041,
+            "installed_version": null,
+            "staged_version": null,
+            "can_install": true,
+            "can_rollback": false,
+            "process": {
+              "state": "stopped"
+            },
+            "transition": null,
+            "install": {
+              "phase": "downloading",
+              "downloaded_bytes": 764000000,
+              "total_bytes": 1681162041,
+              "failure": null
+            },
+            "failure": null
+          }
+        }
+      }
     }
   ]
 }
