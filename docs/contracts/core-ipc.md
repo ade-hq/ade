@@ -277,7 +277,7 @@ Unless the table says otherwise, `admitted` is false.
 | `internal` | no | Bug. `incident`. |
 | `cursor_expired` | no | 7.3. |
 | `path_not_found` | no | `path`. |
-| `path_outside_root` | no | Not inside the projects root, or inside `<root>/.worktrees`. `root`. |
+| `path_outside_root` | no | Outside the projects root or inside a reserved directory. `root`. For `<root>/.sessions`, `reason: "sessions_reserved"` (4.3). |
 | `path_unsupported` | no | S1 refuses the path (lead decision 10, `PlatformError::UnsupportedPath`). `reason`: `non_utf8`, `unc`, `device`, `dot_component`. |
 | `path_too_long` | no | `len`, `max`. |
 | `not_a_repository` | no | `reason`: `no_git`, `bare`. |
@@ -527,7 +527,7 @@ The first run in `runs` may include `jobs`, the paginated GitHub Actions jobs fo
 
 1. `Paths::canonicalize(path)` succeeds (`invalid_argument` for a relative path, `path_unsupported`, `path_too_long`).
 2. `Paths::file_id` of the canonical path succeeds, so the directory exists (`path_not_found`).
-3. `Paths::is_within(root, canonical)` holds and `Paths::is_within(<root>/.worktrees, canonical)` does not (`path_outside_root`, open choice O4). Quick sessions also reserves `<root>/.sessions` and its descendants, including paths that resolve there.
+3. `Paths::is_within(root, canonical)` holds and `Paths::is_within(<root>/.worktrees, canonical)` does not (`path_outside_root`, open choice O4). For `<root>/.sessions` and its descendants, including paths that resolve there, return `path_outside_root` with `details.root` and `details.reason: "sessions_reserved"`.
 4. Git, run in the path: `rev-parse --is-bare-repository --path-format=absolute --show-toplevel --git-dir --git-common-dir`. No repository: `not_a_repository` with `reason: "no_git"`. Bare: `not_a_repository` with `reason: "bare"`. A top level whose canonical path differs from the given one, or a `--git-dir` that differs from `--git-common-dir` (a linked worktree): `not_main_worktree`.
 5. Identity, by Git's common directory. A live project whose common directory has the same canonical path gives `already_exists` with its id; that catches the same repository reached through a symlink or another spelling. A removed project whose common directory is the same object by the rule of 4.1 is restored. A live project whose common directory has the same file id at another path is relocated if its state is `missing` or its recorded canonical checkout path no longer exists. Both keep their old id and origin and take the new display and canonical paths. Anything else is a new project: a repository moved to another file system, one whose file id changed with its move (after a remount, for example), or a new clone at a removed project's old path.
 6. `key`: as given, the stored key on restore or relocation, or derived from the directory's name for a new project (ASCII letters lowercased, digits kept, every other run of characters turned into one `-`, trimmed, cut to 64). It must follow the rule of 4.1 (`invalid_argument` at `/key`; a name with nothing to derive, such as one written in Cyrillic, gives `reason: "cannot_derive"` and the client asks the owner for a key) and must be free of conflicts with other live projects (`project_key_taken`).
@@ -809,7 +809,7 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 
 `{terminal_id, expect_generation, env?, accounts?}` returns `{terminal}`. Only for `exited` or `lost` (`terminal_running`; `conflict` for `closed`). It starts generation n+1 with the same cwd, shell, size and title in the same tab, in the order of 4.5.3 (queue for a cwd in a worktree, admission with a `spawning` generation, spawn, record). Environment values are not stored, so `env` must be sent again if needed. Connections that negotiate `accounts` can replace the tab's bindings with `accounts`, or omit it to reuse them (accounts.md 3.3). Output positions continue, and a `stream.generation` mark sits at the new generation's first position (5.3). Errors: `not_found`, `terminal_running`, `conflict`, `generation_mismatch`, `cwd_invalid`, `shell_not_found`, `spawn_failed`, `timeout`. Events: `terminal.updated` (new generation, `running`), `operation.updated`.
 
-`session.resume` uses this sequence for a Quick shell, including in the `closed` state after an explicit Finish. Only that owner-authorized operation may reopen a closed Quick shell. Emit `terminal.added` for its return to the tab list and advance the generation. Preserve the existing survivor fence and ordinary `terminal.respawn` contract.
+`session.resume` uses this sequence for a Quick shell, including in the `closed` state after an explicit Finish. Only that owner-authorized operation may reopen a closed Quick shell. Emit `terminal.added` for its return to the tab list and advance the generation. After stop settlement, `survivors: possible` remains visible and shell respawn uses the ordinary checks. Retain the older generation's evidence under 4.5.10.
 
 #### 4.5.12 `stream.ack`
 
