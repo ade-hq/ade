@@ -53,6 +53,13 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     if (navigation.matches(".back")) navigation.click();
     await openProject(name);
   };
+  const selectCompanionTerminal = async (id) => {
+    const tab = `button[data-terminal="${id}"]`;
+    (await requireView(tab)).click();
+    await requireView(`${tab}[aria-selected="true"]`);
+  };
+  const attachedScreen =
+    '.role-view-terminal .terminal-screen[data-attachment="attached"]';
   const usageScope = (scope, by = null) => {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({ scope, by })) {
@@ -187,7 +194,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     ),
   );
   limit.click();
-  await capture("full-role-terminal", ".role-view-terminal .terminal-screen", {
+  await capture("full-role-terminal", attachedScreen, {
     scroll: width === 390,
   });
   await capture("full-role-sandbox-limit-state", ".project-terminals");
@@ -215,17 +222,13 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await projectPanel(labels.team);
   await capture("worst-team", ".roster-table[data-live]");
   await projectPanel(labels.terminals);
-  (
-    await requireView(`button[data-terminal="${fixture.limitTerminal}"]`)
-  ).click();
+  await selectCompanionTerminal(fixture.limitTerminal);
   await capture("full-role-limit", ".role-tab-limit", { scroll: true });
-  (
-    await requireView(`button[data-terminal="${fixture.dialogueTerminal}"]`)
-  ).click();
+  await selectCompanionTerminal(fixture.dialogueTerminal);
   const roleTitle = await requireView(".role-tab-title h5");
   if (roleTitle.getAttribute("title") !== text(roleTitle))
     throw new Error("the full role tab title is unavailable");
-  await capture("worst-role-terminal", ".role-view-terminal .terminal-screen", {
+  await capture("worst-role-terminal", attachedScreen, {
     scroll: width === 390,
   });
   const dialogue = await until(
@@ -235,8 +238,10 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       visible(".role-views button:nth-of-type(2)"),
   );
   if (dialogue instanceof HTMLButtonElement) dialogue.click();
-  await requireText(".role-view-dialogue", "Focus stays on Reset.");
-  await capture("worst-role-dialogue", ".role-view-dialogue:not([hidden])", {
+  const dialogueMessage =
+    '.role-view-dialogue:not([hidden]) .dialogue-message[data-role="agent"]';
+  await requireText(dialogueMessage, "Focus stays on Reset.");
+  await capture("worst-role-dialogue", dialogueMessage, {
     scroll: width === 390,
   });
 
