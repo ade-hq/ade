@@ -61,6 +61,7 @@ export function RecoveryForm(props: {
   const notice = useNotice();
   const pmId = createUniqueId();
   const authorityId = createUniqueId();
+  const dutyId = createUniqueId();
   const statusId = createUniqueId();
   const current = () => actions()?.recovery(props.roleId);
   const saved = current();
@@ -71,6 +72,12 @@ export function RecoveryForm(props: {
   const [authority, setAuthority] = createSignal<Common_RecoveryAuthority>(
     saved?.authority ?? "none",
   );
+  const [duty, setDuty] = createSignal(saved?.duty_role_id ?? "");
+  const [drained, setDrained] = createSignal(false);
+  // Taking the session from an outside launcher needs the owner's word that
+  // it is off and drained (recovery.md, one recovery authority).
+  const leavingOutside = () =>
+    current()?.authority === "outside" && authority() !== "outside";
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let form: HTMLFormElement | undefined;
@@ -78,6 +85,7 @@ export function RecoveryForm(props: {
     form?.querySelector<HTMLElement>('input[role="switch"]')?.focus(),
   );
   const roles = () => actions()?.projectRoles(props.projectId) ?? [];
+  const duties = () => roles().filter((role) => role.duty);
   const save = async () => {
     const control = actions();
     if (!control) return;
@@ -91,6 +99,8 @@ export function RecoveryForm(props: {
         on_crash: onCrash(),
         ...(pm() ? { pm_role_id: pm() } : {}),
         authority: authority(),
+        ...(authority() === "duty" && duty() ? { duty_role_id: duty() } : {}),
+        ...(leavingOutside() && drained() ? { outside_drained: true } : {}),
         expect_revision: current()?.revision ?? 0,
       });
       notice.say(text().saved(props.title));
@@ -164,6 +174,32 @@ export function RecoveryForm(props: {
           onChange={setAuthority}
         />
       </div>
+      <Show when={authority() === "duty"}>
+        <div class="single-agent-field">
+          <label for={dutyId}>{text().dutyRole}</label>
+          <Dropdown
+            id={dutyId}
+            label={text().dutyRole}
+            value={duty()}
+            options={[
+              { value: "", label: text().dutyDefault },
+              ...duties().map((role) => ({
+                value: role.id,
+                label: role.title,
+              })),
+            ]}
+            onChange={setDuty}
+          />
+        </div>
+      </Show>
+      <Show when={leavingOutside()}>
+        <SettingsSwitch
+          label={text().drained}
+          hint={text().drainedHint}
+          checked={drained()}
+          onChange={setDrained}
+        />
+      </Show>
       <div class="single-agent-field">
         <label for={pmId}>{text().pm}</label>
         <Dropdown
@@ -179,7 +215,11 @@ export function RecoveryForm(props: {
       </div>
       <p class="muted">{text().account}</p>
       <div class="approval-actions">
-        <button type="submit" class="primary" disabled={busy()}>
+        <button
+          type="submit"
+          class="primary"
+          disabled={busy() || (leavingOutside() && !drained())}
+        >
           {strings.control.role.save}
         </button>
         <button type="button" class="quiet" onClick={() => props.onClose()}>

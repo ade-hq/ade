@@ -178,8 +178,10 @@ export interface ControlActions {
   setRoleSet(roleId: string, set: Common_ControlSet): Promise<void>;
   /** The owner's recovery policy and its state (recovery.md); undefined while off. */
   recovery(roleId: string): Common_RoleRecovery | undefined;
-  /** The live roles of a project, for the PM that hears of recovery. */
-  projectRoles(projectId: string): readonly { id: string; title: string }[];
+  /** The live roles of a project, for the PM that hears of recovery and the duty that brings it back. */
+  projectRoles(
+    projectId: string,
+  ): readonly { id: string; title: string; duty: boolean }[];
   setRecovery(args: Common_role_recovery_set_args): Promise<void>;
   setAgentMode(projectId: string, mode: Common_AdapterAgentMode): Promise<void>;
   /** The project's mode as the core last published it; undefined if unknown. */

@@ -396,6 +396,14 @@ pub(super) fn apply_changes(
             Change::PutMove(record) => super::moves::put_move(connection, record)?,
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
             Change::PutRecovery(write) => super::recovery::put(connection, write)?,
+            Change::RecoveryLimit {
+                terminal,
+                generation,
+                resets_at,
+                at,
+            } => {
+                super::recovery::put_limit_mark(connection, terminal, *generation, *resets_at, *at)?
+            }
         }
     }
     Ok(())

@@ -1662,6 +1662,8 @@ export type Common_role_recovery_set_args = {
   pm_role_id?: Common_Uuid7;
   authority: Common_RecoveryAuthority;
   expect_revision: number;
+  duty_role_id?: Common_Uuid7;
+  outside_drained?: boolean;
 };
 
 export type Common_role_recovery_set_result = {
@@ -4959,6 +4961,7 @@ export type Common_RoleRecovery = {
   pm_role_id: Common_Uuid7 | null;
   authority: Common_RecoveryAuthority;
   revision: number;
+  duty_role_id: Common_Uuid7 | null;
   state: "idle" | "waiting" | "starting" | "verifying" | "watching";
   cause: Common_RecoveryCause | null;
   attempts: number;

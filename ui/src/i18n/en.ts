@@ -4727,10 +4727,15 @@ export const en = {
       crashHint:
         "At most three crash recoveries a day; after that the role waits for you.",
       account:
-        "Recovery uses the role's own account, and only a subscription marked as having no overage.",
+        "Recovery uses the role's own account: a signed-in subscription marked as having no overage, with a current reading that shows room.",
       pm: "Who hears of the outcome",
       pmDefault: "The project's PM",
       authority: "Who brings the role back",
+      dutyRole: "Which duty role",
+      dutyDefault: "The project's duty role",
+      drained: "The outside launcher is off and its launches have finished",
+      drainedHint:
+        "adehq takes the session back only then, so two launchers never run it at once.",
       authorities: {
         none: "Nobody",
         ade: "adehq",
@@ -4740,7 +4745,7 @@ export const en = {
       authorityHints: {
         none: "Only you resume the role.",
         ade: "adehq waits for room on the account and resumes the session itself.",
-        duty: "The project's duty session asks adehq to resume it.",
+        duty: "After a stop you chose to recover, the duty role asks adehq to resume it; adehq does not start it on its own.",
         outside:
           "adehq does not start this session, not even when you ask. Stop the role first.",
       },
@@ -4758,6 +4763,8 @@ export const en = {
         repository: "for the repository",
         busy: "for the role to be free",
         settling: "for the old process to end",
+        duty: "for the duty role to ask",
+        sign_in_check: "for the account's sign-in check",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
@@ -4793,6 +4800,11 @@ export const en = {
         superseded: "the role started again",
         authority_changed: "the authority changed",
         policy_off: "the switch was turned off",
+        billing_route: "the account would not bill its subscription",
+        home: "the account's folder is not usable",
+        outside_authority: "a launcher outside adehq owns the session",
+        core_restart: "adehq restarted during the check",
+        ended: "the role ended",
       } as Record<string, string>,
       last: (
         outcome: string,
