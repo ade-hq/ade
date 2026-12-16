@@ -1,0 +1,324 @@
+use std::{ffi::OsString, io::Write, path::Path, time::Duration};
+
+use ade_platform::{Environment, ExitStatus, Platform, PlatformConfig};
+use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    runtime::Handle,
+    task::JoinHandle,
+};
+
+use super::*;
+
+const RUNTIME: &str = "fixture";
+const WAIT: Duration = Duration::from_secs(10);
+const EXECUTABLE: &str = "bin/runtime";
+const SCRIPT: &[u8] = b"#!/bin/sh\nprintf '%s' '$VERSION' > \"$3\"\nwhile [ ! -f \"$1\" ]; do /bin/sleep 0.02; done\nexit \"$2\"\n";
+
+fn linux_platform(root: &Path) -> Option<Platform> {
+    if Store::qualification() != Qualification::Linux {
+        return None;
+    }
+    Some(
+        ade_platform::native(PlatformConfig {
+            root_override: Some(root.to_owned()),
+            instance_suffix: Some(Uuid::now_v7().simple().to_string()[16..].to_owned()),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+}
+
+fn bundle(version: &str) -> Vec<u8> {
+    let script = String::from_utf8(SCRIPT.to_vec())
+        .unwrap()
+        .replace("$VERSION", version);
+    let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(gzip);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o755);
+    header.set_size(script.len() as u64);
+    builder
+        .append_data(&mut header, EXECUTABLE, script.as_bytes())
+        .unwrap();
+    let mut gzip = builder.into_inner().unwrap();
+    gzip.flush().unwrap();
+    gzip.finish().unwrap()
+}
+
+enum Body {
+    Full,
+    Truncated,
+    Stall,
+}
+
+async fn fixture(bytes: Vec<u8>, body: Body) -> (url::Url, JoinHandle<()>) {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/bundle", server.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let worker = tokio::spawn(async move {
+        tokio::time::timeout(WAIT, async {
+            let (socket, _) = server.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            socket.get_mut().write_all(header.as_bytes()).await.unwrap();
+            let count = match body {
+                Body::Full => bytes.len(),
+                _ => bytes.len() / 2,
+            };
+            socket.get_mut().write_all(&bytes[..count]).await.unwrap();
+            if matches!(body, Body::Stall) {
+                // Cancellation closes the response before a complete body exists.
+                assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+            }
+        })
+        .await
+        .unwrap();
+    });
+    (url, worker)
+}
+
+fn pin(version: &str, url: url::Url, bundle: &[u8]) -> PackagePin {
+    PackagePin {
+        runtime: RUNTIME.into(),
+        version: version.into(),
+        os: HostOs::Linux,
+        arch: std::env::consts::ARCH.into(),
+        url,
+        sha256: Sha256::digest(bundle).into(),
+        download_bytes: bundle.len() as u64,
+        unpacked_limit: 64 * 1024,
+        executable: EXECUTABLE.into(),
+    }
+}
+
+async fn wait_for<T>(mut observe: impl FnMut() -> Option<T>) -> T {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(result) = observe() {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fixture state deadline")
+}
+
+async fn complete(job: &InstallJob) -> InstallProgress {
+    wait_for(|| {
+        let progress = job.progress();
+        matches!(
+            progress.phase,
+            InstallPhase::Installed | InstallPhase::Cancelled | InstallPhase::Failed
+        )
+        .then_some(progress)
+    })
+    .await
+}
+
+async fn install_fixture(store: &Store, version: &str) {
+    let bundle = bundle(version);
+    let (url, worker) = fixture(bundle.clone(), Body::Full).await;
+    let job = store
+        .install(&Handle::current(), pin(version, url, &bundle))
+        .unwrap();
+    let progress = complete(&job).await;
+    assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
+    assert_eq!(progress.downloaded_bytes, bundle.len() as u64);
+    worker.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_digest_cannot_publish_and_interrupted_staging_is_cleaned() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(platform) = linux_platform(root.path()) else {
+        return;
+    };
+    let store = Store::new(&platform);
+    install_fixture(&store, "1").await;
+    let before = store.inventory(RUNTIME).unwrap();
+    let bytes = bundle("2");
+    let staging = store.directory(RUNTIME).unwrap().join("stage");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("bundle.tar.gz"), b"leftover bytes").unwrap();
+
+    for (body, expected) in [
+        (Body::Truncated, Failure::Download),
+        (Body::Full, Failure::DigestMismatch),
+    ] {
+        let (url, worker) = fixture(bytes.clone(), body).await;
+        let mut pin = pin("2", url, &bytes);
+        pin.sha256[0] ^= 1;
+        let job = store.install(&Handle::current(), pin).unwrap();
+        assert_eq!(complete(&job).await.failure, Some(expected));
+        worker.await.unwrap();
+        assert!(!staging.exists());
+        assert_eq!(store.inventory(RUNTIME).unwrap(), before);
+    }
+    install_fixture(&store, "2").await;
+    assert_eq!(
+        store.inventory(RUNTIME).unwrap().staged.unwrap().version,
+        "2"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_partial_transfer_cleans_up_and_releases_the_install_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(platform) = linux_platform(root.path()) else {
+        return;
+    };
+    let store = Store::new(&platform);
+    let bytes = bundle("1");
+    let (url, worker) = fixture(bytes.clone(), Body::Stall).await;
+    let pin = pin("1", url, &bytes);
+    let job = store.install(&Handle::current(), pin.clone()).unwrap();
+
+    let received = wait_for(|| {
+        let progress = job.progress();
+        (progress.downloaded_bytes > 0).then_some(progress.downloaded_bytes)
+    })
+    .await;
+    assert!(received < bytes.len() as u64);
+    assert!(matches!(
+        store.install(&Handle::current(), pin),
+        Err(Failure::Busy)
+    ));
+    assert!(job.cancel());
+    assert_eq!(complete(&job).await.phase, InstallPhase::Cancelled);
+    worker.await.unwrap();
+    assert!(!store.directory(RUNTIME).unwrap().join("stage").exists());
+    assert_eq!(store.inventory(RUNTIME).unwrap(), Inventory::default());
+    install_fixture(&store, "1").await;
+}
+
+fn args(trigger: &Path, ready: &Path) -> Vec<OsString> {
+    vec![
+        trigger.as_os_str().into(),
+        "23".into(),
+        ready.as_os_str().into(),
+    ]
+}
+
+async fn readiness(path: &Path, expected: String) -> Result<(), Failure> {
+    wait_for(|| {
+        fs::read_to_string(path)
+            .is_ok_and(|contents| contents == expected)
+            .then_some(())
+    })
+    .await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn promotes_ready_children_restarts_reports_crash_and_rolls_back() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(platform) = linux_platform(root.path()) else {
+        return;
+    };
+    let store = Store::new(&platform);
+    let mut supervisor = Supervisor::new(&platform, RUNTIME.into());
+    let trigger = root.path().join("exit");
+    let ready = root.path().join("ready");
+
+    install_fixture(&store, "1").await;
+    supervisor
+        .start(
+            StartPackage::Staged,
+            args(&trigger, &ready),
+            Environment::new(),
+            |package| readiness(&ready, package.version),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        supervisor.status(),
+        ProcessState::Running {
+            version: "1".into()
+        }
+    );
+    assert_eq!(store.rollback(RUNTIME), Err(Failure::Busy));
+    remove_file(&ready).unwrap();
+    supervisor
+        .restart(args(&trigger, &ready), Environment::new(), |package| {
+            readiness(&ready, package.version)
+        })
+        .await
+        .unwrap();
+    supervisor.stop().unwrap();
+    assert_eq!(supervisor.status(), ProcessState::Stopped);
+    remove_file(&ready).unwrap();
+
+    install_fixture(&store, "2").await;
+    let before = store.inventory(RUNTIME).unwrap();
+    assert_eq!(
+        supervisor
+            .start(
+                StartPackage::Staged,
+                args(&trigger, &ready),
+                Environment::new(),
+                |_| async { Err(Failure::Readiness) }
+            )
+            .await,
+        Err(Failure::Readiness)
+    );
+    assert_eq!(store.inventory(RUNTIME).unwrap(), before);
+    remove_file(&ready).unwrap();
+    supervisor
+        .start(
+            StartPackage::Staged,
+            args(&trigger, &ready),
+            Environment::new(),
+            |package| readiness(&ready, package.version),
+        )
+        .await
+        .unwrap();
+    fs::write(&trigger, b"").unwrap();
+    let crashed = wait_for(|| {
+        let state = supervisor.status();
+        matches!(state, ProcessState::Crashed { .. }).then_some(state)
+    })
+    .await;
+    assert_eq!(
+        crashed,
+        ProcessState::Crashed {
+            version: "2".into(),
+            exit: ExitStatus::UnixCode { code: 23 }
+        }
+    );
+    supervisor.stop().unwrap();
+
+    // A fresh store reads both versions from disk and selects the previous one.
+    let store = Store::new(&platform);
+    let inventory = store.rollback(RUNTIME).unwrap();
+    assert_eq!(inventory.active.unwrap().version, "1");
+    assert_eq!(inventory.previous.unwrap().version, "2");
+    remove_file(&trigger).unwrap();
+    remove_file(&ready).unwrap();
+    supervisor
+        .start(
+            StartPackage::Active,
+            args(&trigger, &ready),
+            Environment::new(),
+            |package| {
+                assert_eq!(package.version, "1");
+                readiness(&ready, package.version)
+            },
+        )
+        .await
+        .unwrap();
+    supervisor.stop().unwrap();
+}

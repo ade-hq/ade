@@ -22,7 +22,7 @@
 //! Each part is built in a staging folder next to its final place and renamed into it only when
 //! complete, so a failed run leaves nothing half-installed.
 
-mod archive;
+pub(crate) mod archive;
 mod fetch;
 mod pins;
 #[cfg(test)]

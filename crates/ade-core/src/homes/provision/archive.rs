@@ -111,7 +111,32 @@ pub fn extract_tgz(
     dest: &Path,
     rule: &Rule<'_>,
 ) -> Result<Vec<PathBuf>, ArchiveError> {
-    let decoder = flate2::read::GzDecoder::new(archive).take(rule.stream_limit + 1);
+    extract(archive, dest, rule).map(|(written, _)| written)
+}
+
+pub(crate) fn extract_tgz_stream(
+    archive: impl Read,
+    dest: &Path,
+    rule: &Rule<'_>,
+) -> Result<(), ArchiveError> {
+    let (_, mut stream) = extract(archive, dest, rule)?;
+    // Tar stops at its end marker. Drain gzip to validate the trailer and apply the limit
+    // to padding as well as entries.
+    io::copy(&mut stream, &mut io::sink()).map_err(io_error)?;
+    if stream.limit() == 0 {
+        return Err(ArchiveError("the archive unpacks to more than the limit"));
+    }
+    Ok(())
+}
+
+type TarStream<R> = io::Take<flate2::read::GzDecoder<R>>;
+
+fn extract<R: Read>(
+    archive: R,
+    dest: &Path,
+    rule: &Rule<'_>,
+) -> Result<(Vec<PathBuf>, TarStream<R>), ArchiveError> {
+    let decoder = flate2::read::GzDecoder::new(archive).take(rule.stream_limit.saturating_add(1));
     let mut tar = tar::Archive::new(decoder);
     let mut written = Vec::new();
     let mut total = 0u64;
@@ -179,8 +204,9 @@ pub fn extract_tgz(
         written.push(relative);
     }
     // A stream that ended at the limit was cut by it, not finished.
-    if tar.into_inner().limit() == 0 {
+    let stream = tar.into_inner();
+    if stream.limit() == 0 {
         return Err(ArchiveError("the archive unpacks to more than the limit"));
     }
-    Ok(written)
+    Ok((written, stream))
 }

@@ -18,6 +18,7 @@ mod meetings;
 pub mod projects;
 pub mod pty;
 mod remote;
+pub mod runtime_packages;
 mod settings;
 pub mod store;
 pub mod supervisor;
