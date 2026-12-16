@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+// Lead entry point for a full gate with one retry for hosted macOS acquisition.
+// The normal job-rerun API keeps the original commit and dependent gate check.
+import { execFileSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const repo = "repos/ade-hq/ade";
+const workflow = ".github/workflows/gate.yml";
+const acquisitionFailure =
+  "The job was not acquired by Runner of type hosted even after multiple attempts";
+
+function isUnassignedMacOS(job, run) {
+  return (
+    Number.isSafeInteger(job.id) &&
+    job.id > 0 &&
+    job.name === "macOS check and unit tests" &&
+    job.labels?.length === 1 &&
+    job.labels[0] === "macos-15" &&
+    job.run_id === run.id &&
+    job.run_attempt === run.run_attempt &&
+    job.head_sha === run.head_sha &&
+    job.status === "completed" &&
+    job.conclusion === "cancelled" &&
+    job.runner_id === 0 &&
+    Array.isArray(job.steps) &&
+    job.steps.length === 0
+  );
+}
+
+export function isMacOSAcquisitionCancellation(job, annotations, run) {
+  return (
+    isUnassignedMacOS(job, run) &&
+    annotations.some(
+      ({ annotation_level, message }) =>
+        annotation_level === "failure" && message === acquisitionFailure,
+    )
+  );
+}
+
+function gh(path, args = []) {
+  let output;
+  try {
+    output = execFileSync("gh", ["api", ...args, `${repo}/${path}`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 20_000,
+    });
+  } catch {
+    throw new Error(`GitHub request failed for ${path}`);
+  }
+  return output.trim() ? JSON.parse(output) : undefined;
+}
+
+async function waitForAttempt(getRun, attempt) {
+  const deadline = Date.now() + 2 * 60 * 60 * 1000;
+  do {
+    const run = getRun();
+    if (run.run_attempt >= attempt && run.status === "completed") return run;
+    await sleep(60_000);
+  } while (Date.now() < deadline);
+  throw new Error(`timed out waiting for attempt ${attempt}`);
+}
+
+function retryableJob(run) {
+  if (run.run_attempt !== 1 || run.conclusion !== "failure") return undefined;
+  const pages = gh(`actions/runs/${run.id}/attempts/1/jobs?per_page=100`, [
+    "--paginate",
+    "--slurp",
+  ]);
+  const matches = pages
+    .flatMap(({ jobs }) => jobs)
+    .filter((job) => isUnassignedMacOS(job, run));
+  if (matches.length !== 1) return undefined;
+  const [job] = matches;
+  const annotations = gh(`check-runs/${job.id}/annotations?per_page=100`, [
+    "--paginate",
+    "--slurp",
+  ]).flat();
+  return isMacOSAcquisitionCancellation(job, annotations, run)
+    ? job
+    : undefined;
+}
+
+function sameHead(branch, fullBranch, sha, run) {
+  const latest = gh(
+    `actions/workflows/gate.yml/runs?event=push&branch=${encodeURIComponent(fullBranch)}&per_page=1`,
+  ).workflow_runs[0];
+  return (
+    latest?.id === run.id &&
+    gh(`git/ref/heads/${branch}`).object.sha === sha &&
+    gh(`git/ref/heads/${fullBranch}`).object.sha === sha
+  );
+}
+
+async function main() {
+  const [branch, sha] = process.argv.slice(2);
+  if (process.argv.length !== 4 || !/^[0-9a-f]{40}$/.test(sha ?? "")) {
+    throw new Error(
+      "usage: full-gate-with-macos-retry.mjs <branch> <full sha>",
+    );
+  }
+  const launcher = fileURLToPath(new URL("./full-gate.mjs", import.meta.url));
+  const runId = execFileSync(process.execPath, [launcher, branch, sha], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  }).trim();
+  if (!/^[1-9]\d*$/.test(runId))
+    throw new Error("launcher did not return a run ID");
+
+  const fullBranch = `full/${branch}`;
+  function getRun() {
+    const run = gh(`actions/runs/${runId}`);
+    if (
+      String(run.id) !== runId ||
+      run.head_sha !== sha ||
+      run.head_branch !== fullBranch ||
+      run.event !== "push" ||
+      run.path !== workflow ||
+      run.head_repository?.full_name !== "ade-hq/ade"
+    ) {
+      throw new Error(`unexpected run identity for ${runId}`);
+    }
+    return run;
+  }
+
+  let run = await waitForAttempt(getRun, 1);
+  const job = retryableJob(run);
+  if (job && !sameHead(branch, fullBranch, sha, run)) {
+    console.log(`Skipping macOS retry because run ${run.id} was superseded`);
+  } else if (job) {
+    const current = getRun();
+    if (current.run_attempt === 1 && current.status === "completed") {
+      console.log(`Retrying unassigned macOS job ${job.id} on ${sha}`);
+      gh(`actions/jobs/${job.id}/rerun`, ["--method", "POST"]);
+    }
+    run = await waitForAttempt(getRun, 2);
+  }
+
+  console.log(
+    `Full gate ${run.id}, attempt ${run.run_attempt}: ${run.conclusion}`,
+  );
+  if (run.conclusion !== "success") process.exitCode = 1;
+}
+
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(`full-gate-with-macos-retry: ${error.message}`);
+    process.exitCode = 1;
+  }
+}
