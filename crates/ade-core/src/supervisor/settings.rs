@@ -212,6 +212,12 @@ fn path_error(cause: PlatformError, path: &Path) -> RootError {
 }
 
 impl Service {
+    pub(crate) fn preferred_codex_launcher(&self) -> Option<std::path::PathBuf> {
+        let stored = self.ui_preference("codex_launcher", None, None).ok()??;
+        let path = std::path::PathBuf::from(stored.as_str()?);
+        crate::homes::codex_process::supported_launcher(&path).then_some(path)
+    }
+
     pub(crate) fn ui_preference(
         &self,
         id: &str,

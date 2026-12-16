@@ -116,6 +116,7 @@ requests! {
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
     DialogueRead(Call<agents::DialogueReadArgs>) => "dialogue.read", "agents", "dialogue_read_request";
+    DialogueConfigureCodex(Call<agents::ConfigureCodexArgs>) => "dialogue.configure_codex", "agents", "dialogue_configure_codex_request";
     AgentHandoverPack(Call<agents::HandoverPackArgs>) => "agent.handover_pack", "agents", "handover_pack_request";
     AgentHandoverConfirm(IdempotentCall<agents::HandoverConfirmArgs>) => "agent.handover_confirm", "agents", "handover_confirm_request";
     RoleList(Call<agents::RoleListArgs>) => "role.list", "agents", "role_list_request";

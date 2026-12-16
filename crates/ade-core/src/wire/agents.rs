@@ -21,6 +21,7 @@ pub(crate) const OPS: &[&str] = &[
     "role.list",
     "role.remove",
     "dialogue.read",
+    "dialogue.configure_codex",
     "agent.handover_pack",
     "agent.handover_confirm",
 ];
@@ -511,9 +512,26 @@ pub struct CodexDialogueSetup {
     pub hooks_path: String,
     pub state: CodexHookSetupState,
     pub launch_shape: bool,
-    /// ADE's missing hook groups, ready to merge into a kept home's hooks.json.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hook_json: Option<String>,
+    pub hook_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub launcher_selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigureCodexArgs {
+    pub terminal_id: Uuid7,
+    pub change: ConfigureCodexChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConfigureCodexChange {
+    AddHooks { revision: String },
+    UseLauncher { path: String },
 }
 
 /// `state` available carries the file's part; unavailable carries its reason and optional advice.

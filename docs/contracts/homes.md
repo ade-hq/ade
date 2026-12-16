@@ -451,7 +451,7 @@ Trust without `--dangerously-bypass-hook-trust`, in a home where ADE wrote `hook
 5. It calls `hooks/list` again and requires both entries `enabled: true` and `trustStatus: "trusted"`. Otherwise the role shows `hooks_pending` with the fallback.
 6. The manifest records the two key paths as ADE keys of `<home>/config.toml` in the Codex trust keys scope, approved by this dialog.
 
-Fallback, and the only path in a home where ADE does not write `hooks.json`: the owner opens `/hooks` in a Codex tab and trusts the two entries there; Codex records the same state [cx-hooks]. In a kept home the entries themselves are a proposal (2.2): ADE shows the JSON above for the owner to add with his own generator and then trust in `/hooks`. ADE detects the result from files and reports only: a read of `hooks.json` shows the two entries, and the first accepted `codex_hook` report shows that Codex runs them, which it does only once they are trusted.
+Fallback, and the only approval path in a kept home: the owner opens `/hooks` in a Codex tab and trusts the two entries there; Codex records the same state [cx-hooks]. The owner can click the Dialogue action to append ADE's missing groups to the kept home's `hooks.json`. The click consents to this one edit, leaving the projection and generator ownership in place. ADE checks the displayed revision before writing and appends after existing groups so their approval indices stay valid. ADE creates the stable forwarder before publishing the definitions, and also prepares it on role launch. The first accepted `codex_hook` report shows that Codex runs the trusted definition.
 
 Not used, and why:
 
@@ -614,7 +614,7 @@ What ADE does with it by default: keep the existing generator and write nothing 
 Consequences the owner sees in ADE:
 
 - Every client works as before. ADE's role tabs launch these homes with the per-launch adapter files only (adapters.md), plus the catalogue servers on for the project (2.5), which leave nothing in the homes. With the layer line added, his next Rulesync run adds ADE's skills and rules to his homes, his sessions outside ADE included.
-- Codex roles in these homes start new sessions only, with no Resume, move or usage (adapters.md 5.2), until the owner adds ADE's two hook entries himself (3.2, proposal) and trusts them in `/hooks`. Both steps are his. ADE starts no `codex app-server` in these homes; it sees the result from a read of `hooks.json` and the first accepted `codex_hook` report.
+- Codex roles in these homes start new sessions only, with no Resume, move or usage (adapters.md 5.2), until the owner adds ADE's two hook entries through Dialogue and trusts them in `/hooks` (3.2). ADE detects setup from files and confirms the session from an admitted report.
 - Memory is off until he turns it on for a project. Then, with option A, the project gets its Basic Memory project in his installation (4.2). Each launch gets `ade-memory` per launch, running his program bound to that project, except in Codex, where it stays a proposal in these homes; his `basic-memory` server stays beside it. Nothing of this changes the homes.
 - His answer on created homes (O-1) changes nothing here: created homes are new folders under `<data>/accounts/`.
 

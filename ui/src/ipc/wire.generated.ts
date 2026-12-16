@@ -463,6 +463,11 @@ export type Wire = {
       result: Common_dialogue_read_result;
       idempotent: false;
     };
+    "dialogue.configure_codex": {
+      args: Common_dialogue_configure_codex_args;
+      result: Common_CodexDialogueSetup;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -1543,6 +1548,28 @@ export type Common_dialogue_read_result = {
       state?: "unavailable";
     }
 );
+
+export type Common_dialogue_configure_codex_args = {
+  terminal_id: Common_Uuid7;
+  change:
+    | {
+        kind: "add_hooks";
+        revision: string;
+      }
+    | {
+        kind: "use_launcher";
+        path: string;
+      };
+};
+
+export type Common_CodexDialogueSetup = {
+  hooks_path: string;
+  state: "missing" | "approval_needed" | "approval_recorded" | "unreadable";
+  launch_shape: boolean;
+  hook_revision?: string;
+  launcher?: string;
+  launcher_selected?: boolean;
+};
 
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
@@ -3200,13 +3227,6 @@ export type Common_DialogueUnavailable =
   | "unsupported_client"
   | "file_missing"
   | "file_unreadable";
-
-export type Common_CodexDialogueSetup = {
-  hooks_path: string;
-  state: "missing" | "approval_needed" | "approval_recorded" | "unreadable";
-  launch_shape: boolean;
-  hook_json?: string;
-};
 
 export type Common_DialogueItem =
   | {

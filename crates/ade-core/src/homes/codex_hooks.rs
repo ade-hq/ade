@@ -4,8 +4,9 @@
 //! decides whether ADE may start `codex app-server` in the home.
 
 use std::{
-    io::ErrorKind,
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use serde_json::{Map, Value, json};
@@ -14,7 +15,8 @@ use crate::wire::agents::{CodexDialogueSetup, CodexHookSetupState};
 
 use super::{
     Approval, Client, Feature, ProjectionError, Reason, Scope, TargetId, TargetKind,
-    fs::{EntryKind, HomeFs},
+    activate::{beside, write_file},
+    fs::{EntryKind, HomeFs, StdFs},
     guard::Guard,
     hashing::{FILE_LIMIT, sha256_hex},
     project::{Approvals, Payload, Projection, Target},
@@ -35,6 +37,7 @@ pub const EVENTS: [(&str, &str, &str); 2] = [
 ];
 pub const TIMEOUT_SEC: u64 = 5;
 const MODE: u32 = 0o644;
+static INSTALL: Mutex<()> = Mutex::new(());
 
 /// `<data>/bin/ade-hook`: the stable path the installer points at the current core binary. The
 /// hash covers the command string, so a version-dependent path would untrust the hooks.
@@ -272,57 +275,38 @@ pub(crate) fn dialogue_setup(
         hooks_path: hooks_path.to_string_lossy().into_owned(),
         state: CodexHookSetupState::Unreadable,
         launch_shape,
-        hook_json: None,
+        hook_revision: None,
+        launcher: None,
+        launcher_selected: false,
     };
-    let Ok(canonical_home) = fs.canonicalize(home) else {
+    let Ok(file) = KeptHooks::read(fs, home) else {
         return setup;
     };
-    let listed = canonical_home.join("hooks.json");
-    let Ok(path) = Guard::new(fs, &canonical_home).admit(&listed) else {
+    let Ok(document) = file.document() else {
         return setup;
-    };
-    if path != listed {
-        return setup;
-    }
-    let document = match fs.metadata(&path) {
-        Ok(meta) if meta.kind == EntryKind::File => {
-            let Some(document) = fs
-                .read(&path, FILE_LIMIT)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            else {
-                return setup;
-            };
-            if !document["hooks"].is_object() {
-                return setup;
-            }
-            document
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => json!({"hooks": {}}),
-        _ => return setup,
     };
     let canonical_data = fs.canonicalize(data).unwrap_or_else(|_| data.to_owned());
     let definitions = ade_document(&canonical_data);
-    let mut missing = Map::new();
+    let mut missing = false;
     let mut approved = true;
-    let config = read_config(fs, &canonical_home);
+    let config = read_config(fs, file.path.parent().expect("hooks home"));
     for (event, _, label) in EVENTS {
         let group = &definitions["hooks"][event][0];
         if let Some(index) = document["hooks"][event]
             .as_array()
             .and_then(|groups| groups.iter().position(|entry| entry == group))
         {
-            let key = format!("{}:{label}:{index}:0", path.display());
+            let key = format!("{}:{label}:{index}:0", file.path.display());
             approved &= config
                 .as_ref()
                 .is_some_and(|table| approval_recorded(table, &key));
         } else {
-            missing.insert(event.into(), definitions["hooks"][event].clone());
+            missing = true;
         }
     }
-    setup.state = if !missing.is_empty() {
+    setup.state = if missing {
         if kept {
-            setup.hook_json = serde_json::to_string_pretty(&json!({"hooks": missing})).ok();
+            setup.hook_revision = Some(file.revision());
         }
         CodexHookSetupState::Missing
     } else if approved {
@@ -331,6 +315,127 @@ pub(crate) fn dialogue_setup(
         CodexHookSetupState::ApprovalNeeded
     };
     setup
+}
+
+struct KeptHooks {
+    path: PathBuf,
+    current: Option<Vec<u8>>,
+    mode: u32,
+}
+
+impl KeptHooks {
+    fn read(fs: &dyn HomeFs, home: &Path) -> io::Result<Self> {
+        let home = fs.canonicalize(home)?;
+        let path = home.join("hooks.json");
+        if Guard::new(fs, &home).admit(&path).ok().as_ref() != Some(&path) {
+            return Err(io::Error::from(ErrorKind::InvalidData));
+        }
+        let (current, mode) = match fs.metadata(&path) {
+            Ok(meta) if meta.kind == EntryKind::File => {
+                (Some(fs.read(&path, FILE_LIMIT)?), meta.mode)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => (None, 0o600),
+            _ => return Err(io::Error::from(ErrorKind::InvalidData)),
+        };
+        Ok(Self {
+            path,
+            current,
+            mode,
+        })
+    }
+
+    fn document(&self) -> io::Result<Value> {
+        let mut document = match &self.current {
+            Some(bytes) => serde_json::from_slice(bytes)?,
+            None => json!({}),
+        };
+        let object = document.as_object_mut().ok_or(ErrorKind::InvalidData)?;
+        let hooks = object.entry("hooks").or_insert_with(|| json!({}));
+        if !hooks.is_object()
+            || EVENTS
+                .iter()
+                .any(|(event, _, _)| hooks.get(event).is_some_and(|groups| !groups.is_array()))
+        {
+            return Err(io::Error::from(ErrorKind::InvalidData));
+        }
+        Ok(document)
+    }
+
+    fn revision(&self) -> String {
+        let content = self.current.as_deref().map(sha256_hex).unwrap_or_default();
+        sha256_hex(format!("{}\0{}\0{content}", self.path.display(), self.mode).as_bytes())
+    }
+}
+
+/// Append the two groups only on an explicit click, and reject a stale view of the file.
+pub(crate) fn install_kept(
+    paths: Arc<dyn ade_platform::Paths>,
+    home: &Path,
+    core: &Path,
+    revision: &str,
+) -> io::Result<()> {
+    let _install = INSTALL
+        .lock()
+        .map_err(|_| io::Error::other("Codex hook installation lock"))?;
+    let fs = StdFs::new(paths.clone());
+    let stale = || io::Error::from(ErrorKind::AlreadyExists);
+    let file = KeptHooks::read(&fs, home).map_err(|_| stale())?;
+    if file.revision() != revision {
+        return Err(stale());
+    }
+    let mut document = file.document()?;
+    let data = paths.dirs().data;
+    let data = fs.canonicalize(&data)?;
+    let definitions = ade_document(&data);
+    let events = document["hooks"].as_object_mut().expect("validated hooks");
+    let mut changed = false;
+    for (event, _, _) in EVENTS {
+        let groups = events.entry(event).or_insert_with(|| json!([]));
+        let groups = groups.as_array_mut().expect("validated hook groups");
+        let group = &definitions["hooks"][event][0];
+        if !groups.contains(group) {
+            groups.push(group.clone());
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    ensure_forwarder(&data, core)?;
+    let mut bytes = serde_json::to_vec_pretty(&document)?;
+    bytes.push(b'\n');
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err(io::Error::from(ErrorKind::InvalidData));
+    }
+    let temporary = beside(&file.path, "hooks");
+    let result = (|| {
+        write_file(&temporary, &bytes, file.mode)?;
+        if KeptHooks::read(&fs, home).map_err(|_| stale())?.revision() != revision {
+            return Err(stale());
+        }
+        if file.current.is_none() {
+            match paths.durable_rename(&temporary, &file.path) {
+                Ok(()) => return Ok(()),
+                Err(ade_platform::PlatformError::Conflict { .. }) => return Err(stale()),
+                Err(ade_platform::PlatformError::Unsupported { .. }) => {
+                    // Publish without replacing a concurrent create when durable rename is unavailable.
+                    std::fs::hard_link(&temporary, &file.path)?;
+                    std::fs::remove_file(&temporary)?;
+                }
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        } else {
+            std::fs::rename(&temporary, &file.path)?;
+        }
+        match paths.sync_dir(file.path.parent().expect("hooks home")) {
+            Ok(()) | Err(ade_platform::PlatformError::Unsupported { .. }) => Ok(()),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
 }
 
 /// Whether a listed record is the expected one in every field Codex lists, its hash and trust

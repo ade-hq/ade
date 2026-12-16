@@ -18,6 +18,7 @@ struct Launch {
     child: u32,
     args: Vec<String>,
     env: Environment,
+    program: PathBuf,
 }
 
 #[derive(Default)]
@@ -36,6 +37,13 @@ impl TraceSink for Reports {
 fn start_fixture(
     reports: Arc<Reports>,
 ) -> (Fixture, PathBuf, Value, Value, mpsc::Receiver<Launch>) {
+    start_fixture_with_launcher(reports, false)
+}
+
+fn start_fixture_with_launcher(
+    reports: Arc<Reports>,
+    wrapped: bool,
+) -> (Fixture, PathBuf, Value, Value, mpsc::Receiver<Launch>) {
     let mut fixture = Fixture::with_config(FakeContainment::Cgroup, None, |config| {
         config.trace_sinks.push(reports);
     });
@@ -49,7 +57,18 @@ fn start_fixture(
     let (send, recv) = mpsc::channel();
     let program = fixture.bin.join("codex");
     fs::create_dir_all(&fixture.bin).unwrap();
-    fs::write(&program, "").unwrap();
+    fs::write(&program, if wrapped { "#!/bin/sh\n" } else { "" }).unwrap();
+    let mut programs = vec![program];
+    if wrapped {
+        let alternative = fixture
+            .account_home
+            .with_file_name(".local")
+            .join("bin/codex");
+        fs::create_dir_all(alternative.parent().unwrap()).unwrap();
+        fs::write(&alternative, b"fixture executable").unwrap();
+        ade_platform::set_permission_bits(&alternative, 0o755).unwrap();
+        programs.push(alternative);
+    }
     let child = fixture.bin.join("codex-turn");
     fixture.machine.register_program(
         &child,
@@ -57,28 +76,34 @@ fn start_fixture(
             let _ = ctx.sleep(Duration::from_secs(30));
         }),
     );
-    fixture.machine.register_program(
-        &program,
-        Arc::new(move |ctx, args| {
-            if args == ["--version"] {
-                ctx.write_out(b"codex-cli 0.175.0\n").unwrap();
-                return;
-            }
-            if args == ["app-server"] {
-                return;
-            }
-            let worker = ctx.spawn_child(child.clone(), vec![], false).unwrap();
-            send.send(Launch {
-                pid: ctx.pid(),
-                child: worker,
-                args,
-                env: ctx.environment().clone(),
-            })
-            .unwrap();
-            ctx.write_out(b"sending a turn\n").unwrap();
-            let _ = ctx.sleep(Duration::from_secs(30));
-        }),
-    );
+    for program in programs {
+        let selected = program.clone();
+        let child = child.clone();
+        let send = send.clone();
+        fixture.machine.register_program(
+            &program,
+            Arc::new(move |ctx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(b"codex-cli 0.175.0\n").unwrap();
+                    return;
+                }
+                if args == ["app-server"] {
+                    return;
+                }
+                let worker = ctx.spawn_child(child.clone(), vec![], false).unwrap();
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    child: worker,
+                    args,
+                    env: ctx.environment().clone(),
+                    program: selected.clone(),
+                })
+                .unwrap();
+                ctx.write_out(b"sending a turn\n").unwrap();
+                let _ = ctx.sleep(Duration::from_secs(30));
+            }),
+        );
+    }
     let registered = ok(fixture.write(
         "account.register",
         json!({"client":"codex","path":home,"kind":"subscription","label":"Codex fixture"}),
@@ -97,6 +122,103 @@ fn start_fixture(
     args["prompt"] = json!("--fixture prompt");
     let result = ok(fixture.write("agent.start", args));
     (fixture, canonical_home, account, result, recv)
+}
+
+#[test]
+fn codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launcher() {
+    let (mut fixture, home, _, started, recv) = start_fixture_with_launcher(Arc::default(), true);
+    let first = recv.recv_timeout(BOUND).unwrap();
+    assert_eq!(first.program, fixture.bin.join("codex"));
+    let terminal = started["terminal"]["id"].clone();
+    let status = json!({"terminal_id": terminal});
+    let hooks = home.join("hooks.json");
+    let config = fs::read(home.join("config.toml")).unwrap();
+    let before = Instant::now();
+    let setup = loop {
+        let setup = ok(fixture.read("dialogue.read", status.clone()))["codex_setup"].clone();
+        if setup["launch_shape"] == true {
+            break setup;
+        }
+        assert!(before.elapsed() < BOUND, "launch shape was not recorded");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(setup["state"], "missing");
+    assert!(!hooks.exists());
+    assert_eq!(fs::read(home.join("config.toml")).unwrap(), config);
+    let source = json!({
+        "description": "owner hooks",
+        "hooks": {
+            "SessionStart": [{"hooks":[{"type":"command","command":"echo first"}]}],
+            "PermissionRequest": [{"hooks":[{"type":"command","command":"echo second"}]}],
+            "Stop": [{"hooks":[{"type":"command","command":"echo stop"}]}]
+        }
+    });
+    let original = source.to_string();
+    fs::write(&hooks, &original).unwrap();
+    let stale = fixture.read(
+        "dialogue.configure_codex",
+        json!({"terminal_id": terminal,
+        "change":{"kind":"add_hooks","revision":setup["hook_revision"]}}),
+    );
+    assert_eq!(stale["error"]["code"], "conflict");
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), original);
+    let setup = ok(fixture.read("dialogue.read", status))["codex_setup"].clone();
+    let added = ok(fixture.read(
+        "dialogue.configure_codex",
+        json!({"terminal_id": terminal,
+        "change":{"kind":"add_hooks","revision":setup["hook_revision"]}}),
+    ));
+    assert_eq!(added["state"], "approval_needed");
+    let installed = fs::read(&hooks).unwrap();
+    let document: Value = serde_json::from_slice(&installed).unwrap();
+    assert_eq!(document["description"], source["description"]);
+    assert_eq!(document["hooks"]["Stop"], source["hooks"]["Stop"]);
+    for event in ["SessionStart", "PermissionRequest"] {
+        assert_eq!(document["hooks"][event][0], source["hooks"][event][0]);
+        let command = document["hooks"][event][1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(command.ends_with(&format!("--ade-hook codex_hook {event}")));
+        assert_eq!(document["hooks"][event].as_array().unwrap().len(), 2);
+    }
+    assert_eq!(fs::read(home.join("config.toml")).unwrap(), config);
+    let expected = fixture
+        .account_home
+        .with_file_name(".local")
+        .join("bin/codex");
+    assert_eq!(setup["launcher"], json!(expected));
+    let changed = ok(fixture.read(
+        "dialogue.configure_codex",
+        json!({"terminal_id": terminal,
+        "change":{"kind":"use_launcher","path":setup["launcher"]}}),
+    ));
+    assert_eq!(changed["launcher_selected"], true);
+    assert_eq!(fs::read(&hooks).unwrap(), installed);
+    let stopped = ok(fixture.write("agent.stop", target(&started)));
+    let relaunched = ok(fixture.relaunch(&stopped, "new", json!({})));
+    let second = recv.recv_timeout(BOUND).unwrap();
+    assert_eq!(second.program, expected);
+    assert_eq!(
+        second.env.get(OsStr::new("PATH")),
+        first.env.get(OsStr::new("PATH"))
+    );
+    let trust: toml::Table = second
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-c" && pair[1].starts_with("projects="))
+        .map(|pair| toml::from_str(&pair[1]).unwrap())
+        .expect("fresh default adds project trust");
+    let cwd = relaunched["terminal"]["cwd"].as_str().unwrap();
+    let key = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        cwd.to_ascii_lowercase()
+    } else {
+        cwd.to_owned()
+    };
+    assert_eq!(
+        trust["projects"].as_table().unwrap()[&key]["trust_level"].as_str(),
+        Some("trusted")
+    );
+    fixture.core.stop(&mut *fixture.connection);
 }
 
 #[test]

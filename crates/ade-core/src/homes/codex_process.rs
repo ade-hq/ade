@@ -8,6 +8,7 @@
 //! stays `pending` with the reason `launch_shape`.
 
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -65,6 +66,41 @@ fn package_name(dir: &Path) -> Option<String> {
 /// Resolves X for the program `account.detect` resolved on PATH (3.3 steps 1 and 2).
 pub fn shape(program: &Path) -> Shape {
     shape_for(program, platform_package())
+}
+
+pub(crate) fn supported_launcher(path: &Path) -> bool {
+    path.is_absolute() && ade_platform::is_runnable_file(path) && shape(path) != Shape::Unresolved
+}
+
+/// Find another installed launcher when PATH first reaches an unrecognised script.
+pub(crate) fn alternative_launcher(
+    platform: &ade_platform::Platform,
+    env: &ade_platform::Environment,
+) -> Option<PathBuf> {
+    let program = platform
+        .shells
+        .resolve_program(OsStr::new("codex"), env)
+        .ok()?;
+    if shape(&program) != Shape::Unresolved {
+        return None;
+    }
+    let home = platform.paths.home();
+    let vendor_native = home.join(".local/bin/codex");
+    let npm = home.join(".npm-global/bin/codex");
+    env.get(OsStr::new("PATH"))
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join("codex"))
+        .chain([npm, vendor_native.clone()])
+        .find(|path| {
+            path.is_absolute()
+                && ade_platform::is_runnable_file(path)
+                && match shape(path) {
+                    Shape::NpmLauncher(_) => true,
+                    Shape::Native(_) => *path == vendor_native,
+                    Shape::Unresolved => false,
+                }
+        })
 }
 
 pub fn shape_for(program: &Path, platform: Option<(&str, &str)>) -> Shape {

@@ -843,6 +843,9 @@ export function ProjectTerminals(props: {
                 <DialoguePane
                   client={client}
                   terminalId={() => current().id}
+                  stopped={
+                    current().state === "exited" || current().state === "lost"
+                  }
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   reread={props.controls.dialogueSnapshots}
                   nudge={() => {

@@ -501,7 +501,7 @@ fn ensure_parent(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// A fresh name in the target's own folder, so a rename never crosses a file system.
-fn beside(path: &Path, tag: &str) -> PathBuf {
+pub(super) fn beside(path: &Path, tag: &str) -> PathBuf {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -512,13 +512,13 @@ fn beside(path: &Path, tag: &str) -> PathBuf {
     ))
 }
 
-fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)?;
-    file.write_all(bytes)?;
     ade_platform::set_permission_bits(path, mode)?;
+    file.write_all(bytes)?;
     file.sync_all()
 }
 

@@ -3008,7 +3008,33 @@
         "hooks_path": { "type": "string" },
         "state": { "enum": ["missing", "approval_needed", "approval_recorded", "unreadable"] },
         "launch_shape": { "type": "boolean" },
-        "hook_json": { "type": "string" }
+        "hook_revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "launcher": { "type": "string" },
+        "launcher_selected": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "dialogue_configure_codex_args": {
+      "type": "object",
+      "required": ["terminal_id", "change"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "change": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["kind", "revision"],
+              "properties": { "kind": { "const": "add_hooks" }, "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["kind", "path"],
+              "properties": { "kind": { "const": "use_launcher" }, "path": { "type": "string" } },
+              "additionalProperties": false
+            }
+          ]
+        }
       },
       "additionalProperties": false
     },

@@ -1,5 +1,6 @@
 //! Request handling after the wire decoder has established the request shape.
 
+mod codex_setup;
 mod settings_calls;
 mod task_calls;
 
@@ -29,8 +30,7 @@ use crate::{
         DecodeError, JsonObject,
         accounts::ClientIconsResult,
         agents::{
-            AccountClient, AdapterNote, AdapterVerification, DialogueUnavailable, REPORT_OP,
-            RoleListResult,
+            AccountClient, AdapterVerification, DialogueUnavailable, REPORT_OP, RoleListResult,
         },
         common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
         control::ControlSet,
@@ -975,6 +975,16 @@ impl Service {
             Request::DialogueRead(call) => {
                 object(self.read_dialogue(&call.args, matches!(caller, Caller::Owner))?)
             }
+            Request::DialogueConfigureCodex(call) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(
+                        caller.seat(),
+                        "dialogue.configure_codex",
+                        "owner_only",
+                    ));
+                }
+                object(self.configure_codex(&call.args)?)
+            }
             Request::AgentHandoverPack(call) => object(self.handover_pack(&call.args)?),
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -1171,35 +1181,7 @@ impl Service {
                 json!({"pointer": "/args/after"}),
             ));
         }
-        let (generation, managed) = {
-            let store = self.store_handle().ok_or_else(internal)?;
-            let store = store.lock().expect("store poisoned");
-            let terminal = store
-                .terminal(&args.terminal_id)
-                .map_err(|_| internal())?
-                .filter(|terminal| terminal.closed_at.is_none())
-                .ok_or_else(|| not_found("terminal", &args.terminal_id))?;
-            let generation = store
-                .claude_generation(&terminal.id, terminal.generation)
-                .map_err(|_| internal())?
-                .ok_or_else(|| not_found("role_tab", &args.terminal_id))?;
-            let mut managed = false;
-            if owner
-                && generation.binding.client == AccountClient::Codex
-                && generation.binding.session.verification == AdapterVerification::Pending
-                && let Some(binding) = store
-                    .claude_account(&terminal.id, terminal.generation)
-                    .map_err(|_| internal())?
-            {
-                managed = store
-                    .account(&binding.account_id)
-                    .map_err(|_| internal())?
-                    .is_some_and(|record| {
-                        record.account.projection == crate::wire::accounts::Projection::Ade
-                    });
-            }
-            (generation, managed)
-        };
+        let (generation, managed) = self.dialogue_generation(&args.terminal_id, owner)?;
         let mut result =
             crate::dialogue::read(&generation, args).map_err(|failure| match failure {
                 crate::dialogue::ReadError::Expired => error(
@@ -1214,16 +1196,43 @@ impl Service {
             && result.client == AccountClient::Codex
             && result.reason == Some(DialogueUnavailable::SessionPending)
         {
-            let paths = &self.platform.paths;
-            result.codex_setup = Some(crate::homes::codex_hooks::dialogue_setup(
-                &crate::homes::fs::StdFs::new(paths.clone()),
-                &generation.home,
-                &paths.dirs().data,
-                !managed,
-                generation.binding.notes.contains(&AdapterNote::LaunchShape),
-            ));
+            result.codex_setup = Some(self.codex_setup(&generation, managed));
         }
         Ok(result)
+    }
+
+    fn dialogue_generation(
+        &self,
+        terminal_id: &str,
+        owner: bool,
+    ) -> Result<(crate::claude::Generation, bool), Error<ErrorCode>> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let terminal = store
+            .terminal(terminal_id)
+            .map_err(|_| internal())?
+            .filter(|terminal| terminal.closed_at.is_none())
+            .ok_or_else(|| not_found("terminal", terminal_id))?;
+        let generation = store
+            .claude_generation(&terminal.id, terminal.generation)
+            .map_err(|_| internal())?
+            .ok_or_else(|| not_found("role_tab", terminal_id))?;
+        let mut managed = false;
+        if owner
+            && generation.binding.client == AccountClient::Codex
+            && generation.binding.session.verification == AdapterVerification::Pending
+            && let Some(binding) = store
+                .claude_account(&terminal.id, terminal.generation)
+                .map_err(|_| internal())?
+        {
+            managed = store
+                .account(&binding.account_id)
+                .map_err(|_| internal())?
+                .is_some_and(|record| {
+                    record.account.projection == crate::wire::accounts::Projection::Ade
+                });
+        }
+        Ok((generation, managed))
     }
 
     pub(super) fn overload(&self, connection: ConnectionId, call: &Call) {

@@ -284,6 +284,7 @@ function coreBridge({
   let index = 0;
   let ev = 1;
   const requests: unknown[] = [];
+  const codexChanges: unknown[] = [];
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -362,12 +363,13 @@ function coreBridge({
   Object.assign(window, {
     isTauri: true,
     ADE_DIALOGUE_REQUESTS: requests,
+    ADE_DIALOGUE_CODEX_CHANGES: codexChanges,
     ADE_DIALOGUE_APPROVE_HOOKS() {
       if (codexSetup) {
         codexSetup = {
           ...codexSetup,
           state: "approval_recorded",
-          hook_json: undefined,
+          hook_revision: undefined,
         };
       }
     },
@@ -482,6 +484,25 @@ function coreBridge({
                 (window as unknown as { ADE_READ_MS?: number }).ADE_READ_MS =
                   performance.now() - started;
                 reply(frame.id, result);
+                break;
+              }
+              case "dialogue.configure_codex": {
+                codexChanges.push(frame.args.change);
+                const change = frame.args.change as { kind: string };
+                if (codexSetup && change.kind === "add_hooks") {
+                  codexSetup = {
+                    ...codexSetup,
+                    state: "approval_needed",
+                    hook_revision: undefined,
+                  };
+                } else if (codexSetup && change.kind === "use_launcher") {
+                  codexSetup = {
+                    ...codexSetup,
+                    launcher: undefined,
+                    launcher_selected: true,
+                  };
+                }
+                reply(frame.id, codexSetup ?? {});
                 break;
               }
               default:
@@ -893,26 +914,8 @@ for (const locale of ["ru", "en"] as const) {
           hooks_path: "/accounts/codex/hooks.json",
           state: "missing",
           launch_shape: true,
-          hook_json: JSON.stringify(
-            {
-              hooks: {
-                SessionStart: [
-                  {
-                    hooks: [
-                      {
-                        type: "command",
-                        command:
-                          "exec '/data/ade/bin/ade-hook' --ade-hook codex_hook SessionStart",
-                        timeout: 5,
-                      },
-                    ],
-                  },
-                ],
-              },
-            },
-            null,
-            2,
-          ),
+          hook_revision: "a".repeat(64),
+          launcher: "/home/owner/.npm-global/bin/codex",
         },
       });
       const title = ru ? "Диалог" : "Dialogue";
@@ -929,14 +932,27 @@ for (const locale of ["ru", "en"] as const) {
       await expect(status).toContainText(
         ru ? "нет нужных хуков" : "hooks are missing",
       );
+      await expect(status).toContainText(
+        ru ? "Роль остановлена." : "The role is stopped.",
+      );
       const terminalFallback = ru
         ? "Говорите с агентом в терминале."
         : "Talk to the agent in the terminal.";
       await expect(status).toContainText(terminalFallback);
       await expect(dialogue.getByRole("log")).toHaveCount(0);
-      const setup = dialogue.getByText(
-        ru ? "Показать настройки хуков Codex" : "Show Codex hook setup",
-      );
+      const setup = dialogue.getByRole("button", {
+        name: ru
+          ? "Добавить хуки adehq в профиль Codex"
+          : "Add adehq hooks to the Codex profile",
+      });
+      const launcher = dialogue.getByRole("button", {
+        name: ru
+          ? "Использовать этот Codex в adehq"
+          : "Use this Codex in adehq",
+      });
+      const details = dialogue.getByText(ru ? "Подробнее" : "Details", {
+        exact: true,
+      });
       const recheck = dialogue.getByRole("button", {
         name: ru ? "Проверить ещё раз" : "Check again",
       });
@@ -947,25 +963,48 @@ for (const locale of ["ru", "en"] as const) {
       }
       await expect(status).toBeVisible();
       await expect(setup).toBeVisible();
+      await expect(launcher).toBeVisible();
+      await expect(details).toBeVisible();
       await expect(recheck).toBeVisible();
-      // Inspect the rendered text, including the two action labels. Container intersection
+      // Inspect the rendered text, including every action label. Container intersection
       // ratios can vary at subpixel boundaries without clipping any text.
       await expect
         .poll(async () =>
           (
-            await Promise.all([status, setup, recheck].map(clippedSetupText))
+            await Promise.all(
+              [status, setup, launcher, details, recheck].map(clippedSetupText),
+            )
           ).flat(),
         )
         .toEqual([]);
       await shot(page, info, `codex-pending-${width}-${locale}`);
-      await setup.click();
+      await details.click();
       await expect(
-        dialogue.getByText("/accounts/codex/hooks.json"),
+        dialogue.getByText("/home/owner/.npm-global/bin/codex"),
       ).toBeVisible();
-      await expect(dialogue.locator("pre")).toContainText(
-        "--ade-hook codex_hook SessionStart",
-      );
+      await expect(dialogue.getByText(/PATH/)).toBeVisible();
+      await details.click();
+      const changes = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { ADE_DIALOGUE_CODEX_CHANGES: unknown[] })
+              .ADE_DIALOGUE_CODEX_CHANGES,
+        );
+      await recheck.click();
+      expect(await changes()).toEqual([]);
       await setup.click();
+      await expect(status).toContainText("/hooks");
+      await expect(setup).toHaveCount(0);
+      await launcher.click();
+      await expect(status).toContainText(
+        ru
+          ? "будет использовать выбранную установку Codex"
+          : "will use the selected Codex installation",
+      );
+      expect(await changes()).toEqual([
+        { kind: "add_hooks", revision: "a".repeat(64) },
+        { kind: "use_launcher", path: "/home/owner/.npm-global/bin/codex" },
+      ]);
 
       await page.evaluate(() => {
         (

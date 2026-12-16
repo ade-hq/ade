@@ -88,9 +88,18 @@ impl LaunchAccount {
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
         } else {
-            let program = platform
-                .shells
-                .resolve_program(OsStr::new(client.executable), env)
+            let preferred = (args.client == AccountClient::Codex)
+                .then(|| service.preferred_codex_launcher())
+                .flatten();
+            let program = preferred
+                .map_or_else(
+                    || {
+                        platform
+                            .shells
+                            .resolve_program(OsStr::new(client.executable), env)
+                    },
+                    Ok,
+                )
                 .map_err(|_| client_not_installed(args.client))?;
             let version = client
                 .launch_version_probe

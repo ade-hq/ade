@@ -319,6 +319,7 @@ impl Service {
             .map_err(|cause| platform_error(&cause, "account.resolve"))?;
         if args.client != AccountClient::OpenCode2
             && detection::program(&self.platform, args.client, &env.env).is_none()
+            && !(args.client == AccountClient::Codex && self.preferred_codex_launcher().is_some())
         {
             return Err(unusable(&account.account.id, "client_not_installed"));
         }

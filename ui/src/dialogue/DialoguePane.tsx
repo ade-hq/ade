@@ -11,8 +11,11 @@ import {
   createSignal,
   createUniqueId,
 } from "solid-js";
-import type { CoreClient } from "../ipc/client";
-import type { Common_CodexDialogueSetup } from "../ipc/wire.generated";
+import { CoreError, type CoreClient } from "../ipc/client";
+import type {
+  Common_CodexDialogueSetup,
+  Common_dialogue_configure_codex_args,
+} from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import { createDialogue } from "./reader";
 import type { Block, ToolBlock } from "./feed";
@@ -38,6 +41,7 @@ function clock(at: string | undefined): string {
 export function DialoguePane(props: {
   client: () => CoreClient | undefined;
   terminalId: () => string;
+  stopped: boolean;
   /** What the core last told of the session file, from `terminal.dialogue_updated`. */
   grown: () => unknown;
   /** Changes when the tab's agent does. */
@@ -142,7 +146,14 @@ export function DialoguePane(props: {
                 </p>
               }
             >
-              {(setup) => <CodexSetup setup={setup()} retry={dialogue.retry} />}
+              {(setup) => (
+                <CodexSetup
+                  setup={setup()}
+                  stopped={props.stopped}
+                  retry={dialogue.retry}
+                  configure={dialogue.configureCodex}
+                />
+              )}
             </Show>
           )}
         </Match>
@@ -215,44 +226,113 @@ export function DialoguePane(props: {
 
 function CodexSetup(props: {
   setup: Common_CodexDialogueSetup;
+  stopped: boolean;
   retry: () => void;
+  configure: (
+    change: Common_dialogue_configure_codex_args["change"],
+  ) => Promise<void>;
 }) {
   const copy = text.codexSetup;
+  const [busy, setBusy] = createSignal(false);
+  const [failure, setFailure] = createSignal<"changed" | "failed">();
+  async function configure(
+    change: Common_dialogue_configure_codex_args["change"],
+  ) {
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      await props.configure(change);
+    } catch (problem) {
+      setFailure(
+        problem instanceof CoreError && problem.code === "conflict"
+          ? "changed"
+          : "failed",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div class="dialogue-status dialogue-setup">
       <div role="status">
-        <p>{text.reasons.session_pending}</p>
+        <p>{props.stopped ? copy.stopped : text.reasons.session_pending}</p>
         <p>
-          {props.setup.state === "missing" && !props.setup.hook_json
+          {props.setup.state === "missing" && !props.setup.hook_revision
             ? copy.missingManaged
             : copy[props.setup.state]}
         </p>
         <Show when={props.setup.launch_shape}>
-          <p>{copy.launchShape}</p>
+          <p>
+            {props.setup.launcher_selected
+              ? copy.launcherSelected
+              : props.setup.launcher
+                ? copy.launchShapeFound
+                : copy.launchShape}
+          </p>
         </Show>
       </div>
-      <Show when={props.setup.hook_json}>
-        {(json) => (
-          <details>
-            <summary>{copy.showHooks}</summary>
-            <p>{copy.mergeHooks}</p>
-            <p>
-              <code>{props.setup.hooks_path}</code>
-            </p>
-            <pre>
-              <code>{json()}</code>
-            </pre>
-          </details>
-        )}
-      </Show>
       <Show when={props.setup.state === "unreadable"}>
         <p>
           <code>{props.setup.hooks_path}</code>
         </p>
       </Show>
-      <button type="button" class="quiet" onClick={props.retry}>
-        {copy.recheck}
-      </button>
+      <Show when={props.setup.launch_shape && !props.setup.launcher_selected}>
+        <details>
+          <summary>{copy.details}</summary>
+          <p>{copy.launchPath}</p>
+          <Show when={props.setup.launcher}>
+            {(path) => (
+              <p>
+                <code>{path()}</code>
+              </p>
+            )}
+          </Show>
+        </details>
+      </Show>
+      <Show when={failure()}>
+        {(kind) => <p role="alert">{copy[kind()]}</p>}
+      </Show>
+      <div class="dialogue-setup-actions">
+        <Show when={props.setup.hook_revision}>
+          {(revision) => (
+            <button
+              type="button"
+              class="quiet"
+              disabled={busy() || failure() === "changed"}
+              onClick={() =>
+                void configure({ kind: "add_hooks", revision: revision() })
+              }
+            >
+              {copy.addHooks}
+            </button>
+          )}
+        </Show>
+        <Show when={props.setup.launcher}>
+          {(path) => (
+            <button
+              type="button"
+              class="quiet"
+              disabled={busy() || failure() === "changed"}
+              onClick={() =>
+                void configure({ kind: "use_launcher", path: path() })
+              }
+            >
+              {copy.useLauncher}
+            </button>
+          )}
+        </Show>
+        <button
+          type="button"
+          class="quiet"
+          disabled={busy()}
+          onClick={() => {
+            setFailure(undefined);
+            props.retry();
+          }}
+        >
+          {copy.recheck}
+        </button>
+      </div>
     </div>
   );
 }

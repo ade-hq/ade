@@ -435,11 +435,11 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap();
     let home = root.join("kept");
-    let data = root.join("ade-data");
     let sessions = home.join("sessions");
     fs::create_dir_all(&sessions).unwrap();
     let paths = ade_platform::fake::test_paths(&root, "t1").unwrap();
-    let home_fs = StdFs::new(paths);
+    let data = paths.dirs().data;
+    let home_fs = StdFs::new(paths.clone());
     let hooks = home.join("hooks.json");
     let config = home.join("config.toml");
     let id = "00000000-0000-7000-8000-000000000031";
@@ -460,32 +460,31 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
     assert_eq!(setup.state, CodexHookSetupState::Missing);
     assert!(!hooks.exists());
     assert!(!config.exists());
-    let proposal = setup.hook_json.unwrap();
-    assert!(proposal.contains("--ade-hook codex_hook SessionStart"));
+    assert!(setup.hook_revision.is_some());
     let core = root.join("ade-core");
     fs::write(&core, b"fixture core").unwrap();
-    codex_hooks::ensure_forwarder(&data, &core).unwrap();
-    assert_eq!(
-        fs::read(codex_hooks::forwarder(&data)).unwrap(),
-        b"fixture core"
-    );
     assert_eq!(
         read(&pending, &args).ok().unwrap().reason,
         Some(DialogueUnavailable::SessionPending)
     );
 
     // Kept homes append ADE's group so existing hook indices keep their meaning.
-    let mut existing = serde_json::json!({
+    let existing = serde_json::json!({
         "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo existing"}]}]}
     });
-    let definitions: serde_json::Value = serde_json::from_str(&proposal).unwrap();
-    existing["hooks"]["SessionStart"]
-        .as_array_mut()
-        .unwrap()
-        .push(definitions["hooks"]["SessionStart"][0].clone());
-    existing["hooks"]["PermissionRequest"] = definitions["hooks"]["PermissionRequest"].clone();
-    let installed = existing.to_string();
-    fs::write(&hooks, &installed).unwrap();
+    fs::write(&hooks, existing.to_string()).unwrap();
+    let setup = codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false);
+    codex_hooks::install_kept(paths, &home, &core, &setup.hook_revision.unwrap()).unwrap();
+    assert_eq!(
+        fs::read(codex_hooks::forwarder(&data)).unwrap(),
+        b"fixture core"
+    );
+    let installed = fs::read_to_string(&hooks).unwrap();
+    let installed_hooks: serde_json::Value = serde_json::from_str(&installed).unwrap();
+    assert_eq!(
+        installed_hooks["hooks"]["SessionStart"][0],
+        existing["hooks"]["SessionStart"][0]
+    );
     assert_eq!(
         codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false).state,
         CodexHookSetupState::ApprovalNeeded,

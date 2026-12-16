@@ -86,8 +86,7 @@
   overflow: auto;
 }
 
-.dialogue-setup p,
-.dialogue-setup pre {
+.dialogue-setup p {
   margin-block: 0 var(--space-2);
 }
 
@@ -99,8 +98,10 @@
   cursor: pointer;
 }
 
-.dialogue-setup pre {
-  white-space: pre-wrap;
+.dialogue-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .dialogue-gap {

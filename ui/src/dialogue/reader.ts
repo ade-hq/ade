@@ -6,6 +6,7 @@ import { CoreError, type CoreClient } from "../ipc/client";
 import type {
   Common_CodexDialogueSetup,
   Common_DialogueUnavailable,
+  Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
 import { createFeed } from "./feed";
 
@@ -146,6 +147,28 @@ export function createDialogue(input: {
     }
     if (phase === "failed") showState({ phase: "loading" });
     void load(client, id, epoch);
+  }
+
+  async function configureCodex(
+    change: Common_dialogue_configure_codex_args["change"],
+  ) {
+    const client = input.client();
+    const id = input.terminalId();
+    if (!client) return;
+    const setup = await client.request("dialogue.configure_codex", {
+      terminal_id: id,
+      change,
+    });
+    const current = state();
+    if (
+      client === input.client() &&
+      id === input.terminalId() &&
+      current.phase === "unavailable" &&
+      current.codexSetup
+    ) {
+      epoch += 1;
+      showState({ ...current, codexSetup: setup });
+    }
   }
 
   async function follow() {
@@ -337,5 +360,6 @@ export function createDialogue(input: {
     /** The way back to the newest page. */
     latest: reload,
     retry: reload,
+    configureCodex,
   };
 }
