@@ -4,6 +4,7 @@
 // hello, `core.status`, `events.subscribe` and `terminal.list`, so the
 // window's real core source and top bar render the notice and the question.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { Session_RestoreEntry } from "../src/ipc/wire.generated";
 
 const own = "0.1.0-43+1f2e3d4c5b6a";
 const old = "0.1.0-41+6d8f0a2c4e1b";
@@ -20,6 +21,7 @@ interface FakeDesktop {
   folders: { initial: string; next: string };
   unreadableProjects?: boolean;
   skipFolderTrust?: boolean;
+  restoreSummary?: Session_RestoreEntry[];
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -30,6 +32,7 @@ function fakeDesktop({
   folders,
   unreadableProjects,
   skipFolderTrust,
+  restoreSummary,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -82,6 +85,7 @@ function fakeDesktop({
       ...coreData,
       projects_root: root,
       close_behavior: behavior,
+      restore_summary: restoreSummary,
       limits,
     }),
     "events.subscribe": () => ({
@@ -313,6 +317,106 @@ async function capture(page: Page, info: TestInfo, name: string) {
     fullPage: true,
     animations: "disabled",
   });
+}
+
+for (const locale of ["ru-RU", "en-US"]) {
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1024, height: 768 },
+    { width: 1200, height: 800 },
+    { width: 1440, height: 900 },
+  ]) {
+    test.describe(`Wizard and restore notices at ${viewport.width}px in ${locale}`, () => {
+      test.use({ viewport, locale });
+
+      test("the demo plan is a preview and Tab and Enter open restore notices", async ({
+        page,
+      }, info) => {
+        const captureScreen = async (screen: string) => {
+          const name = `ade-282-${locale}-${viewport.width}-${screen}`;
+          if (viewport.width >= 1024)
+            await expect(page.locator("#projects")).toBeVisible();
+          if (viewport.width >= 1200)
+            await expect(page.locator(".workspace > .sections")).toBeVisible();
+          await capture(page, info, name);
+
+          // At 1024px the sections rail is a modal drawer.
+          if (viewport.width === 1024) {
+            await page.locator(".topbar-menu").click();
+            const drawer = page.locator(".drawer[open]");
+            await expect(drawer).toBeVisible();
+            await capture(page, info, `${name}-drawer`);
+            await page.keyboard.press("Escape");
+            await expect(drawer).toHaveCount(0);
+          }
+        };
+
+        await page.goto("./?data=demo");
+        await page
+          .getByRole("button", { name: /^(New project|Новый проект)$/ })
+          .click();
+        const wizard = page.locator(".wizard");
+        await wizard
+          .getByRole("textbox", { name: /^(Project name|Название)$/ })
+          .fill("Falcon");
+        const next = wizard.getByRole("button", { name: /^(Next|Далее)$/ });
+        for (let step = 0; step < 3; step++) await next.click();
+        await expect(wizard.locator(".wizard-plan")).toBeVisible();
+        await expect(
+          wizard.getByRole("button", {
+            name: /^(Yes, create|Да, создать)$/,
+            includeHidden: true,
+          }),
+        ).toHaveCount(0);
+        await expect(
+          wizard.getByRole("button", { name: /^(Back|Назад)$/ }),
+        ).toBeVisible();
+        await captureScreen("wizard-plan");
+
+        const restoredRole = locale === "ru-RU" ? "Разработка" : "Development";
+        await page.addInitScript(fakeDesktop, {
+          own,
+          old: own,
+          running: 0,
+          folders,
+          restoreSummary: [
+            {
+              role_id: "01a254bc-f780-7001-8001-5eed00000001",
+              project_id: "01a254bc-f780-7002-8002-5eed00000002",
+              terminal_id: "01a254bc-f780-7003-8003-5eed00000003",
+              title: restoredRole,
+              generation: 1,
+              client: "codex",
+              account_label: null,
+              state: "interrupted",
+            },
+          ],
+        } satisfies FakeDesktop);
+        await page.goto("./?data=core");
+
+        const topbar = page.locator(".topbar");
+        const bell = topbar.getByRole("button", {
+          name: /^(Notifications: unread|Уведомления: есть новые)$/,
+        });
+        const panel = page.getByRole("dialog", {
+          name: /^(Notifications|Уведомления)$/,
+        });
+        await expect(bell).toBeVisible();
+        await expect(panel).toBeHidden();
+        await captureScreen("bell");
+        await topbar
+          .getByRole("button", { name: /^(Command palette|Палитра команд)$/ })
+          .focus();
+        await page.keyboard.press("Tab");
+        await expect(bell).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(panel).toBeVisible();
+        await expect(
+          panel.getByText(restoredRole, { exact: true }),
+        ).toBeVisible();
+      });
+    });
+  }
 }
 
 for (const { width, height } of [

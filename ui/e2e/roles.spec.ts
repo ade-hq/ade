@@ -732,8 +732,9 @@ for (const { width, height } of [
         page.getByRole("heading", { name: "Создаём «Сокол»?" }),
       ).toBeFocused();
       await expect(page.getByText("Роли: Разработка, Маркетинг")).toBeVisible();
-      await page.getByRole("button", { name: "Да, создать" }).click();
-      await expect(page.getByText(/проект не создаётся/)).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Да, создать", exact: true }),
+      ).toBeHidden();
 
       // «Отмена» leaves the wizard for the list it was opened from.
       await page.getByRole("button", { name: "Отмена", exact: true }).click();

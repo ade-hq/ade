@@ -1,7 +1,7 @@
 // «Новый проект»: four steps, one
 // question each. On demo data the team step uses the same role form as the
-// project's «Агенты» tab (ADE-10m), and «Да, создать» says that nothing is
-// created. On a core with `create_project` the code step takes a repository
+// project's «Агенты» tab (ADE-10m), and the plan is a preview.
+// On a core with `create_project` the code step takes a repository
 // folder, the agents step the team or one agent, and the plan step is the
 // core's plan and the creation (CoreCreate.tsx, projects.md).
 import {
@@ -26,6 +26,7 @@ import { teamClientIcon } from "../clients/marks";
 import type { Project } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
+import { showPlaceholderControls } from "../shell/placeholder-controls";
 import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import {
@@ -597,13 +598,15 @@ export function NewProject(props: {
                 </button>
               }
             >
-              <button
-                type="button"
-                class="team-confirm"
-                onClick={() => notice.say(text.plan.demo)}
-              >
-                {text.plan.create}
-              </button>
+              <Show when={showPlaceholderControls}>
+                <button
+                  type="button"
+                  class="team-confirm"
+                  onClick={() => notice.say(text.plan.demo)}
+                >
+                  {text.plan.create}
+                </button>
+              </Show>
             </Show>
           </div>
         </Show>

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { showPlaceholderControls } from "./placeholder-controls";
 
-test("later notices only appear inside disabled placeholder controls", () => {
+test("placeholder notices only appear inside disabled placeholder controls", () => {
   expect(showPlaceholderControls).toBe(false);
 
   const src = fileURLToPath(new URL("../", import.meta.url));
@@ -21,7 +21,10 @@ test("later notices only appear inside disabled placeholder controls", () => {
       /<Show when=\{showPlaceholderControls\}>[\s\S]*?<\/Show>/g,
       "",
     );
-    if (/\.later\s*(?:\.|\[)/.test(unguarded))
+    if (
+      /\.later\s*(?:\.|\[)/.test(unguarded) ||
+      /\.plan\s*(?:\.\s*demo\b|\[\s*["']demo["']\s*\])/.test(unguarded)
+    )
       shipped.push(relative(src, path));
   }
   expect(shipped).toEqual([]);
