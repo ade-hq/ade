@@ -35,7 +35,7 @@ import {
   createProjectTerminals,
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
-import { roleStateLabel } from "../core/RoleTabHeader";
+import { roleStateLabel, UnreadMail } from "../core/RoleTabHeader";
 import {
   ProjectsSourceContext,
   singleAgentMode,
@@ -91,6 +91,7 @@ function RosterRow(props: {
   task: RoleTask | null;
   /** What the agent does without a task: the demo's activity. */
   activity: string;
+  unreadMail?: boolean;
 }) {
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
@@ -115,7 +116,9 @@ function RosterRow(props: {
       <span class="agent-mark" data-tone={props.tone} aria-hidden="true">
         {agentShort(props.name)}
       </span>
-      <AgentRowName id={nameId} name={props.name} />
+      <AgentRowName id={nameId} name={props.name}>
+        <UnreadMail shown={props.unreadMail} />
+      </AgentRowName>
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
           <ClientName client={props.client}>{props.model}</ClientName>
@@ -283,6 +286,7 @@ function CoreTabRow(props: {
       account={account() ?? text.noAccount}
       accountMissing={!bound()}
       state={roleStateLabel(props.terminal)}
+      unreadMail={props.terminal.unread_mail}
       task={props.task}
       activity=""
     />

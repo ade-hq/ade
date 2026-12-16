@@ -101,6 +101,7 @@ enum Execution {
 struct ReplyEffects {
     written: Option<Written>,
     closed_tasks: Vec<crate::wire::tasks::TaskSummary>,
+    return_stop: bool,
 }
 
 impl Call {
@@ -453,14 +454,28 @@ impl Service {
             Ok(Execution::Replied) => Ok(None),
             Err(error) => Err(error),
         };
+        if effects.return_stop && matches!(result, Ok(Some(_))) {
+            let (written, response) = tokio::sync::oneshot::channel();
+            effects.written = Some(Box::new(move || {
+                let _ = written.send(());
+            }));
+            // A disconnected caller drops the callback. The return is still committed.
+            let service = self.clone();
+            let actor = caller.clone();
+            tokio::spawn(async move {
+                let _ = response.await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    service.pty.arm_return_stop(&service, &actor)
+                })
+                .await;
+            });
+        }
         match (result, effects.written) {
             (Ok(Some(result)), Some(written)) => {
                 self.finish_answer(connection, id, call.trace, result, Some(written));
             }
             (result, _) => self.finish_call(connection, id, call.trace, result),
         }
-        // A committed close can schedule cleanup even if its connection is gone.
-        // Queue the answer first and keep generation stops off the request path.
         self.spawn_closed_task_reap(&caller, effects.closed_tasks);
     }
 

@@ -146,6 +146,7 @@ pub(crate) struct DispatchPlan {
     pub(crate) mutation: TaskMutation,
     pub(crate) id: String,
     pub(crate) prompt: String,
+    pub(crate) attempt: u64,
 }
 
 pub(crate) fn dispatch(
@@ -463,6 +464,7 @@ pub(crate) fn dispatch(
         mutation,
         id,
         prompt,
+        attempt,
     })
 }
 
@@ -604,6 +606,8 @@ fn notice_at(
         text,
         event_index,
         data: TaskNotice {
+            queued_dispatch_id: None,
+            error: None,
             subject: None,
             event,
             n: None,
@@ -791,7 +795,9 @@ pub(crate) fn recall(
     record::require_open(task)?;
     let root = list
         .iter()
-        .find(|a| a.id == args.assignment_id && a.state == TaskAssignmentState::Open)
+        .find(|a| {
+            Some(&a.id) == args.assignment_id.as_ref() && a.state == TaskAssignmentState::Open
+        })
         .ok_or_else(|| not_holder(task))?;
     if let Some(holder) = caller_holder(caller) {
         let ancestor = list.iter().any(|a| {
@@ -910,6 +916,7 @@ pub(crate) fn reassign(
                 notified = true;
             }
         }
+        super::dispatch_queue::reassign(store, &mut task, &mut mutation, args, at)?;
         let current = list.iter().find(|a| active.as_ref() == Some(&a.id));
         project_holder(&mut task, current, working(store, current)?);
         changes.push((task, mutation));

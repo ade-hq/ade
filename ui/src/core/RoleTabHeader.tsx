@@ -666,13 +666,20 @@ export function RoleTabHeader(props: {
       accountPanel() === "replace" ? replaceAccountId : undefined,
     ),
   );
+  const stopLabel = () =>
+    props.terminal.return_stop_pending ? text.stopNow : text.stop;
   const stopAction = (place: Place) => (
     <RoleAction
-      label={text.stop}
+      label={stopLabel()}
       reason={stopReason()}
       openingReason={place === "menu" ? menu()?.stopReason : undefined}
       run={closeThen(
-        guarded(text.stop, (at) => props.controls.mutateRole("agent.stop", at)),
+        guarded(stopLabel(), (at) =>
+          props.controls.mutateRole("agent.stop", {
+            ...at,
+            ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
+          }),
+        ),
       )}
       compact={place === "lead"}
     />
@@ -699,6 +706,7 @@ export function RoleTabHeader(props: {
             <h5 id={heading} title={props.terminal.title}>
               {props.terminal.title}
             </h5>
+            <UnreadMail shown={props.terminal.unread_mail} />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
@@ -999,6 +1007,11 @@ export function RoleTabHeader(props: {
           </div>
         </form>
       </Show>
+      <Show when={props.terminal.return_stop_pending}>
+        <p class="role-tab-gate" role="status">
+          {text.returnStopPending}
+        </p>
+      </Show>
       <Show when={moveLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">
@@ -1052,7 +1065,11 @@ export function RoleTabHeader(props: {
               else setPending(undefined);
             }}
           >
-            <p>{text.confirmDetail(action().label)}</p>
+            <p>
+              {action().label === text.stopNow
+                ? text.returnStopWarning
+                : text.confirmDetail(action().label)}
+            </p>
             <button
               type="button"
               class="danger"
@@ -1125,6 +1142,19 @@ export function RoleTabHeader(props: {
         </div>
       </Show>
     </section>
+  );
+}
+
+export function UnreadMail(props: { shown?: boolean }) {
+  return (
+    <Show when={props.shown}>
+      <span
+        class="unread-mail-mark"
+        title={text.unreadMail}
+        role="img"
+        aria-label={text.unreadMail}
+      />
+    </Show>
   );
 }
 

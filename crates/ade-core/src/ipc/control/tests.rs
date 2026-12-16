@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod matrix;
+mod return_dispatch;
 
 const BOUND: Duration = Duration::from_secs(10);
 const FEATURES: &[&str] = &[
@@ -52,6 +53,8 @@ struct Launch {
     pid: u32,
     env: Environment,
     session: String,
+    args: Vec<String>,
+    input_bytes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 struct Core {
@@ -115,16 +118,21 @@ impl Core {
                 }
                 let session = args
                     .windows(2)
-                    .find(|arg| arg[0] == "--session-id")
+                    .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
                     .unwrap()[1]
                     .clone();
+                let input_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 send.send(Launch {
                     pid: ctx.pid(),
                     env: ctx.environment().clone(),
                     session,
+                    args,
+                    input_bytes: input_bytes.clone(),
                 })
                 .unwrap();
-                while let Ok(Event::Input(_)) = ctx.next_event(true, BOUND) {}
+                while let Ok(Event::Input(bytes)) = ctx.next_event(true, BOUND) {
+                    input_bytes.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+                }
             }),
         );
         let mut env = platform.shells.base_environment(false).unwrap().env;

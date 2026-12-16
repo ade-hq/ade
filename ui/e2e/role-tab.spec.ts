@@ -282,6 +282,9 @@ function coreBridge({
               case "terminal.list":
                 reply(frame.id, { terminals });
                 break;
+              case "role.list":
+                reply(frame.id, { roles: [] });
+                break;
               case "worktree.list":
                 reply(frame.id, { worktrees: [] });
                 break;
@@ -2280,3 +2283,68 @@ test.describe("account move", () => {
     ).toBe(2);
   });
 });
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`return stop and queued mail at ${width}px`, async ({ page }, info) => {
+    const returned: Common_Terminal = {
+      ...terminal,
+      state: "running",
+      exit: null,
+      survivors: "none",
+      return_stop_pending: true,
+      unread_mail: true,
+      agent: { ...terminal.agent!, state: "running" },
+    };
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: returned,
+      epoch,
+      at,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await expect(header.getByText("Ожидает остановки")).toBeVisible();
+    await expect(
+      header.getByRole("img", { name: "Непрочитанные сообщения" }),
+    ).toBeVisible();
+    if (width !== 390) {
+      await expect(
+        page.getByRole("navigation", { name: "Проекты" }),
+      ).toBeVisible();
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`return-stop-unread-${width}.png`),
+      animations: "disabled",
+    });
+
+    const stop = header.getByRole("button", {
+      name: "Остановить сейчас",
+      exact: true,
+    });
+    if (!(await stop.isVisible())) {
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+    }
+    await stop.click();
+    await expect(
+      header.getByText(
+        "При остановке сейчас черновик или запрос из очереди может потеряться.",
+      ),
+    ).toBeVisible();
+
+    await page.goto("/?section=agents");
+    await expect(
+      page.getByRole("img", { name: "Непрочитанные сообщения" }),
+    ).toBeVisible();
+    await shot(page, {
+      path: info.outputPath(`agents-unread-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}

@@ -334,6 +334,8 @@ fn final_notice(
         "failed"
     };
     let notice = TaskNotice {
+        queued_dispatch_id: None,
+        error: None,
         subject: Some(TaskSubjectRef::Commit { head: head.into() }),
         event: TaskNoticeEvent::CiFinal,
         n: Some(super::unsigned(n)?),

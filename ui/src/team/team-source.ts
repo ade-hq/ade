@@ -10,6 +10,7 @@ import type {
   Common_sprint_preview_result,
   Common_TaskBoard,
   Common_TaskEvent,
+  Common_TaskDetail,
   Common_task_create_args,
   Common_task_events_result,
   Common_task_update_args,
@@ -379,6 +380,7 @@ export interface Task {
   board?: Common_TaskBoard;
   commentCount?: number;
   activity?: readonly Common_TaskEvent[];
+  queuedDispatches?: Common_TaskDetail["queued_dispatches"];
   olderActivity?: number | null;
   title: string;
   step: TaskStep;

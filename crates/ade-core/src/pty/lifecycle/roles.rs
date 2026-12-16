@@ -38,7 +38,7 @@ pub(super) struct RoleLaunch {
     pub(super) account: Option<AccountBinding>,
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
-    task_start: Option<TaskStart>,
+    pub(super) task_start: Option<TaskStart>,
     pub(super) approval: Option<LaunchApproval>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
@@ -58,7 +58,7 @@ pub(super) struct RoleLaunch {
 }
 
 impl RoleLaunch {
-    fn approval_check(
+    pub(super) fn approval_check(
         &self,
         receipt: &Receipt,
         approval_id: Option<&str>,
@@ -81,12 +81,13 @@ impl RoleLaunch {
     }
 }
 
-struct TaskStart {
-    caller: crate::ipc::Caller,
-    args: crate::wire::tasks::TaskAssignArgs,
-    subject: Option<crate::wire::tasks::TaskSubject>,
-    prompt: String,
-    review_pool: Option<crate::tasks::independence::Pool>,
+pub(super) struct TaskStart {
+    pub(super) caller: crate::ipc::Caller,
+    pub(super) args: crate::wire::tasks::TaskAssignArgs,
+    pub(super) subject: Option<crate::wire::tasks::TaskSubject>,
+    pub(super) prompt: String,
+    pub(super) review_pool: Option<crate::tasks::independence::Pool>,
+    pub(super) queued: Option<(String, String)>,
 }
 
 pub(super) struct LaunchOptions<'a> {
@@ -503,6 +504,7 @@ impl Manager {
                     subject,
                     prompt: planned.prompt,
                     review_pool,
+                    queued: None,
                 })
             })
             .transpose()?;
@@ -865,6 +867,44 @@ impl Manager {
                 .flatten()
                 .and_then(|worktree| worktree.task);
             let receipt = role_receipt(receipt, &row, &role, task);
+            if let Some(stop) = stop {
+                let owner = matches!(
+                    receipt.request.principal.kind,
+                    crate::wire::common::PrincipalKind::Owner
+                        | crate::wire::common::PrincipalKind::Phone
+                );
+                if stop.stop_now && !owner {
+                    return Err(crate::ipc::control::grants::denied(
+                        receipt.request.principal.set,
+                        "agent.stop",
+                        "outside_scope",
+                    ));
+                }
+                if !stop.stop_now
+                    && session.running().is_some()
+                    && store
+                        .return_stop(&row.id, row.generation)
+                        .map_err(store_failure)?
+                        .is_some()
+                {
+                    let terminal = self.load_view(service, &store, row)?;
+                    let mut role = role;
+                    self.live_role_view(&store, &mut role);
+                    let response = object(StopResult {
+                        role,
+                        terminal,
+                        outcome: StopOutcome::Pending,
+                    });
+                    return Ok(receipt
+                        .admit_completed(
+                            &mut store,
+                            &progress,
+                            &[],
+                            &Completion::Succeeded(response.clone()),
+                        )?
+                        .unwrap_or(response));
+                }
+            }
             let checked = approval
                 .map(|(service, request)| {
                     service
@@ -1198,7 +1238,28 @@ impl Manager {
                     ));
                 }
                 crate::tasks::returns::check_subject(&task, start.subject.as_ref())?;
-                let planned = task_dispatch_for_start(
+                let queued = start
+                    .queued
+                    .as_ref()
+                    .map(|(id, revision)| {
+                        let queued = store
+                            .queued_dispatch(id)
+                            .map_err(store_failure)?
+                            .filter(|queued| &queued.approval_revision == revision)
+                            .ok_or_else(|| crate::tasks::chain::conflict("changed"))?;
+                        let caller = crate::tasks::dispatch_queue::caller(
+                            &store,
+                            &queued,
+                            &role.project_id,
+                        )?;
+                        if queued.target_generation + 1 != row.generation || caller != start.caller
+                        {
+                            return Err(crate::tasks::chain::conflict("changed"));
+                        }
+                        Ok(queued.view)
+                    })
+                    .transpose()?;
+                let mut planned = task_dispatch_for_start(
                     &store,
                     &start.caller,
                     &start.args,
@@ -1210,6 +1271,41 @@ impl Manager {
                 )?;
                 if planned.prompt != start.prompt {
                     return Err(crate::tasks::chain::conflict("changed"));
+                }
+                if let Some(mut queued) = queued {
+                    if queued.attempt != planned.attempt {
+                        return Err(crate::tasks::chain::conflict("changed"));
+                    }
+                    crate::tasks::chain::notice(
+                        &mut planned.mutation,
+                        Some(TaskHolder::Role {
+                            role_id: role.id.clone(),
+                        }),
+                        crate::wire::tasks::TaskNoticeEvent::Dispatched,
+                        &planned.id,
+                        None,
+                        planned.prompt.clone(),
+                    );
+                    queued.state = crate::wire::tasks::TaskDispatchQueueState::Admitted;
+                    queued.reason = None;
+                    queued.assignment_id = Some(planned.id.clone());
+                    crate::tasks::dispatch_queue::update(
+                        &mut task,
+                        &mut planned.mutation,
+                        queued,
+                        now(),
+                    );
+                    planned.mutation.writes.push(
+                        crate::store::tasks::TaskWrite::DispatchLaunchReceipt(
+                            start.queued.as_ref().ok_or_else(internal)?.0.clone(),
+                            receipt
+                                .as_ref()
+                                .ok_or_else(internal)?
+                                .request
+                                .op_id
+                                .to_string(),
+                        ),
+                    );
                 }
                 Some((task, planned))
             } else {
@@ -1241,6 +1337,31 @@ impl Manager {
                     LaunchApproval::require_planned_account(&terms, account.as_ref())?;
                     Some(checked)
                 }
+            } else {
+                None
+            };
+            let _dispatch_fence = if task_start
+                .as_ref()
+                .is_some_and(|start| start.queued.is_some())
+            {
+                let principal = &receipt.as_ref().ok_or_else(internal)?.request.principal;
+                if principal.kind == crate::wire::common::PrincipalKind::Phone
+                    && !service
+                        .lan
+                        .devices()
+                        .devices
+                        .iter()
+                        .any(|device| Some(&device.id) == principal.device_id.as_ref())
+                {
+                    return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
+                }
+                Some(
+                    service
+                        .lan
+                        .fence
+                        .pass(principal)
+                        .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?,
+                )
             } else {
                 None
             };
@@ -2047,7 +2168,7 @@ fn finish_role_failure(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn task_dispatch_for_start(
+pub(super) fn task_dispatch_for_start(
     store: &Store,
     caller: &crate::ipc::Caller,
     args: &crate::wire::tasks::TaskAssignArgs,

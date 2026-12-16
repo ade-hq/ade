@@ -7,6 +7,11 @@ use crate::wire::tasks::*;
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
     Assign(Box<TaskAssignment>),
+    QueueDispatch(Box<super::dispatch_queue::QueuedDispatch>),
+    DispatchLaunchReceipt(String, String),
+    UpdateDispatch(Box<TaskQueuedDispatch>),
+    ReassignDispatch(Box<super::dispatch_queue::QueuedDispatch>),
+    ReturnStop(String, u64, u64, u64),
     End(String, TaskAssignmentEnd),
     Generation(String, TaskGeneration),
     Reassign(String, TaskHolder, Millis),
@@ -44,6 +49,25 @@ pub(in crate::store) fn apply(
 ) -> Result<(), StoreError> {
     for write in &mutation.writes {
         match write {
+            TaskWrite::ReturnStop(terminal, generation, owner_input, observation) => {
+                connection.execute(
+                    "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![terminal, integer(*generation)?, integer(*owner_input)?, integer(*observation)?],
+                )?;
+            }
+            TaskWrite::DispatchLaunchReceipt(dispatch, receipt) => {
+                connection.execute("UPDATE task_dispatch_queue SET launch_op_id = ?2 WHERE op_id = ?1 AND state = 'admitted'", params![dispatch, receipt])?;
+            }
+            TaskWrite::QueueDispatch(dispatch) => {
+                super::dispatch_queue::insert(connection, dispatch)?
+            }
+            TaskWrite::UpdateDispatch(dispatch) => {
+                super::dispatch_queue::update(connection, dispatch)?
+            }
+            TaskWrite::ReassignDispatch(dispatch) => {
+                super::dispatch_queue::reassign(connection, dispatch)?
+            }
             TaskWrite::Assign(assignment) => {
                 let (role, session) = holder_columns(Some(&assignment.holder));
                 let continues = assignment.continues.as_ref();
@@ -413,6 +437,7 @@ pub(in crate::store) fn remove_holders(
     at: Millis,
 ) -> Result<(), StoreError> {
     use crate::wire::tasks::TaskAssignmentEndReason;
+    super::dispatch_queue::withdraw_removed(connection, project, role, at)?;
     let rows = read_many(
         connection,
         "SELECT a.id, a.task_id, t.project_id, t.key FROM task_assignments a
@@ -482,6 +507,8 @@ pub(in crate::store) fn remove_holders(
                 event_index: 0,
                 data: TaskNotice {
                     event: TaskNoticeEvent::Withdrawn,
+                    queued_dispatch_id: None,
+                    error: None,
                     n: None,
                     subject: None,
                     assignment_id: Some(assignment.clone()),
@@ -547,7 +574,7 @@ pub(in crate::store) fn end_generation(
     let start_failed: Option<String> = read_one(connection,
         "SELECT json_extract(o.scope, '$.task') FROM generations g JOIN operations o ON o.op_id = g.op_id
          WHERE g.terminal_id = ?1 AND g.n = ?2 AND g.state = 'spawning'
-             AND o.op = 'agent.start' AND json_extract(o.scope, '$.task') IS NOT NULL",
+             AND o.op IN ('agent.start', 'task.dispatch') AND json_extract(o.scope, '$.task') IS NOT NULL",
         params![generation.terminal_id, number], |row| Ok(row.get(0)?))?;
     let rows = read_many(connection,
         "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.worker_ended,
@@ -608,6 +635,8 @@ pub(in crate::store) fn end_generation(
                 event_index: 0,
                 data: TaskNotice {
                     event: notice,
+                    queued_dispatch_id: None,
+                    error: None,
                     n: None,
                     subject: None,
                     assignment_id: Some(id),

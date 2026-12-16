@@ -468,6 +468,7 @@ pub(crate) fn close_with_receipt(
             format!("{} was closed.", task.summary.key),
         );
     }
+    super::dispatch_queue::withdraw(store, task, &mut mutation, at)?;
     Ok(mutation)
 }
 

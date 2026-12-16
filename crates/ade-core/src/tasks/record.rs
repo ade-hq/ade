@@ -68,6 +68,9 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         assignments: store
             .task_assignments(&task.summary.id)
             .map_err(|_| internal())?,
+        queued_dispatches: store
+            .task_dispatches(&task.summary.id)
+            .map_err(|_| internal())?,
         summary: task.summary,
         body: task.body,
         words: task.words,
@@ -442,6 +445,7 @@ pub(crate) fn update(
 pub(crate) fn result(task: &TaskRecord, assignment_id: Option<String>) -> TaskResult {
     TaskResult {
         task: task.summary.clone(),
+        queued_dispatch: None,
         assignment_id,
         receipt_id: None,
     }
@@ -521,7 +525,7 @@ fn validate_body(body: &str) -> Result<(), TaskFault> {
     Ok(())
 }
 
-pub(super) fn actor(caller: &Caller) -> Result<TaskActor, TaskFault> {
+pub(crate) fn actor(caller: &Caller) -> Result<TaskActor, TaskFault> {
     match caller {
         Caller::Owner => Ok(TaskActor::Owner),
         Caller::Role {
@@ -531,8 +535,8 @@ pub(super) fn actor(caller: &Caller) -> Result<TaskActor, TaskFault> {
             ..
         } => Ok(TaskActor::Role {
             role_id: role_id.clone(),
-            terminal_id: terminal_id.clone(),
-            generation: *generation,
+            terminal_id: Some(terminal_id.clone()),
+            generation: Some(*generation),
         }),
         Caller::Cli {
             session: Some(session),

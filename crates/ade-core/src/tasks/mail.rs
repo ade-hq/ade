@@ -316,11 +316,25 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
     }
 }
 
+pub(crate) fn role_unread_on_read(
+    service: &Service,
+    store: &Store,
+    role: &str,
+) -> std::result::Result<bool, crate::store::StoreError> {
+    Ok(store
+        .role_queued_mail(role)?
+        .iter()
+        .any(|mail| reach(service, store, mail) == TaskMailDeliveryReach::OnRead))
+}
+
 /// Publish a change of the task feature with the reach a message has now.
 pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionData) {
     let mail = matches!(data, SubscriptionData::MailUpdated(_));
     if let SubscriptionData::MailUpdated(update) = &mut data {
         update.message.delivery.reach = reach(service, store, &update.message);
+        if let TaskMailbox::Role { role_id } = &update.message.to {
+            service.pty.publish_role_mail(service, store, role_id);
+        }
     }
     service.hub.publish(data, None);
     if mail {
@@ -606,7 +620,7 @@ pub(super) fn asker(store: &Store, from: &TaskActor) -> Option<(String, Option<S
             ..
         } => {
             let (_, title, _) = store.mail_role(role_id).ok()??;
-            Some((title, Some(terminal_id.clone())))
+            Some((title, terminal_id.clone()))
         }
         TaskActor::Cli { session } => Some((session.clone(), None)),
         TaskActor::Owner | TaskActor::Core => None,

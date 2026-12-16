@@ -6,6 +6,7 @@ pub(crate) mod ci_receipts;
 pub(crate) mod clock_claims;
 pub(crate) mod close;
 pub(crate) mod coverage;
+pub(crate) mod dispatch_queue;
 pub(crate) mod ended;
 pub(crate) mod independence;
 pub(crate) mod mail;

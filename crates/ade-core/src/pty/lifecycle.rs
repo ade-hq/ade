@@ -4,8 +4,10 @@
 mod gates;
 mod handovers;
 mod moves;
+mod queued_dispatch;
 mod reap;
 mod roles;
+pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::window_close;
 
 pub(crate) use gates::{GateClock, GateScope};
@@ -64,7 +66,7 @@ const DEFAULT_SIZE: Size = Size {
 const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 const RECORD_INTERVAL: Duration = Duration::from_secs(10);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
-type SharedStore = Arc<Mutex<Store>>;
+pub(super) type SharedStore = Arc<Mutex<Store>>;
 
 struct Location {
     cwd: CanonicalPath,
@@ -728,6 +730,7 @@ impl Manager {
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             turn_end: Mutex::new(None),
+            return_stop: Mutex::default(),
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             sign_in_account,
@@ -1039,7 +1042,7 @@ impl Manager {
             .take();
     }
 
-    fn finalize(
+    pub(super) fn finalize(
         &self,
         service: &Service,
         store: &Mutex<Store>,
@@ -1378,6 +1381,12 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         .pty
                         .stopping
                         .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return None;
+                }
+                if service
+                    .pty
+                    .try_return_stop(&service, &store, &session, &process)
                 {
                     return None;
                 }

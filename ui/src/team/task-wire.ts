@@ -699,6 +699,7 @@ export function detailTask(
   return {
     ...base,
     activity: parts.events,
+    queuedDispatches: detail.queued_dispatches,
     olderActivity: parts.olderActivity,
     handoffs: handoffsOf(detail, parts.events),
     messages: threadOf(parts.mail),

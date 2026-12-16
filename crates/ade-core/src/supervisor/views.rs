@@ -283,6 +283,8 @@ pub(crate) fn terminal(
         accounts: None,
         account_move_blocked: None,
         restore_limit: None,
+        return_stop_pending: false,
+        unread_mail: false,
         output_epoch: current.map_or_else(
             || row.id.clone(),
             |generation| generation.core_instance.clone(),

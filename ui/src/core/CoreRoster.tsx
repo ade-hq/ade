@@ -28,7 +28,7 @@ import {
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
-import { roleStateLabel } from "./RoleTabHeader";
+import { roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -143,7 +143,9 @@ function RoleRow(props: {
         {agentShort(title())}
       </span>
       <span class="agent-row-identity">
-        <AgentRowName id={nameId} name={title()} />
+        <AgentRowName id={nameId} name={title()}>
+          <UnreadMail shown={props.terminal.unread_mail} />
+        </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} id={controlId} />}
         </Show>

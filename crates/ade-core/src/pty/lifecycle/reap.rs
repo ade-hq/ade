@@ -305,6 +305,13 @@ impl Manager {
         let Some(process) = session.running() else {
             return Ok(None);
         };
+        if store
+            .return_stop(&session.id, process.generation)
+            .map_err(store_failure)?
+            .is_some()
+        {
+            return Ok(Some(Reaped::Keep(Reason::Busy, None)));
+        }
         let rest = store
             .claude_generation(&session.id, process.generation)
             .map_err(store_failure)?;

@@ -1352,6 +1352,8 @@ export type Common_Terminal = {
   attached: number;
   position: number;
   created_at: Common_Timestamp;
+  return_stop_pending?: boolean;
+  unread_mail?: boolean;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   account_move_blocked?: Common_AccountMoveBlocked;
@@ -1490,13 +1492,14 @@ export type Common_adapter_relaunch_result = {
 export type Common_adapter_stop_args = {
   role_id: Common_Uuid7;
   expect_generation: number;
+  stop_now?: boolean;
   grace_ms?: number;
 };
 
 export type Common_adapter_stop_result = {
   role: Common_AdapterRole;
   terminal: Common_Terminal;
-  outcome: "graceful" | "forced" | "already_exited";
+  outcome: "graceful" | "forced" | "already_exited" | "pending";
 };
 
 export type Common_adapter_usage_args = {
@@ -2156,6 +2159,7 @@ export type Common_task_create_args = {
 };
 
 export type Common_task_result = {
+  queued_dispatch?: Common_TaskQueuedDispatch;
   task: Common_TaskSummary;
   assignment_id?: Common_Uuid7;
   receipt_id?: Common_Uuid7;
@@ -2268,9 +2272,10 @@ export type Common_task_return_args = {
 };
 
 export type Common_task_recall_args = {
-  assignment_id: Common_Uuid7;
+  assignment_id?: Common_Uuid7;
+  queued_dispatch_id?: Common_Uuid7;
   why: Common_TaskText;
-};
+} & (unknown | unknown);
 
 export type Common_task_reassign_args = {
   project_id: Common_Uuid7;
@@ -3827,6 +3832,7 @@ export type Common_TaskDetail = {
   words: Common_TaskWords[];
   max_review_rounds: number;
   created_by: Common_TaskActor;
+  queued_dispatches?: Common_TaskQueuedDispatch[];
   assignments: Common_TaskAssignment[];
   reviews: Common_TaskReviewReceipt[];
   verifications: Common_TaskFixVerification[];
@@ -3846,6 +3852,8 @@ export type Common_TaskEvent = {
     | "created"
     | "updated"
     | "dispatched"
+    | "dispatch_queued"
+    | "dispatch_settled"
     | "returned"
     | "withdrawn"
     | "session_changed"
@@ -3866,6 +3874,7 @@ export type Common_TaskEvent = {
   by: Common_TaskActor;
   at: Common_Timestamp;
   data: {
+    queued_dispatch?: Common_TaskQueuedDispatch;
     board?: Common_TaskBoard;
     comment?: Common_TaskCommentBody;
     assignment_id?: Common_Uuid7;
@@ -3912,6 +3921,21 @@ export type Common_TaskWords = {
   text: string;
   said_at?: Common_Timestamp;
   source?: string;
+};
+
+export type Common_TaskQueuedDispatch = {
+  op_id: Common_Uuid7;
+  task_id: Common_Uuid7;
+  dispatcher: Common_TaskActor;
+  target_role_id: Common_Uuid7;
+  purpose: "work" | "review";
+  attempt: number;
+  created_at: Common_Timestamp;
+  superseded_at: Common_Timestamp | null;
+  state: "queued" | "admitted" | "refused" | "withdrawn" | "superseded";
+  reason?: "author_running" | "approval_pending";
+  assignment_id?: Common_Uuid7;
+  error?: Common_ErrorV1;
 };
 
 export type Common_TaskCommentBody = string;
@@ -5182,8 +5206,8 @@ export type Common_TaskActor =
   | {
       kind: "role";
       role_id: Common_Uuid7;
-      terminal_id: Common_Uuid7;
-      generation: number;
+      terminal_id?: Common_Uuid7;
+      generation?: number;
     }
   | {
       kind: "cli";
@@ -5358,6 +5382,20 @@ export type Common_TaskClose = {
 
 export type Common_TaskPullRequestUrl = string;
 
+export type Common_ErrorV1 = Common_Error & {
+  code?:
+    | Common_ErrorCode
+    | Common_AccountErrorCode
+    | Common_AdapterErrorCode
+    | Common_CreationErrorCode
+    | Common_TaskErrorCodeExceptWorktreeDirty;
+} & unknown &
+  unknown &
+  unknown &
+  Common_DetailsByCode &
+  Common_TaskDetailsByCode &
+  unknown;
+
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;
   tasks: Common_SprintOutcomeTask[];
@@ -5386,8 +5424,11 @@ export type Common_TaskCiChecks =
 
 export type Common_TaskNotice = {
   subject?: Common_TaskSubjectRef;
+  queued_dispatch_id?: Common_Uuid7;
+  error?: Common_ErrorV1;
   event:
     | "dispatched"
+    | "dispatch_settled"
     | "hand_in"
     | "verdict"
     | "withdrawn"
@@ -5825,6 +5866,60 @@ export type Common_TaskVendor =
   | "zhipu"
   | "unknown";
 
+export type Common_AccountErrorCode =
+  | "no_account"
+  | "account_unusable"
+  | "home_not_a_directory"
+  | "home_taken"
+  | "client_not_installed"
+  | "single_account_client"
+  | "move_in_progress"
+  | "no_move_target"
+  | "metered_target"
+  | "move_not_supported"
+  | "projection_needs_confirm"
+  | "projection_failed";
+
+export type Common_AdapterErrorCode =
+  | "role_running"
+  | "single_agent_project"
+  | "not_resumable"
+  | "session_busy"
+  | "role_tab"
+  | "not_idle";
+
+export type Common_CreationErrorCode =
+  | "plan_changed"
+  | "folder_not_empty"
+  | "folder_taken"
+  | "registered_before"
+  | "creation_in_progress"
+  | "creation_cancelled"
+  | "creation_finished"
+  | "creation_running";
+
+export type Common_TaskErrorCodeExceptWorktreeDirty =
+  | "future_time"
+  | "not_holder"
+  | "task_closed"
+  | "task_busy"
+  | "stale_head"
+  | "role_busy"
+  | "not_independent"
+  | "round_limit"
+  | "merge_refused";
+
+export type Common_TaskDetailsByCode = unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown;
+
 export type Common_SprintOutcomeTask = {
   task_id: Common_Uuid7;
   key: Common_TaskKey;
@@ -5962,52 +6057,6 @@ export type Common_RelaunchMoveFailureDetails = {
   lost?: Common_AccountMoveLosses;
 };
 
-export type Common_ErrorV1 = Common_Error & {
-  code?:
-    | Common_ErrorCode
-    | Common_AccountErrorCode
-    | Common_AdapterErrorCode
-    | Common_CreationErrorCode
-    | Common_TaskErrorCodeExceptWorktreeDirty;
-} & unknown &
-  unknown &
-  unknown &
-  Common_DetailsByCode &
-  Common_TaskDetailsByCode &
-  unknown;
-
-export type Common_AdapterErrorCode =
-  | "role_running"
-  | "single_agent_project"
-  | "not_resumable"
-  | "session_busy"
-  | "role_tab"
-  | "not_idle";
-
-export type Common_AccountErrorCode =
-  | "no_account"
-  | "account_unusable"
-  | "home_not_a_directory"
-  | "home_taken"
-  | "client_not_installed"
-  | "single_account_client"
-  | "move_in_progress"
-  | "no_move_target"
-  | "metered_target"
-  | "move_not_supported"
-  | "projection_needs_confirm"
-  | "projection_failed";
-
-export type Common_CreationErrorCode =
-  | "plan_changed"
-  | "folder_not_empty"
-  | "folder_taken"
-  | "registered_before"
-  | "creation_in_progress"
-  | "creation_cancelled"
-  | "creation_finished"
-  | "creation_running";
-
 export type Common_ControlReceiptRequester =
   | {
       kind: "role";
@@ -6068,25 +6117,3 @@ export type Common_TaskErrorCode =
   | "not_independent"
   | "round_limit"
   | "merge_refused";
-
-export type Common_TaskErrorCodeExceptWorktreeDirty =
-  | "future_time"
-  | "not_holder"
-  | "task_closed"
-  | "task_busy"
-  | "stale_head"
-  | "role_busy"
-  | "not_independent"
-  | "round_limit"
-  | "merge_refused";
-
-export type Common_TaskDetailsByCode = unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown &
-  unknown;

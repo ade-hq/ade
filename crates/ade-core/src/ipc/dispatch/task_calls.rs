@@ -49,6 +49,9 @@ impl Service {
         if let Some(commit) = effects.written {
             commit();
         }
+        if effects.return_stop {
+            self.pty.arm_return_stop(self, caller);
+        }
         self.spawn_closed_task_reap(caller, effects.closed_tasks);
         Ok(result)
     }
@@ -148,7 +151,14 @@ impl Service {
                 call.trace.op_id.as_deref().ok_or_else(internal)?,
                 &call.args,
             )?;
-            return self.dispatch_review(&store, caller, op, request, receipt);
+            return self.dispatch_review(
+                &store,
+                caller,
+                op,
+                request,
+                receipt,
+                &mut effects.return_stop,
+            );
         }
         if matches!(
             request,
@@ -184,14 +194,7 @@ impl Service {
                 call.trace.op_id.as_deref().ok_or_else(internal)?,
                 &call.args,
             )?;
-            return self.dispatch_journal(
-                &store,
-                caller,
-                op,
-                request,
-                receipt,
-                &mut effects.closed_tasks,
-            );
+            return self.dispatch_journal(&store, caller, op, request, receipt, effects);
         }
         let policy_project = match request {
             Request::TaskCreate(request) => {
@@ -570,7 +573,7 @@ impl Service {
         op: &str,
         request: &Request,
         mut receipt: receipts::Receipt,
-        closed_tasks: &mut Vec<TaskSummary>,
+        effects: &mut ReplyEffects,
     ) -> Result<JsonObject, TaskFault> {
         if !matches!(request, Request::TaskReturn(_)) {
             tasks::require_planner(caller, op)?;
@@ -587,12 +590,33 @@ impl Service {
                 Request::TaskReopen(call) => (&call.args.task_id, None),
                 Request::TaskUpdate(call) => (&call.args.task_id, call.args.worktree_id.as_deref()),
                 Request::TaskRecall(call) => {
+                    if let Some(id) = &call.args.queued_dispatch_id {
+                        let entry = store
+                            .queued_dispatch(id)
+                            .map_err(|_| internal())?
+                            .ok_or_else(|| tasks::missing(caller, op, "queued_dispatch", id))?;
+                        let mut task = chain::find(&store, caller, op, &entry.view.task_id)?;
+                        let (mutation, view) = tasks::dispatch_queue::recall(
+                            &store,
+                            caller,
+                            &mut task,
+                            entry.view,
+                            &call.args.why,
+                        )?;
+                        let mut result = record::result(&task, None);
+                        result.queued_dispatch = Some(view);
+                        return self.complete_task(
+                            &mut store,
+                            receipt,
+                            &result,
+                            &[Change::MutateTask(&task, &mutation)],
+                        );
+                    }
+                    let assignment = call.args.assignment_id.as_deref().ok_or_else(internal)?;
                     let id = store
-                        .task_for_assignment(&call.args.assignment_id)
+                        .task_for_assignment(assignment)
                         .map_err(|_| internal())?
-                        .ok_or_else(|| {
-                            tasks::missing(caller, op, "assignment", &call.args.assignment_id)
-                        })?;
+                        .ok_or_else(|| tasks::missing(caller, op, "assignment", assignment))?;
                     let mut task = chain::find(&store, caller, op, &id)?;
                     let list = chain::assignments(&store, &task)?;
                     let mutation =
@@ -600,7 +624,7 @@ impl Service {
                     return self.complete_task(
                         &mut store,
                         receipt,
-                        &record::result(&task, Some(call.args.assignment_id.clone())),
+                        &record::result(&task, Some(assignment.to_owned())),
                         &[Change::MutateTask(&task, &mutation)],
                     );
                 }
@@ -797,7 +821,47 @@ impl Service {
                         continues: args.continues.clone(),
                         same_maker: args.same_maker.clone(),
                     };
-                    let plan = chain::dispatch(
+                    let returning =
+                        tasks::dispatch_queue::returning(&store, role.as_ref(), args.purpose)?;
+                    if let Some(terminal) = returning.as_ref() {
+                        let plan = chain::dispatch(
+                            &store,
+                            &mut task.clone(),
+                            chain::Dispatch {
+                                caller,
+                                op,
+                                args: &assignment,
+                                to: args.to.clone(),
+                                role: role.as_ref(),
+                                launch: Some(terminal),
+                                subject,
+                                review_pool: review_pool.as_ref(),
+                                at,
+                            },
+                        )?;
+                        let mut mutation = crate::store::tasks::TaskMutation::default();
+                        tasks::dispatch_queue::supersede(&store, &mut task, &mut mutation, at)?;
+                        let dispatcher = record::actor(caller)?;
+                        let dispatch = tasks::dispatch_queue::new_dispatch(
+                            &receipt,
+                            args,
+                            terminal,
+                            dispatcher,
+                            plan.attempt,
+                            at,
+                        )?;
+                        let pending = dispatch.view.clone();
+                        tasks::dispatch_queue::added(&mut task, &mut mutation, dispatch, at);
+                        let mut result = record::result(&task, None);
+                        result.queued_dispatch = Some(pending);
+                        return self.complete_task(
+                            &mut store,
+                            receipt,
+                            &result,
+                            &[Change::MutateTask(&task, &mutation)],
+                        );
+                    }
+                    let mut plan = chain::dispatch(
                         &store,
                         &mut task,
                         chain::Dispatch {
@@ -812,10 +876,11 @@ impl Service {
                             at,
                         },
                     )?;
+                    tasks::dispatch_queue::supersede(&store, &mut task, &mut plan.mutation, at)?;
                     (plan.mutation, Some(plan.id))
                 }
                 Request::TaskReturn(call) => {
-                    let (mutation, id) = returns::return_task(
+                    let (mut mutation, id) = returns::return_task(
                         &store,
                         caller,
                         &mut task,
@@ -823,6 +888,8 @@ impl Service {
                         ready_checkout,
                         at,
                     )?;
+                    effects.return_stop =
+                        self.pty.record_return_stop(&store, caller, &mut mutation)?;
                     (mutation, Some(id))
                 }
                 Request::TaskUpdate(call) => {
@@ -868,7 +935,7 @@ impl Service {
                 changes,
             )?;
             if matches!(request, Request::TaskClose(_)) && !changes.is_empty() {
-                closed_tasks.push(task.summary);
+                effects.closed_tasks.push(task.summary);
             }
             return Ok(result);
         }
@@ -1009,6 +1076,7 @@ impl Service {
         op: &str,
         request: &Request,
         receipt: receipts::Receipt,
+        return_stop: &mut bool,
     ) -> Result<JsonObject, TaskFault> {
         let id = match request {
             Request::ReviewSubmit(call) => &call.args.task_id,
@@ -1123,7 +1191,7 @@ impl Service {
             let (mutation, result) = match (request, planned?) {
                 (Request::ReviewSubmit(call), ReviewObservation::Submission(files, covers)) => {
                     let list = chain::assignments(&store, &task)?;
-                    reviews::submit(
+                    let (mut mutation, result) = reviews::submit(
                         &store,
                         caller,
                         &mut task,
@@ -1131,7 +1199,9 @@ impl Service {
                         &list,
                         (files, covers),
                         now(),
-                    )?
+                    )?;
+                    *return_stop = self.pty.record_return_stop(&store, caller, &mut mutation)?;
+                    (mutation, result)
                 }
                 (_, ReviewObservation::Verification(verification)) => {
                     let (updated, mutation, result) = *verification;

@@ -389,7 +389,7 @@ impl Manager {
     }
 }
 
-pub(super) fn check_resume_limit(
+pub(in crate::pty::lifecycle) fn check_resume_limit(
     service: &Service,
     store: &Store,
     row: &TerminalRecord,

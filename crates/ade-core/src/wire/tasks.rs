@@ -119,8 +119,10 @@ pub enum TaskActor {
     Core,
     Role {
         role_id: Uuid7,
-        terminal_id: Uuid7,
-        generation: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        terminal_id: Option<Uuid7>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
     },
     Cli {
         session: String,
@@ -551,12 +553,16 @@ pub struct TaskDetail {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub close: Option<TaskClose>,
     pub earlier_closes: Vec<TaskClose>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_dispatches: Vec<TaskQueuedDispatch>,
 }
 
 wire_enum!(TaskEventKind {
     Created,
     Updated,
     Dispatched,
+    DispatchQueued,
+    DispatchSettled,
     Returned,
     Withdrawn,
     SessionChanged,
@@ -588,6 +594,8 @@ wire_enum!(TaskEventDataCause {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskEventData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_dispatch: Option<TaskQueuedDispatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<TaskBoard>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -637,6 +645,7 @@ pub type TaskMailText = String;
 
 wire_enum!(TaskNoticeEvent {
     Dispatched,
+    DispatchSettled,
     HandIn,
     Verdict,
     Withdrawn,
@@ -649,6 +658,10 @@ wire_enum!(TaskNoticeEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskNotice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_dispatch_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<super::common::Error<super::common::ErrorCode>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<TaskSubjectRef>,
     pub event: TaskNoticeEvent,
@@ -1294,9 +1307,43 @@ pub struct TaskCreateArgs {
 pub struct TaskResult {
     pub task: TaskSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_dispatch: Option<TaskQueuedDispatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<Uuid7>,
+}
+
+wire_enum!(TaskDispatchQueueState {
+    Queued,
+    Admitted,
+    Refused,
+    Withdrawn,
+    Superseded
+});
+
+wire_enum!(TaskDispatchQueueReason {
+    AuthorRunning,
+    ApprovalPending
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskQueuedDispatch {
+    pub op_id: Uuid7,
+    pub task_id: Uuid7,
+    pub dispatcher: TaskActor,
+    pub target_role_id: Uuid7,
+    pub purpose: TaskDispatchPurpose,
+    pub attempt: u64,
+    pub created_at: Timestamp,
+    pub superseded_at: Option<Timestamp>,
+    pub state: TaskDispatchQueueState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<TaskDispatchQueueReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<super::common::Error<super::common::ErrorCode>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1381,7 +1428,10 @@ pub struct TaskReturnArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskRecallArgs {
-    pub assignment_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_dispatch_id: Option<Uuid7>,
     pub why: TaskText,
 }
 

@@ -125,7 +125,7 @@ impl Command {
                 &["--summary", "--head", "--report"],
                 &["--ready", "--blocked", "--declined"],
             )?,
-            "recall" => Options::parse(words, &["--why"], &[])?,
+            "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &[])?,
             "reassign" => Options::parse(words, &["--from", "--to"], &[])?,
             "close" => Options::parse_repeating(
                 words,
@@ -284,6 +284,10 @@ impl Command {
             }
             "recall" | "reopen" => {
                 command.input["why"] = json!(options.require("--why")?);
+                if let Some(dispatch) = options.value("--queued-dispatch") {
+                    command.input["queued_dispatch_id"] =
+                        id(dispatch, "Queued dispatch id")?.into();
+                }
                 if options.has("--regression") {
                     command.input["regression"] = true.into();
                 }
@@ -362,7 +366,7 @@ impl Command {
                 return Ok(print(self.op, &result, args.json));
             }
             let task = get(client, project, key.as_deref()).await?;
-            if self.op == "task.recall" {
+            if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
                 let holder = caller_holder(client);
                 let own = items(&task, "assignments").find(|item| {
                     item["state"] == "open" && Some(&item["holder"]) == holder.as_ref()
@@ -376,6 +380,14 @@ impl Command {
                     .clone();
                 if input["assignment_id"].is_null() {
                     return Err(Failure::not_found("The task has no open assignment"));
+                }
+            } else if self.op == "task.recall" {
+                if !items(&task, "queued_dispatches")
+                    .any(|entry| entry["op_id"] == input["queued_dispatch_id"])
+                {
+                    return Err(Failure::not_found(
+                        "The queued dispatch does not belong to this task",
+                    ));
                 }
             } else {
                 input["task_id"] = task["id"].clone();
@@ -456,6 +468,12 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
                     .filter(|body| !body.is_empty())
                 {
                     println!("{body}");
+                }
+                if let Some(dispatch) = result.get("queued_dispatch") {
+                    row(dispatch, &["op_id", "state", "reason"]);
+                }
+                for dispatch in items(&result["task"], "queued_dispatches") {
+                    row(dispatch, &["op_id", "state", "reason"]);
                 }
                 if let Some(receipt) = result["receipt_id"].as_str() {
                     println!("Receipt {receipt}");

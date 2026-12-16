@@ -340,6 +340,9 @@ impl Manager {
             if row.generation != process.generation || row.state != State::Running {
                 return;
             }
+            if !matches!(store.return_stop(&row.id, row.generation), Ok(None)) {
+                return;
+            }
             let Some(project) = row.project_id else {
                 return;
             };
@@ -1063,6 +1066,18 @@ impl Run {
                     return Err(Exit::Failed(unsupported("not_at_limit")));
                 }
                 self.check_automatic_setting()?;
+                // Keep the return acceptance and an automatic move's writer fence ordered.
+                let automatic_store = self
+                    .automatic
+                    .map(|_| self.store.lock().expect("store poisoned"));
+                if let Some(store) = &automatic_store
+                    && store
+                        .return_stop(&self.record.terminal_id, process.generation)
+                        .map_err(|cause| Exit::Failed(store_failure(cause)))?
+                        .is_some()
+                {
+                    return Err(Exit::Failed(unsupported("not_idle")));
+                }
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.stop_if_unchanged(last_write)
                 {

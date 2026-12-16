@@ -101,6 +101,8 @@ struct RolloutState {
     shown: AdapterState,
     recorded: String,
     usage_limit_completion: bool,
+    completed_turn: Option<String>,
+    turn_started: Option<i64>,
 }
 
 /// The display state and whether its record ended a turn at a subscription limit.
@@ -118,6 +120,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
     }
     let mut shown = None;
     let mut limited = false;
+    let mut turn = None;
     for line in lines {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -141,6 +144,10 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
         let next = match payload["type"].as_str() {
             Some("task_started" | "turn_started") => {
                 limited = false;
+                turn = payload["turn_id"]
+                    .as_str()
+                    .zip(parse_limit_timestamp(&at))
+                    .map(|(id, start)| (id.to_owned(), start));
                 AdapterState::Running
             }
             Some("task_complete" | "turn_complete") if limited || usage_limit_completion => {
@@ -161,10 +168,23 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             }
             _ => continue,
         };
+        let completed_turn = (next == AdapterState::WaitingInput
+            && matches!(
+                payload["type"].as_str(),
+                Some("task_complete" | "turn_complete")
+            ))
+        .then(|| payload["turn_id"].as_str().map(str::to_owned))
+        .flatten();
+        let turn_started = turn
+            .as_ref()
+            .filter(|(id, _)| Some(id) == completed_turn.as_ref())
+            .map(|(_, start)| *start);
         shown = Some(RolloutState {
             shown: next,
             recorded: at,
             usage_limit_completion,
+            completed_turn,
+            turn_started,
         });
     }
     shown
@@ -177,6 +197,17 @@ fn bound_rollout(state: &Generation) -> Option<RolloutState> {
     let id = state.binding.session.id.as_deref()?;
     let path = crate::dialogue::codex::find(&state.home.join("sessions"), id).ok()??;
     rollout_state(&path)
+}
+
+pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64> {
+    let rollout = bound_rollout(state)?;
+    (rollout.completed_turn.as_deref() == Some(id))
+        .then_some(rollout.turn_started)
+        .flatten()
+}
+
+pub(crate) fn running_now(state: &Generation) -> bool {
+    bound_rollout(state).is_some_and(|rollout| rollout.shown == AdapterState::Running)
 }
 
 /// The move reads the latest bound record again, even if the display has yet to catch up.

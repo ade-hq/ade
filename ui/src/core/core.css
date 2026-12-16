@@ -1022,3 +1022,14 @@
   min-inline-size: 0;
   font-size: var(--text-sm);
 }
+
+.unread-mail-mark {
+  display: inline-block;
+  flex: none;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline-start: var(--space-1);
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}

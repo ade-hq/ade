@@ -514,6 +514,14 @@ pub(super) async fn execute(
 }
 
 fn stop_failure(result: &Value) -> Option<Failure> {
+    if result["outcome"] == "pending" {
+        return Some(Failure::new(
+            5,
+            "pending",
+            "The return stop is pending",
+            "Check the role tab.",
+        ));
+    }
     (result["terminal"]["survivors"] != "none").then(|| {
         Failure::new(
             5,

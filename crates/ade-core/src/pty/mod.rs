@@ -8,6 +8,7 @@ pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
 mod read;
 mod rest;
+mod return_stop;
 mod screen;
 pub(crate) use screen::HISTORY;
 mod wait;
@@ -15,6 +16,7 @@ pub(crate) use wait::TerminalWait;
 pub(crate) use wait::WaitSlot;
 
 pub(crate) use lifecycle::GateScope;
+pub(crate) use lifecycle::watch_dispatch_queue;
 
 use std::{
     collections::HashMap,
@@ -117,6 +119,7 @@ struct Running {
     turn_end: Mutex<Option<(Option<i64>, i64)>>,
     launch: Mutex<Option<launch_state::Launch>>,
     last_task_report: std::sync::atomic::AtomicI64,
+    return_stop: Mutex<return_stop::Evidence>,
 }
 
 impl Running {
@@ -331,6 +334,11 @@ impl Manager {
                         && binding.id.as_deref().is_none_or(|id| thread == Some(id))
                     {
                         process.launch_evidence(report, at);
+                        if binding.verification == AdapterVerification::Verified
+                            && thread == binding.id.as_deref()
+                        {
+                            process.return_stop_report(report, &adapter);
+                        }
                     }
                 }
                 gates = Some(GateScope::Turn(id.clone()));
@@ -447,6 +455,7 @@ impl Manager {
         }
         Ok(if accepted && verified {
             process.launch_evidence(report, at);
+            process.return_stop_report(report, &state);
             ClaudeReport::Admitted
         } else if accepted || report.truncated {
             ClaudeReport::DisplayOnly
@@ -676,6 +685,17 @@ impl Manager {
             }
         }
         if let Some(mut adapter) = adapter {
+            terminal.return_stop_pending =
+                matches!(terminal.state, State::Running | State::Starting)
+                    && store
+                        .return_stop(&terminal.id, terminal.generation)?
+                        .is_some();
+            terminal.unread_mail = matches!(terminal.state, State::Running | State::Starting)
+                && crate::tasks::mail::role_unread_on_read(
+                    service,
+                    store,
+                    &adapter.binding.role_id,
+                )?;
             terminal.account_move_blocked = store.active_move_block(&terminal.id)?;
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id
@@ -1147,6 +1167,14 @@ impl Manager {
         let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
         self.view(service, store, row, &generations)
             .map_err(store_failure)
+    }
+
+    pub(crate) fn publish_role_mail(&self, service: &Service, store: &Store, role: &str) {
+        if let Ok(Some((terminal, _))) = store.live_generation(role)
+            && let Ok(Some(row)) = store.terminal(&terminal)
+        {
+            let _ = self.publish_updated(service, store, row);
+        }
     }
 
     pub(crate) fn publish_updated(

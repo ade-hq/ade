@@ -110,7 +110,8 @@ wire_enum!(AdapterReportSource {
 wire_enum!(StopOutcome {
     Graceful,
     Forced,
-    AlreadyExited
+    AlreadyExited,
+    Pending
 });
 
 impl AdapterReportSource {
@@ -280,6 +281,8 @@ pub struct RelaunchArgs {
 pub struct StopArgs {
     pub role_id: Uuid7,
     pub expect_generation: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_now: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grace_ms: Option<u32>,
 }

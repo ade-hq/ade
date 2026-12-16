@@ -12,6 +12,7 @@ use std::{
 
 use ade_platform::{PlatformError, PtyInput, Stage, Trace};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -42,6 +43,37 @@ struct Queue {
     end: Option<Failure>,
     unsettled: bool,
     handover_hold: bool,
+    owner: OwnerInput,
+    draft: Sha256,
+    edited: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct OwnerInput {
+    pub position: u64,
+    pub submissions: u64,
+    pub submitted: Option<([u8; 32], i64)>,
+}
+
+impl Queue {
+    fn owner_input(&mut self, data: &[u8]) {
+        self.owner.position += 1;
+        self.owner.submitted = None;
+        for (index, &byte) in data.iter().enumerate() {
+            match byte {
+                b'\r' | b'\n' => {
+                    self.owner.submissions += 1;
+                    let digest = std::mem::take(&mut self.draft).finalize();
+                    if byte == b'\r' && !self.edited && index + 1 == data.len() {
+                        self.owner.submitted = Some((digest.into(), crate::supervisor::now()));
+                    }
+                    self.edited = false;
+                }
+                0..=31 | 127 => self.edited = true,
+                _ => self.draft.update([byte]),
+            }
+        }
+    }
 }
 
 /// Capacity reserved in the input queue for one request.
@@ -67,6 +99,7 @@ impl Reservation<'_> {
                 queue.bytes -= self.len;
                 return Err(handover_conflict());
             }
+            queue.owner_input(&data);
             queue.input.push_back(Item {
                 data,
                 response: Some(response),
@@ -207,6 +240,25 @@ impl Writer {
         self.finish(ended(0), false);
     }
 
+    pub fn owner_input(&self) -> OwnerInput {
+        self.state.lock().expect("PTY input poisoned").owner
+    }
+
+    pub fn stop_after_return(&self, position: u64) -> bool {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        if queue.end.is_some()
+            || queue.bytes != 0
+            || queue.unsettled
+            || queue.handover_hold
+            || queue.owner.position != position
+        {
+            return false;
+        }
+        queue.end = Some(ended(0));
+        self.ready.notify_one();
+        true
+    }
+
     /// Commit an idle stop only if no input arrived since the caller checked the adapter.
     pub fn stop_if_unchanged(&self, last_write: Option<i64>) -> bool {
         let mut queue = self.state.lock().expect("PTY input poisoned");
@@ -341,4 +393,26 @@ pub(super) fn ended(written: usize) -> Failure {
         false,
         json!({"state": State::Exited, "written": written}),
     )
+}
+
+#[cfg(test)]
+mod return_stop_tests {
+    use super::*;
+
+    #[test]
+    fn owner_reservation_blocks_the_atomic_stop_even_before_submission() {
+        let writer = Writer {
+            state: Mutex::default(),
+            ready: Condvar::new(),
+            limit: 4,
+            last_write: AtomicI64::new(i64::MIN),
+            wait_changed: Arc::new(tokio::sync::Notify::new()),
+        };
+        let reservation = writer.reserve_input(4).unwrap();
+        assert!(!writer.stop_after_return(0));
+        let _completion = reservation.submit(b"type".to_vec()).unwrap();
+        assert_eq!(writer.owner_input().position, 1);
+        assert!(!writer.stop_after_return(0));
+        assert!(!writer.stop_after_return(1));
+    }
 }

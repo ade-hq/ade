@@ -25,6 +25,7 @@ use crate::{
     },
 };
 
+pub(crate) mod dispatch_queue;
 mod journal;
 pub use journal::TaskMutation;
 pub(crate) use journal::{Notice, TaskWrite, millis};
@@ -543,6 +544,8 @@ pub(super) fn insert(
     {
         let (role_id, session) = holder_columns(Some(&assignment.holder));
         let notice = TaskNotice {
+            queued_dispatch_id: None,
+            error: None,
             subject: None,
             event: TaskNoticeEvent::Dispatched,
             n: Some(n),

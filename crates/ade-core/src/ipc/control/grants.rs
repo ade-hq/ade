@@ -603,10 +603,13 @@ pub(in crate::ipc) fn scope(
             is_project(Some(&merge.args.project_id))
         }
         Request::TaskRecall(recall) => {
-            let id = store
-                .task_id_for_assignment(&recall.args.assignment_id)
-                .map_err(|_| internal())?
-                .ok_or_else(out)?;
+            let id = if let Some(dispatch) = &recall.args.queued_dispatch_id {
+                store.task_for_dispatch(dispatch)
+            } else {
+                store.task_id_for_assignment(recall.args.assignment_id.as_deref().ok_or_else(out)?)
+            }
+            .map_err(|_| internal())?
+            .ok_or_else(out)?;
             task_assignment_scope(store, caller, &id, project, scope, false)?
         }
         Request::EventWait(wait) => {

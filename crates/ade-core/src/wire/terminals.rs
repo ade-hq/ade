@@ -75,6 +75,10 @@ pub struct Terminal {
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub return_stop_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_mail: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +90,8 @@ impl Terminal {
     pub(crate) fn filter_features(&mut self, agents: bool, accounts: bool, window_close: bool) {
         if !agents {
             self.agent = None;
+            self.return_stop_pending = false;
+            self.unread_mail = false;
         }
         if !agents || !window_close {
             self.restore_limit = None;

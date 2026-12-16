@@ -1,6 +1,6 @@
 // Small pieces the team views share: status badges, the agent mark, a back
 // button, text with `code` spans and the handoff path.
-import { For, Show } from "solid-js";
+import { For, Show, type ParentProps } from "solid-js";
 import { ChevronLeft } from "../components/icons";
 import { initial } from "../format";
 import { strings } from "../strings";
@@ -114,7 +114,7 @@ export function agentShort(name: string): string {
   return `${initial(trimmed)}${number}`;
 }
 
-export function AgentRowName(props: { id: string; name: string }) {
+export function AgentRowName(props: ParentProps<{ id: string; name: string }>) {
   const number = () => /\s+\d+$/.exec(props.name);
   return (
     <span id={props.id} class="agent-row-name" title={props.name}>
@@ -124,6 +124,7 @@ export function AgentRowName(props: { id: string; name: string }) {
       <Show when={number()}>
         {(suffix) => <span class="agent-row-number">{suffix()[0]}</span>}
       </Show>
+      {props.children}
     </span>
   );
 }

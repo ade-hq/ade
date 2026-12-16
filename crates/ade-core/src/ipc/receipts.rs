@@ -166,7 +166,7 @@ pub(crate) fn operation(row: OperationRecord) -> Option<Operation> {
     })
 }
 
-pub(super) fn request(
+pub(crate) fn request(
     principal: &crate::wire::common::Principal,
     instance: String,
     op: &str,

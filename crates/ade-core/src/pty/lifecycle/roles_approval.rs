@@ -14,7 +14,7 @@ use super::{
     TerminalRecord, error, internal, json, not_found, store_failure,
 };
 
-pub(super) fn resume_source(
+pub(in crate::pty::lifecycle) fn resume_source(
     store: &Store,
     row: &TerminalRecord,
     binding: &AdapterSession,

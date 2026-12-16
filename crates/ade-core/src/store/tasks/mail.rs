@@ -331,6 +331,15 @@ impl Store {
         )
     }
 
+    pub(crate) fn role_queued_mail(&self, role: &str) -> Result<Vec<TaskMail>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM messages WHERE to_role_id = ?1 AND state = 'queued'",
+            [role],
+            row,
+        )
+    }
+
     pub(crate) fn mail_list(&self, args: &MailListArgs) -> Result<MailListResult, StoreError> {
         let (role, session) = holder_columns(args.holder.as_ref());
         let limit = args.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT);
@@ -449,6 +458,8 @@ fn fail(
     };
     let reason = enum_text(reason)?;
     let notice = TaskNotice {
+        queued_dispatch_id: None,
+        error: None,
         subject: None,
         event: TaskNoticeEvent::MailFailed,
         n: None,

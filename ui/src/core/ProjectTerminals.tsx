@@ -42,7 +42,7 @@ import { createWide } from "../dialogue/wide";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
-import { RoleTabHeader } from "./RoleTabHeader";
+import { RoleTabHeader, UnreadMail } from "./RoleTabHeader";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -661,6 +661,7 @@ export function ProjectTerminals(props: {
                         </Show>
                         <span class="terminal-tab-name">
                           {text.option(item().title, item().position)}
+                          <UnreadMail shown={item().unread_mail} />
                         </span>
                       </button>
                     );

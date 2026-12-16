@@ -380,6 +380,23 @@ function TaskParts(props: {
               </p>
             )}
           </Show>
+          <For
+            each={props.task.queuedDispatches?.filter(
+              (item) => item.state === "queued" || item.state === "refused",
+            )}
+          >
+            {(dispatch) => (
+              <p class="role-tab-notice" role="status">
+                {dispatch.state === "refused"
+                  ? [detail.dispatchRefused, dispatch.error?.message]
+                      .filter(Boolean)
+                      .join(". ")
+                  : dispatch.reason === "approval_pending"
+                    ? detail.dispatchApprovalPending
+                    : detail.dispatchAuthorRunning}
+              </p>
+            )}
+          </For>
           <h5 class="team-subhead">{detail.history}</h5>
           <Show
             when={props.task.handoffs.length > 0}

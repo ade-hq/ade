@@ -190,6 +190,43 @@ impl Approvals {
         token(&mut entries, request, id).map(|_| ())
     }
 
+    pub(crate) fn queued_proof(
+        &self,
+        service: &Service,
+        request: &Request,
+    ) -> Result<Option<String>> {
+        let Some(key) = &request.key else {
+            return Ok(None);
+        };
+        let mut entries = self.entries.lock().expect("approvals poisoned");
+        refresh(service, &mut entries, now());
+        if let Some(entry) = entries
+            .values()
+            .find(|entry| &entry.key == key && entry.card.state == State::Approved)
+        {
+            return Ok(Some(entry.card.id.clone()));
+        }
+        if let Some(entry) = entries
+            .values()
+            .find(|entry| &entry.key == key && entry.card.state == State::Pending)
+        {
+            return Err(required(&entry.card));
+        }
+        if let Some(entry) = entries
+            .values()
+            .find(|entry| &entry.key == key && entry.card.state == State::Denied)
+        {
+            return Err(invalid(&entry.card.id, Invalid::Denied, None));
+        }
+        if let Some(entry) = entries
+            .values()
+            .find(|entry| &entry.key == key && entry.card.state == State::Expired)
+        {
+            return Err(invalid(&entry.card.id, Invalid::Expired, None));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn check(
         &self,
         service: &Arc<Service>,
