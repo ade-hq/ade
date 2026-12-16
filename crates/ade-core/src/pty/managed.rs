@@ -83,10 +83,10 @@ impl Manager {
         let paths = service.platform.paths.as_ref();
         let mut queue =
             Queue::load(&queue_path(paths, &args.terminal_id, vendor)).map_err(|_| internal())?;
-        // Check for a recorded admission only after the existing lease is gone.
+        // A stopped tab can report the durable acknowledgment immediately. The
+        // next launch checks the transcript once before sending any queued turn.
         if lease_ended {
-            let transcript = adapter.transcript().ok().flatten();
-            queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
+            queue.recover(None);
         }
         Ok(queue.view(id, false))
     }

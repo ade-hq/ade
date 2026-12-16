@@ -1022,14 +1022,14 @@ export const en = {
     },
     dialogue: {
       composer: {
-        enable: "Use ADE composer",
+        enable: "Write in Dialogue",
         label: "Message to agent",
         send: "Send",
         retry: "Retry send",
         queued: (count: number) => `Queued: ${count}`,
         offline: "Waiting for Claude Code",
         message: "Message",
-        mail: "ADE inbox notice",
+        mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,
         allow: "Allow once",
         deny: "Deny",

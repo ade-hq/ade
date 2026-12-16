@@ -13,8 +13,9 @@ type Draft = { text: string; attempt?: Attempt };
 export function ManagedComposer(props: {
   client: () => CoreClient | undefined;
   terminal: Common_Terminal;
+  terminalId: string;
 }) {
-  const key = `ade.managed-draft.${props.terminal.id}`;
+  const key = `ade.managed-draft.${props.terminalId}`;
   const fieldId = createUniqueId();
   const [draft, setDraft] = createSignal<Draft>(readDraft(key));
   const [view, setView] = createSignal<TurnStatus>();
@@ -62,7 +63,7 @@ export function ManagedComposer(props: {
     generation: number,
   ) {
     return connected.request("dialogue.turn", {
-      terminal_id: props.terminal.id,
+      terminal_id: props.terminalId,
       expect_generation: generation,
       action,
     });
