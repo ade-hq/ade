@@ -564,6 +564,66 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
     assert_eq!(result.items.unwrap().len(), 11);
 }
 
+#[test]
+fn scoped_codex_approval_survives_a_hooks_file_rewrite() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(&home, "t1").unwrap();
+    let fs = StdFs::new(paths.clone());
+    let data = &paths.dirs().data;
+    let flags = codex_hooks::session_flags(data);
+    let definitions = codex_hooks::ade_document(data);
+    assert_eq!(flags.len(), 4);
+    for (args, (event, _, _)) in flags.chunks_exact(2).zip(codex_hooks::EVENTS) {
+        assert_eq!(args[0], "-c");
+        let parsed: toml::Table = toml::from_str(&args[1]).unwrap();
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap(),
+            serde_json::json!({"hooks": {(event): definitions["hooks"][event]}}),
+        );
+    }
+
+    assert_eq!(
+        codex_hooks::scoped_dialogue_setup(&fs, &home, false).state,
+        CodexHookSetupState::ApprovalNeeded,
+    );
+    let key_source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
+    let state = codex_hooks::EVENTS
+        .iter()
+        .map(|(_, _, label)| {
+            format!("[hooks.state.'{key_source}:{label}:0:0']\ntrusted_hash = 'sha256:fixture'\n")
+        })
+        .collect::<String>();
+    fs::write(home.join("config.toml"), &state).unwrap();
+    let hooks = home.join("hooks.json");
+    fs::write(&hooks, definitions.to_string()).unwrap();
+    assert_eq!(
+        codex_hooks::scoped_dialogue_setup(&fs, &home, false).state,
+        CodexHookSetupState::ApprovalRecorded,
+    );
+    let rewritten =
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo existing"}]}]}}"#;
+    fs::write(&hooks, rewritten).unwrap();
+    let setup = codex_hooks::scoped_dialogue_setup(&fs, &home, false);
+    assert_eq!(setup.state, CodexHookSetupState::ApprovalRecorded);
+    assert!(setup.hook_revision.is_none());
+    assert_eq!(fs::read_to_string(hooks).unwrap(), rewritten);
+
+    fs::write(
+        home.join("config.toml"),
+        format!("{state}enabled = false\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        codex_hooks::scoped_dialogue_setup(&fs, &home, false).state,
+        CodexHookSetupState::ApprovalNeeded,
+    );
+}
+
 fn kinds(items: &[DialogueItem]) -> Vec<&'static str> {
     items
         .iter()

@@ -583,7 +583,13 @@ function coreBridge({
         }
       },
       ADE_DIALOGUE_NEXT_GENERATION(next: Common_Terminal) {
-        reason = null;
+        reason =
+          next.agent?.session.verification === "pending"
+            ? "session_pending"
+            : null;
+        if (codexSetup) {
+          codexSetup = { ...codexSetup, launch_shape: false };
+        }
         terminal = next;
         send({
           t: "evt",
@@ -1128,6 +1134,7 @@ for (const locale of ["ru", "en"] as const) {
       await setup.click();
       await expect(status).toContainText("/hooks");
       await expect(setup).toHaveCount(0);
+      await shot(page, info, `codex-approval-needed-${width}-${locale}`);
       await launcher.click();
       await expect(status).toContainText(
         ru
@@ -1149,18 +1156,39 @@ for (const locale of ["ru", "en"] as const) {
         ru ? "Codex сохранил подтверждение" : "Codex has saved an approval",
       );
       await expect(status).toContainText(terminalFallback);
+      await expect(status).not.toContainText("/hooks");
       await expect(dialogue.getByRole("log")).toHaveCount(0);
+      await shot(page, info, `codex-approved-stopped-${width}-${locale}`);
 
-      await page.evaluate(
-        (terminal) => {
+      const showRunning = (verification: "pending" | "verified") => {
+        const next = roleTab(verification, "codex");
+        next.generation = 2;
+        next.state = "running";
+        next.exit = null;
+        if (next.agent) {
+          next.agent.state =
+            verification === "pending" ? "unknown" : "waiting_input";
+        }
+        return page.evaluate((terminal) => {
           (
             window as unknown as {
               ADE_DIALOGUE_NEXT_GENERATION: (next: Common_Terminal) => void;
             }
           ).ADE_DIALOGUE_NEXT_GENERATION(terminal);
-        },
-        { ...roleTab("verified", "codex"), generation: 2 },
+        }, next);
+      };
+      await showRunning("pending");
+      await expect(status).toContainText(
+        ru
+          ? "Сессия Codex подключится после первого сообщения в терминале."
+          : "The Codex session links after your first message in the terminal.",
       );
+      await expect(status).not.toContainText("/hooks");
+      await expect(dialogue.getByRole("log")).toHaveCount(0);
+      await expect.poll(() => clippedSetupText(status)).toEqual([]);
+      await shot(page, info, `codex-first-message-${width}-${locale}`);
+
+      await showRunning("verified");
       await expect(dialogue.getByRole("log")).toBeVisible();
       await expect(dialogue.locator(".dialogue-message").first()).toBeVisible();
       await expect(setup).toHaveCount(0);
