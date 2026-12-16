@@ -48,6 +48,46 @@ async fn end_turn(peer: &mut Client, role: &Value, launch: &Launch) {
     .await;
 }
 
+async fn approve_dispatch(owner: &mut Client, project: &str, task: &Value, dispatcher: &Value) {
+    let approval = tokio::time::timeout(BOUND, async {
+        loop {
+            let list = owner
+                .req("control.approval.list", json!({"project_id":project}))
+                .await;
+            let detail = owner
+                .req("task.get", json!({"task":{"task_id":task}}))
+                .await;
+            let task = &ok(&detail)["task"];
+            let waiting = task["queued_dispatches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["state"] == "queued" && item["reason"] == "approval_pending");
+            let card = ok(&list)["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["state"] == "pending" && item["op"] == "task.dispatch");
+            if let (Some(waiting), Some(card)) = (waiting, card) {
+                assert_eq!(&card["requester"]["role_id"], dispatcher);
+                assert!(waiting.get("assignment_id").is_none());
+                assert_eq!(&task["holder"]["holder"]["role_id"], dispatcher);
+                break card["id"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let decided = owner
+        .req(
+            "control.approval.decide",
+            json!({"approval_id":approval,"decision":"approve"}),
+        )
+        .await;
+    assert_eq!(ok(&decided)["approval"]["state"], "approved");
+}
+
 fn assert_resume(first: &Launch, resumed: &Launch, brief: &str) {
     assert_eq!(first.session, resumed.session);
     assert_ne!(first.pid, resumed.pid);
@@ -166,6 +206,7 @@ async fn worker_attempt_two_and_review_round_two_resume_after_their_return_stops
     .await;
 
     end_turn(&mut worker_hook, &worker, &worker_launch).await;
+    approve_dispatch(&mut owner, &project, task, &next_lead["role"]["id"]).await;
     let resumed_worker = core.launches.recv_timeout(BOUND).unwrap();
     assert_resume(
         &worker_launch,
@@ -203,6 +244,7 @@ async fn worker_attempt_two_and_review_round_two_resume_after_their_return_stops
     assert_eq!(queued["queued_dispatch"]["attempt"], 2);
     assert_eq!(queued["queued_dispatch"]["reason"], "author_running");
     end_turn(&mut reviewer_hook, &reviewer, &reviewer_launch).await;
+    approve_dispatch(&mut owner, &project, task, &next_lead["role"]["id"]).await;
     let resumed_reviewer = core.launches.recv_timeout(BOUND).unwrap();
     assert_resume(&reviewer_launch, &resumed_reviewer, "This is round 2");
     let (_, welcome) = core.capability(&resumed_reviewer).await;
