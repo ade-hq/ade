@@ -3,7 +3,7 @@ use std::{
     fs,
     net::Ipv4Addr,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, Weak, mpsc},
     thread,
     time::Duration,
 };
@@ -59,7 +59,7 @@ struct Launch {
 }
 
 struct Core {
-    service: Arc<Service>,
+    service: Weak<Service>,
     lifetime: Arc<dyn CoreLifetime>,
     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
     launches: mpsc::Receiver<Launch>,
@@ -172,7 +172,7 @@ impl Core {
     fn serve(
         mut platform: Platform,
         bin: &std::path::Path,
-    ) -> (Arc<Service>, thread::JoinHandle<Result<(), StartError>>) {
+    ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
         platform.shells = Arc::new(FixtureShells {
@@ -188,7 +188,8 @@ impl Core {
                 ipc::default_limits(),
                 Some(vec![Ipv4Addr::LOCALHOST]),
                 |service| {
-                    send.send(service.clone()).unwrap();
+                    // The fixture must not retain the service's instance guard during stop.
+                    send.send(Arc::downgrade(service)).unwrap();
                 },
             )
         });
@@ -196,11 +197,12 @@ impl Core {
         (service, thread)
     }
 
+    fn service(&self) -> Arc<Service> {
+        self.service.upgrade().expect("fixture core is running")
+    }
+
     fn restart(&mut self) {
-        assert!(matches!(
-            self.lifetime.stop(BOUND).unwrap(),
-            Stopped::Graceful
-        ));
+        assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
         let (service, thread) = Self::serve(self.machine.another_instance(), &bin);
@@ -242,7 +244,7 @@ impl Core {
             hello["auth"] = auth;
         }
         tokio::spawn(ipc::connection(
-            self.service.clone(),
+            self.service(),
             Local::new(server),
             Authentication::LocalPeer {
                 pid: Some(pid),
@@ -260,7 +262,8 @@ impl Core {
         let path = home.join(key);
         let git = path.join(".git");
         fs::create_dir_all(&git).unwrap();
-        let paths = self.service.platform.paths.as_ref();
+        let service = self.service();
+        let paths = service.platform.paths.as_ref();
         let id = Uuid::now_v7().to_string();
         let project = ProjectRecord {
             id: id.clone(),
@@ -278,7 +281,7 @@ impl Core {
             updated_at: now(),
             removed_at: None,
         };
-        self.service
+        service
             .store_handle()
             .unwrap()
             .lock()
@@ -310,8 +313,15 @@ impl Core {
     }
 
     fn db(&self) -> Connection {
-        let db =
-            Connection::open(self.service.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+        let db = Connection::open(
+            self.service()
+                .platform
+                .paths
+                .dirs()
+                .state
+                .join("ade.sqlite3"),
+        )
+        .unwrap();
         db.busy_timeout(BOUND).unwrap();
         db
     }
@@ -473,7 +483,7 @@ async fn role_peer_reports_and_capabilities_end_with_the_generation() {
             .to_string_lossy()
             .contains(&proof)
     }));
-    let cli = core.service.platform.paths.dirs().data.join("bin/ade");
+    let cli = core.service().platform.paths.dirs().data.join("bin/ade");
     assert_eq!(launch.env.get(OsStr::new("ADE_CLI")), Some(cli.as_os_str()));
     assert_eq!(
         std::env::split_paths(launch.env.get(OsStr::new("PATH")).unwrap())
@@ -735,7 +745,7 @@ async fn session_containment_withdraws_control_and_keeps_owner_launches() {
     assert!(launch.env.get(OsStr::new("ADE_CONTROL_FILE")).is_none());
     let tab = &ok(&started)["terminal"];
     let dir = core
-        .service
+        .service()
         .platform
         .paths
         .dirs()

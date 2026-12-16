@@ -576,12 +576,12 @@ async fn worker_attempt_two_and_review_round_two_resume_after_their_return_stops
         .await;
     let mut policy = ok(&policy)["policy"].clone();
     policy["independence"] = json!("role");
-    mutate(
-        &mut owner,
-        "task.policy.set",
-        json!({"project_id":project,"policy":policy}),
-    )
-    .await;
+    ok(&owner
+        .req(
+            "task.policy.set",
+            json!({"project_id":project,"policy":policy}),
+        )
+        .await);
 
     let created = mutate(
         &mut pm,
