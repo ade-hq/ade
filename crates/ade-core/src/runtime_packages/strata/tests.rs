@@ -1,4 +1,4 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{fs, path::Path, process::Stdio, time::Duration};
 
 use ade_platform::{PlatformConfig, native};
 use tokio::{
@@ -9,10 +9,48 @@ use tokio::{
 };
 
 use super::*;
+use crate::homes::provision::archive::{Links, Rule, extract_tar_stream};
 use crate::runtime_packages::InstallPhase;
 
 const JOB_BOUND: Duration = Duration::from_secs(180);
 const BRIDGE_BOUND: Duration = Duration::from_secs(20);
+
+#[test]
+fn tar_materializes_an_internal_link_in_an_implicit_directory() {
+    let mut archive = tar::Builder::new(Vec::new());
+    let contents = b"runtime file";
+    let mut file = tar::Header::new_gnu();
+    file.set_mode(0o644);
+    file.set_size(contents.len() as u64);
+    archive
+        .append_data(&mut file, "original", contents.as_slice())
+        .unwrap();
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Symlink);
+    link.set_size(0);
+    archive
+        .append_link(&mut link, "aliases/runtime", "../original")
+        .unwrap();
+
+    let archive = archive.into_inner().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    extract_tar_stream(
+        archive.as_slice(),
+        destination.path(),
+        &Rule {
+            strip_first: false,
+            only: None,
+            links: Links::WithinArchive,
+            file_limit: 8192,
+            total_limit: 8192,
+            stream_limit: 8192,
+        },
+    )
+    .unwrap();
+    let alias = destination.path().join("aliases/runtime");
+    assert!(fs::symlink_metadata(&alias).unwrap().is_file());
+    assert_eq!(fs::read(alias).unwrap(), contents);
+}
 
 fn platform(root: &Path) -> Platform {
     native(PlatformConfig {

@@ -251,7 +251,7 @@ fn install(
     }
     let bundle = stage.join("bundle");
     let unpacked = stage.join("unpacked");
-    slot.ensure_private_dir(&stage)?;
+    slot.ensure_private_dir(stage)?;
     slot.ensure_private_dir(&unpacked)?;
     let mut offset = 0;
     for source in sources {
@@ -262,7 +262,12 @@ fn install(
         offset += stage_archive(runtime, slot, &bundle, &dest, source, job, offset)?;
     }
 
-    executable(&unpacked, &package.executable).map_err(|_| Failure::InvalidArchive)?;
+    executable(&unpacked, &package.executable).map_err(|_| {
+        invalid_archive(
+            "runtime",
+            "the package entrypoint is missing or not executable",
+        )
+    })?;
     verify(slot, &unpacked)?;
     sync_tree(&unpacked, slot, job)?;
 
@@ -322,6 +327,17 @@ struct Staging {
     required: u64,
 }
 
+/// Record the failed check without including archive member names or download URLs.
+pub(super) fn invalid_archive(component: &str, reason: &str) -> Failure {
+    let component = if component.is_empty() {
+        "runtime"
+    } else {
+        component
+    };
+    eprintln!("Managed package {component}: {reason}");
+    Failure::InvalidArchive
+}
+
 #[cfg(test)]
 pub(super) fn extract_bundle(
     archive: impl Read + Seek,
@@ -349,7 +365,7 @@ fn extract_archive(archive: impl Read + Seek, dest: &Path, pin: &ArchivePin) -> 
         }
         ArchiveFormat::TarZst => {
             let decoder = ruzstd::decoding::StreamingDecoder::new(archive)
-                .map_err(|_| Failure::InvalidArchive)?;
+                .map_err(|_| invalid_archive(pin.directory, "the Zstandard stream is invalid"))?;
             rule.links = Links::WithinArchive;
             crate::homes::provision::archive::extract_tar_stream(decoder, dest, &rule)
         }
@@ -358,7 +374,7 @@ fn extract_archive(archive: impl Read + Seek, dest: &Path, pin: &ArchivePin) -> 
             extract_zip(archive, dest, &rule)
         }
     };
-    result.map_err(|_| Failure::InvalidArchive)
+    result.map_err(|error| invalid_archive(pin.directory, error.0))
 }
 
 fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), Failure> {
