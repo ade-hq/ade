@@ -132,6 +132,8 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade session open <name> --project <key> --set <set>` | `control.session.open` |
 | `ade operation <op_id>` | `operation.get` |
 
+[Quick sessions](quick-sessions.md#4-wire-and-cli) defines `ade session new/list/resume/finish/move` for manually managed agent sessions in the built-in space. The delegated caller proof uses `ade session open` (section 3.4).
+
 `--brief` over 64 KiB is a usage error that advises a file in the worktree with a short brief naming it. `--worktree` or `--main` is required for `worker` and `reviewer`. Event: two workers started without a folder edit the main checkout together.
 
 `ade worktree create <task>` makes a new branch named as the task, or as `--branch` says, at a base: `branch: {name, mode: "new"}`, `base: {ref}`. The ref is `--base`, else the project's `default_branch`, as the window fills it in; a project without one needs `--base` (exit 2). ADE does not fetch, so the command prints the base's ref and commit, and a team whose local branch lags behind names `--base origin/main`. `--existing-branch <name>` sends `branch: {name, mode: "existing"}` and no base; with `--base` it is a usage error, as core-ipc 4.4.4 refuses the pair.

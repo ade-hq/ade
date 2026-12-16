@@ -6,6 +6,8 @@ Ownership (lead decisions). This document owns the wire protocol, operation sema
 
 Machine-readable schemas (JSON Schema 2020-12) are in `contracts/core-ipc/`: one file per message family (`session`, `projects`, `worktrees`, `terminals`, `events`), plus `envelope.schema.json` and `common.schema.json`. Each family has `<family>.valid.json` and `<family>.invalid.json` with at least one valid and one invalid case per operation and event (section 2.10).
 
+[Quick sessions](quick-sessions.md) defines the built-in `space` project kind, the `quick_sessions` feature and its operations. The implementation card adds their schemas and conformance examples.
+
 Words: "must" is a requirement on the implementation; "client" is any program on the other end of a connection (the desktop UI through the bridge, the phone UI from S7, the CLI from S12); "core" is the ADE core service; "admitted" is defined in 2.8.
 
 ## 1. Process model
