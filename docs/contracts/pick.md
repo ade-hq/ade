@@ -23,7 +23,7 @@ the owner-controlled `projects` table keyed by ADE project UUID.
 | --- | --- |
 | `version` | Required integer, `1`. |
 | `owner` | `allow_fable` (default false), `effort_ceiling` (default `xhigh`), and optional `effort_by_client` map. Fable also has an independent `fable_effort_ceiling` (default `high`). The stricter ceiling applies. |
-| `kinds` | Every built-in kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Order is preference, tier is strength. |
+| `kinds` | Every built-in kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
 | `fallback_kind` | Optional, defaults to `critical`. A kind can consult its fallback at most once, only when its table has no option after the static filters for risk or retry strength. Review exclusions and the requested kind still apply. |
 | `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. |
 | `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). |
@@ -44,7 +44,9 @@ Kinds are `standing` (persistent role), `client` (persistent customer conversati
 `routine`, `research`, `implementation`, `review`, `critical` and `design`. Standing and
 client work requires an explicit kind. Defaults use Claude for standing/client, lighter rows
 for routine/helper/research, and stronger rows first for critical/design. The release file
-lists only adapter-supported options and is versioned with the release. High risk uses
+lists only adapter-supported options and is versioned with the release. Mark its Codex
+implementation and research rows and its Antigravity-hosted Claude implementation,
+research and review rows with `while_lasts`. High risk uses
 `high` or stronger and skips rows whose risk list excludes it. Architecture, migrations,
 security and real money or purchased credit require high risk. Review stays review at any
 risk. Risk comes from the task or its authorized dispatcher, defaults to `high` for `critical`
@@ -82,7 +84,8 @@ rechecks the impact before applying the hold. Unknown quota and paid paths suppl
 subscription room for this check.
 
 An exception can name any adapter-supported tuple, including one outside the kind table.
-It can permit an unlisted option or an exception to the Fable/effort ceiling for the named start.
+For its named start, the exception permits an unlisted tuple and lifts `allow_fable: false`
+and the applicable effort ceilings.
 Retain the owner's words verbatim, their date, the recorder's identity and the approved tuple
 in the local approval record. Bind it to the project and start operation. The pick history
 stores only the exception ID. The core validates scope and consumes the authorization at
@@ -100,7 +103,7 @@ makes an LLM call for a pick. ADE-272's effective plan interface, imports, expli
 semantics and lifecycle integration are provisional until the plan contract lands. ADE-272
 owns which windows its project shares cap. The current proposal defaults to a weekly share
 with an optional separate five-hour share. R5b aligns the routed start and account preview
-with the ordering below. R3/R6 keep their own plan-order and resume rules.
+with the shared ranking below.
 Readings needed for a decision use Accounts §4.3's bounded refresh
 and minimum interval. The core can take a fresh snapshot after refresh. There is no second
 round of probes for the same evaluation.
@@ -160,19 +163,27 @@ round of probes for the same evaluation.
    Project each applicable window using its positive utilization change per hour since the
    oldest available sample in the current window. Require the configured minimum sample span
    and weekly floor on the current Claude account before projecting any window. Use the
-   earliest projected stop. Missing forecast evidence leaves normal order in effect.
+   earliest projected stop. For a fresh pick of an option marked `while_lasts`, project each
+   eligible account's applicable weekly usage at its positive rate over the last six hours.
+   Use verified samples that span those hours in the current weekly window, with a known reset.
+   Compare the projected time to the account's applicable weekly stop with that window's reset.
+   When every account in the pool that could start that tuple reaches its stop before reset,
+   rank the row behind its kind's other options in the same reserve group. Keep kind-table
+   order among demoted rows. Apply Claude reserve first when both preferences apply.
+   An account with no positive rate, insufficient history or a missing reset leaves the row
+   at its normal rank. Record which account, weekly window, rate and projected stop caused
+   the demotion. The Claude reserve and weekly pace projections use their own sample spans.
    This preference cannot bypass any eligibility gate.
 7. Honor a valid explicit override, or prefer an eligible continuation/retry tuple as specified
-   below. Rank remaining primary candidates first by kind-table row (client, model, effort),
-   then by ADE-272 plan position among accounts that offer that same tuple. Reserve demotion
-   partitions candidates before those orderings. A fresh recovery or
-   move following the project plan starts with its first eligible account, subject to its
-   own lifecycle checks. Overflow is available only after the primary set has no
-   candidate. Read the named window and require known use at or below the stated maximum,
-   including equality. Apply the same gates, then explicit overflow order, then kind-table
-   order within an overflow account.
-   A recovery/move uses overflow only if ADE-272 expressly permits those entries for that
-   path. A plan with no candidate returns per-option reasons and a retry time when known.
+   below. For each pool, rank remaining candidates by kind-table row (client, model, effort)
+   after the reserve and weekly pace preferences in step 6. Within the same tuple, break ties
+   by ADE-272 plan position in the primary pool or overflow-list position in the overflow pool.
+   Exhaust the primary pool before considering overflow. For overflow, read the named window
+   and require known use at or below the stated maximum, including equality, under the same
+   gates. Routed starts, R3 moves and R6 recovery use this ranking. R3 and R6 apply their
+   lifecycle checks and ADE-272's failback rules. R6 keeps an eligible exact same-session
+   resume binding. A recovery or move uses overflow only when ADE-272 permits those entries
+   for that path. A plan with no candidate returns per-option reasons and a retry time when known.
    Routed picks use the plan even when legacy explicit launch resolution would use a role
    preference or a client default.
 
@@ -301,7 +312,7 @@ Sizes are estimates in changed lines, including the acceptance cases in the name
 
 | Card | Files and behavior | Size and dependencies | Acceptance |
 | --- | --- | --- | --- |
-| R4 policy and selection | New `crates/ade-core/src/pick/{mod,policy,evaluate}.rs`, `pick/default-policy.json`, `pick/tests.rs` and `contracts/core-ipc/pick-policy.schema.json`. Reuse `accounts/gate.rs`, adapter capability checks and `tasks/independence.rs`. Wire effective plan reads through `store/accounts.rs`. | L, 900–1,300. Accounts §§3–4 and provisional ADE-272 plan/C1 mapping. | Native table-driven policy validation and snapshot evaluation. Cover kind order, account ties, paused models, vision, overflow, both quota gates, holds, default burst and reserve. Include a mixed OpenAI and Anthropic author task where only a Google reviewer qualifies, and continuation/retry cases. |
+| R4 policy and selection | New `crates/ade-core/src/pick/{mod,policy,evaluate}.rs`, `pick/default-policy.json`, `pick/tests.rs` and `contracts/core-ipc/pick-policy.schema.json`. Reuse `accounts/gate.rs`, adapter capability checks and `tasks/independence.rs`. Wire effective plan reads through `store/accounts.rs`. | L, 900–1,300. Accounts §§3–4 and provisional ADE-272 plan/C1 mapping. | Native table-driven policy validation and snapshot evaluation. Cover kind order, account ties, paused models, vision, overflow, both quota gates, holds, default burst and reserve. Verify weekly pace demotion only when every eligible account projects past its stop before reset, with missing evidence retaining table order. Include a mixed OpenAI and Anthropic author task where only a Google reviewer qualifies, and continuation/retry cases. |
 | R5a store, wire and history | New `crates/ade-core/src/{store,wire,cli}/pick.rs`, next schema migration, `crates/ade-core/src/ipc/dispatch/pick_calls.rs`, Control grants, and `contracts/core-ipc/pick.schema.json` with named conformance fixtures. Implement policy, hold, exception and history operations. | M, 500–800. R4 schema and task/role references. | Reject stale policy replacement, scope PM hold management and owner-word recording, check the 30-day and last-room boundaries, and prove history, restart and idempotency on native runners. |
-| R5b launch integration | `crates/ade-core/src/wire/agents.rs`, `ipc/dispatch.rs`, `cli/roles.rs`, `pty/lifecycle/roles.rs`, task dispatch and R3/R6 call sites. Add `crates/ade-core/src/pick/admission_tests.rs`. | M, 600–800. R4 and R5a, task/launch receipts, provisional ADE-272/R3/R6 interfaces, W1–W3 for Windows launch. | One receipt across resends/restart. Audit explicit starts and check all non-owner launch paths. Prove no process after a failed audit write or stale gate, an independent reviewer, scoped unlisted exception, fresh cross-client handover, same-session continue, and named no-room reasons. |
+| R5b launch integration | `crates/ade-core/src/wire/agents.rs`, `ipc/dispatch.rs`, `cli/roles.rs`, `pty/lifecycle/roles.rs`, task dispatch and R3/R6 call sites. Add `crates/ade-core/src/pick/admission_tests.rs`. | M, 600–800. R4 and R5a, task/launch receipts, provisional ADE-272/R3/R6 interfaces, W1–W3 for Windows launch. | One receipt across resends/restart. Audit explicit starts and check all non-owner launch paths. Prove no process after a failed audit write or stale gate, an independent reviewer, shared successor ranking, fresh cross-client handover, same-session continue, and named no-room reasons. With Fable disabled, a dated exception admits Fable high in research for the named start despite the absent row and a lower effort ceiling. A different start still refuses it. |
 | R5c owner editor | New `ui/src/core/PickPolicySettings.tsx`, registered by `ui/src/core/settings-registry.ts`, with the policy and hold bindings and named hosted screenshot spec under `ui/e2e/`. | M, 350–650. R5a. | Edit, validate, repair and save with revision conflicts visible. Show active holds and last-room confirmation. Capture the rendered Settings screen in Russian and English at 390, 1024, 1200 and 1440 px with the rail open on desktop. Models history presentation has its own screen change. |
