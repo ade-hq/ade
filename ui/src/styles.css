@@ -48,6 +48,22 @@
     U+2B00-2BFF, U+1FB00-1FBFF;
 }
 
+/* ADE-280: the Nerd Font icons shell prompts and file listings draw (folders,
+   languages, git, operating systems), one cell wide, cut from Symbols Nerd
+   Font Mono 3.5.1 (MIT, CC BY 4.0 and the Unlicense by icon set,
+   fonts/ade-terminal-icons-LICENSE.txt). The terminal loads it with its other
+   fonts before xterm measures: a glyph drawn before its font arrives stays in
+   the WebGL glyph atlas as a missing-glyph box. */
+@font-face {
+  font-family: "ADE Terminal Icons";
+  src: url("/fonts/ade-terminal-icons-regular.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range:
+    U+E0A3, U+E0B4-E0D7, U+E5FA-E6B7, U+E700-E8EF, U+F000-F2FF, U+F300-F381,
+    U+F400-F533;
+}
+
 /* Colours come from the theme block (shell/themes/dark.css). */
 :root {
   --font-ui: Inter, system-ui, sans-serif;

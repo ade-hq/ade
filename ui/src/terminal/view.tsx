@@ -47,18 +47,19 @@ function actionKey(action: PanelAction) {
 }
 // The bundled JetBrains Mono first, then the bundled symbols it lacks that
 // agent TUIs draw (ADE Terminal Symbols: braille spinners, dingbats, technical
-// symbols). Nerd Font icons come from a Nerd Font the system has; any other
+// symbols) and the bundled Nerd Font icons prompts draw (ADE Terminal Icons).
+// Icons outside that subset come from a Nerd Font the system has; any other
 // glyph from a common mono or symbol font before the generic one (ADE-280).
 const fontFamily =
-  '"JetBrains Mono", "ADE Terminal Symbols", "Symbols Nerd Font Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans Symbols 2", monospace';
+  '"JetBrains Mono", "ADE Terminal Symbols", "ADE Terminal Icons", "Symbols Nerd Font Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans Symbols 2", monospace';
 // 10 pt. JetBrains Mono advances 0.6 em, so a column is 8.004 CSS px: whole
 // device pixels at 100, 125, 150 and 200 %. xterm's WebGL renderer floors the
 // column to device pixels, and at 13 px it fitted the 7.8 px letters into
 // 7 px columns (ADE-280). Rows are the font's own line, as in a native
 // terminal: 18 px at 100 %.
 const fontSize = 13.34;
-// One glyph of each bundled font, so both load before xterm measures.
-const fontSample = "WЖ⠋";
+// One glyph of each bundled font, so all three load before xterm measures.
+const fontSample = "WЖ⠋\uf07b";
 
 export function TerminalView(props: {
   terminalId: string;
@@ -301,7 +302,10 @@ export function TerminalView(props: {
           (available.cols < terminal.cols || available.rows < terminal.rows) &&
           font > MIN_FONT_SIZE;
         ) {
-          terminal.options.fontSize = --font;
+          // Whole steps from 13.34, and the last one lands on the minimum
+          // rather than below it (7.34).
+          font = Math.max(MIN_FONT_SIZE, font - 1);
+          terminal.options.fontSize = font;
           available = fit.proposeDimensions();
         }
       }
