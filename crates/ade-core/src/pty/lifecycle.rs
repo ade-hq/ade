@@ -1637,7 +1637,14 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     }
                     next_adapter = time + Duration::from_millis(250);
                 }
-                if exit.is_none()
+                let poll_exit = true;
+                #[cfg(test)]
+                let poll_exit = poll_exit
+                    && !session
+                        .exit_monitor_paused
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                if poll_exit
+                    && exit.is_none()
                     && let Ok(Some(status)) = process.tree.try_wait()
                 {
                     exit = Some((time + EXIT_DRAIN, status));
