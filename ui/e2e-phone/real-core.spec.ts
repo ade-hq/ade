@@ -149,3 +149,142 @@ test("pairs with the real core, receives terminal output, and returns to pairing
     expect(socket.hash).toBe("");
   }
 });
+
+for (const [locale, text] of [
+  [
+    "en",
+    {
+      menu: "Menu",
+      resources: "Resources",
+      models: "Model ranking",
+      limits: "Limits",
+    },
+  ],
+  [
+    "ru",
+    {
+      menu: "Меню",
+      resources: "Ресурсы",
+      models: "Рейтинг моделей",
+      limits: "Лимиты",
+    },
+  ],
+] as const) {
+  test.describe(`paired phone usage in ${locale}`, () => {
+    test.use({ locale });
+
+    test("reads usage after the Dec 10 shell handshake", async ({
+      page,
+      request,
+    }, info) => {
+      const welcomes: string[][] = [];
+      await page.exposeFunction("notePhoneWelcome", (features: string[]) => {
+        welcomes.push(features);
+      });
+      // Reproduce the Dec 10 shell's first session hello on the wire. The
+      // wasm transport and the real core still perform pairing and negotiate
+      // both sessions. Subsequent hellos pass through as sent by the app.
+      await page.route("**/ade_phone.js", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({
+          response,
+          body: `${await response.text()}
+const sendFrame = PhoneStream.prototype.send_frame;
+const receiveFrame = PhoneStream.prototype.receive_frame;
+const decoder = new TextDecoder();
+let discovery = true;
+PhoneStream.prototype.send_frame = function (body, limit) {
+  if (discovery && body[0] === 0) {
+    const frame = JSON.parse(decoder.decode(body.subarray(1)));
+    if (frame.t === "hello" && frame.auth?.scheme === "remote-session") {
+      discovery = false;
+      frame.features = ["agents", "accounts", "sandbox"];
+      const payload = new TextEncoder().encode(JSON.stringify(frame));
+      body = new Uint8Array(payload.length + 1);
+      body.set(payload, 1);
+    }
+  }
+  return sendFrame.call(this, body, limit);
+};
+PhoneStream.prototype.receive_frame = async function (limit) {
+  const body = await receiveFrame.call(this, limit);
+  if (body[0] === 0) {
+    const frame = JSON.parse(decoder.decode(body.subarray(1)));
+    if (frame.t === "welcome" && frame.principal.kind === "phone")
+      await globalThis.notePhoneWelcome(frame.features);
+  }
+  return body;
+};`,
+        });
+      });
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      const offer = await request.post("/_phone-e2e/offer");
+      expect(offer.ok()).toBe(true);
+      const { link } = (await offer.json()) as { link: string };
+      try {
+        await page.goto(link);
+      } catch {
+        throw new Error("The test browser could not open the pairing offer");
+      }
+      const menu = page.getByRole("button", { name: text.menu, exact: true });
+      await menu.click({ timeout: 20_000 });
+      await page
+        .getByRole("link", { name: text.resources, exact: true })
+        .click();
+      expect(welcomes[0], "the shell welcome lacks usage").toBeDefined();
+      expect(welcomes[0]).not.toContain("usage");
+      const spend = page.locator('[data-usage="spend"] .usage-answer');
+      await expect(
+        spend,
+        "paired phone renders the usage.spend reply",
+      ).toBeVisible();
+      expect(welcomes[1], "the app negotiated usage").toContain("usage");
+      await page.screenshot({
+        path: info.outputPath(`phone-usage-${locale}-390.png`),
+      });
+      await page
+        .getByRole("button", { name: text.models, exact: true })
+        .click();
+      await expect(
+        page.locator('[data-usage="models"] .usage-answer'),
+        "paired phone renders the usage.models reply",
+      ).toBeVisible();
+      await menu.click();
+      await page.getByRole("link", { name: text.limits, exact: true }).click();
+      await expect(
+        page.locator('[data-usage="limits"] .usage-answer'),
+        "paired phone renders the usage.limits reply",
+      ).toBeVisible();
+
+      // The phone runner runs WebKit last and Playwright clears this suite's
+      // output directory when each browser starts.
+      if (locale === "en" && info.project.name === "webkit") {
+        await menu.click();
+        await page
+          .getByRole("link", { name: text.resources, exact: true })
+          .click();
+        await expect(spend).toBeVisible();
+        for (const width of [1024, 1200, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          if (width === 1024) {
+            await page.screenshot({
+              path: info.outputPath("phone-usage-en-1024.png"),
+            });
+            await menu.click();
+            await expect(page.locator("dialog.drawer[open]")).toBeVisible();
+          } else {
+            await expect(page.locator(".workspace > .sections")).toBeVisible();
+          }
+          await page.screenshot({
+            path: info.outputPath(
+              `phone-usage-en-${width}${width === 1024 ? "-drawer" : ""}.png`,
+            ),
+            animations: "disabled",
+          });
+          if (width === 1024) await page.keyboard.press("Escape");
+        }
+      }
+    });
+  });
+}

@@ -32,7 +32,9 @@ export function mountPhoneApp(
   { carrier, welcome, core, key, revoked }: PhoneSession,
 ) {
   const expected = buildPath(welcome.core.build);
-  let initial: CoreClient | undefined = CoreClient.adopt(carrier, welcome);
+  // The shell connects to find the build. Only this build's hello can
+  // negotiate the app's features, and the core accepts one hello per stream.
+  carrier.close();
   let active: CoreClient | undefined;
   let disposed = false;
   // The page is going away: no reconnect may attach a terminal again.
@@ -40,23 +42,19 @@ export function mountPhoneApp(
 
   async function connect(): Promise<CoreClient> {
     if (suspended) throw new Error("ADE page is closing");
-    const opened = initial;
-    initial = undefined;
     try {
-      const client = opened ?? (await remoteSession(irohCarrier(core, key)));
-      if (disposed) {
+      const client = await remoteSession(irohCarrier(core, key));
+      if (disposed || suspended) {
         client.close();
         throw new Error("ADE connection replaced");
       }
-      if (!opened) {
-        try {
-          if (buildPath(client.welcome.core.build) !== expected)
-            throw new PhoneBuildError();
-        } catch (problem) {
-          client.close();
-          location.reload();
-          throw problem;
-        }
+      try {
+        if (buildPath(client.welcome.core.build) !== expected)
+          throw new PhoneBuildError();
+      } catch (problem) {
+        client.close();
+        location.reload();
+        throw problem;
       }
       active = client;
       client.onClose((problem) => {

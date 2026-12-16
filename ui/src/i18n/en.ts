@@ -3181,7 +3181,8 @@ export const en = {
     loading: "Loading…",
     retry: "Try again",
     problems: {
-      unsupported:
+      unsupported: "This device did not get access to limits and usage.",
+      older_core:
         "The running adehq core does not provide limits and usage. Update or restart it.",
       offline: "No connection to the adehq core.",
       too_large: "Too much data for one response",

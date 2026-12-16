@@ -17,8 +17,10 @@ export type Rate = SpendResult["rates"][number];
 
 /** Why a view has nothing to draw. */
 export type UsageProblem =
-  /** The core was not built with these operations. */
+  /** This connection has no access to these operations. */
   | "unsupported"
+  /** Usage is unavailable and the running core predates the app build. */
+  | "older_core"
   | "offline"
   /** The result is above the frame limit; the core never sends a shorter list. */
   | "too_large"

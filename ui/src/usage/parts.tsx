@@ -159,7 +159,11 @@ export function Problem(props: {
         </Show>
       </p>
       <Show
-        when={props.problem === "failed" || props.problem === "unsupported"}
+        when={
+          props.problem === "failed" ||
+          props.problem === "unsupported" ||
+          props.problem === "older_core"
+        }
       >
         <button type="button" class="ov-button" onClick={() => props.onRetry()}>
           {text.retry}

@@ -36,11 +36,26 @@ import type {
   UsageWatch,
 } from "../usage/usage-source";
 import type { CoreSource } from "./core-source";
+import type { BuildCheck } from "./projects-source";
 
 type Subscribe = Pick<Args<"events.subscribe">, "topics" | "project_id">;
 
 /** The protocol feature of the three operations (usage.md 5.1). */
 const USAGE_FEATURE = "usage";
+
+export function unavailableUsage(
+  build: BuildCheck | null,
+): "unsupported" | "older_core" {
+  // The package release is the RPM workflow's run number. Development
+  // builds and commit hashes do not give us an ordering.
+  const release = (id: string | null) =>
+    /-([0-9]+)\+[a-f0-9]{12}$/i.exec(id ?? "")?.[1];
+  const own = release(build?.own ?? null);
+  const core = release(build?.core ?? null);
+  return own && core && Number(core) < Number(own)
+    ? "older_core"
+    : "unsupported";
+}
 
 /**
  * A live subscription: `onGap` runs when events were lost and it was taken up
@@ -235,11 +250,17 @@ export function createCoreUsageSource(
     return {
       result: () => current()?.result,
       pending: () => key() !== null && current()?.key !== key(),
-      problem: () =>
-        problem() ??
-        (current() === undefined && core.core.connection().state === "failed"
-          ? "offline"
-          : null),
+      problem: () => {
+        const found = problem();
+        if (found === "unsupported")
+          return unavailableUsage(core.core.buildCheck());
+        return (
+          found ??
+          (current() === undefined && core.core.connection().state === "failed"
+            ? "offline"
+            : null)
+        );
+      },
       retry: startOver,
     };
   }
