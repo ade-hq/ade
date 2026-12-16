@@ -93,3 +93,21 @@ fn reviewed_manifest_sets_the_existing_staging_budget_and_digest() {
         Err(Failure::InvalidPin)
     ));
 }
+
+#[test]
+#[ignore = "the hosted vLLM package job supplies the real archive"]
+fn hosted_archive_uses_the_store_extractor() {
+    use std::{env, fs::File, path::PathBuf};
+
+    let manifest: BuildManifest = serde_json::from_reader(
+        File::open(env::var_os("ADE_VLLM_MANIFEST").expect("hosted build manifest path")).unwrap(),
+    )
+    .unwrap();
+    let bundle = File::open(env::var_os("ADE_VLLM_ARCHIVE").expect("hosted archive path")).unwrap();
+    let dest = PathBuf::from(env::var_os("ADE_VLLM_PREFIX").expect("hosted extraction prefix"));
+    let profile = RocmProfile::current().unwrap();
+    let url = "https://example.invalid/vllm.tar.zst".parse().unwrap();
+    let pin = profile.package_pin(&manifest, url).unwrap();
+    super::super::install::extract_bundle(bundle, &dest, &pin).unwrap();
+    assert!(dest.join(pin.executable).is_file());
+}

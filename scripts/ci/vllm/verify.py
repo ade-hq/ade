@@ -10,7 +10,7 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from package import ARCHIVE, ENTRYPOINT, PROFILE, VERSION, dump, sha256
+from package import ARCHIVE, ENTRYPOINT, HERE, PROFILE, VERSION, dump, sha256
 
 
 class StageError(Exception):
@@ -87,7 +87,7 @@ def verify_notices(prefix, output):
     for package in packages:
         for name in package["notice_paths"]:
             path = (prefix / name).resolve()
-            if not path.is_relative_to(prefix) or not path.is_file():
+            if not path.is_relative_to(prefix) or not path.is_file() or not path.stat().st_size:
                 raise ValueError(f"Invalid notice path for {package['name']}")
 
 
@@ -108,6 +108,7 @@ def main(output, temp):
     validate_transfer(archive, manifest, shutil.disk_usage(temp).free + archive.stat().st_size)
 
     results = []
+    repo = HERE.parents[2]
     env = {
         "PATH": "/usr/bin:/bin",
         "LANG": "C.UTF-8",
@@ -116,12 +117,27 @@ def main(output, temp):
         "HIP_VISIBLE_DEVICES": "",
         "ROCR_VISIBLE_DEVICES": "",
     }
-    for relative in ("one", "nested prefix/two"):
+    for relative, extractor in (("one", "python"), ("nested prefix/two", "ade-core")):
         with TemporaryDirectory(dir=temp) as scratch:
             root = Path(scratch)
             prefix = root / relative
             prefix.mkdir(parents=True)
-            extract(archive, prefix, sizes)
+            if extractor == "python":
+                extract(archive, prefix, sizes)
+            else:
+                subprocess.run([
+                    "cargo", "test", "--locked", "-p", "ade-core", "--lib",
+                    "runtime_packages::vllm::tests::hosted_archive_uses_the_store_extractor",
+                    "--", "--exact", "--ignored",
+                ], check=True, cwd=repo, env=dict(
+                    os.environ, ADE_VLLM_ARCHIVE=str(archive),
+                    ADE_VLLM_MANIFEST=str(output / "build-manifest.json"), ADE_VLLM_PREFIX=str(prefix),
+                    CARGO_INCREMENTAL="0", CARGO_PROFILE_TEST_DEBUG="0",
+                ))
+            usage = subprocess.check_output(["du", "-s", "-B1", prefix], text=True)
+            allocated = int(usage.split()[0])
+            if allocated > sizes["unpack_limit_bytes"]:
+                raise StageError("allocated_size_exceeds_unpack_limit")
             verify_notices(prefix, output)
             result = subprocess.run([prefix / ENTRYPOINT, "--ade-import-smoke"],
                                     check=True, capture_output=True, text=True,
@@ -129,7 +145,10 @@ def main(output, temp):
             record = json.loads(result.stdout.splitlines()[-1])
             if record["prefix"] != str(prefix / "python"):
                 raise ValueError("Interpreter escaped its installation prefix")
-            results.append({"prefix": relative, "versions": record["versions"]})
+            results.append({
+                "prefix": relative, "extractor": extractor, "allocated_bytes": allocated,
+                "unpack_limit_bytes": sizes["unpack_limit_bytes"], "versions": record["versions"],
+            })
     dump(output / "archive-verification.json", {
         "digest_mismatch": "refused", "disk_shortage": "refused", "gpu_import_smokes": results,
     })
