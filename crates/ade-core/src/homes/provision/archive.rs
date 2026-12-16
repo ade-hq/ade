@@ -12,6 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use ade_platform::{HostOs, host_os};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256, Sha512};
 use tar::EntryType;
@@ -97,7 +98,7 @@ fn target(path: &Path, rule: &Rule<'_>) -> Result<Option<PathBuf>, ArchiveError>
         return Ok(None);
     }
     let relative: PathBuf = parts.iter().collect();
-    if cfg!(windows) && !valid_windows_archive_path(&relative) {
+    if host_os() == HostOs::Windows && !valid_windows_archive_path(&relative) {
         return Err(ArchiveError("a path uses an unsupported Windows name"));
     }
     if let Some(only) = rule.only {
