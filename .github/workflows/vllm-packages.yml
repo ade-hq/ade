@@ -1,0 +1,76 @@
+name: vLLM package qualification
+
+on:
+  push:
+    branches: ["full/**"]
+    paths:
+      - .github/workflows/vllm-packages.yml
+      - scripts/ci/vllm/**
+      - crates/ade-core/src/runtime_packages/vllm.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-vllm-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rocm:
+    name: vLLM ROCm wheelhouse and package
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check package disk and tools
+        run: |
+          df -h "$RUNNER_TEMP"
+          python3 --version
+          zstd --version
+
+      - name: Resolve the wheel closure for review
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') == ''
+        run: python3 scripts/ci/vllm/package.py discover "$RUNNER_TEMP/ade-vllm-work" "$RUNNER_TEMP/ade-vllm-output"
+
+      - name: Verify the reviewed lock and assemble the candidate
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        run: python3 scripts/ci/vllm/package.py build "$RUNNER_TEMP/ade-vllm-work" "$RUNNER_TEMP/ade-vllm-output"
+
+      - name: Verify archive staging and imports from two prefixes
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        run: python3 scripts/ci/vllm/verify.py "$RUNNER_TEMP/ade-vllm-output" "$RUNNER_TEMP"
+
+      - name: Upload wheel lock or verified package evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-vllm-rocm-${{ github.sha }}
+          path: ${{ runner.temp }}/ade-vllm-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  cpu:
+    name: vLLM upstream Linux CPU smoke
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate one token on CPU with a tiny fixture model
+        run: python3 scripts/ci/vllm/package.py cpu-smoke "$RUNNER_TEMP/ade-vllm-cpu" "$RUNNER_TEMP/ade-vllm-cpu-output"
+
+      - name: Upload CPU smoke evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-vllm-cpu-${{ github.sha }}
+          path: ${{ runner.temp }}/ade-vllm-cpu-output/cpu-smoke.json
+          if-no-files-found: error
+          retention-days: 7

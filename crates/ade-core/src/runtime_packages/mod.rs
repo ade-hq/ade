@@ -4,6 +4,7 @@ mod install;
 mod process;
 #[cfg(test)]
 mod tests;
+pub mod vllm;
 
 use std::{
     fs::{self, File, TryLockError},
