@@ -807,6 +807,12 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 
 `ntf` `{stream, snap, seq}`: section 5.3, including the acknowledgement of an empty snapshot. Never answered.
 
+#### 4.5.13 Output actions
+
+The agent terminal's Output actions panel inspects a bounded window of decoded xterm cells ending at the bottom of the current viewport. It joins soft-wrapped rows and offers prompt-shaped lines and visible fences as text. An OSC 8 link uses the target attached to its cells and shows the visible label separately. A snapshot that lost the OSC 8 association can still supply plain text. On repaint, scroll, buffer switch, attach and resync, the actions are rebuilt from the current view. Before acting on a terminal item the view checks that the item still occurs in that window. See [adapters.md 13.5](adapters.md#135-ui) for Dialogue extraction.
+
+Copy and open are local to the device showing ADE. They send no request to the core, no `terminal.input`, and no terminal control sequence. They do not paste or append Enter. A path is copy-only, with its location suffix if present. A web URL opens only through the explicit Open action described in [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
+
 ### 4.6 Settling operations left running at start-up
 
 | Operation | Settled as |

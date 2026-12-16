@@ -1,0 +1,111 @@
+.output-actions {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--space-2);
+}
+
+.output-actions > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.output-actions h6 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.output-list,
+.output-row {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.output-list {
+  padding: 0;
+  list-style: none;
+}
+
+.output-row {
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.output-label,
+.output-status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.output-status:empty {
+  position: absolute;
+}
+
+.output-value,
+.output-copy-field {
+  min-inline-size: 0;
+  margin: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs);
+}
+
+.output-value {
+  max-block-size: 10rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: normal;
+}
+
+.output-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.output-actions button,
+.output-actions a {
+  max-inline-size: 100%;
+  min-block-size: 2rem;
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.output-buttons a {
+  display: inline-grid;
+  place-items: center;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius);
+  color: var(--accent-text);
+  text-align: center;
+}
+
+.output-copy-field {
+  inline-size: 100%;
+  padding: var(--space-2);
+  resize: vertical;
+}
+
+@media (max-width: 43.99rem), (pointer: coarse) {
+  .output-actions button,
+  .output-actions a,
+  .terminal-toolbar .terminal-output-toggle {
+    min-block-size: 44px;
+  }
+}
+
+@media (pointer: coarse) {
+  .output-value {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

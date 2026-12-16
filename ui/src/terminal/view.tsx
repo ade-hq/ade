@@ -10,10 +10,13 @@ import {
 } from "solid-js";
 import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
+import { OutputActions } from "../output/OutputActions";
+import type { OutputAction } from "../output/detect";
 import { themeToken } from "../shell/themes";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
+import { terminalOutput } from "./output";
 import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
@@ -42,6 +45,7 @@ export function TerminalView(props: {
   terminalId: string;
   generation?: number;
   agent?: AgentProgram;
+  role?: boolean;
   client: CoreClient;
   label: string;
   focusRequested?: boolean;
@@ -54,6 +58,7 @@ export function TerminalView(props: {
     props.initiallyDetached ? "detached" : "attaching",
   );
   const ended = () => props.ended || status() === "ended";
+  const agentOutput = () => Boolean(props.role || props.agent);
   const [hasOutput, setHasOutput] = createSignal(false);
   const [inputError, setInputError] = createSignal(false);
   const [size, setSize] = createSignal({ cols: 32, rows: 14 });
@@ -65,6 +70,11 @@ export function TerminalView(props: {
     scheduleFit: () => void;
   }>();
   const keyboardHelp = createUniqueId();
+  const actionsId = createUniqueId();
+  const [actionsOpen, setActionsOpen] = createSignal(false);
+  const [actions, setActions] = createSignal<OutputAction[]>([]);
+  let actionsButton: HTMLButtonElement | undefined;
+  let actionsPanel: HTMLElement | undefined;
   let host!: HTMLDivElement;
   let attachButton: HTMLButtonElement | undefined;
   let statusText!: HTMLParagraphElement;
@@ -78,6 +88,47 @@ export function TerminalView(props: {
   let attachWhileLoading: string | undefined;
   let lastWanted: { cols: number; rows: number } | undefined;
   const retiring = new Set<TerminalAttachment>();
+
+  function scan(terminal = mounted()?.terminal) {
+    return terminal &&
+      agentOutput() &&
+      status() !== "attaching" &&
+      status() !== "error"
+      ? terminalOutput(terminal)
+      : [];
+  }
+
+  function refreshActions() {
+    if (!actionsOpen()) return;
+    const previous = new Map(
+      actions().map((item) => [JSON.stringify(item), item]),
+    );
+    setActions(
+      scan().map((item) => previous.get(JSON.stringify(item)) ?? item),
+    );
+  }
+
+  function showActions() {
+    setActionsOpen(true);
+    refreshActions();
+    actionsPanel?.scrollIntoView({ block: "nearest" });
+  }
+
+  function closeActions() {
+    setActionsOpen(false);
+    setActions([]);
+    actionsButton?.focus();
+  }
+
+  function currentAction(item: OutputAction) {
+    if (!actions().includes(item)) return false;
+    const key = JSON.stringify(item);
+    const current = scan().some(
+      (candidate) => JSON.stringify(candidate) === key,
+    );
+    if (!current) refreshActions();
+    return current;
+  }
 
   function mountTerminal() {
     const terminal = new Terminal({
@@ -99,6 +150,16 @@ export function TerminalView(props: {
         selectionBackground: themeToken("--terminal-selection"),
       },
       screenReaderMode: screenReaderMode(),
+      ...(agentOutput() && {
+        linkHandler: {
+          allowNonHttpProtocols: true,
+          activate(event: MouseEvent) {
+            event.preventDefault();
+            showActions();
+            actionsButton?.focus();
+          },
+        },
+      }),
     });
     suppressTerminalReplies(terminal.parser);
     const fit = new FitAddon();
@@ -143,6 +204,7 @@ export function TerminalView(props: {
 
     let disposed = false;
     let resizeFrame = 0;
+    let actionsFrame = 0;
     let resizing = false;
     let fitAgain = false;
 
@@ -283,9 +345,23 @@ export function TerminalView(props: {
     // A tap on a terminal that already has focus raises no focus event.
     host.addEventListener("pointerdown", onFocus, true);
 
+    const scheduleActions = () => {
+      if (!actionsOpen() || actionsFrame) return;
+      actionsFrame = requestAnimationFrame(() => {
+        actionsFrame = 0;
+        refreshActions();
+      });
+    };
     const resizeListener = terminal.onResize((dimensions) => {
       setSize(dimensions);
       if (!owner() && !ended()) scheduleFit();
+      scheduleActions();
+    });
+    const parsedActions = terminal.onWriteParsed(scheduleActions);
+    const scrolledActions = terminal.onScroll(scheduleActions);
+    const bufferActions = terminal.buffer.onBufferChange(() => {
+      setActions([]);
+      scheduleActions();
     });
     function send(bytes: Uint8Array) {
       if (props.ended) return;
@@ -334,12 +410,16 @@ export function TerminalView(props: {
       terminal.textarea?.removeEventListener("focus", onFocus);
       host.removeEventListener("pointerdown", onFocus, true);
       cancelAnimationFrame(resizeFrame);
+      cancelAnimationFrame(actionsFrame);
       resizeObserver.disconnect();
       window.removeEventListener("resize", scheduleFit);
       input.dispose();
       binary.dispose();
       output.dispose();
       resizeListener.dispose();
+      parsedActions.dispose();
+      scrolledActions.dispose();
+      bufferActions.dispose();
       const current = attachment;
       attachment = undefined;
       current?.dispose();
@@ -352,11 +432,13 @@ export function TerminalView(props: {
     () => [mounted(), props.terminalId, props.generation] as const,
     ([emulator, id]) => {
       if (!emulator) return;
+      setActions([]);
       const { terminal, scheduleFit } = emulator;
       const display = {
         reset() {
           terminal.reset();
           setHasOutput(false);
+          setActions([]);
         },
         resize: terminal.resize.bind(terminal),
         write: terminal.write.bind(terminal),
@@ -378,6 +460,7 @@ export function TerminalView(props: {
           const previous = status();
           if (state === "attaching") lastWanted = undefined;
           setStatus(state);
+          refreshActions();
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
           if (
@@ -493,29 +576,56 @@ export function TerminalView(props: {
               : strings.terminal.attach}
           </button>
         </Show>
+        <Show when={agentOutput() && status() !== "attaching"}>
+          <button
+            ref={(element) => (actionsButton = element)}
+            class="quiet terminal-output-toggle"
+            type="button"
+            aria-controls={actionsOpen() ? actionsId : undefined}
+            aria-expanded={actionsOpen() ? "true" : "false"}
+            onClick={() => (actionsOpen() ? closeActions() : showActions())}
+          >
+            {strings.terminal.output.title}
+          </button>
+        </Show>
       </div>
       <p id={keyboardHelp} class="terminal-shortcuts visually-hidden">
         {strings.terminal.keyboardExit} {strings.terminal.keyboardShell}
       </p>
-      <div
-        class="terminal-screen"
-        data-renderer={renderer()}
-        data-attachment={status()}
-        data-size-owner={owner() ? "true" : "false"}
-        data-cols={size().cols}
-        data-rows={size().rows}
-      >
-        <Show when={!hasOutput()}>
-          <p class="terminal-empty" role="status">
-            {strings.terminal.emptyScreen[ended() ? "ended" : status()]}
-          </p>
-        </Show>
+      <div class="terminal-display">
         <div
-          class="terminal-mount"
-          ref={(element) => {
-            host = element;
-          }}
-        />
+          class="terminal-screen"
+          data-renderer={renderer()}
+          data-attachment={status()}
+          data-size-owner={owner() ? "true" : "false"}
+          data-cols={size().cols}
+          data-rows={size().rows}
+        >
+          <Show when={!hasOutput()}>
+            <p class="terminal-empty" role="status">
+              {strings.terminal.emptyScreen[ended() ? "ended" : status()]}
+            </p>
+          </Show>
+          <div
+            class="terminal-mount"
+            ref={(element) => {
+              host = element;
+            }}
+          />
+        </div>
+        <Show when={agentOutput() && actionsOpen()}>
+          <aside
+            class="terminal-output"
+            ref={(element) => (actionsPanel = element)}
+          >
+            <OutputActions
+              id={actionsId}
+              items={actions()}
+              current={currentAction}
+              close={closeActions}
+            />
+          </aside>
+        </Show>
       </div>
       {inputError() && !ended() && (
         <p role="alert" class="terminal-error">

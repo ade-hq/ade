@@ -59,6 +59,36 @@
   font-size: var(--text-xs);
 }
 
+.terminal-display {
+  position: relative;
+  display: grid;
+  align-items: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.terminal-output {
+  min-inline-size: 0;
+  max-block-size: clamp(15rem, 60dvh, 40rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+@media (min-width: 44rem) {
+  .terminal-output {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    inline-size: min(100%, max(15rem, 46%));
+    box-shadow: var(--shadow-popover);
+  }
+}
+
 .terminal-screen {
   position: relative;
   block-size: clamp(15rem, 60dvh, 40rem);

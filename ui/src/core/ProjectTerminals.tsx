@@ -814,6 +814,7 @@ export function ProjectTerminals(props: {
                       terminalId={current().id}
                       generation={current().generation}
                       agent={current().agent}
+                      role={isRole()}
                       label={text.screen}
                       focusRequested={shellToFocus() === current().id}
                       onFocusHandled={() => setShellToFocus(undefined)}

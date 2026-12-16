@@ -232,6 +232,8 @@ function coreBridge({
   reason,
   codexSetup,
   readError,
+  output,
+  phone,
   build,
   desktop,
 }: FixtureBuild & {
@@ -244,6 +246,8 @@ function coreBridge({
   reason: string | null;
   codexSetup?: Common_CodexDialogueSetup;
   readError?: Common_Error;
+  output?: string;
+  phone?: boolean;
 }) {
   const core = {
     version: "0.1.0",
@@ -285,14 +289,53 @@ function coreBridge({
   let ev = 1;
   const requests: unknown[] = [];
   const codexChanges: unknown[] = [];
+  const inputs: unknown[] = [];
+  const opened: unknown[] = [];
+  let stream = 0;
+  let sequence = 0;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  let phoneSend: ((message: string | ArrayBuffer) => void) | undefined;
   const send = (frame: object) => {
+    if (phoneSend) return phoneSend(JSON.stringify(frame));
     const payload = encoder.encode(JSON.stringify(frame));
     const message = new Uint8Array(payload.length + 1);
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
+  function terminalFrame(kind: "snapshot" | "output", text: string) {
+    const bytes = encoder.encode(text);
+    const message = new Uint8Array(1 + 16 + bytes.length);
+    message[0] = 1;
+    const header = new DataView(message.buffer, 1);
+    header.setUint8(0, kind === "snapshot" ? 2 : 1);
+    header.setUint8(1, kind === "snapshot" ? 1 : 0);
+    header.setUint32(4, stream);
+    header.setBigUint64(8, BigInt(sequence));
+    message.set(bytes, 17);
+    if (phoneSend) phoneSend(message.slice(1).buffer);
+    else channel?.({ index: index++, message });
+    if (kind === "output") sequence += bytes.length;
+  }
+
+  function snapshot(text: string) {
+    send({
+      t: "evt",
+      stream,
+      name: "stream.snapshot",
+      data: {
+        snap: 1,
+        seq: sequence,
+        generation: 1,
+        cols: 32,
+        rows: 14,
+        encoding: "vt-replay-1",
+        bytes: encoder.encode(text).length,
+      },
+    });
+    if (text) terminalFrame("snapshot", text);
+  }
+
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
   const size = () => (lines.length ? (lines[lines.length - 1]?.end ?? 0) : 0);
@@ -360,174 +403,240 @@ function coreBridge({
       more: false,
     };
   }
-  Object.assign(window, {
-    isTauri: true,
-    ADE_DIALOGUE_REQUESTS: requests,
-    ADE_DIALOGUE_CODEX_CHANGES: codexChanges,
-    ADE_DIALOGUE_APPROVE_HOOKS() {
-      if (codexSetup) {
-        codexSetup = {
-          ...codexSetup,
-          state: "approval_recorded",
-          hook_revision: undefined,
-        };
+  function receive(payload: string) {
+    const frame = JSON.parse(payload) as {
+      t: string;
+      id: number;
+      op: string;
+      args: Args & Record<string, unknown>;
+    };
+    if (frame.t === "hello") {
+      send({
+        t: "welcome",
+        protocol: 1,
+        core,
+        features: ["agents", "accounts"],
+        limits,
+        principal: phone
+          ? { kind: "phone", via: "phone-session" }
+          : { kind: "owner", via: "peer" },
+        grants: [{ ops: ["*"], scope: { kind: "all" } }],
+      });
+    }
+    if (frame.t !== "req") return null;
+    switch (frame.op) {
+      case "core.status":
+        reply(frame.id, { ...status, limits });
+        break;
+      case "events.subscribe":
+        reply(frame.id, {
+          sub: 1,
+          cursor: { epoch, ev },
+          snapshot: {
+            core: status,
+            projects: [project],
+            terminals: [terminal],
+            operations: [],
+            worktrees: [],
+            accounts: [],
+          },
+        });
+        break;
+      case "terminal.list":
+        reply(frame.id, { terminals: [terminal] });
+        break;
+      case "worktree.list":
+        reply(frame.id, { worktrees: [] });
+        break;
+      case "account.list":
+        reply(frame.id, { accounts: [] });
+        break;
+      case "terminal.attach": {
+        if (output === undefined) break;
+        const first = ++stream === 1;
+        reply(frame.id, {
+          stream,
+          mode: "control",
+          mode_used: "snapshot",
+          output_epoch: epoch,
+          size: { cols: 32, rows: 14 },
+          state: terminal.state,
+          generation: 1,
+          seq_head: sequence,
+          size_owner: false,
+        });
+        snapshot(first ? output : "./fresh.md:8");
+        break;
       }
-    },
-    ADE_DIALOGUE_NEXT_GENERATION(next: Common_Terminal) {
-      reason = null;
-      terminal = next;
-      send({
-        t: "evt",
-        sub: 1,
-        ev: ++ev,
-        name: "terminal.updated",
-        data: { terminal },
-      });
-    },
-    /** Writes more lines to the "file" and tells the core's subscribers. */
-    ADE_DIALOGUE_APPEND(added: Line[]) {
-      lines.push(...added);
-      send({
-        t: "evt",
-        sub: 1,
-        ev: ++ev,
-        name: "terminal.dialogue_updated",
-        data: { terminal_id: terminal.id, generation: 1, size: size() },
-      });
-    },
-    __TAURI_INTERNALS__: {
-      transformCallback(callback: (message: unknown) => void) {
-        const id = callbacks.size + 1;
-        callbacks.set(id, callback);
-        return id;
-      },
-      unregisterCallback(id: number) {
-        callbacks.delete(id);
-      },
-      async invoke(command: string, args: unknown) {
-        switch (command) {
-          case "core_open":
-            channel = callbacks.get(
-              (args as { channel: { id: number } }).channel.id,
-            );
-            index = 0;
-            return { conn: 1 };
-          case "desktop_build":
-            return desktop;
-          case "list_repositories":
-            return [];
-          case "core_send": {
-            const body = args as Uint8Array;
-            const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
-              t: string;
-              id: number;
-              op: string;
-              args: Args & Record<string, unknown>;
-            };
-            if (frame.t === "hello") {
-              send({
-                t: "welcome",
-                protocol: 1,
-                core,
-                features: ["agents", "accounts"],
-                limits,
-                principal: { kind: "owner", via: "peer" },
-                grants: [{ ops: ["*"], scope: { kind: "all" } }],
-              });
-            }
-            if (frame.t !== "req") return null;
-            switch (frame.op) {
-              case "core.status":
-                reply(frame.id, { ...status, limits });
-                break;
-              case "events.subscribe":
-                reply(frame.id, {
-                  sub: 1,
-                  cursor: { epoch, ev },
-                  snapshot: {
-                    core: status,
-                    projects: [project],
-                    terminals: [terminal],
-                    operations: [],
-                    worktrees: [],
-                    accounts: [],
-                  },
-                });
-                break;
-              case "terminal.list":
-                reply(frame.id, { terminals: [terminal] });
-                break;
-              case "worktree.list":
-                reply(frame.id, { worktrees: [] });
-                break;
-              case "account.list":
-                reply(frame.id, { accounts: [] });
-                break;
-              case "dialogue.read": {
-                requests.push(frame.args);
-                if (readError) {
-                  send({
-                    t: "res",
-                    id: frame.id,
-                    ev,
-                    ok: false,
-                    error: readError,
-                  });
-                  break;
-                }
-                const started = performance.now();
-                const stamped = window as unknown as {
-                  ADE_FIRST_READ?: number;
-                };
-                stamped.ADE_FIRST_READ ??= started;
-                const result = read(frame.args);
-                (window as unknown as { ADE_READ_MS?: number }).ADE_READ_MS =
-                  performance.now() - started;
-                reply(frame.id, result);
-                break;
-              }
-              case "dialogue.configure_codex": {
-                codexChanges.push(frame.args.change);
-                const change = frame.args.change as { kind: string };
-                if (codexSetup && change.kind === "add_hooks") {
-                  codexSetup = {
-                    ...codexSetup,
-                    state: "approval_needed",
-                    hook_revision: undefined,
-                  };
-                } else if (codexSetup && change.kind === "use_launcher") {
-                  codexSetup = {
-                    ...codexSetup,
-                    launcher: undefined,
-                    launcher_selected: true,
-                  };
-                }
-                reply(frame.id, codexSetup ?? {});
-                break;
-              }
-              default:
-                send({
-                  t: "res",
-                  id: frame.id,
-                  ev,
-                  ok: false,
-                  error: {
-                    code: "unsupported",
-                    message: frame.op,
-                    retryable: false,
-                    admitted: false,
-                    details: {},
-                  },
-                });
-            }
-            return null;
-          }
-          default:
-            return null;
+      case "terminal.detach":
+        reply(frame.id, { stream });
+        break;
+      case "terminal.resize":
+        reply(frame.id, { size: { cols: 32, rows: 14 } });
+        break;
+      case "terminal.input":
+        inputs.push(frame.args);
+        reply(frame.id, { written: 0 });
+        break;
+      case "dialogue.read": {
+        requests.push(frame.args);
+        if (readError) {
+          send({
+            t: "res",
+            id: frame.id,
+            ev,
+            ok: false,
+            error: readError,
+          });
+          break;
+        }
+        const started = performance.now();
+        const stamped = window as unknown as {
+          ADE_FIRST_READ?: number;
+        };
+        stamped.ADE_FIRST_READ ??= started;
+        const result = read(frame.args);
+        (window as unknown as { ADE_READ_MS?: number }).ADE_READ_MS =
+          performance.now() - started;
+        reply(frame.id, result);
+        break;
+      }
+      case "dialogue.configure_codex": {
+        codexChanges.push(frame.args.change);
+        const change = frame.args.change as { kind: string };
+        if (codexSetup && change.kind === "add_hooks") {
+          codexSetup = {
+            ...codexSetup,
+            state: "approval_needed",
+            hook_revision: undefined,
+          };
+        } else if (codexSetup && change.kind === "use_launcher") {
+          codexSetup = {
+            ...codexSetup,
+            launcher: undefined,
+            launcher_selected: true,
+          };
+        }
+        reply(frame.id, codexSetup ?? {});
+        break;
+      }
+      default:
+        send({
+          t: "res",
+          id: frame.id,
+          ev,
+          ok: false,
+          error: {
+            code: "unsupported",
+            message: frame.op,
+            retryable: false,
+            admitted: false,
+            details: {},
+          },
+        });
+    }
+  }
+
+  Object.assign(window, {
+    ADE_OUTPUT_INPUTS: inputs,
+    ADE_OUTPUT_OPENED: opened,
+    ADE_OUTPUT_PAINT: (text: string) => terminalFrame("output", text),
+    ADE_RENDERER: output === undefined ? window.ADE_RENDERER : "dom",
+  });
+  if (phone) {
+    localStorage.setItem("ade.lan.device.v1", "test-device");
+    // The paired browser still uses the production WebSocket carrier. This
+    // replaces the network peer so both carriers use the same core fixture.
+    class FixtureSocket {
+      static OPEN = 1;
+      readyState = 1;
+      protocol = "ade-core.1";
+      onopen?: () => void;
+      onmessage?: (message: { data: string | ArrayBuffer }) => void;
+      constructor() {
+        phoneSend = (data) => this.onmessage?.({ data });
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(payload: string) {
+        receive(payload);
+      }
+      close() {
+        this.readyState = 3;
+        phoneSend = undefined;
+      }
+    }
+    Object.assign(window, { WebSocket: FixtureSocket });
+  } else
+    Object.assign(window, {
+      isTauri: true,
+      ADE_DIALOGUE_REQUESTS: requests,
+      ADE_DIALOGUE_CODEX_CHANGES: codexChanges,
+      ADE_DIALOGUE_APPROVE_HOOKS() {
+        if (codexSetup) {
+          codexSetup = {
+            ...codexSetup,
+            state: "approval_recorded",
+            hook_revision: undefined,
+          };
         }
       },
-    },
-  });
+      ADE_DIALOGUE_NEXT_GENERATION(next: Common_Terminal) {
+        reason = null;
+        terminal = next;
+        send({
+          t: "evt",
+          sub: 1,
+          ev: ++ev,
+          name: "terminal.updated",
+          data: { terminal },
+        });
+      },
+      /** Writes more lines to the "file" and tells the core's subscribers. */
+      ADE_DIALOGUE_APPEND(added: Line[]) {
+        lines.push(...added);
+        send({
+          t: "evt",
+          sub: 1,
+          ev: ++ev,
+          name: "terminal.dialogue_updated",
+          data: { terminal_id: terminal.id, generation: 1, size: size() },
+        });
+      },
+      __TAURI_INTERNALS__: {
+        transformCallback(callback: (message: unknown) => void) {
+          const id = callbacks.size + 1;
+          callbacks.set(id, callback);
+          return id;
+        },
+        unregisterCallback(id: number) {
+          callbacks.delete(id);
+        },
+        async invoke(command: string, args: unknown) {
+          switch (command) {
+            case "core_open":
+              channel = callbacks.get(
+                (args as { channel: { id: number } }).channel.id,
+              );
+              index = 0;
+              return { conn: 1 };
+            case "open_output_url":
+              opened.push(args);
+              return null;
+            case "desktop_build":
+              return desktop;
+            case "list_repositories":
+              return [];
+            case "core_send": {
+              const body = args as Uint8Array;
+              receive(decoder.decode(body.subarray(1)));
+              return null;
+            }
+            default:
+              return null;
+          }
+        },
+      },
+    });
 }
 
 async function open(
@@ -540,18 +649,38 @@ async function open(
     reason?: string;
     codexSetup?: Common_CodexDialogueSetup;
     readError?: Common_Error;
+    output?: string;
+    phone?: boolean;
   },
 ) {
   await page.setViewportSize({
     width: options.width,
     height: options.height ?? (options.width < 700 ? 844 : 1400),
   });
+  const terminal = roleTab(
+    options.verification ?? "verified",
+    options.codexSetup ? "codex" : "claude_code",
+  );
+  if (options.output !== undefined && terminal.agent) {
+    terminal.state = "running";
+    terminal.exit = null;
+    terminal.agent.state = "running";
+  }
+  if (options.phone) {
+    await page.route("**/*", async (route) => {
+      if (route.request().resourceType() !== "document")
+        return route.fallback();
+      const response = await route.fetch();
+      const html = (await response.text()).replace(
+        "<head>",
+        '<head><meta name="ade-core" content="lan">',
+      );
+      await route.fulfill({ response, body: html });
+    });
+  }
   await addCoreBridge(page, coreBridge, {
     project,
-    terminal: roleTab(
-      options.verification ?? "verified",
-      options.codexSetup ? "codex" : "claude_code",
-    ),
+    terminal,
     epoch,
     at,
     lines: options.lines,
@@ -559,6 +688,8 @@ async function open(
     reason: options.reason ?? null,
     codexSetup: options.codexSetup,
     readError: options.readError,
+    output: options.output,
+    phone: options.phone,
   });
   await page.goto(
     `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
@@ -1112,3 +1243,315 @@ test("measure: 5,000 lines, first render and one append", async ({
   );
   await shot(dialogue, info, "measure-5000");
 });
+
+type OutputFixture = {
+  ADE_OUTPUT_INPUTS: unknown[];
+  ADE_OUTPUT_OPENED: unknown[];
+  ADE_OUTPUT_COPIES: string[];
+  ADE_OUTPUT_PAINT(text: string): void;
+};
+
+const outputLabels = {
+  en: {
+    actions: "Output actions",
+    dialogue: "Dialogue",
+    open: "Open in browser",
+    onPhone: "Open on phone",
+    copy: "Copy",
+    path: "Copy path",
+    link: "Copy link",
+    partial: "Copy visible text",
+    attached: "Detach",
+    detached: "Attach",
+  },
+  ru: {
+    actions: "Действия с выводом",
+    dialogue: "Диалог",
+    open: "Открыть в браузере",
+    onPhone: "Открыть на телефоне",
+    copy: "Копировать",
+    path: "Копировать путь",
+    link: "Копировать ссылку",
+    partial: "Копировать видимый текст",
+    attached: "Отключить",
+    detached: "Подключить",
+  },
+};
+
+const linkTarget = "https://destination.example/guide";
+const shellLine =
+  "$ printf '%s' 'this command spans more than one terminal row'";
+const command = "printf '%s' 'with spaces'\ncat <<'END'\n\tline  \nEND";
+const initialOutput = [
+  shellLine,
+  "./docs/build.md:3:2",
+  "http://127.0.0.1:8800/guide",
+  `\x1b]8;;${linkTarget}\x07Guide\x1b]8;;\x07`,
+].join("\r\n");
+
+function outputDialogue(): Line[] {
+  return [
+    {
+      offset: 0,
+      end: 400,
+      items: [
+        {
+          kind: "message",
+          offset: 0,
+          n: 0,
+          at,
+          role: "user",
+          truncated: false,
+          text: "See ~/scratch/request.md:2",
+        },
+      ],
+    },
+    {
+      offset: 400,
+      end: 800,
+      items: [
+        {
+          kind: "message",
+          offset: 400,
+          n: 0,
+          at,
+          role: "assistant",
+          truncated: true,
+          text: [
+            "Run this from the project:",
+            "```bash",
+            command,
+            "```",
+            `Open [Guide](${linkTarget}) or view \`./docs/build.md:3:2\`.`,
+            "```sh",
+            "printf '%s' 'visible",
+          ].join("\n"),
+        },
+      ],
+    },
+  ];
+}
+
+for (const locale of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`output actions in the role shell at ${width}px (${locale})`, async ({
+      page,
+    }, info) => {
+      const labels = outputLabels[locale];
+      const phone = width === 390;
+      const mode = phone ? (locale === "en" ? "lan" : "denied") : "clipboard";
+      await page.addInitScript(
+        ({ locale, mode }) => {
+          localStorage.setItem("ade.ui.language.v1", locale);
+          const copies: string[] = [];
+          Object.assign(window, { ADE_OUTPUT_COPIES: copies });
+          Object.defineProperty(navigator, "clipboard", {
+            value:
+              mode === "lan"
+                ? undefined
+                : {
+                    async writeText(value: string) {
+                      if (mode === "denied")
+                        throw new DOMException(
+                          "Denied for this test",
+                          "NotAllowedError",
+                        );
+                      copies.push(value);
+                    },
+                  },
+          });
+          if (mode === "lan") {
+            document.execCommand = (operation) => {
+              const field = document.activeElement;
+              if (operation === "copy" && field instanceof HTMLTextAreaElement)
+                copies.push(
+                  field.value.slice(field.selectionStart, field.selectionEnd),
+                );
+              return false;
+            };
+          }
+        },
+        { locale, mode },
+      );
+      await open(page, {
+        width,
+        lines: outputDialogue(),
+        output: initialOutput,
+        phone,
+      });
+      const terminal = page.locator(".role-view-terminal");
+      await expect(terminal.locator(".terminal-screen")).toHaveAttribute(
+        "data-attachment",
+        "attached",
+      );
+      await terminal.getByRole("button", { name: labels.actions }).click();
+      const actions = terminal.getByRole("region", { name: labels.actions });
+      const guide = actions
+        .locator(".output-row")
+        .filter({ hasText: linkTarget });
+      await expect(
+        actions.locator(".output-value").filter({ hasText: shellLine }),
+      ).toHaveCount(1);
+      await expect(
+        actions.getByText("./docs/build.md:3:2", { exact: true }),
+      ).toBeVisible();
+      await expect(guide.getByText("Guide", { exact: true })).toBeVisible();
+      await expect(
+        guide.getByText("destination.example", { exact: true }),
+      ).toBeVisible();
+      await actions.scrollIntoViewIfNeeded();
+      await shot(page, info, `ade-245-${locale}-${width}-terminal`);
+
+      const copyLink = guide.getByRole("button", {
+        name: labels.link,
+        exact: true,
+      });
+      if (mode === "denied") {
+        const preview = guide.locator(".output-value");
+        await preview.dispatchEvent("pointerdown", {
+          pointerType: "touch",
+          clientX: 10,
+          clientY: 10,
+        });
+        await expect(copyLink).toBeFocused();
+        await preview.dispatchEvent("pointerup", { pointerType: "touch" });
+        expect(
+          await page.evaluate(
+            () => (window as unknown as OutputFixture).ADE_OUTPUT_COPIES,
+          ),
+        ).toEqual([]);
+      }
+      await copyLink.click();
+      if (phone) {
+        const field = guide.getByRole("textbox");
+        await expect(field).toHaveValue(linkTarget);
+        await expect(field).toBeFocused();
+        expect(
+          await field.evaluate((element: HTMLTextAreaElement) => [
+            element.selectionStart,
+            element.selectionEnd,
+          ]),
+        ).toEqual([0, linkTarget.length]);
+        if (mode === "lan") {
+          expect(
+            await page.evaluate(
+              () => (window as unknown as OutputFixture).ADE_OUTPUT_COPIES,
+            ),
+          ).toEqual([linkTarget]);
+        }
+        const openLink = guide.getByRole("link", { name: labels.onPhone });
+        await expect(openLink).toHaveAttribute("rel", "noopener noreferrer");
+        await expect(openLink).toHaveAttribute("target", "_blank");
+        await page
+          .context()
+          .route(linkTarget, (route) =>
+            route.fulfill({ body: "Test destination" }),
+          );
+        const popupPromise = page.context().waitForEvent("page");
+        await openLink.click();
+        const popup = await popupPromise;
+        await expect(popup).toHaveURL(linkTarget);
+        await popup.close();
+        await expect(
+          actions
+            .locator(".output-row")
+            .filter({ hasText: "127.0.0.1" })
+            .getByRole("link"),
+        ).toHaveCount(0);
+      } else {
+        await guide
+          .getByRole("button", { name: labels.open, exact: true })
+          .click();
+        expect(
+          await page.evaluate(
+            () => (window as unknown as OutputFixture).ADE_OUTPUT_OPENED,
+          ),
+        ).toEqual([{ target: linkTarget }]);
+        expect(
+          await page.evaluate(
+            () => (window as unknown as OutputFixture).ADE_OUTPUT_COPIES,
+          ),
+        ).toEqual([linkTarget]);
+      }
+
+      if (width === 1024 && locale === "en") {
+        await actions
+          .getByRole("button", { name: labels.path, exact: true })
+          .click();
+        expect(
+          await page.evaluate(() =>
+            (window as unknown as OutputFixture).ADE_OUTPUT_COPIES.at(-1),
+          ),
+        ).toBe("./docs/build.md:3:2");
+        await page.evaluate(() =>
+          (window as unknown as OutputFixture).ADE_OUTPUT_PAINT(
+            "\r\x1b[2Khttps://replacement.example/",
+          ),
+        );
+        await expect(guide).toHaveCount(0);
+        await expect(
+          actions.getByText("https://replacement.example/", { exact: true }),
+        ).toBeVisible();
+        await terminal
+          .getByRole("button", { name: labels.attached, exact: true })
+          .click();
+        await terminal
+          .getByRole("button", { name: labels.detached, exact: true })
+          .click();
+        await expect(
+          actions.getByText("./fresh.md:8", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          actions.getByText("https://replacement.example/", { exact: true }),
+        ).toHaveCount(0);
+      }
+
+      if (width < 1120) {
+        await page
+          .locator(".role-views")
+          .getByRole("button", { name: labels.dialogue, exact: true })
+          .click();
+      }
+      const dialogue = page.locator(".role-view-dialogue");
+      const reply = dialogue.locator('[data-role="assistant"]');
+      const copy = reply.getByRole("button", {
+        name: labels.copy,
+        exact: true,
+      });
+      await expect(copy).toBeVisible();
+      await expect(
+        reply.getByRole("button", { name: labels.path, exact: true }),
+      ).toBeVisible();
+      await expect(
+        reply.getByRole("button", { name: labels.partial, exact: true }),
+      ).toBeVisible();
+      await expect(
+        dialogue.locator('[data-role="user"] .output-actions'),
+      ).toHaveCount(0);
+      await reply
+        .getByRole("region", { name: labels.actions })
+        .scrollIntoViewIfNeeded();
+      await shot(page, info, `ade-245-${locale}-${width}-dialogue`);
+      await copy.click();
+      if (phone) {
+        await expect(reply.getByRole("textbox")).toHaveValue(command);
+      } else {
+        expect(
+          await page.evaluate(
+            () => (window as unknown as OutputFixture).ADE_OUTPUT_COPIES,
+          ),
+        ).toEqual(
+          width === 1024 && locale === "en"
+            ? [linkTarget, "./docs/build.md:3:2", command]
+            : [linkTarget, command],
+        );
+      }
+
+      expect(
+        await page.evaluate(
+          () => (window as unknown as OutputFixture).ADE_OUTPUT_INPUTS,
+        ),
+      ).toEqual([]);
+    });
+  }
+}

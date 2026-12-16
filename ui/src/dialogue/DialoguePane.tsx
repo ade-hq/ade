@@ -8,6 +8,7 @@ import {
   Show,
   Switch,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
 } from "solid-js";
@@ -16,6 +17,8 @@ import type {
   Common_CodexDialogueSetup,
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
+import { OutputActions } from "../output/OutputActions";
+import { detectOutput } from "../output/detect";
 import { language, strings } from "../strings";
 import { createDialogue } from "./reader";
 import type { Block, ToolBlock } from "./feed";
@@ -358,6 +361,12 @@ function BlockView(props: { block: Block }) {
             <Show when={message().truncated}>
               <p class="muted">{text.truncated}</p>
             </Show>
+            <Show when={message().role === "assistant"}>
+              <ReplyActions
+                body={message().text}
+                truncated={message().truncated}
+              />
+            </Show>
           </article>
         )}
       </Match>
@@ -391,6 +400,17 @@ function BlockView(props: { block: Block }) {
         )}
       </Match>
     </Switch>
+  );
+}
+
+function ReplyActions(props: { body: string; truncated: boolean }) {
+  const items = createMemo(() =>
+    detectOutput(props.body, { truncated: props.truncated }),
+  );
+  return (
+    <Show when={items().length}>
+      <OutputActions items={items()} />
+    </Show>
   );
 }
 

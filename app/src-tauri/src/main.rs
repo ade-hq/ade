@@ -16,7 +16,8 @@ mod window_close;
 mod window_frame;
 
 use ade_platform::PlatformConfig;
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, Url, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
 
 use bridge::Bridge;
 
@@ -33,6 +34,37 @@ fn ui_ready(app: tauri::AppHandle, webview: tauri::Webview) {
     let _ = webview;
 }
 
+#[tauri::command]
+fn open_output_url(webview: tauri::Webview, target: &str) -> Result<(), &'static str> {
+    if webview.label() != "main" {
+        return Err("Output links open from the ADE window");
+    }
+    let invalid = "Invalid output URL";
+    let (scheme, path) = target.split_once("://").ok_or(invalid)?;
+    let authority = path.split(['/', '?', '#']).next().unwrap_or_default();
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || authority.is_empty()
+        || authority.contains('@')
+        || target.contains('\\')
+        || target.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return Err(invalid);
+    }
+    let url = Url::parse(target).map_err(|_| invalid)?;
+    if url.host().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid);
+    }
+    webview
+        .app_handle()
+        .opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|_| "Could not open output URL")
+}
+
 #[cfg(not(feature = "e2e"))]
 fn platform_config() -> PlatformConfig {
     PlatformConfig::default()
@@ -47,6 +79,7 @@ fn platform_config() -> PlatformConfig {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        open_output_url,
         bridge::core_open,
         bridge::core_send,
         bridge::core_close,
@@ -67,6 +100,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        open_output_url,
         bridge::core_open,
         bridge::core_send,
         bridge::core_close,
