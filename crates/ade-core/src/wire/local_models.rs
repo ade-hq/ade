@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +197,8 @@ pub struct View {
     pub catalogue: Vec<CatalogueModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviewed_catalogue: Vec<ReviewedModel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewed_fit: BTreeMap<String, MemoryFit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licence_exclusions: Vec<LicenceExclusion>,
     pub job: Option<Job>,

@@ -290,6 +290,12 @@
           },
           "minItems": 1
         },
+        "reviewed_fit": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/memory_fit"
+          }
+        },
         "licence_exclusions": {
           "type": "array",
           "items": {
@@ -427,12 +433,7 @@
           "maximum": 9007199254740991
         },
         "fit": {
-          "enum": [
-            "unknown",
-            "fits",
-            "tight",
-            "insufficient"
-          ]
+          "$ref": "#/$defs/memory_fit"
         }
       },
       "required": [
@@ -903,6 +904,14 @@
         }
       ]
     },
+    "memory_fit": {
+      "enum": [
+        "unknown",
+        "fits",
+        "tight",
+        "insufficient"
+      ]
+    },
     "managed": {
       "type": "object",
       "properties": {
@@ -942,6 +951,12 @@
         },
         "can_install": {
           "type": "boolean"
+        },
+        "staged_failed": {
+          "type": "boolean"
+        },
+        "storage_path": {
+          "type": "string"
         },
         "can_rollback": {
           "type": "boolean"

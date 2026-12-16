@@ -147,10 +147,10 @@ impl Registry {
         let state = self.lock();
         let lost =
             state.managed_api.is_some() && managed.as_ref().is_some_and(ManagedView::lost_process);
-        let InferenceMemory {
-            ram_available_bytes,
-            vram_available_bytes,
-        } = state.memory;
+        let ram_available_bytes = state.memory.ram_available_bytes;
+        let mut gpus = state.memory.gpu_available_bytes.clone();
+        gpus.sort_unstable_by(|a, b| b.cmp(a));
+        let vram_available_bytes = gpus.first().copied();
         let available = ram_available_bytes.max(vram_available_bytes);
         let mut catalogue = CATALOGUE.clone();
         for model in &mut catalogue {
@@ -173,6 +173,16 @@ impl Registry {
             vram_available_bytes,
             catalogue,
             reviewed_catalogue: reviewed::CATALOGUE.models.clone(),
+            reviewed_fit: reviewed::CATALOGUE
+                .models
+                .iter()
+                .map(|model| {
+                    (
+                        model.name.clone(),
+                        fit::reviewed(&model.profiles, ram_available_bytes, &gpus),
+                    )
+                })
+                .collect(),
             licence_exclusions: reviewed::CATALOGUE.exclusions.clone(),
             job: state.job.clone(),
             problem: state.problem.clone(),

@@ -247,6 +247,7 @@ async fn install_start_stop_crash_recovery_and_version_checked_rollback() {
     let failed = wait_for(&registry, |view| view.failure == Some(Failure::Readiness)).await;
     assert_eq!(failed.installed_version.as_deref(), Some("1.0"));
     assert_eq!(failed.staged_version.as_deref(), Some("2.0"));
+    assert!(failed.staged_failed);
     assert!(matches!(failed.process, ProcessState::Running { ref version } if version == "1.0"));
     assert!(registry.view().using_managed);
     assert_eq!(registry.view().version.as_deref(), Some("1.0"));

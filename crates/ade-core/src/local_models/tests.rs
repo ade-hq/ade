@@ -103,11 +103,35 @@ fn catalogue_compares_single_memory_pools_and_keeps_unknown_readings() {
     assert_eq!(fit(), MemoryFit::Unknown);
     registry.lock().memory = InferenceMemory {
         ram_available_bytes: Some(3 * GIB),
-        vram_available_bytes: Some(3 * GIB),
+        gpu_available_bytes: vec![3 * GIB],
     };
     assert_eq!(fit(), MemoryFit::Insufficient);
-    registry.lock().memory.vram_available_bytes = Some(5 * GIB);
+    registry.lock().memory.gpu_available_bytes = vec![5 * GIB];
     assert_eq!(fit(), MemoryFit::Fits);
+}
+
+#[test]
+fn reviewed_fit_checks_each_card_and_accepts_an_alternative() {
+    use crate::wire::local_models::MemoryFit::{Fits, Insufficient, Tight, Unknown};
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let registry = Registry::default();
+    for (cards, expected) in [
+        (vec![], Unknown),
+        (vec![24], Insufficient),
+        (vec![24, 24], Tight),
+        (vec![16, 32], Insufficient),
+        (vec![24, 30], Tight),
+        (vec![30, 30], Fits),
+        (vec![48], Tight),
+        (vec![64], Fits),
+    ] {
+        registry.lock().memory = InferenceMemory {
+            ram_available_bytes: Some(128 * GIB),
+            gpu_available_bytes: cards.into_iter().map(|gib| gib * GIB).collect(),
+        };
+        assert_eq!(registry.view().reviewed_fit["Qwen4-35B-A3B"], expected);
+    }
 }
 
 #[test]
