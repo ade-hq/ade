@@ -77,14 +77,19 @@ def extract(archive, prefix, sizes):
 
 
 def verify_notices(prefix, output):
-    for name, path in (("licenses.json", "notices/licenses.json"), ("sbom.cdx.json", "sbom.cdx.json")):
+    for name, path in (("licenses.json", "notices/licenses.json"), ("sbom.cdx.json", "sbom.cdx.json"),
+                       ("install-sizes.json", "install-sizes.json")):
         if sha256(output / name) != sha256(prefix / path):
             raise ValueError(f"Archive and evidence differ for {path}")
     packages = json.loads((prefix / "notices/licenses.json").read_text(encoding="utf-8"))
     sbom = json.loads((prefix / "sbom.cdx.json").read_text(encoding="utf-8"))
     if {item["name"].lower() for item in sbom["components"]} != {item["name"] for item in packages}:
         raise ValueError("SBOM and licence inventory cover different components")
+    if {item["name"] for item in packages if item["distribution"] == "ade"} != {"rocm"}:
+        raise ValueError("The licence inventory must identify only rocm as ADE-published")
     for package in packages:
+        if package.get("unresolved_evidence") and not package.get("upstream_licence_urls"):
+            raise ValueError(f"Missing upstream licence links for {package['name']}")
         for name in package["notice_paths"]:
             path = (prefix / name).resolve()
             if not path.is_relative_to(prefix) or not path.is_file() or not path.stat().st_size:

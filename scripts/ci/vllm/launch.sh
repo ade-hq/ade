@@ -22,6 +22,7 @@ export ROCPROFILER_QUEUE_INTERPOSITION=0
 if [ "$#" -eq 1 ] && [ "$1" = --ade-import-smoke ]; then
     exec "$python/bin/python3.12" -IB -c '
 import json
+from importlib.metadata import version
 from pathlib import Path
 import sys
 
@@ -32,6 +33,7 @@ import vllm
 
 prefix = Path(sys.prefix).resolve()
 versions = {module.__name__: module.__version__ for module in (rocm_sdk, torch, triton, vllm)}
+versions["vllm"] = version("vllm")
 for module in (rocm_sdk, torch, triton, vllm):
     assert Path(module.__file__).resolve().is_relative_to(prefix), module.__file__
 assert sys.version_info[:3] == (3, 12, 16)

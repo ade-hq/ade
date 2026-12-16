@@ -3,7 +3,7 @@
 use ade_platform::{HostOs, host_os};
 use serde::{Deserialize, Serialize};
 
-use super::{Failure, PackagePin};
+use super::Failure;
 
 #[cfg(test)]
 mod tests;
@@ -32,7 +32,7 @@ pub enum PrerequisiteFailure {
     RenderNodeAccess,
 }
 
-/// The only V1 bundle profile. Its artifact is for qualification on hosted CI and V2.
+/// The only V1 wheel lock profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RocmProfile(());
 
@@ -64,31 +64,6 @@ impl RocmProfile {
         }
         Ok(())
     }
-
-    /// Translate reviewed CI evidence into the existing ADE store format.
-    /// Accept this manifest only from a trusted release pin, never from a download URL.
-    pub fn package_pin(
-        self,
-        manifest: &BuildManifest,
-        url: url::Url,
-    ) -> Result<PackagePin, Failure> {
-        manifest.validate()?;
-        if url.scheme() != "https" || !url.path().ends_with(".tar.zst") {
-            return Err(Failure::InvalidPin);
-        }
-        let sha256 = manifest.digest()?;
-        Ok(PackagePin {
-            runtime: "vllm".into(),
-            version: VERSION.into(),
-            os: HostOs::Linux,
-            arch: "x86_64".into(),
-            url,
-            sha256,
-            download_bytes: manifest.sizes.compressed_bytes,
-            unpacked_limit: manifest.sizes.unpack_limit_bytes,
-            executable: ENTRYPOINT.into(),
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -113,13 +88,8 @@ pub struct BuildManifest {
 }
 
 impl BuildManifest {
-    fn digest(&self) -> Result<[u8; 32], Failure> {
-        let mut digest = [0; 32];
-        hex::decode_to_slice(&self.sha256, &mut digest).map_err(|_| Failure::InvalidPin)?;
-        Ok(digest)
-    }
-
-    fn validate(&self) -> Result<(), Failure> {
+    /// Validate the manifest for the archive assembled on the qualification runner.
+    pub fn qualification_digest(&self) -> Result<[u8; 32], Failure> {
         let sizes = self.sizes;
         if self.schema_version != 1
             || self.profile != PROFILE
@@ -134,6 +104,8 @@ impl BuildManifest {
         {
             return Err(Failure::InvalidPin);
         }
-        Ok(())
+        let mut digest = [0; 32];
+        hex::decode_to_slice(&self.sha256, &mut digest).map_err(|_| Failure::InvalidPin)?;
+        Ok(digest)
     }
 }
