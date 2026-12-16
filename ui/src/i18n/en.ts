@@ -991,7 +991,6 @@ export const en = {
       empty: "No copyable items in recent terminal output.",
       copyCommand: "Copy",
       copyCode: "Copy code",
-      copyText: "Copy text",
       copyPartial: "Copy visible text",
       copyPath: "Copy path",
       copyLink: "Copy link",

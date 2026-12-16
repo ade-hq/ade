@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type ILinkHandler } from "@xterm/xterm";
+import { Terminal, type ILinkHandler, type IMarker } from "@xterm/xterm";
 import {
   Show,
   createEffect,
@@ -16,7 +16,7 @@ import { themeToken } from "../shell/themes";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
-import { terminalOutput } from "./output";
+import { terminalOutput, type TerminalOutputAction } from "./output";
 import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
@@ -33,6 +33,18 @@ declare global {
 }
 
 type Status = "detached" | "attaching" | "attached" | "ended" | "error";
+type PanelAction = TerminalOutputAction & { marker?: IMarker };
+
+function actionKey(action: PanelAction) {
+  const { kind, value, label } = action.item;
+  return JSON.stringify([
+    action.marker?.line ?? action.row,
+    action.offsetInRow,
+    kind,
+    value,
+    label,
+  ]);
+}
 // The bundled JetBrains Mono first; a glyph it lacks (a few agent TUI
 // symbols) comes from a common Linux mono or symbol font before any other.
 const fontFamily =
@@ -73,6 +85,7 @@ export function TerminalView(props: {
   const actionsId = createUniqueId();
   const [actionsOpen, setActionsOpen] = createSignal(false);
   const [actions, setActions] = createSignal<OutputAction[]>([]);
+  let panelActions: PanelAction[] = [];
   let actionsButton: HTMLButtonElement | undefined;
   let actionsPanel: HTMLElement | undefined;
   let host!: HTMLDivElement;
@@ -89,23 +102,41 @@ export function TerminalView(props: {
   let lastWanted: { cols: number; rows: number } | undefined;
   const retiring = new Set<TerminalAttachment>();
 
-  function scan(terminal = mounted()?.terminal) {
-    return terminal &&
-      agentOutput() &&
-      status() !== "attaching" &&
-      status() !== "error"
+  function scan(terminal: Terminal) {
+    return agentOutput() && status() !== "attaching" && status() !== "error"
       ? terminalOutput(terminal)
       : [];
   }
 
+  function clearActions() {
+    for (const action of panelActions) action.marker?.dispose();
+    panelActions = [];
+    setActions([]);
+  }
+
   function refreshActions() {
-    if (!actionsOpen()) return;
+    const terminal = mounted()?.terminal;
+    if (!actionsOpen() || !terminal) return;
+    const buffer = terminal.buffer.active;
     const previous = new Map(
-      actions().map((item) => [JSON.stringify(item), item]),
+      panelActions.map((action) => [actionKey(action), action]),
     );
-    setActions(
-      scan().map((item) => previous.get(JSON.stringify(item)) ?? item),
-    );
+    panelActions = scan(terminal).map((action) => {
+      const key = actionKey(action);
+      const existing = previous.get(key);
+      if (existing) {
+        previous.delete(key);
+        return existing;
+      }
+      // Markers track the row as xterm trims scrollback or inserts lines.
+      const marker =
+        buffer.type === "normal"
+          ? terminal.registerMarker(action.row - buffer.baseY - buffer.cursorY)
+          : undefined;
+      return { ...action, marker };
+    });
+    for (const removed of previous.values()) removed.marker?.dispose();
+    setActions(panelActions.map(({ item }) => item));
   }
 
   function showActions() {
@@ -114,16 +145,18 @@ export function TerminalView(props: {
 
   function closeActions() {
     setActionsOpen(false);
-    setActions([]);
+    clearActions();
     actionsButton?.focus();
     mounted()?.scheduleFit();
   }
 
   function currentAction(item: OutputAction) {
-    if (!actions().includes(item)) return false;
-    const key = JSON.stringify(item);
-    const current = scan().some(
-      (candidate) => JSON.stringify(candidate) === key,
+    const terminal = mounted()?.terminal;
+    const action = panelActions.find((candidate) => candidate.item === item);
+    if (!terminal || !action) return false;
+    const key = actionKey(action);
+    const current = scan(terminal).some(
+      (candidate) => actionKey(candidate) === key,
     );
     if (!current) refreshActions();
     return current;
@@ -361,7 +394,7 @@ export function TerminalView(props: {
     const parsedActions = terminal.onWriteParsed(scheduleActions);
     const scrolledActions = terminal.onScroll(scheduleActions);
     const bufferActions = terminal.buffer.onBufferChange(() => {
-      setActions([]);
+      clearActions();
       scheduleActions();
     });
     function send(bytes: Uint8Array) {
@@ -421,6 +454,7 @@ export function TerminalView(props: {
       parsedActions.dispose();
       scrolledActions.dispose();
       bufferActions.dispose();
+      clearActions();
       const current = attachment;
       attachment = undefined;
       current?.dispose();
@@ -442,13 +476,13 @@ export function TerminalView(props: {
     ([emulator, id]) => {
       if (!emulator) return;
       setActionsOpen(false);
-      setActions([]);
+      clearActions();
       const { terminal, scheduleFit } = emulator;
       const display = {
         reset() {
           terminal.reset();
           setHasOutput(false);
-          setActions([]);
+          clearActions();
         },
         resize: terminal.resize.bind(terminal),
         write: terminal.write.bind(terminal),

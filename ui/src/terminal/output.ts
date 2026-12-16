@@ -1,7 +1,17 @@
 import type { IBufferCell, Terminal } from "@xterm/xterm";
-import { detectOutput, type OutputLink } from "../output/detect";
+import {
+  detectOutput,
+  type OutputAction,
+  type OutputLink,
+} from "../output/detect";
 
 const RECENT_ROWS = 200;
+
+export type TerminalOutputAction = {
+  item: OutputAction;
+  row: number;
+  offsetInRow: number;
+};
 
 // xterm 6.0.0's public buffer can read cells but has no OSC 8 accessor.
 // Read the same cell attribute and lookup as its OscLinkProvider. Keeping
@@ -16,7 +26,7 @@ type XtermLinks = {
   };
 };
 
-export function terminalOutput(terminal: Terminal) {
+export function terminalOutput(terminal: Terminal): TerminalOutputAction[] {
   const buffer = terminal.buffer.active;
   const end = Math.min(buffer.length, buffer.viewportY + terminal.rows);
   const start = Math.max(0, end - RECENT_ROWS);
@@ -24,6 +34,7 @@ export function terminalOutput(terminal: Terminal) {
   const service = (terminal as unknown as XtermLinks)._core?._oscLinkService;
   const targets = new Map<number, string | undefined>();
   const links: OutputLink[] = [];
+  const rows: { row: number; offset: number }[] = [];
   let source = "";
   let clipped = buffer.getLine(start)?.isWrapped ?? false;
 
@@ -39,6 +50,7 @@ export function terminalOutput(terminal: Terminal) {
     let row = "";
     let used = 0;
     const offset = source.length;
+    rows.push({ row: y, offset });
     for (let x = 0; x < line.length; x++) {
       line.getCell(x, cell);
       if (cell.getWidth() === 0) continue;
@@ -69,8 +81,16 @@ export function terminalOutput(terminal: Terminal) {
     const boundary = source.lastIndexOf("\n") + 1;
     source = source.slice(0, boundary);
   }
-  return detectOutput(source, {
+  const actions = detectOutput(source, {
     terminal: true,
     links: links.filter((link) => link.end <= source.length),
   }).slice(-40);
+  let rowIndex = 0;
+  return actions.flatMap((item) => {
+    while ((rows[rowIndex + 1]?.offset ?? Infinity) <= item.start) rowIndex++;
+    const row = rows[rowIndex];
+    return row
+      ? [{ item, row: row.row, offsetInRow: item.start - row.offset }]
+      : [];
+  });
 }

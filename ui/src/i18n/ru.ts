@@ -983,7 +983,6 @@ export const ru: typeof en = {
       empty: "В недавнем выводе нет элементов для копирования.",
       copyCommand: "Копировать",
       copyCode: "Копировать код",
-      copyText: "Копировать текст",
       copyPartial: "Копировать видимый текст",
       copyPath: "Копировать путь",
       copyLink: "Копировать ссылку",

@@ -63,12 +63,20 @@ function trimUrl(value: string): string {
   return value.slice(0, end);
 }
 
-// Include qualified paths and filenames with a location. An isolated word or
-// file extension in ordinary prose is too ambiguous to classify as a path.
-const explicitPath =
-  /^(?:(?:[a-z]:[\\/]|(?:~|\.\.?)[\\/]|[\\/]{1,2})[^\\/]|[\w.-]+[\\/][\w.~-]|[\w.-]+\.[\w-]+:\d)/i;
+const rootedPath = /^(?:[a-z]:[\\/]|(?:~|\.\.?)[\\/]|[\\/]{1,2})[^\\/]/i;
+const fileLocation = /^[\w.-]+\.[\w-]+:\d+(?::\d+)?$/;
 const tokens =
   /\[([^\]\r\n]+)\]\((https?:\/\/(?:[^\s<>"`()]|\([^\s<>"`()]*\))+)\)|https?:\/\/[^\s<>"'`]+|(?:`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+')(?::\d+){0,2}|[^\s<>"'`()[\]{},;=|]+/giu;
+
+function explicitPath(value: string): boolean {
+  if (rootedPath.test(value) || fileLocation.test(value)) return true;
+  const parts = value.replace(/(?::\d+){1,2}$/, "").split(/[\\/]/);
+  if (parts.length < 2 || parts.some((part) => !part || /^\d+$/.test(part)))
+    return false;
+  // A single slash occurs in prose. Ask for another path segment or a filename.
+  const extension = /\.([\p{L}\p{N}_-]+)$/u.exec(parts.at(-1) ?? "")?.[1];
+  return parts.length > 2 || /\p{L}/u.test(extension ?? "");
+}
 
 export function detectOutput(
   source: string,
@@ -124,7 +132,7 @@ export function detectOutput(
         : token.replace(/[.,;!?]$/, "");
       if (quoted && webStart.test(value))
         actions.push({ kind: "link", value, start: from, end: to });
-      else if (explicitPath.test(value) && !control.test(value))
+      else if (explicitPath(value) && !control.test(value))
         actions.push({ kind: "path", value, start: from, end: to });
     }
   }

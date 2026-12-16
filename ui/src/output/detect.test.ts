@@ -58,6 +58,31 @@ describe("agent output actions", () => {
     ]);
   });
 
+  it("distinguishes qualified paths from slash-separated prose", () => {
+    expect(
+      detectOutput(
+        "and/or TCP/IP client/server 24/7 1/2 16/12/2026 I/O ru/en 3/4 km/h " +
+          "390/1024 Chromium/WebKit APPROVE/CHANGES HTTP/2.0",
+      ),
+    ).toEqual([]);
+    expect(
+      detectOutput(
+        "src/main.rs:20:4 src/bin/app ~/notes ./tools ../scripts /etc/hosts " +
+          "src\\build.ps1:2:3 index.ts:5 README/.env",
+      ).map(({ kind, value }) => [kind, value]),
+    ).toEqual([
+      ["path", "src/main.rs:20:4"],
+      ["path", "src/bin/app"],
+      ["path", "~/notes"],
+      ["path", "./tools"],
+      ["path", "../scripts"],
+      ["path", "/etc/hosts"],
+      ["path", "src\\build.ps1:2:3"],
+      ["path", "index.ts:5"],
+      ["path", "README/.env"],
+    ]);
+  });
+
   it("does not reinterpret an OSC 8 label that looks like a different URL", () => {
     const label = "https://label.example/";
     const target = "https://destination.example/guide";

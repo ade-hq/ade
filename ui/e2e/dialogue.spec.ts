@@ -1380,7 +1380,9 @@ for (const locale of ["ru", "en"] as const) {
       await open(page, {
         width,
         lines: outputDialogue(),
-        output: initialOutput,
+        output: phone
+          ? "Earlier output\r\n".repeat(240) + initialOutput
+          : initialOutput,
         phone,
       });
       const terminal = page.locator(".role-view-terminal");
@@ -1431,6 +1433,18 @@ for (const locale of ["ru", "en"] as const) {
         const field = guide.getByRole("textbox");
         await expect(field).toHaveValue(linkTarget);
         await expect(field).toBeFocused();
+        // The scan's start has already moved past row zero. Wait for the
+        // new item so these assertions see the refreshed panel.
+        await page.evaluate(() =>
+          (window as unknown as OutputFixture).ADE_OUTPUT_PAINT(
+            "\r\n" + "New output\r\n".repeat(12) + "./scan-stable.md",
+          ),
+        );
+        await expect(
+          actions.getByText("./scan-stable.md", { exact: true }),
+        ).toBeAttached();
+        await expect(field).toHaveValue(linkTarget);
+        await expect(field).toBeFocused();
         expect(
           await field.evaluate((element: HTMLTextAreaElement) => [
             element.selectionStart,
@@ -1477,6 +1491,24 @@ for (const locale of ["ru", "en"] as const) {
             () => (window as unknown as OutputFixture).ADE_OUTPUT_COPIES,
           ),
         ).toEqual([linkTarget]);
+      }
+
+      await expect(
+        actions
+          .locator(".output-row")
+          .filter({ hasText: shellLine })
+          .getByRole("button", { name: labels.copy, exact: true }),
+      ).toBeVisible();
+      if (phone) {
+        await page.evaluate(() =>
+          (window as unknown as OutputFixture).ADE_OUTPUT_PAINT(
+            "\r\n" + "More output\r\n".repeat(210) + "./after-scroll.md",
+          ),
+        );
+        await expect(
+          actions.getByText("./after-scroll.md", { exact: true }),
+        ).toBeVisible();
+        await expect(guide).toHaveCount(0);
       }
 
       if (width === 1024 && locale === "en") {

@@ -89,13 +89,12 @@ function OutputRow(props: {
   const copyLabel = () => {
     switch (item.kind) {
       case "command":
+      case "text":
         return text.copyCommand;
       case "code":
         return text.copyCode;
       case "partial":
         return text.copyPartial;
-      case "text":
-        return text.copyText;
       case "link":
         return text.copyLink;
       case "path":
