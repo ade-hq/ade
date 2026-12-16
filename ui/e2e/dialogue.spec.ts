@@ -904,7 +904,11 @@ for (const locale of ["ru", "en"] as const) {
       const recheck = dialogue.getByRole("button", {
         name: ru ? "Проверить ещё раз" : "Check again",
       });
-      if (width === 390) await status.scrollIntoViewIfNeeded();
+      if (width === 390) {
+        await recheck.evaluate((button) =>
+          button.scrollIntoView({ block: "center", behavior: "instant" }),
+        );
+      }
       await expect(status).toBeInViewport({ ratio: 1 });
       await expect(setup).toBeInViewport({ ratio: 1 });
       await expect(recheck).toBeInViewport({ ratio: 1 });
