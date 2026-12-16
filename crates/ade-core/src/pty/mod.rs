@@ -91,6 +91,8 @@ struct Session {
     ring: Arc<Ring>,
     streams: Mutex<Streams>,
     lifecycle: Mutex<()>,
+    #[cfg(test)]
+    exit_monitor_paused: AtomicBool,
     running: Mutex<Option<Arc<Running>>>,
     /// The account move that owns the tab (accounts.md 5.4).
     moving: Mutex<Option<String>>,
@@ -573,6 +575,13 @@ impl Manager {
             .cloned()
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_exit_monitor(&self, id: &str) {
+        let session = self.get(id).expect("terminal to monitor");
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        session.exit_monitor_paused.store(true, Ordering::Relaxed);
+    }
+
     fn session(&self, row: &TerminalRecord) -> Result<Arc<Session>> {
         let mut sessions = self.sessions.lock().expect("PTY manager poisoned");
         self.check_stopping()?;
@@ -588,6 +597,8 @@ impl Manager {
             ring: Ring::new(self.ring_bytes),
             streams: Mutex::new(Streams::new(row.size, row.generation)),
             lifecycle: Mutex::new(()),
+            #[cfg(test)]
+            exit_monitor_paused: AtomicBool::new(false),
             running: Mutex::new(None),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),

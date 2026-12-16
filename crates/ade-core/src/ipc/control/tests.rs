@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod matrix;
+mod project_run;
 mod return_dispatch;
 
 const BOUND: Duration = Duration::from_secs(10);
