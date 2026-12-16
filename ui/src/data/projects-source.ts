@@ -19,6 +19,8 @@ import type {
   Common_ControlConsent,
   Common_ControlRole,
   Common_ControlSession,
+  Common_RoleRecovery,
+  Common_role_recovery_set_args,
   Common_ControlSet,
   Common_ControlUnavailableCause,
   Common_ProjectCreation,
@@ -174,6 +176,11 @@ export interface ControlActions {
   /** The key of a role a starter names; undefined for one not known. */
   roleTitle(roleId: string): string | undefined;
   setRoleSet(roleId: string, set: Common_ControlSet): Promise<void>;
+  /** The owner's recovery policy and its state (recovery.md); undefined while off. */
+  recovery(roleId: string): Common_RoleRecovery | undefined;
+  /** The live roles of a project, for the PM that hears of recovery. */
+  projectRoles(projectId: string): readonly { id: string; title: string }[];
+  setRecovery(args: Common_role_recovery_set_args): Promise<void>;
   setAgentMode(projectId: string, mode: Common_AdapterAgentMode): Promise<void>;
   /** The project's mode as the core last published it; undefined if unknown. */
   agentMode(projectId: string): Common_AdapterAgentMode | undefined;

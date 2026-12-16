@@ -31,6 +31,7 @@ import {
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
+import { RecoveryForm } from "./RoleRecovery";
 import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { keepsFollowing, moveSkipText, moveStepText } from "./moves";
@@ -93,6 +94,7 @@ export function RoleTabHeader(props: {
   const control = useRoleControl(() => props.terminal.agent?.role_id);
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
+  const [recoveryForm, setRecoveryForm] = createSignal(false);
   // S3-H5: «Заменить агента…» (handover.md 5.1) and the move form.
   const [panel, setPanel] = createSignal<"replace" | "move">();
   const replacing = () => panel() === "replace";
@@ -882,6 +884,11 @@ export function RoleTabHeader(props: {
                 run={closeThen(() => setSetForm(!setForm()))}
                 expanded={setForm()}
               />
+              <RoleAction
+                label={strings.control.recovery.menu}
+                run={closeThen(() => setRecoveryForm(!recoveryForm()))}
+                expanded={recoveryForm()}
+              />
             </Show>
             <Show when={!props.sandbox}>
               <RoleAction
@@ -924,6 +931,17 @@ export function RoleTabHeader(props: {
             }}
           />
         )}
+      </Show>
+      <Show when={recoveryForm() && control()}>
+        <RecoveryForm
+          roleId={props.terminal.agent!.role_id}
+          projectId={props.controls.projectId()}
+          title={props.terminal.title}
+          onClose={() => {
+            setRecoveryForm(false);
+            onSettled(() => menuButton?.focus());
+          }}
+        />
       </Show>
       <Show when={replacing()}>
         <HandoverPanel

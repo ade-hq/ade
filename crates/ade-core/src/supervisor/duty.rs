@@ -1,0 +1,1098 @@
+//! The native recovery writer (recovery.md). The instance that holds the core
+//! guard opens an episode for an opted-in role whose generation ended in a
+//! qualifying way, waits for account eligibility, admits at most three exact
+//! resumes per episode, verifies the resumed session and reports the outcome
+//! to the project's PM and, on a give-up, to the owner.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use ade_platform::ExitStatus;
+use uuid::Uuid;
+
+use super::{Service, now};
+use crate::{
+    pty::RecoveryAttempt as Attempt,
+    store::{
+        Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow, RecoveryMail,
+        RecoveryPolicy, RecoveryWrite, Store, StoreError,
+    },
+    wire::{
+        agents::{
+            AdapterState, RecoveryCause, RecoveryHistoryArgs, RecoveryHistoryKind,
+            RecoveryHistoryResult,
+        },
+        common::{Error, ErrorCode},
+        control::ControlSet,
+        events::SubscriptionData,
+        tasks::TaskNoticeEvent,
+    },
+};
+
+/// Admitted launches in one episode (recovery.md, attempts).
+pub(crate) const MAX_ATTEMPTS: u32 = 3;
+/// Crash episodes with admitted launches per role in a rolling day.
+const CRASH_EPISODES: u32 = 3;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The absolute episode deadline after the qualifying stop.
+const DEADLINE_MS: i64 = 8 * DAY_MS;
+/// Probe delays while room stays unknown, each subject to the reader's interval.
+const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
+/// A dated wait still looks at the account this often, so a reading that shows
+/// room early can wake recovery sooner.
+const DATED_RECHECK_MS: i64 = 900_000;
+const HISTORY_LIMIT: u32 = 100;
+const HISTORY_MAX: u32 = 500;
+
+/// The recovery writer's settings and its single runner.
+pub(crate) struct Duty {
+    /// How long the resumed session has to prove its identity without input.
+    pub(crate) confirm_ms: i64,
+    /// How long the verified generation has to stay live before success.
+    pub(crate) watch_ms: i64,
+    /// The delay after the first failed attempt; the second waits three times as long.
+    pub(crate) retry_ms: i64,
+    scan: AtomicBool,
+    ready: AtomicBool,
+    running: Mutex<()>,
+}
+
+impl Default for Duty {
+    fn default() -> Self {
+        Self {
+            confirm_ms: 60_000,
+            watch_ms: 600_000,
+            retry_ms: 10_000,
+            scan: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            running: Mutex::new(()),
+        }
+    }
+}
+
+impl Duty {
+    /// A generation ended: the next tick looks for a qualifying end.
+    pub(crate) fn ended(&self) {
+        self.scan.store(true, Ordering::Release);
+    }
+
+    fn retry_delay(&self, attempts: u32) -> i64 {
+        if attempts <= 1 {
+            self.retry_ms
+        } else {
+            self.retry_ms.saturating_mul(3)
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+/// Start-up, after settlement and the window-close restore and before Ready:
+/// settle the previous instance's episodes, open episodes from qualifying ends
+/// and consume the drain intents.
+pub(super) fn reconcile(service: &Arc<Service>, store: &Arc<Mutex<Store>>) -> Result<()> {
+    let mut roles = HashSet::new();
+    {
+        let mut guard = store.lock().expect("store poisoned");
+        let drains = guard.drains()?;
+        for episode in guard.open_episodes()? {
+            roles.insert((episode.project_id.clone(), episode.role_id.clone()));
+            settle_after_restart(service, &mut guard, episode, &drains)?;
+        }
+        roles.extend(scan(service, &mut guard, &drains)?);
+        guard.clear_drains()?;
+    }
+    publish_roles(service, store, roles);
+    service.recovery.ready.store(true, Ordering::Release);
+    deliver_owner_notices(service, store);
+    Ok(())
+}
+
+/// One pass of the writer: called every second; a pass still running skips it.
+pub(crate) fn tick(service: &Arc<Service>) {
+    let Ok(_turn) = service.recovery.running.try_lock() else {
+        return;
+    };
+    if !service.recovery.ready.load(Ordering::Acquire)
+        || service.status_data().core.state != crate::wire::common::CoreState::Ready
+        || service.pty.check_stopping().is_err()
+    {
+        return;
+    }
+    let Some(store) = service.store_handle() else {
+        return;
+    };
+    if service.recovery.scan.swap(false, Ordering::AcqRel) {
+        let opened = {
+            let mut guard = store.lock().expect("store poisoned");
+            scan(service, &mut guard, &HashMap::new())
+        };
+        match opened {
+            Ok(roles) => publish_roles(service, &store, roles),
+            Err(_) => service.trace("recovery.scan_failed"),
+        }
+    }
+    let episodes = store.lock().expect("store poisoned").open_episodes();
+    let Ok(episodes) = episodes else {
+        service.trace("recovery.read_failed");
+        return;
+    };
+    let at = now();
+    let mut stepped = false;
+    for episode in episodes {
+        let due = match episode.state {
+            EpisodeState::Waiting => episode.due_at.is_none_or(|due| due <= at),
+            EpisodeState::Starting | EpisodeState::Verifying | EpisodeState::Watching => true,
+            _ => false,
+        };
+        if due {
+            stepped = true;
+            if step(service, &store, episode).is_err() {
+                service.trace("recovery.step_failed");
+            }
+        }
+    }
+    if stepped {
+        // Publish the PM notices the steps committed.
+        crate::tasks::mail::flush(service, &store.lock().expect("store poisoned"));
+    }
+    deliver_owner_notices(service, &store);
+}
+
+fn step(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
+    match episode.state {
+        EpisodeState::Waiting => attempt(service, store, episode),
+        EpisodeState::Starting | EpisodeState::Verifying => verify(service, store, episode),
+        EpisodeState::Watching => watch(service, store, episode),
+        _ => Ok(()),
+    }
+}
+
+/// Open an episode for each opted-in role whose newest generation ended in a
+/// qualifying way and has none yet. Returns the roles it opened one for.
+fn scan(
+    service: &Service,
+    store: &mut Store,
+    drains: &HashMap<(String, u64), bool>,
+) -> Result<Vec<(String, String)>> {
+    let mut opened = Vec::new();
+    for policy in store.recovery_policies()? {
+        if !policy.native() || !(policy.on_reboot || policy.on_reset || policy.on_crash) {
+            continue;
+        }
+        if store.open_episode(&policy.role_id)?.is_some() {
+            continue;
+        }
+        let Some(role) = store.role(&policy.role_id)? else {
+            continue;
+        };
+        let Some(terminal) = role.terminal_id.as_deref() else {
+            continue;
+        };
+        let Some(row) = store.terminal(terminal)? else {
+            continue;
+        };
+        let Some(generation) = store.generation(terminal, row.generation)? else {
+            continue;
+        };
+        if generation.ended_at.is_none() || store.episode_of(&role.id, generation.n)?.is_some() {
+            continue;
+        }
+        // An attempt's own end belongs to the episode that launched it: a
+        // given-up or cancelled episode keeps the role down.
+        if let Some(last) = store.last_episode(&role.id)?
+            && (generation.n <= last.current_generation
+                || (last.state != EpisodeState::Recovered
+                    && last
+                        .target_generation
+                        .is_some_and(|target| generation.n <= target)))
+        {
+            continue;
+        }
+        let Some(cause) = classify(store, &policy, &role.id, &generation, drains)? else {
+            continue;
+        };
+        open(service, store, &policy, &role, &generation, cause)?;
+        opened.push((role.project_id.clone(), role.id.clone()));
+    }
+    Ok(opened)
+}
+
+/// Which switch an ended generation qualifies for, if any (recovery.md, qualifying stops).
+fn classify(
+    store: &Store,
+    policy: &RecoveryPolicy,
+    role: &str,
+    generation: &GenerationRecord,
+    drains: &HashMap<(String, u64), bool>,
+) -> Result<Option<RecoveryCause>> {
+    let Some(ended_at) = generation.ended_at else {
+        return Ok(None);
+    };
+    // Enablement applies to subsequent qualifying ends.
+    if ended_at < policy.armed_at {
+        return Ok(None);
+    }
+    let Some(reason) = generation.end_reason else {
+        return Ok(None);
+    };
+    let adapter = store.claude_generation(&generation.terminal_id, generation.n)?;
+    let gate_stop = adapter
+        .as_ref()
+        .is_some_and(|adapter| adapter.binding.gate_stop.is_some());
+    let at_limit = adapter
+        .as_ref()
+        .is_some_and(|adapter| adapter.binding.state == AdapterState::AtLimit);
+    let departed = match store.claude_account(&generation.terminal_id, generation.n)? {
+        Some(binding) => store.departure(role, &binding.account_id)?.is_some(),
+        None => false,
+    };
+    let drain = drains.get(&(generation.terminal_id.clone(), generation.n));
+    // A verified limit stop takes precedence: the gate's stop is an ADE stop,
+    // and an owner's stop of a role sitting at its limit is still the owner's.
+    let limit = gate_stop
+        || (reason != EndReason::Closed && (at_limit || departed || drain == Some(&true)));
+    let drained = drain.is_some();
+    let cause = if limit {
+        RecoveryCause::Reset
+    } else {
+        match reason {
+            EndReason::Reboot => RecoveryCause::Reboot,
+            EndReason::CoreStop if drained => RecoveryCause::Reboot,
+            EndReason::CoreCrash if drained => RecoveryCause::Reboot,
+            EndReason::CoreCrash => RecoveryCause::Crash,
+            EndReason::Exited if crashed(generation.exit_status.as_ref()) => RecoveryCause::Crash,
+            // A stop ADE asked for, a clean exit, an exit with missing evidence,
+            // a stop the core never began to drain, or a failed spawn.
+            _ => return Ok(None),
+        }
+    };
+    Ok(policy.switch(cause).then_some(cause))
+}
+
+/// An unexpected nonzero or signaled exit. An unknown status stays undecided.
+fn crashed(status: Option<&ExitStatus>) -> bool {
+    match status {
+        Some(ExitStatus::UnixCode { code }) => *code != 0,
+        Some(ExitStatus::UnixSignal { .. }) => true,
+        Some(ExitStatus::WindowsCode { code }) => *code != 0,
+        Some(ExitStatus::Unknown) | None => false,
+    }
+}
+
+fn open(
+    service: &Service,
+    store: &mut Store,
+    policy: &RecoveryPolicy,
+    role: &crate::wire::agents::AdapterRole,
+    generation: &GenerationRecord,
+    cause: RecoveryCause,
+) -> Result<()> {
+    let at = now();
+    let stopped = generation.ended_at.unwrap_or(at);
+    let account = store
+        .claude_account(&generation.terminal_id, generation.n)?
+        .map(|binding| binding.account_id);
+    let mut episode = Episode {
+        id: Uuid::now_v7().to_string(),
+        project_id: role.project_id.clone(),
+        role_id: role.id.clone(),
+        terminal_id: generation.terminal_id.clone(),
+        generation: generation.n,
+        current_generation: generation.n,
+        cause,
+        state: EpisodeState::Waiting,
+        revision: policy.revision,
+        attempts: 0,
+        session: role
+            .session
+            .as_ref()
+            .and_then(|session| Some((session.client, session.id.clone()?))),
+        account_id: account,
+        wait_reason: None,
+        wait_due_at: None,
+        wait_started_at: None,
+        probe: 0,
+        due_at: Some(at),
+        deadline_at: stopped.saturating_add(DEADLINE_MS),
+        op_id: None,
+        target_generation: None,
+        confirmed_at: None,
+        reason: None,
+        mail_id: None,
+        notice_id: None,
+        notified_at: None,
+        opened_at: at,
+        closed_at: None,
+    };
+    let mut opened = HistoryRow::of(&episode, RecoveryHistoryKind::Opened, at);
+    opened.reason = generation.end_reason.and_then(|reason| {
+        serde_json::to_value(reason)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+    });
+    service.trace("recovery.opened");
+    if cause == RecoveryCause::Crash
+        && store.crash_episodes_since(&role.id, at - DAY_MS)? >= CRASH_EPISODES
+    {
+        // At the cap: give up once on the new crash and keep the role down.
+        return finish_failed(
+            service,
+            store,
+            &mut episode,
+            "crash_budget",
+            vec![opened],
+            at,
+        );
+    }
+    store.apply(&[Change::PutRecovery(RecoveryWrite {
+        policy: None,
+        episode: Some(&episode),
+        history: &[opened],
+        mail: None,
+    })])
+}
+
+/// The previous instance stopped with this episode open.
+fn settle_after_restart(
+    service: &Service,
+    store: &mut Store,
+    mut episode: Episode,
+    drains: &HashMap<(String, u64), bool>,
+) -> Result<()> {
+    let at = now();
+    match episode.state {
+        // The admitted attempt's result was lost or its proof never came: it
+        // failed. Its generation was settled with every other before this.
+        EpisodeState::Starting | EpisodeState::Verifying => {
+            let generation = match store.terminal(&episode.terminal_id)? {
+                Some(row) => row.generation.max(episode.current_generation),
+                None => episode.current_generation,
+            };
+            episode.current_generation = episode
+                .target_generation
+                .filter(|target| *target <= generation)
+                .unwrap_or(episode.current_generation);
+            attempt_failed(service, store, episode, "core_restart", at)
+        }
+        EpisodeState::Watching => {
+            let Some(target) = episode.target_generation else {
+                return Ok(());
+            };
+            let Some(generation) = store.generation(&episode.terminal_id, target)? else {
+                return Ok(());
+            };
+            if generation.ended_at.is_none() {
+                return Ok(());
+            }
+            let policy = store.recovery_policy(&episode.role_id)?;
+            let again = match &policy {
+                Some(policy) => classify(store, policy, &episode.role_id, &generation, drains)?,
+                None => None,
+            };
+            match again {
+                // The same episode, with its remaining budget.
+                Some(_) => {
+                    episode.current_generation = target;
+                    episode.state = EpisodeState::Waiting;
+                    episode.due_at = Some(at);
+                    episode.confirmed_at = None;
+                    let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
+                    row.reason = Some("ended_again".into());
+                    write(store, &episode, vec![row])
+                }
+                None => finish_cancelled(service, store, &mut episode, "core_restart", at),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A due waiting episode: every check, then an admitted resume or a wait.
+fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
+    let at = now();
+    if at >= episode.deadline_at {
+        return fail(service, store, &episode.id, "deadline");
+    }
+    if episode.attempts >= MAX_ATTEMPTS {
+        return fail(service, store, &episode.id, "attempts");
+    }
+    let op_id = Uuid::now_v7().to_string();
+    let result = service.pty.recover_role(service, store, &episode, &op_id);
+    let mut guard = store.lock().expect("store poisoned");
+    let Some(mut current) = guard
+        .open_episode(&episode.role_id)?
+        .filter(|current| current.id == episode.id)
+    else {
+        return Ok(());
+    };
+    let at = now();
+    match result {
+        Attempt::Started { target } => {
+            current.state = EpisodeState::Verifying;
+            current.target_generation = Some(target);
+            current.due_at = Some(at.saturating_add(service.recovery.confirm_ms));
+            service.trace("recovery.started");
+            write(&mut guard, &current, Vec::new())?;
+            drop(guard);
+            publish_role(service, store, &current);
+            Ok(())
+        }
+        Attempt::Wait {
+            reason,
+            until,
+            evidence,
+            account,
+        } => {
+            schedule_wait(
+                service,
+                &mut guard,
+                current,
+                (reason, until, evidence, account),
+                at,
+            )?;
+            drop(guard);
+            publish_role(service, store, &episode);
+            Ok(())
+        }
+        Attempt::GiveUp(reason) => {
+            drop(guard);
+            fail(service, store, &episode.id, &reason)
+        }
+        Attempt::Cancel(reason) => {
+            finish_cancelled(service, &mut guard, &mut current, reason, at)?;
+            drop(guard);
+            publish_role(service, store, &episode);
+            Ok(())
+        }
+        Attempt::Failed(reason) => {
+            if current.state == EpisodeState::Starting
+                && current.op_id.as_deref() == Some(op_id.as_str())
+                && let Some(target) = current.target_generation
+            {
+                current.current_generation = target;
+            }
+            attempt_failed(service, &mut guard, current, &reason, at)?;
+            drop(guard);
+            publish_role(service, store, &episode);
+            Ok(())
+        }
+    }
+}
+
+fn schedule_wait(
+    service: &Service,
+    store: &mut Store,
+    mut episode: Episode,
+    (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
+    at: i64,
+) -> Result<()> {
+    let changed = episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != until;
+    let until = until.filter(|until| *until > at);
+    let due = if evidence && let Some(until) = until {
+        // A known future reset: wait for it, looking again now and then.
+        episode.wait_started_at = None;
+        episode.probe = 0;
+        until.min(at.saturating_add(DATED_RECHECK_MS))
+    } else {
+        // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
+        let started = *episode.wait_started_at.get_or_insert(at);
+        if at.saturating_sub(started) >= DAY_MS {
+            return finish_failed(service, store, &mut episode, "no_evidence", Vec::new(), at);
+        }
+        let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
+        episode.probe = episode
+            .probe
+            .saturating_add(1)
+            .min(PROBE_DELAYS_MS.len() as u32);
+        at.saturating_add(PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms))
+    };
+    episode.wait_reason = Some(reason.into());
+    episode.wait_due_at = until;
+    if account.is_some() {
+        episode.account_id = account;
+    }
+    episode.due_at = Some(due.min(episode.deadline_at));
+    let history = if changed {
+        let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
+        row.reason = Some(reason.into());
+        row.due_at = until;
+        vec![row]
+    } else {
+        Vec::new()
+    };
+    write(store, &episode, history)
+}
+
+/// The admitted attempt failed: retry after its delay while the budget lasts.
+fn attempt_failed(
+    service: &Service,
+    store: &mut Store,
+    mut episode: Episode,
+    reason: &str,
+    at: i64,
+) -> Result<()> {
+    service.trace("recovery.attempt_failed");
+    let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Proof, at);
+    row.reason = Some(reason.into());
+    row.op_id = episode.op_id.clone();
+    if episode.attempts >= MAX_ATTEMPTS {
+        return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+    }
+    episode.state = EpisodeState::Waiting;
+    episode.op_id = None;
+    episode.target_generation = None;
+    episode.confirmed_at = None;
+    episode.due_at = Some(at.saturating_add(service.recovery.retry_delay(episode.attempts)));
+    write(store, &episode, vec![row])
+}
+
+/// A launched attempt: wait for the adapter's same-ID proof without input.
+fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
+    let Some(target) = episode.target_generation else {
+        return Ok(());
+    };
+    let at = now();
+    enum Next {
+        Wait,
+        Proved,
+        Mismatch,
+        Ended,
+        Timeout,
+    }
+    let next = {
+        let guard = store.lock().expect("store poisoned");
+        let ended = guard
+            .generation(&episode.terminal_id, target)?
+            .is_none_or(|generation| generation.ended_at.is_some());
+        let binding = guard
+            .claude_generation(&episode.terminal_id, target)?
+            .map(|adapter| adapter.binding.session);
+        let expected = episode.session.as_ref();
+        match binding {
+            _ if ended => Next::Ended,
+            Some(session)
+                if session.verification == crate::wire::agents::AdapterVerification::Verified =>
+            {
+                if expected.is_some_and(|(client, id)| {
+                    session.client == *client && session.id.as_deref() == Some(id.as_str())
+                }) {
+                    Next::Proved
+                } else {
+                    Next::Mismatch
+                }
+            }
+            Some(session)
+                if session.verification == crate::wire::agents::AdapterVerification::Unverified =>
+            {
+                Next::Mismatch
+            }
+            _ if episode.due_at.is_some_and(|due| due <= at) => Next::Timeout,
+            _ => Next::Wait,
+        }
+    };
+    match next {
+        Next::Wait => Ok(()),
+        Next::Proved => {
+            let mut guard = store.lock().expect("store poisoned");
+            let Some(mut current) = reread(&guard, &episode)? else {
+                return Ok(());
+            };
+            current.state = EpisodeState::Watching;
+            current.confirmed_at = Some(at);
+            current.due_at = Some(at.saturating_add(service.recovery.watch_ms));
+            let mut row = HistoryRow::of(&current, RecoveryHistoryKind::Proof, at);
+            row.reason = Some("verified".into());
+            row.op_id = current.op_id.clone();
+            service.trace("recovery.verified");
+            write(&mut guard, &current, vec![row])?;
+            drop(guard);
+            publish_role(service, store, &current);
+            Ok(())
+        }
+        Next::Ended => {
+            let mut guard = store.lock().expect("store poisoned");
+            let Some(mut current) = reread(&guard, &episode)? else {
+                return Ok(());
+            };
+            current.current_generation = target;
+            attempt_failed(service, &mut guard, current, "ended_before_proof", at)?;
+            drop(guard);
+            publish_role(service, store, &episode);
+            Ok(())
+        }
+        // An identity failure needs the owner: stop the attempt and give up.
+        Next::Mismatch => {
+            service
+                .pty
+                .stop_recovery_attempt(service, store, &episode, target);
+            let mut guard = store.lock().expect("store poisoned");
+            if let Some(mut current) = reread(&guard, &episode)? {
+                current.current_generation = target;
+                finish_failed(
+                    service,
+                    &mut guard,
+                    &mut current,
+                    "identity_mismatch",
+                    Vec::new(),
+                    at,
+                )?;
+            }
+            drop(guard);
+            publish_role(service, store, &episode);
+            Ok(())
+        }
+        Next::Timeout => {
+            service
+                .pty
+                .stop_recovery_attempt(service, store, &episode, target);
+            let mut guard = store.lock().expect("store poisoned");
+            let Some(mut current) = reread(&guard, &episode)? else {
+                return Ok(());
+            };
+            current.current_generation = target;
+            attempt_failed(service, &mut guard, current, "unconfirmed", at)?;
+            drop(guard);
+            publish_role(service, store, &episode);
+            Ok(())
+        }
+    }
+}
+
+/// The verified generation runs: success after the watch, or the same
+/// episode again on a qualifying end within it.
+fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
+    let Some(target) = episode.target_generation else {
+        return Ok(());
+    };
+    let at = now();
+    let mut guard = store.lock().expect("store poisoned");
+    let Some(mut current) = reread(&guard, &episode)? else {
+        return Ok(());
+    };
+    let row = guard.terminal(&episode.terminal_id)?;
+    if row.is_none_or(|row| row.generation != target) {
+        finish_cancelled(service, &mut guard, &mut current, "superseded", at)?;
+        drop(guard);
+        publish_role(service, store, &episode);
+        return Ok(());
+    }
+    let Some(generation) = guard.generation(&episode.terminal_id, target)? else {
+        return Ok(());
+    };
+    if generation.ended_at.is_some() {
+        let again = match guard.recovery_policy(&episode.role_id)? {
+            Some(policy) if policy.native() && policy.revision == episode.revision => classify(
+                &guard,
+                &policy,
+                &episode.role_id,
+                &generation,
+                &HashMap::new(),
+            )?,
+            _ => None,
+        };
+        if again.is_some() {
+            current.current_generation = target;
+            current.state = EpisodeState::Waiting;
+            current.confirmed_at = None;
+            current.op_id = None;
+            current.target_generation = None;
+            current.due_at = Some(at);
+            let mut row = HistoryRow::of(&current, RecoveryHistoryKind::Waiting, at);
+            row.reason = Some("ended_again".into());
+            write(&mut guard, &current, vec![row])?;
+        } else {
+            let reason = if generation.end_reason == Some(EndReason::Closed) {
+                "stopped"
+            } else {
+                "ended"
+            };
+            finish_cancelled(service, &mut guard, &mut current, reason, at)?;
+        }
+        drop(guard);
+        publish_role(service, store, &episode);
+        return Ok(());
+    }
+    if episode.due_at.is_some_and(|due| due <= at) {
+        finish_recovered(service, &mut guard, &mut current, at)?;
+        drop(guard);
+        publish_role(service, store, &episode);
+    }
+    Ok(())
+}
+
+fn reread(store: &Store, episode: &Episode) -> Result<Option<Episode>> {
+    Ok(store
+        .open_episode(&episode.role_id)?
+        .filter(|current| current.id == episode.id && current.state == episode.state))
+}
+
+/// Give up on an open episode by id, with its notices.
+fn fail(service: &Arc<Service>, store: &Arc<Mutex<Store>>, id: &str, reason: &str) -> Result<()> {
+    let mut guard = store.lock().expect("store poisoned");
+    let Some(mut episode) = guard
+        .open_episodes()?
+        .into_iter()
+        .find(|episode| episode.id == id)
+    else {
+        return Ok(());
+    };
+    finish_failed(service, &mut guard, &mut episode, reason, Vec::new(), now())?;
+    drop(guard);
+    publish_role(service, store, &episode);
+    Ok(())
+}
+
+fn write(store: &mut Store, episode: &Episode, history: Vec<HistoryRow>) -> Result<()> {
+    store.apply(&[Change::PutRecovery(RecoveryWrite {
+        policy: None,
+        episode: Some(episode),
+        history: &history,
+        mail: None,
+    })])
+}
+
+/// Close the episode as recovered and tell the PM in the same transaction.
+fn finish_recovered(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    at: i64,
+) -> Result<()> {
+    episode.state = EpisodeState::Recovered;
+    episode.closed_at = Some(at);
+    episode.due_at = None;
+    let mut history = vec![HistoryRow::of(episode, RecoveryHistoryKind::Recovered, at)];
+    let mail = pm_notice(store, episode, TaskNoticeEvent::Recovered, at, &mut history)?;
+    service.trace("recovery.recovered");
+    store.apply(&[Change::PutRecovery(RecoveryWrite {
+        policy: None,
+        episode: Some(episode),
+        history: &history,
+        mail: mail.as_ref(),
+    })])
+}
+
+/// Close the episode as failed with the PM notice and the owner's outcome in
+/// one transaction; the owner's delivery follows the commit.
+fn finish_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    reason: &str,
+    mut history: Vec<HistoryRow>,
+    at: i64,
+) -> Result<()> {
+    episode.state = EpisodeState::Failed;
+    episode.reason = Some(reason.into());
+    episode.closed_at = Some(at);
+    episode.due_at = None;
+    let mut failed = HistoryRow::of(episode, RecoveryHistoryKind::Failed, at);
+    failed.reason = Some(reason.into());
+    history.push(failed);
+    let mail = pm_notice(
+        store,
+        episode,
+        TaskNoticeEvent::RecoveryFailed,
+        at,
+        &mut history,
+    )?;
+    let notice = Uuid::now_v7().to_string();
+    episode.notice_id = Some(notice.clone());
+    let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
+    owner.reason = Some(reason.into());
+    owner.op_id = Some(notice);
+    history.push(owner);
+    service.trace("recovery.failed");
+    store.apply(&[Change::PutRecovery(RecoveryWrite {
+        policy: None,
+        episode: Some(episode),
+        history: &history,
+        mail: mail.as_ref(),
+    })])
+}
+
+/// Close the episode without a notice: an owner's stop, a superseding start,
+/// a policy or authority change.
+pub(crate) fn finish_cancelled(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    reason: &str,
+    at: i64,
+) -> Result<()> {
+    episode.state = EpisodeState::Cancelled;
+    episode.reason = Some(reason.into());
+    episode.closed_at = Some(at);
+    episode.due_at = None;
+    let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Cancelled, at);
+    row.reason = Some(reason.into());
+    service.trace("recovery.cancelled");
+    write(store, episode, vec![row])
+}
+
+/// The PM role mailbox's notice, or a history row naming the missing recipient.
+fn pm_notice(
+    store: &Store,
+    episode: &mut Episode,
+    event: TaskNoticeEvent,
+    at: i64,
+    history: &mut Vec<HistoryRow>,
+) -> Result<Option<RecoveryMail>> {
+    let policy = store.recovery_policy(&episode.role_id)?;
+    let pm = match policy.and_then(|policy| policy.pm_role_id) {
+        Some(pm) => store.role(&pm)?.map(|role| role.id),
+        None => project_pm(store, &episode.project_id)?.ok().flatten(),
+    };
+    let mut row = HistoryRow::of(episode, RecoveryHistoryKind::PmNotice, at);
+    let Some(pm) = pm else {
+        row.reason = Some("no_recipient".into());
+        history.push(row);
+        return Ok(None);
+    };
+    let role = store.role(&episode.role_id)?;
+    let title = role.as_ref().map_or("A role", |role| role.title.as_str());
+    let cause = match episode.cause {
+        RecoveryCause::Reboot => "a reboot or core restart",
+        RecoveryCause::Reset => "a limit reset",
+        RecoveryCause::Crash => "a crash",
+    };
+    let text = match event {
+        TaskNoticeEvent::Recovered => {
+            format!("{title} was recovered after {cause} and resumed its session.")
+        }
+        _ => format!(
+            "{title} was not recovered after {cause}: {}.",
+            episode.reason.as_deref().unwrap_or("unknown")
+        ),
+    };
+    let id = Uuid::now_v7().to_string();
+    episode.mail_id = Some(id.clone());
+    row.op_id = Some(id.clone());
+    history.push(row);
+    Ok(Some(RecoveryMail {
+        id,
+        project_id: episode.project_id.clone(),
+        to_role_id: pm,
+        event,
+        text,
+        at,
+    }))
+}
+
+/// The project's one PM role. `Err(())` when several are configured.
+pub(crate) fn project_pm(
+    store: &Store,
+    project: &str,
+) -> Result<std::result::Result<Option<String>, ()>> {
+    let pms: Vec<_> = store
+        .roles(Some(project), false)?
+        .into_iter()
+        .filter(|role| {
+            role.control
+                .as_ref()
+                .is_some_and(|control| control.set == ControlSet::Pm)
+        })
+        .map(|role| role.id)
+        .collect();
+    Ok(match pms.as_slice() {
+        [] => Ok(None),
+        [pm] => Ok(Some(pm.clone())),
+        _ => Err(()),
+    })
+}
+
+/// Deliver the owner notifications whose outcome is committed and whose
+/// delivery is not; a restart after the commit delivers them once.
+fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
+    let pending = store
+        .lock()
+        .expect("store poisoned")
+        .undelivered_owner_notices();
+    let Ok(pending) = pending else {
+        return;
+    };
+    for episode in pending {
+        let (project, title) = {
+            let guard = store.lock().expect("store poisoned");
+            let project = guard
+                .project(&episode.project_id)
+                .ok()
+                .flatten()
+                .map_or_else(|| "ADE".to_owned(), |project| project.name);
+            let title = guard
+                .role_record(&episode.role_id, true)
+                .ok()
+                .flatten()
+                .map_or_else(|| "A role".to_owned(), |role| role.title);
+            (project, title)
+        };
+        let link = service
+            .remote
+            .terminal_link(&episode.terminal_id, &episode.project_id);
+        service.notifications.recovery_failed(
+            service,
+            &format!("{project} · {title}"),
+            &format!(
+                "Not recovered: {}. Resume it when ready.",
+                episode.reason.as_deref().unwrap_or("unknown")
+            ),
+            link,
+        );
+        let marked = store
+            .lock()
+            .expect("store poisoned")
+            .mark_owner_notified(&episode.id, now());
+        if marked.is_err() {
+            service.trace("recovery.notify_mark_failed");
+        }
+    }
+}
+
+fn publish_role(service: &Service, store: &Arc<Mutex<Store>>, episode: &Episode) {
+    publish_roles(
+        service,
+        store,
+        [(episode.project_id.clone(), episode.role_id.clone())],
+    );
+}
+
+fn publish_roles(
+    service: &Service,
+    store: &Arc<Mutex<Store>>,
+    roles: impl IntoIterator<Item = (String, String)>,
+) {
+    let guard = store.lock().expect("store poisoned");
+    for (project, role) in roles {
+        if let Ok(Some(mut role)) = guard.role(&role) {
+            service.pty.live_role_view(&guard, &mut role);
+            service
+                .hub
+                .publish(SubscriptionData::RoleUpdated { role }, Some(project));
+        }
+    }
+}
+
+/// A manual start, relaunch or completed move supersedes the role's pending
+/// episode in its own spawn transaction (recovery.md, qualifying stops).
+pub(crate) fn supersede(
+    store: &Store,
+    role: &str,
+    at: i64,
+) -> Result<Option<(Episode, HistoryRow)>> {
+    let Some(mut episode) = store.open_episode(role)? else {
+        return Ok(None);
+    };
+    episode.state = EpisodeState::Cancelled;
+    episode.reason = Some("superseded".into());
+    episode.closed_at = Some(at);
+    episode.due_at = None;
+    let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Cancelled, at);
+    row.reason = Some("superseded".into());
+    Ok(Some((episode, row)))
+}
+
+/// An explicit stop, removal or reap cancels the role's pending recovery
+/// before the process ends (recovery.md, qualifying stops).
+pub(crate) fn cancel_on_stop(
+    service: &Service,
+    store: &mut Store,
+    role: &str,
+    reason: &str,
+) -> Result<bool> {
+    let Some(mut episode) = store.open_episode(role)? else {
+        return Ok(false);
+    };
+    finish_cancelled(service, store, &mut episode, reason, now())?;
+    Ok(true)
+}
+
+/// The durable history of one role's recovery, for the owner and its
+/// project's duty readers after a reconnect.
+pub(crate) fn history(
+    store: &Store,
+    args: &RecoveryHistoryArgs,
+) -> std::result::Result<RecoveryHistoryResult, Error<ErrorCode>> {
+    if store
+        .role_record(&args.role_id, true)
+        .map_err(|_| crate::ipc::internal())?
+        .is_none()
+    {
+        return Err(crate::ipc::not_found("role", &args.role_id));
+    }
+    let limit = args.limit.unwrap_or(HISTORY_LIMIT).clamp(1, HISTORY_MAX);
+    let (entries, more) = store
+        .recovery_history(&args.role_id, args.after.unwrap_or(0), limit)
+        .map_err(|_| crate::ipc::internal())?;
+    Ok(RecoveryHistoryResult { entries, more })
+}
+
+/// The duty path's relaunch against the role's recovery authority
+/// (recovery.md, one recovery authority).
+pub(crate) fn check_relaunch(
+    store: &Store,
+    principal: &crate::wire::common::Principal,
+    role: &str,
+    revision: Option<u64>,
+    resume: bool,
+) -> std::result::Result<(), Error<ErrorCode>> {
+    use crate::wire::agents::RecoveryAuthority;
+    let policy = store
+        .recovery_policy(role)
+        .map_err(|_| crate::ipc::internal())?;
+    let authority = policy
+        .as_ref()
+        .map_or(RecoveryAuthority::None, |policy| policy.authority);
+    let duty = matches!(
+        principal.kind,
+        crate::wire::common::PrincipalKind::Role | crate::wire::common::PrincipalKind::Cli
+    ) && crate::ipc::control::grants::current_set(store, principal)
+        .ok()
+        .and_then(|principal| principal.set)
+        == Some(ControlSet::Duty);
+    let refuse = |reason: &str| {
+        crate::ipc::error(
+            ErrorCode::Conflict,
+            "Another recovery authority owns this role",
+            false,
+            serde_json::json!({"reason": reason, "authority": authority}),
+        )
+    };
+    match revision {
+        Some(revision) => {
+            if !duty {
+                return Err(crate::ipc::control::grants::denied(
+                    principal.set,
+                    "agent.relaunch",
+                    "recovery_duty_only",
+                ));
+            }
+            if !resume {
+                return Err(crate::ipc::error(
+                    ErrorCode::InvalidArgument,
+                    "A recovery request resumes the saved session",
+                    false,
+                    serde_json::json!({"pointer": "/args/session", "reason": "recovery_resume"}),
+                ));
+            }
+            if authority != RecoveryAuthority::Duty
+                || policy
+                    .as_ref()
+                    .is_none_or(|policy| policy.revision != revision)
+            {
+                return Err(refuse("stale_revision"));
+            }
+            Ok(())
+        }
+        None if duty && authority == RecoveryAuthority::Ade => Err(refuse("recovery_authority")),
+        None if duty && authority == RecoveryAuthority::Duty && resume => {
+            Err(refuse("revision_required"))
+        }
+        None => Ok(()),
+    }
+}

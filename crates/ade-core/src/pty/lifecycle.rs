@@ -8,6 +8,7 @@ mod queued_dispatch;
 mod reap;
 mod roles;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
+pub(crate) use roles::recovery::Attempt as RecoveryAttempt;
 pub(crate) use roles::window_close;
 
 pub(crate) use gates::{GateClock, GateScope};
@@ -1270,6 +1271,9 @@ impl Manager {
         crate::tasks::status::terminal_changed(service, &store, &row);
         publish_exit(service, &view, final_seq);
         self.wait_changed.notify_waiters();
+        if view.agent.is_some() {
+            service.recovery.ended();
+        }
         if let Some(agent) = &view.agent {
             publish_role(service, &store, view.project_id.as_deref(), &agent.role_id);
         }
@@ -1304,6 +1308,29 @@ impl Manager {
                 let store = &store;
                 scope.spawn(move || {
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                    // recovery.md: the orderly drain's intent, saved before
+                    // the process ends, for the next start to consume once. A
+                    // window close is the owner's stop: its restore plan decides.
+                    if !service.window_close_pending()
+                        && let Some(process) = session.running()
+                    {
+                        let store = store.lock().expect("store poisoned");
+                        let at_limit = store
+                            .claude_generation(&session.id, process.generation)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|adapter| {
+                                adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
+                                    || adapter.binding.limit.is_some()
+                            });
+                        if store.role_id(&session.id).ok().flatten().is_some()
+                            && store
+                                .record_drain(&session.id, process.generation, now(), at_limit)
+                                .is_err()
+                        {
+                            service.trace("recovery.drain_failed");
+                        }
+                    }
                     if let Some(process) = session.running()
                         && self
                             .finalize(

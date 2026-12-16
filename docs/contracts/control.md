@@ -295,13 +295,14 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `agent.relaunch` * | P | T | P | no | no | no | ask |
 | `agent.stop`, `role.remove` | P | T | no | no | no | no | ask |
 | `role.keep`, `role.reap` | P | T | P | no | no | no | ask |
+| `role.recovery.history` | no | no | P | no | no | no | all |
 | `worktree.create` | P | P | no | no | no | no | ask |
 | `worktree.remove` * | P | P | no | no | no | no | ask |
 | `control.session.open` | no | no | no | no | no | no | ask |
 
 - `worker` and `reviewer` read only their own tab and dialogue. Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
 - `lead` creates only `worker` and `reviewer` roles, and starts again only roles of its team.
-- `duty` brings roles back after a limit or a crash (`agent.relaunch`) and reaps. Duty sessions send messages through `mail.send` with the grants in tasks 7.3. The set starts nobody and touches no worktree.
+- `duty` brings roles back after a limit or a crash (`agent.relaunch`) and reaps. Under the role's recovery authority (recovery.md): when it is `ade`, a duty's `agent.relaunch` of the role is refused with `conflict`, `reason: "recovery_authority"`; when it is `duty`, a resume names the authority revision `role.list` showed in `recovery_revision`, and a missing or stale one is `conflict` with `revision_required` or `stale_revision`. Only a duty session may send `recovery_revision`. It reads the durable recovery history of its project's roles (`role.recovery.history`). Duty sessions send messages through `mail.send` with the grants in tasks 7.3. The set starts nobody and touches no worktree.
 - `agent` is the single agent of a project (adapters 9). It reads.
 - A request for `usage.*` by a role or a session must name its own project (`project_id` or `filter.project_id`); without one it is `permission_denied`, `outside_scope`.
 
@@ -311,7 +312,7 @@ The `window_close` operations are owner-only (core-ipc 4.10). The local owner ca
 
 Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.
 
-New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`.
+New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`. ADE-274 adds `role.recovery.set` (recovery.md): the window and the paired phone save a role's recovery switches and authority, and every role and `ade` caller is refused with `owner_only`.
 
 A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the eight above, `role.keep`, `role.reap`, `terminal.read` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
 

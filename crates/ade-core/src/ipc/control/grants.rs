@@ -55,6 +55,10 @@ const TABLE: &[Row] = &[
         cells: b"PPPPPPa",
     },
     Row {
+        ops: &["role.recovery.history"],
+        cells: b"--P---a",
+    },
+    Row {
         ops: &["terminal.read", "dialogue.read"],
         cells: b"PPPSSSa",
     },
@@ -489,7 +493,10 @@ pub(in crate::ipc) fn scope(
             }
             role_target(store, principal, op, scope, &relaunch.args.role_id)?
         }
-        Request::AgentStop(_) | Request::RoleRemove(_) | Request::RoleKeep(_) => role_target(
+        Request::AgentStop(_)
+        | Request::RoleRemove(_)
+        | Request::RoleKeep(_)
+        | Request::RoleRecoveryHistory(_) => role_target(
             store,
             principal,
             op,

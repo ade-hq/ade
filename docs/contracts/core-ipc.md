@@ -1376,6 +1376,8 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `dialogue.turn` | agents | read or write by action | role (through its tab), owner only | submission UUID | `dialogue_turn_request` / `dialogue_turn_response` in the agents schema (adapters.md 13.6) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
 | `role.remove` | agents | write | role | `op_id` | `adapter_role_remove_args` / `adapter_role_remove_result` |
+| `role.recovery.set` | agents | write | role | by value | `role_recovery_set_args` / `role_recovery_set_result` (recovery.md, owner only) |
+| `role.recovery.history` | agents | read | role | none needed | `role_recovery_history_args` / `role_recovery_history_result` (recovery.md) |
 | `adapter.report` (`ntf`) | agents | input | terminal | at most once | `adapter_report_args` / none |
 
 A role's operations run in its serial order, and their spawn and close steps are those of 4.5.3 and 4.5.9; admission records the role, its terminal and the generation in the scope (2.8). The role is a new scope kind for S12's grants (3.2); S2 adds no grant kinds, since every S2 principal is the owner. The owner's paired devices (3.3, 3.4) negotiate `agents` as the desktop window does, so the phone starts and stops the project's agent too (ADE-65). `sandbox` (4.3) and `adapter.report` stay on the local endpoint (3.1), where the forwarder runs: a report from another connection is dropped as from a connection without the feature.
@@ -1395,7 +1397,7 @@ On `agent.relaunch`, omitted `model` and `effort` keep the role's saved settings
 
 - `role_running`: not retryable, not admitted.
 - `single_agent_project`: not retryable, not admitted.
-- `not_resumable`: not retryable. `details.reason` is `pending`, `unverified`, `missing` or `lease_held` (adapters.md 5.1, I4). Not admitted when a check before the stop fails. `lease_held` at the spawn after an `agent.relaunch` stop is admitted: the stop took effect, and the tab stays `exited`.
+- `not_resumable`: not retryable. `details.reason` is `pending`, `unverified`, `missing`, `lease_held` (adapters.md 5.1, I4) or `outside_authority`, when the owner gave the session to an outside launcher (recovery.md). Not admitted when a check before the stop fails. `lease_held` at the spawn after an `agent.relaunch` stop is admitted: the stop took effect, and the tab stays `exited`.
 - `session_busy`: retryable once the other generation ends, not admitted.
 - `role_tab`: not retryable, not admitted. Returned by `terminal.close` and `terminal.respawn` on a role tab, which `role.remove` and `agent.relaunch` replace.
 - `not_idle`: retryable, admitted. `agent.relaunch` with `wait_ms` above 0 saw no confirmed idle in time, and the generation keeps running (adapters.md 6.1, 8).
