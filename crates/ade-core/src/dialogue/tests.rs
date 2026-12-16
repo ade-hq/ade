@@ -527,6 +527,11 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
         codex_hooks::dialogue_setup(&home_fs, &home, data, true, false).state,
         CodexHookSetupState::ApprovalRecorded,
     );
+    assert_eq!(
+        codex_hooks::session_start_approved(&home_fs, &home, data),
+        Some(true),
+        "the account must recognize approval at the same group index as Dialogue",
+    );
     assert_eq!(fs::read_to_string(&hooks).unwrap(), installed);
     assert_eq!(fs::read_to_string(&config).unwrap(), approval);
     assert_eq!(
