@@ -1015,6 +1015,12 @@ export const ru: typeof en = {
     dialogue: {
       composer: {
         enable: "Писать в диалоге",
+        versionMismatch: (installed: string | null, supported: string) =>
+          installed
+            ? `Установлен Claude Code ${installed}. Чтобы писать в диалоге, нужен Claude Code ${supported}.`
+            : `adehq не удалось определить версию Claude Code. Чтобы писать в диалоге, нужен Claude Code ${supported}.`,
+        runInTerminal: "Запустить в терминале",
+        newInTerminal: "Начать новую сессию в терминале",
         label: "Сообщение агенту",
         send: "Отправить",
         retry: "Повторить отправку",

@@ -1023,6 +1023,12 @@ export const en = {
     dialogue: {
       composer: {
         enable: "Write in Dialogue",
+        versionMismatch: (installed: string | null, supported: string) =>
+          installed
+            ? `Claude Code ${installed} is installed. Writing in Dialogue requires Claude Code ${supported}.`
+            : `adehq could not detect the installed Claude Code version. Writing in Dialogue requires Claude Code ${supported}.`,
+        runInTerminal: "Run in terminal",
+        newInTerminal: "Start a new terminal session",
         label: "Message to agent",
         send: "Send",
         retry: "Retry send",

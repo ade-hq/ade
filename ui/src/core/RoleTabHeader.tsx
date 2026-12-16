@@ -695,6 +695,28 @@ export function RoleTabHeader(props: {
       <Show when={restored()}>
         {(entry) => <RestoreTabNote entry={entry()} />}
       </Show>
+      <Show when={props.controls.managedVersionFor(props.terminal)}>
+        {(version) => (
+          <div class="role-tab-limit" role="alert">
+            <p>
+              {strings.terminal.dialogue.composer.versionMismatch(
+                version().installed,
+                version().supported,
+              )}
+            </p>
+            <button
+              class="primary"
+              type="button"
+              disabled={props.controls.busy()}
+              onClick={() => props.controls.runRoleInTerminal(props.terminal)}
+            >
+              {version().args.session === "resume"
+                ? strings.terminal.dialogue.composer.runInTerminal
+                : strings.terminal.dialogue.composer.newInTerminal}
+            </button>
+          </div>
+        )}
+      </Show>
       <div class="role-tab-row">
         <Show when={props.single}>
           <span class="role-tab-tile" aria-hidden="true">
