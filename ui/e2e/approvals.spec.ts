@@ -154,6 +154,43 @@ const tags: Record<string, string> = {
 /** Nothing of an element is cut off on its line. */
 const whole = (element: Element) => element.scrollWidth <= element.clientWidth;
 
+async function captureApproval(item: Locator, path: string) {
+  const page = item.page();
+  await page.evaluate(() => document.fonts.ready);
+  await item.evaluate((element) =>
+    element.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+
+  // WebKit's locator screenshot can stall waiting for animation frames.
+  // Sample the rendered bounds before capturing the same area of the page.
+  let previous: Awaited<ReturnType<Locator["boundingBox"]>> = null;
+  await expect
+    .poll(
+      async () => {
+        const box = await item.boundingBox();
+        const stable =
+          box !== null &&
+          previous !== null &&
+          box.x === previous.x &&
+          box.y === previous.y &&
+          box.width === previous.width &&
+          box.height === previous.height;
+        previous = box;
+        return stable;
+      },
+      { message: "the expanded approval has stable bounds for its screenshot" },
+    )
+    .toBe(true);
+
+  const clip = previous!;
+  const viewport = page.viewportSize()!;
+  expect(clip.x).toBeGreaterThanOrEqual(0);
+  expect(clip.y).toBeGreaterThanOrEqual(0);
+  expect(clip.x + clip.width).toBeLessThanOrEqual(viewport.width);
+  expect(clip.y + clip.height).toBeLessThanOrEqual(viewport.height);
+  await shot(page, { path, clip, animations: "disabled" });
+}
+
 for (const width of widths) {
   test(`each approval reason reads in its row at ${width}px`, async ({
     page,
@@ -186,10 +223,10 @@ for (const width of widths) {
       await expect(
         item.getByRole("button", { name: "Разрешать в этом проекте" }),
       ).toHaveCount(reason === "overage_account" ? 1 : 0);
-      await shot(item, {
-        path: info.outputPath(`approval-${reason}-${String(width)}.png`),
-        animations: "disabled",
-      });
+      await captureApproval(
+        item,
+        info.outputPath(`approval-${reason}-${String(width)}.png`),
+      );
     }
     const overage = approvalItem(card, reasons.overage_account.id);
     await expect(overage).toContainText("Claude, основной");
