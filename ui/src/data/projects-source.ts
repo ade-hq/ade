@@ -397,6 +397,15 @@ export interface AccountActions {
   /** `rescan` walks the folders again; otherwise a scan under ten minutes old answers. */
   detect(rescan?: boolean): Promise<Result<"account.detect">>;
   /** What the client says a folder without an account holds (2.2). */
+  importPreview(
+    args: Args<"account.import.preview">,
+  ): Promise<Result<"account.import.preview">>;
+  importConfirm(
+    args: Args<"account.import.confirm">,
+  ): Promise<Result<"account.import.confirm">>;
+  importCancel(
+    args: Args<"account.import.cancel">,
+  ): Promise<Result<"account.import.cancel">>;
   probeHome(
     args: Args<"account.probe_home">,
   ): Promise<Result<"account.probe_home">>;

@@ -120,6 +120,8 @@ impl Call {
                 | Request::AccountModelOptions(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
+                | Request::AccountImportPreview(_)
+                | Request::AccountImportConfirm(_)
                 | Request::AccountUpdate(_)
                 | Request::AccountGeneratorGet(_)
                 | Request::AccountGeneratorPreview(_)
@@ -626,6 +628,9 @@ impl Service {
                 | Request::MeetingGet(_)
                 | Request::MeetingCancel(_)
                 | Request::MeetingDelete(_)
+                | Request::AccountImportPreview(_)
+                | Request::AccountImportConfirm(_)
+                | Request::AccountImportCancel(_)
                 | Request::MeetingEdit(_)
         ) && (principal.kind != PrincipalKind::Owner
             || principal.via != crate::wire::common::AuthScheme::Peer)
@@ -718,6 +723,9 @@ impl Service {
             | Request::MeetingGet(_)
             | Request::MeetingCancel(_)
             | Request::MeetingDelete(_)
+            | Request::AccountImportPreview(_)
+            | Request::AccountImportConfirm(_)
+            | Request::AccountImportCancel(_)
             | Request::MeetingEdit(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
                 close_behavior: call
@@ -1377,6 +1385,14 @@ fn dispatch_module(
                 );
                 object(result)
             }),
+        Request::AccountImportPreview(call) => service.import_preview(&call.args).map(object),
+        Request::AccountImportConfirm(call) => {
+            service.import_confirm(&call.args.preview_id).map(object)
+        }
+        Request::AccountImportCancel(call) => {
+            service.import_cancel(&call.args.preview_id);
+            Ok(JsonObject::new())
+        }
         Request::AccountRegister(call) => {
             service.register_account(receipt.ok_or_else(internal)?, &call.args)
         }

@@ -1889,3 +1889,33 @@ The local owner peer can import recordings for a registered project from the des
 - The host runs one cancellable job at a time. It copies supported 16-bit PCM WAV (8–48 kHz, mono or stereo, up to 60 minutes per file and 512 MiB combined) into private storage. Linux x86-64 and ARM64 run the upstream CPU whisper.cpp CLI with the multilingual Tiny model, four threads at most, and a 45-minute deadline for the job. The first import shows the expected download size. The pinned, checksum-verified runtime cache is independent of the meeting data.
 - `meeting.get` returns one meeting and up to 60 segments at a time, with offsets in milliseconds, track numbers, speaker snapshots and a next offset. The owner sees importing, processing, failed or ready. Mixed audio uses one label. A roster assignment records the uploader's mapping of files to people.
 - Project meeting data is private to the host user in ADE's data directory. The core removes its source copies before reporting ready unless the owner chose to keep them. A failure or cancellation removes staging copies and partial transcripts. Core startup cleans up interrupted imports. `meeting.cancel` requests cancellation, and `meeting.delete` removes the audio copy, transcript or entire settled meeting. Deletion leaves the original files selected for import in place. The transcript stays out of project files, agent context, logs and the event journal.
+
+## 22. Router configuration import (ADE-273)
+
+[Import](import.md) defines the accepted file profiles and mapping. The `accounts` feature
+includes three calls on the local owner peer connection. The phone, role and scoped CLI
+connections cannot invoke them. The desktop Settings dialog uses the native file picker.
+
+- `account.import.preview` takes the two absolute file paths and optional decisions in
+  source row order. Omit a row's decisions with an empty object. To revise decisions against the
+  same files, provide the earlier `previous_preview_id`. The call returns an opaque
+  `preview_id`, readiness, account, pin and role rows, live projects and account selections.
+  Role account selections use a live account UUID or `source:<zero-based account row>`.
+  The selected account determines the role client. A role key of `pm` or `lead` confirms the
+  corresponding control set. A reduced pin requires both `apply` and `reduced`.
+- `account.import.confirm` takes only the `preview_id` of a ready preview. It re-reads the files,
+  checks their byte digests and revalidates the destination under the immediate store transaction.
+  Its receipt counts changed accounts, project settings and roles. Retrying a committed token
+  returns that receipt. An identical repeat in a new preview produces zero changes and no
+  additional persisted receipt.
+- `account.import.cancel` discards a pending `preview_id` and returns an empty result.
+  Preview and cancellation perform no persistent writes. The core keeps up to eight previews
+  for fifteen minutes. A restart discards these previews and retains committed receipts.
+
+Source profile errors return `invalid_argument` with a file name, a pointer over known field
+names and row indexes, and a stable reason such as `unknown_field`, `required_field`,
+`duplicate_key`, or `expected_number`. Confirmation can return `preview_expired`,
+`choices_required`, `source_changed`, or `destination_changed` as its reason. The core
+keeps pending session IDs, selected clients and accounts, languages, and ordered read paths
+in its private store. The local owner preview displays the pending session ID. Native role
+and event frames have no pending session or role read paths. The receipt contains counts only.

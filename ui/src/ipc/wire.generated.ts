@@ -536,6 +536,21 @@ export type Wire = {
       result: Common_adapter_handover_confirm_result;
       idempotent: true;
     };
+    "account.import.preview": {
+      args: Accounts_import_preview_args;
+      result: Accounts_import_preview_result;
+      idempotent: false;
+    };
+    "account.import.confirm": {
+      args: Accounts_import_token_args;
+      result: Accounts_import_receipt;
+      idempotent: false;
+    };
+    "account.import.cancel": {
+      args: Accounts_import_token_args;
+      result: Record<string, never>;
+      idempotent: false;
+    };
     "account.generator.get": {
       args: Common_account_generator_get_args;
       result: Common_account_generator_get_result;
@@ -1695,6 +1710,41 @@ export type Common_adapter_handover_confirm_args =
 export type Common_adapter_handover_confirm_result = {
   role: Common_AdapterRole;
   handover: Common_AdapterHandover;
+};
+
+export type Accounts_import_preview_args = {
+  previous_preview_id?: Common_Uuid7;
+  accounts_path: Common_DisplayPath;
+  compact_path: Common_DisplayPath;
+  choices?: Accounts_import_choices;
+};
+
+export type Accounts_import_preview_result = {
+  preview_id: Common_Uuid7;
+  ready: boolean;
+  accounts: Accounts_import_account_row[];
+  pins: Accounts_import_pin_row[];
+  roles: Accounts_import_role_row[];
+  projects: {
+    id: Common_Uuid7;
+    name: string;
+  }[];
+  account_options: {
+    selection: string;
+    label: string;
+    client: Common_AccountClient;
+    home: Common_DisplayPath;
+  }[];
+};
+
+export type Accounts_import_token_args = {
+  preview_id: Common_Uuid7;
+};
+
+export type Accounts_import_receipt = {
+  accounts: number;
+  pins: number;
+  roles: number;
 };
 
 export type Common_account_generator_get_args = {
@@ -3478,6 +3528,57 @@ export type Common_AdapterHandoverConfirmOther = {
   pack_sha256?: Common_Sha256Hex;
 };
 
+export type Accounts_import_choices = {
+  accounts?: Accounts_import_account_choice[];
+  pins?: Accounts_import_pin_choice[];
+  roles?: Accounts_import_role_choice[];
+  holds_reviewed?: boolean;
+};
+
+export type Accounts_import_account_row = {
+  source_id: string;
+  label: string;
+  client: Common_AccountClient | null;
+  home: Common_DisplayPath | null;
+  disposition: string;
+  issue: string | null;
+  review: boolean;
+  replacement_required: boolean;
+  paused: boolean;
+  kind: Common_AccountKind | null;
+  overage: Common_AccountOverage | null;
+  current_ceiling: number | null;
+  reserve_ceiling: number | null;
+  switch_ceiling: number | null;
+  ceiling: number | null;
+  is_default: boolean;
+};
+
+export type Accounts_import_pin_row = {
+  name: string;
+  project_id: Common_Uuid7 | null;
+  disposition: string;
+  issue: string | null;
+  original: string[];
+  reduced: string[];
+  current: string[];
+  current_share: number | null;
+  share: number | null;
+};
+
+export type Accounts_import_role_row = {
+  title: string;
+  session_id: string;
+  project_id: Common_Uuid7 | null;
+  key: string;
+  seat: Common_ControlSet;
+  disposition: string;
+  issue: string | null;
+  suggested_account: string | null;
+  selected_account: string | null;
+  effort_deferred: boolean;
+};
+
 export type Common_GeneratorLayerPlan = {
   base: Common_DisplayPath;
   folder: Common_DisplayPath;
@@ -5121,6 +5222,31 @@ export type Common_AdapterHandoverNotePreview = {
 export type Common_AdapterHandoverFile = {
   name: string;
   text: string;
+};
+
+export type Accounts_import_account_choice = {
+  label?: string | null;
+  skip?: boolean;
+  kind?: Common_AccountKind | null;
+  overage?: Common_AccountOverage | null;
+  ceiling?: number | null;
+  make_default?: boolean;
+  reviewed?: boolean;
+  replacement?: Common_Uuid7 | null;
+};
+
+export type Accounts_import_pin_choice = {
+  skip?: boolean;
+  apply?: boolean;
+  reduced?: boolean;
+  share?: number | null;
+};
+
+export type Accounts_import_role_choice = {
+  skip?: boolean;
+  project_id?: Common_Uuid7 | null;
+  key?: string | null;
+  account?: string | null;
 };
 
 export type Common_AccountInstallPlan = {

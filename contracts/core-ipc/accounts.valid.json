@@ -1,6 +1,107 @@
 {
   "cases": [
     {
+      "name": "preview a selected import pair",
+      "ref": "accounts.schema.json#/$defs/import_preview_request",
+      "message": {
+        "t": "req",
+        "id": 171,
+        "op": "account.import.preview",
+        "args": {
+          "accounts_path": "/fixture/accounts.json",
+          "compact_path": "/fixture/compact.json"
+        }
+      }
+    },
+    {
+      "name": "owner sees the imported account hold",
+      "ref": "accounts.schema.json#/$defs/import_preview_response",
+      "message": {
+        "t": "res",
+        "id": 171,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "preview_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "ready": false,
+          "accounts": [
+            {
+              "source_id": "fixture",
+              "label": "fixture",
+              "client": "codex",
+              "home": "/fixture/codex",
+              "disposition": "new",
+              "issue": "hold_requires_zero_or_skip",
+              "review": false,
+              "replacement_required": false,
+              "paused": true,
+              "kind": "subscription",
+              "overage": "none",
+              "current_ceiling": null,
+              "reserve_ceiling": 95,
+              "switch_ceiling": null,
+              "ceiling": null,
+              "is_default": false
+            }
+          ],
+          "pins": [],
+          "roles": [],
+          "projects": [],
+          "account_options": []
+        }
+      }
+    },
+    {
+      "name": "confirm an import preview",
+      "ref": "accounts.schema.json#/$defs/import_confirm_request",
+      "message": {
+        "t": "req",
+        "id": 172,
+        "op": "account.import.confirm",
+        "args": {
+          "preview_id": "01a254bc-f780-7000-8000-5eed00000001"
+        }
+      }
+    },
+    {
+      "name": "committed import counts",
+      "ref": "accounts.schema.json#/$defs/import_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 172,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "accounts": 1,
+          "pins": 1,
+          "roles": 2
+        }
+      }
+    },
+    {
+      "name": "cancel an import preview",
+      "ref": "accounts.schema.json#/$defs/import_cancel_request",
+      "message": {
+        "t": "req",
+        "id": 173,
+        "op": "account.import.cancel",
+        "args": {
+          "preview_id": "01a254bc-f780-7000-8000-5eed00000001"
+        }
+      }
+    },
+    {
+      "name": "cancel leaves no receipt",
+      "ref": "accounts.schema.json#/$defs/import_cancel_response",
+      "message": {
+        "t": "res",
+        "id": 173,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
       "name": "read model choices for the account chosen by launch order",
       "ref": "accounts.schema.json#/$defs/model_options_request",
       "message": { "t": "req", "id": 146, "op": "account.model_options", "args": { "client": "codex" } }

@@ -15,3 +15,15 @@ export async function pickFolder(title: string): Promise<string | null> {
   });
   return typeof chosen === "string" && chosen !== "" ? chosen : null;
 }
+
+export async function pickJsonFile(title: string): Promise<string | null> {
+  const chosen: unknown = await invoke("plugin:dialog|open", {
+    options: {
+      multiple: false,
+      directory: false,
+      title,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    },
+  });
+  return typeof chosen === "string" && chosen !== "" ? chosen : null;
+}

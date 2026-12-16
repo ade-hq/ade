@@ -10,6 +10,7 @@ use ade_platform::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(crate) mod account_import;
 mod accounts;
 mod arguments;
 #[cfg(feature = "write-census")]

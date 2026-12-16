@@ -817,3 +817,52 @@
     display: contents;
   }
 }
+
+.core-dialog.account-import {
+  inline-size: min(42rem, calc(100vw - 2 * var(--space-3)));
+  max-block-size: calc(100dvh - 2 * var(--space-3));
+  overflow: auto;
+}
+
+.account-import :is(fieldset, article, label, code, p, h4, select) {
+  min-inline-size: 0;
+}
+
+.account-import :is(code, p, h4) {
+  overflow-wrap: anywhere;
+}
+
+.account-import fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.account-import :is(.import-files, .import-row, .import-review) {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.account-import .import-row {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.account-import .import-row :is(h4, p, label) {
+  margin: 0;
+}
+
+.account-import input[type="checkbox"] {
+  min-block-size: 0;
+  margin-inline-end: var(--space-2);
+}
+
+.account-import :is(input:not([type="checkbox"]), select) {
+  display: block;
+  max-inline-size: 100%;
+}
+
+.account-import .core-form-actions {
+  flex-wrap: wrap;
+}

@@ -1,0 +1,544 @@
+//! C1 runs the ordinary local peer IPC against synthetic source files and an isolated store.
+#[allow(dead_code)]
+mod service_helpers;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use ade_platform::{
+    IpcStream,
+    fake::{self, FakeConfig, FakeHandle},
+};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use service_helpers::{Core, hello};
+use uuid::Uuid;
+
+const PRIVATE_MARKER: &str = "synthetic-private-marker";
+const FIRST_SESSION: &str = "fixture-vendor-session-full-001";
+
+struct Fixture {
+    core: Core,
+    machine: FakeHandle,
+    control: Box<dyn IpcStream>,
+    _root: tempfile::TempDir,
+    db: PathBuf,
+    accounts: PathBuf,
+    compact: PathBuf,
+    project: PathBuf,
+    project_id: String,
+    trace: PathBuf,
+    read_path: PathBuf,
+    home: PathBuf,
+    invocations: Arc<AtomicUsize>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(dir)).unwrap();
+        let client = machine.another_instance();
+        let project = dir.join("project");
+        let home = dir.join("codex-home");
+        let read_path = dir.join("never-open-role-document");
+        let trace = dir.join("trace");
+        for path in [&project, &project.join(".git"), &home] {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::write(&read_path, PRIVATE_MARKER).unwrap();
+        fs::write(home.join("auth.json"), PRIVATE_MARKER).unwrap();
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        for name in ["codex", "claude", "qwen", "agy", "never-run-source-command"] {
+            let program = bin.join(name);
+            fs::write(&program, "").unwrap();
+            let count = invocations.clone();
+            machine.register_program(
+                program,
+                Arc::new(move |_, _| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+        }
+        platform.trace = fake::file_trace(Box::new(fs::File::create(&trace).unwrap()))
+            .unwrap()
+            .into();
+        let db = platform.paths.dirs().state.join("ade.sqlite3");
+        let project_id = Uuid::now_v7().to_string();
+        let canonical = platform.paths.canonicalize(&project).unwrap();
+        let common = platform.paths.canonicalize(&project.join(".git")).unwrap();
+        let project_file_id = platform.paths.file_id(canonical.as_path()).unwrap();
+        let common_file_id = platform.paths.file_id(common.as_path()).unwrap();
+        let core = Core::start(platform, client);
+        let mut control = Self::connect(&core);
+        assert_eq!(
+            core.wait_initialized(control.as_mut())["result"]["core"]["state"],
+            "ready"
+        );
+        let database = Connection::open(&db).unwrap();
+        database.execute(
+            "INSERT INTO projects
+            (id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id, state, added_at, updated_at)
+            VALUES (?1, 'fixture', 'Fixture', ?2, ?3, ?4, ?5, ?6, 'ok', 1, 1)",
+            params![project_id, lossy(&project), canonical.as_str(), project_file_id.as_str(), common.as_str(), common_file_id.as_str()],
+        ).unwrap();
+        let accounts = dir.join("accounts.json");
+        let compact = dir.join("compact.json");
+        let mut fixture = Self {
+            core,
+            machine,
+            control,
+            _root: root,
+            db,
+            accounts,
+            compact,
+            project,
+            project_id,
+            trace,
+            read_path,
+            home,
+            invocations,
+        };
+        fixture.write_sources();
+        fixture
+    }
+
+    fn connect(core: &Core) -> Box<dyn IpcStream> {
+        let mut stream = core.connect();
+        let mut greeting = hello();
+        greeting["features"] = json!(["agents", "accounts", "create_project"]);
+        core.write(stream.as_mut(), &greeting);
+        assert_eq!(core.read(stream.as_mut())["t"], "welcome");
+        stream
+    }
+
+    fn write_sources(&mut self) {
+        fs::write(&self.accounts, json!({
+            "claudeReserve": false,
+            "alertCommand": ["never-run-source-command"],
+            "accounts": [
+                {"id":"work","client":"codex","codexHome":self.home,"reservePct":5.5,
+                 "owner":PRIVATE_MARKER,"note":PRIVATE_MARKER,"credits":{"note":PRIVATE_MARKER}},
+                {"id":"metered","client":"openai-api","api":{"keyFile":self.home.join("auth.json"),"paused":false}},
+                {"id":"missing","client":"claude","configDir":self.home.join("missing-home")}
+            ],
+            "projects":[{"root":self.project,"name":"Fixture","accounts":["metered","work","absent","missing"]}]
+        }).to_string()).unwrap();
+        fs::write(&self.compact, json!({
+            "projects":[{"root":self.project,"decisions":false}],
+            "sessions":[
+                {"role":"Fixture PM seat","project":self.project,"sessionId":FIRST_SESSION,
+                 "read":[self.read_path,{"path":self.home.join("absent-document"),"note":PRIVATE_MARKER}],
+                 "language":"en","effort":"high"},
+                {"role":"Lead Fixture","project":self.project,"sessionId":"fixture-vendor-session-full-002"},
+                {"role":"Fixture Design","sessionId":"fixture-vendor-session-full-003"}
+            ],
+        }).to_string()).unwrap();
+    }
+
+    fn args(&self) -> Value {
+        json!({"accounts_path":self.accounts,"compact_path":self.compact})
+    }
+
+    fn choices(&self) -> Value {
+        let mut args = self.args();
+        args["choices"] = json!({
+            "holds_reviewed": true,
+            "accounts":[{"kind":"subscription","overage":"none","ceiling":94,"reviewed":true},{},{"skip":true}],
+            "pins":[{"apply":true,"reduced":true,"share":60}],
+            "roles":[{"key":"pm","account":"source:0"},{"key":"lead","account":"source:0"},
+                {"project_id":self.project_id,"key":"fixture-design","account":"source:0"}],
+        });
+        args
+    }
+
+    fn request(&mut self, op: &str, args: Value) -> Value {
+        self.core.request(self.control.as_mut(), 2, op, args)
+    }
+
+    fn preview(&mut self, args: Value) -> Value {
+        let reply = self.request("account.import.preview", args);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(!reply.to_string().contains(PRIVATE_MARKER));
+        reply["result"].clone()
+    }
+
+    fn confirm(&mut self, preview: &Value) -> Value {
+        self.request(
+            "account.import.confirm",
+            json!({"preview_id":preview["preview_id"]}),
+        )
+    }
+
+    fn database(&self) -> Connection {
+        Connection::open(&self.db).unwrap()
+    }
+
+    fn counts(&self) -> (u32, u32, u32, u32, u32) {
+        self.database()
+            .query_row(
+                "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM project_accounts),
+                    (SELECT count(*) FROM roles), (SELECT count(*) FROM account_import_roles),
+                    (SELECT count(*) FROM account_import_receipts)",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap()
+    }
+
+    fn timestamps(&self) -> String {
+        self.database().query_row(
+            "SELECT (SELECT group_concat(id || ':' || created_at || ':' || updated_at) FROM accounts)
+             || (SELECT group_concat(id || ':' || created_at || ':' || updated_at) FROM roles)",
+            [], |row| row.get(0),
+        ).unwrap()
+    }
+}
+
+fn mark_unused_paths(fixture: &Fixture) -> Vec<(PathBuf, std::time::SystemTime)> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let old = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    [fixture.read_path.clone(), fixture.home.join("auth.json")]
+        .into_iter()
+        .map(|path| {
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_accessed(old))
+                .unwrap();
+            let marked = fs::metadata(&path).unwrap().accessed().unwrap();
+            (path, marked)
+        })
+        .collect()
+}
+
+fn lossy(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn previews_and_commits_confirmed_choices_once() {
+    let mut fixture = Fixture::new();
+    let unused_inputs = mark_unused_paths(&fixture);
+    let initial = fixture.preview(fixture.args());
+    assert_eq!(initial["ready"], false);
+    assert_eq!(initial["accounts"][1]["disposition"], "deferred");
+    assert_eq!(initial["accounts"][2]["issue"], "home_unavailable");
+    assert_eq!(initial["roles"][0]["session_id"], FIRST_SESSION);
+    assert_eq!(initial["roles"][0]["seat"], "pm");
+    assert_eq!(initial["roles"][1]["seat"], "lead");
+    assert_eq!(fixture.counts(), (0, 0, 0, 0, 0));
+    assert_eq!(
+        fixture.confirm(&initial)["error"]["details"]["reason"],
+        "choices_required"
+    );
+    assert_eq!(
+        fixture.request(
+            "account.import.cancel",
+            json!({"preview_id":initial["preview_id"]})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        fixture.confirm(&initial)["error"]["details"]["reason"],
+        "preview_expired"
+    );
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(plan["ready"], true, "{plan}");
+    assert_eq!(plan["accounts"][0]["reserve_ceiling"], 94);
+    assert_eq!(plan["accounts"][0]["is_default"], true);
+    assert_eq!(plan["pins"][0]["reduced"], json!(["work"]));
+    assert_eq!(plan["pins"][0]["share"], 60);
+    assert_eq!(fixture.counts(), (0, 0, 0, 0, 0));
+
+    let mut second = Fixture::connect(&fixture.core);
+    let request = json!({"t":"req","id":3,"op":"account.import.confirm",
+                        "args":{"preview_id":plan["preview_id"]}});
+    fixture.core.write(second.as_mut(), &request);
+    let first = fixture.confirm(&plan);
+    let parallel = fixture.core.read(second.as_mut());
+    assert_eq!(
+        first["result"],
+        json!({"accounts":1,"pins":1,"roles":3}),
+        "{first}"
+    );
+    assert_eq!(parallel["result"], first["result"]);
+    assert_eq!(fixture.counts(), (1, 1, 3, 3, 1));
+
+    let roles = fixture.request("role.list", json!({"project_id":fixture.project_id}));
+    assert!(!roles.to_string().contains(FIRST_SESSION));
+    assert!(!roles.to_string().contains("never-open-role-document"));
+    let rows = roles["result"]["roles"].as_array().unwrap();
+    for (key, set) in [("pm", "pm"), ("lead", "lead"), ("fixture-design", "worker")] {
+        let row = rows.iter().find(|row| row["key"] == key).unwrap();
+        assert_eq!(row["control"]["set"], set);
+        assert_eq!(row["state"], "never_started");
+        assert_eq!(row["session"], Value::Null);
+    }
+
+    let timestamps = fixture.timestamps();
+    let again = fixture.preview(fixture.choices());
+    assert_eq!(again["ready"], true, "{again}");
+    assert_eq!(again["accounts"][0]["disposition"], "reuse");
+    assert_eq!(
+        fixture.confirm(&again)["result"],
+        json!({"accounts":0,"pins":0,"roles":0})
+    );
+    assert_eq!(fixture.counts(), (1, 1, 3, 3, 1));
+    assert_eq!(fixture.timestamps(), timestamps);
+    assert_eq!(fixture.invocations.load(Ordering::SeqCst), 0);
+    for (path, marked) in unused_inputs {
+        assert_eq!(fs::metadata(path).unwrap().accessed().unwrap(), marked);
+    }
+
+    let _ = fixture.core.stop(fixture.control.as_mut());
+    fixture.core = Core::start(
+        fixture.machine.another_instance(),
+        fixture.machine.another_instance(),
+    );
+    fixture.control = Fixture::connect(&fixture.core);
+    fixture.core.wait_initialized(fixture.control.as_mut());
+    assert_eq!(fixture.confirm(&plan)["result"], first["result"]);
+    assert_eq!(fixture.counts(), (1, 1, 3, 3, 1));
+    let stored: (String, String, String) = fixture.database().query_row(
+        "SELECT session_id, language, read_paths FROM account_import_roles WHERE session_id = ?1",
+        [FIRST_SESSION], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(stored.0, FIRST_SESSION);
+    assert_eq!(stored.1, "en");
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored.2).unwrap(),
+        json!([fixture.read_path, fixture.home.join("absent-document")])
+    );
+    assert!(
+        !fs::read_to_string(&fixture.trace)
+            .unwrap()
+            .contains(PRIVATE_MARKER)
+    );
+}
+
+#[test]
+fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
+    let mut fixture = Fixture::new();
+    let initial = fs::read(&fixture.accounts).unwrap();
+    for (source, reason) in [
+        (
+            format!(r#"{{"{PRIVATE_MARKER}":"{PRIVATE_MARKER}"}}"#),
+            "unknown_field",
+        ),
+        (
+            r#"{"version":2,"accounts":[]}"#.into(),
+            "unsupported_version",
+        ),
+        (
+            r#"{"accounts":[{"id":"one","id":"two","client":"codex"}]}"#.into(),
+            "duplicate_key",
+        ),
+        (
+            r#"{"accounts":[{"id":"one","client":"codex"},{"id":"one","client":"codex"}]}"#.into(),
+            "empty_or_duplicate_id",
+        ),
+        (
+            format!(
+                r#"{{"accounts":[{{"id":"one","client":"codex","credits":{{"finishOnly":"{PRIVATE_MARKER}"}}}}]}}"#
+            ),
+            "expected_boolean",
+        ),
+        ("{".into(), "malformed_json"),
+    ] {
+        fs::write(&fixture.accounts, source).unwrap();
+        let reply = fixture.request("account.import.preview", fixture.args());
+        assert_eq!(reply["error"]["details"]["reason"], reason, "{reply}");
+        assert!(!reply.to_string().contains(PRIVATE_MARKER));
+    }
+    fs::write(&fixture.accounts, &initial).unwrap();
+    let plan = fixture.preview(fixture.choices());
+    let mut changed = initial.clone();
+    changed.push(b' ');
+    fs::write(&fixture.accounts, changed).unwrap();
+    assert_eq!(
+        fixture.confirm(&plan)["error"]["details"]["reason"],
+        "source_changed"
+    );
+    fs::write(&fixture.accounts, &initial).unwrap();
+
+    let stale = fixture.preview(fixture.choices());
+    let db = fixture.database();
+    db.execute("UPDATE projects SET name = 'Renamed', updated_at = 2", [])
+        .unwrap();
+    assert_eq!(
+        fixture.confirm(&stale)["error"]["details"]["reason"],
+        "destination_changed"
+    );
+    let plan = fixture.preview(fixture.choices());
+    db.execute_batch(
+        "CREATE TRIGGER fixture_rollback BEFORE INSERT ON account_import_roles
+         WHEN new.session_id = 'fixture-vendor-session-full-002'
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    )
+    .unwrap();
+    assert_eq!(fixture.confirm(&plan)["ok"], false);
+    assert_eq!(fixture.counts(), (0, 0, 0, 0, 0));
+    db.execute_batch("DROP TRIGGER fixture_rollback").unwrap();
+    assert_eq!(fixture.confirm(&plan)["ok"], true);
+    assert_eq!(fixture.counts(), (1, 1, 3, 3, 1));
+}
+
+#[test]
+fn requires_explicit_choices_for_pauses_and_reserved_seats() {
+    let mut fixture = Fixture::new();
+    let mut accounts: Value =
+        serde_json::from_slice(&fs::read(&fixture.accounts).unwrap()).unwrap();
+    accounts["accounts"][0]["paused"] = json!(PRIVATE_MARKER);
+    fs::write(&fixture.accounts, accounts.to_string()).unwrap();
+    let held = fixture.preview(fixture.choices());
+    assert_eq!(held["accounts"][0]["issue"], "hold_requires_zero_or_skip");
+    let mut choice = fixture.choices();
+    choice["choices"]["accounts"][0]["ceiling"] = json!(0);
+    let zero = fixture.preview(choice);
+    assert_eq!(zero["accounts"][0]["ceiling"], 0);
+    assert_eq!(zero["pins"][0]["issue"], "pin_empty");
+    assert_eq!(zero["roles"][0]["issue"], "choose_role_account");
+    assert_eq!(fixture.counts(), (0, 0, 0, 0, 0));
+
+    fixture.write_sources();
+    let mut compact: Value = serde_json::from_slice(&fs::read(&fixture.compact).unwrap()).unwrap();
+    compact["sessions"][1]["role"] = json!("PM in Fixture");
+    fs::write(&fixture.compact, compact.to_string()).unwrap();
+    let mut choice = fixture.choices();
+    choice["choices"]["roles"][0]["key"] = Value::Null;
+    choice["choices"]["roles"][1]["key"] = Value::Null;
+    let duplicate = fixture.preview(choice);
+    assert_eq!(duplicate["roles"][0]["issue"], "duplicate_role_key");
+    assert_eq!(duplicate["roles"][1]["issue"], "duplicate_role_key");
+    fixture.write_sources();
+    fixture.database().execute(
+        "INSERT INTO roles (id, project_id, key, title, client, state, seat, created_at, updated_at)
+         VALUES (?1, ?2, 'pm', 'Existing PM', 'codex', 'never_started', 'worker', 1, 1)",
+        params![Uuid::now_v7().to_string(), fixture.project_id],
+    ).unwrap();
+    let conflict = fixture.preview(fixture.choices());
+    assert_eq!(conflict["roles"][0]["issue"], "role_client_or_set_conflict");
+    assert_eq!(fixture.counts(), (0, 0, 1, 0, 0));
+}
+
+#[cfg(feature = "test-loopback")]
+#[test]
+fn remote_owner_transport_cannot_open_an_import_preview() {
+    use ade_core::supervisor::{LoopbackOptions, Options, run};
+    use std::{
+        net::{SocketAddr, TcpStream},
+        thread,
+        time::{Duration, Instant},
+    };
+    use tungstenite::{Message, client, client::IntoClientRequest, http::HeaderValue};
+
+    let mut fixture = Fixture::new();
+    let _ = fixture.core.stop(fixture.control.as_mut());
+    let port_file = fixture._root.path().join("loopback.json");
+    let origin = "http://fixture.invalid";
+    let options = LoopbackOptions {
+        test_root: fixture._root.path().to_owned(),
+        port_file: port_file.clone(),
+        origin: origin.into(),
+    };
+    fixture.core = Core::start_with(
+        fixture.machine.another_instance(),
+        fixture.machine.another_instance(),
+        move |platform| {
+            run(
+                platform,
+                Options {
+                    loopback: Some(options),
+                },
+            )
+        },
+    );
+    fixture.control = Fixture::connect(&fixture.core);
+    fixture.core.wait_initialized(fixture.control.as_mut());
+    let bound = Duration::from_secs(5);
+    let until = Instant::now() + bound;
+    let descriptor: Value = loop {
+        if let Ok(bytes) = fs::read(&port_file)
+            && let Ok(value) = serde_json::from_slice(&bytes)
+        {
+            break value;
+        }
+        assert!(
+            Instant::now() < until,
+            "loopback descriptor was unavailable"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    let address = SocketAddr::from(([127, 0, 0, 1], descriptor["port"].as_u64().unwrap() as u16));
+    let stream = TcpStream::connect_timeout(&address, bound).unwrap();
+    stream.set_read_timeout(Some(bound)).unwrap();
+    stream.set_write_timeout(Some(bound)).unwrap();
+    let mut request = format!("ws://{address}/").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", HeaderValue::from_static("http://fixture.invalid"));
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        HeaderValue::from_static("ade-core.1"),
+    );
+    let (mut socket, _) = client(request, stream).unwrap();
+    let mut greeting = hello();
+    greeting["features"] = json!(["accounts"]);
+    greeting["auth"] = json!({"scheme":"loopback-token","proof":descriptor["token"]});
+    socket
+        .send(Message::Text(greeting.to_string().into()))
+        .unwrap();
+    let welcome: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(welcome["t"], "welcome");
+    let request = json!({"t":"req","id":2,"op":"account.import.preview","args":fixture.args()});
+    socket
+        .send(Message::Text(request.to_string().into()))
+        .unwrap();
+    let reply: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(reply["error"]["details"]["reason"], "owner_only");
+    assert_eq!(fixture.counts(), (0, 0, 0, 0, 0));
+}
+
+#[test]
+fn accepts_a_legacy_pair_without_optional_fields() {
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.accounts,
+        json!({
+            "accounts": [{"client":"codex", "id":"work", "codexHome":fixture.home}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(&fixture.compact, r#"{"sessions":[]}"#).unwrap();
+    let mut args = fixture.args();
+    args["choices"] = json!({
+        "holds_reviewed": true,
+        "accounts": [{"kind":"subscription","overage":"none"}],
+    });
+    let plan = fixture.preview(args);
+    assert_eq!(plan["ready"], true);
+    assert_eq!(plan["accounts"][0]["ceiling"], Value::Null);
+    assert_eq!(
+        fixture.confirm(&plan)["result"],
+        json!({"accounts":1,"pins":0,"roles":0})
+    );
+}
