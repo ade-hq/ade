@@ -83,6 +83,8 @@
   }
 }
 
+/* The padding and the part of a column or row the grid leaves over take the
+   terminal's own background, so the grid has no visible edge (ADE-280). */
 .terminal-screen {
   position: relative;
   block-size: clamp(15rem, 60dvh, 40rem);
@@ -90,7 +92,7 @@
   padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--canvas);
+  background: var(--terminal-background);
   overflow: hidden;
 }
 
@@ -117,6 +119,15 @@
 .terminal-mount {
   inline-size: 100%;
   block-size: 100%;
+}
+
+/* xterm's scrollbar (ADE-280): a rounded slider inset in its 10 px track; the
+   slider's colours are the theme's, which xterm sets. */
+.terminal-mount .xterm-scrollable-element > .scrollbar > .slider {
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
 }
 
 /* A view that does not own the size draws the PTY's columns as they are. */
