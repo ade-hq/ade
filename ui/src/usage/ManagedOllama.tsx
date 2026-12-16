@@ -34,6 +34,7 @@ export function ManagedOllama(props: {
   const running = () => props.engine.process.state === "running";
   const crashed = () => props.engine.process.state === "crashed";
   const staged = () => props.engine.staged_version;
+  const stagedFailed = () => props.engine.staged_failed === true;
   const installed = () => props.engine.installed_version;
   const failure = () => {
     const process = props.engine.process;
@@ -64,6 +65,14 @@ export function ManagedOllama(props: {
       phase === "downloading" || phase === "verifying" || phase === "extracting"
     );
   };
+  const alert = (failure: Failure) => {
+    const process = props.engine.process;
+    return stagedFailed() &&
+      failure.code === "readiness" &&
+      process.state === "running"
+      ? text.updateRestored(process.version)
+      : failureText(failure, props.size);
+  };
 
   return (
     <section class="local-models-managed" aria-labelledby="managed-ollama">
@@ -77,7 +86,16 @@ export function ManagedOllama(props: {
             <span class="muted"> · {version()}</span>
           </p>
           <Show when={installed() && staged()}>
-            <p class="muted">{text.updateReady(staged() ?? "")}</p>
+            {(version) => (
+              <p class="muted">
+                {stagedFailed()
+                  ? text.updateFailed(version())
+                  : text.updateReady(version())}
+              </p>
+            )}
+          </Show>
+          <Show when={failure()}>
+            {(current) => <p role="alert">{alert(current())}</p>}
           </Show>
         </div>
         <div class="local-models-actions">
@@ -108,7 +126,7 @@ export function ManagedOllama(props: {
               {crashed() ? text.restart : text.start}
             </button>
           </Show>
-          <Show when={installed() && staged()}>
+          <Show when={installed() && staged() && !stagedFailed()}>
             <button
               type="button"
               disabled={props.disabled}
@@ -163,8 +181,14 @@ export function ManagedOllama(props: {
           </>
         )}
       </Show>
-      <Show when={failure()}>
-        {(current) => <p role="alert">{failureText(current(), props.size)}</p>}
+      <Show when={props.engine.storage_path}>
+        {(path) => (
+          <details class="local-models-storage">
+            <summary>{text.storage}</summary>
+            <p>{text.removeHint}</p>
+            <code>{path()}</code>
+          </details>
+        )}
       </Show>
     </section>
   );

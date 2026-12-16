@@ -3062,6 +3062,12 @@ export const ru: typeof en = {
       stop: "Остановить Ollama",
       rollback: "Вернуть предыдущую версию",
       updateReady: (version: string) => `Версия ${version} готова к запуску.`,
+      updateFailed: (version: string) => `Версия ${version} не запустилась.`,
+      updateRestored: (version: string) =>
+        `Новая версия не запустилась. Снова работает предыдущая версия ${version}.`,
+      storage: "Хранилище и удаление Ollama",
+      removeHint:
+        "Чтобы удалить Ollama под управлением adehq вместе с моделями, остановите её и удалите эту папку на компьютере с adehq.",
       phases: {
         downloading: "Скачиваем Ollama…",
         verifying: "Проверяем скачанный пакет…",
@@ -3081,7 +3087,7 @@ export const ru: typeof en = {
           "Не удалось скачать пакет Ollama. Проверьте подключение и повторите загрузку.",
         cancelled: "Установка отменена.",
         digest_mismatch:
-          "Контрольная сумма пакета не совпала. Скачайте его снова.",
+          "Контрольная сумма пакета не совпала. Нажмите «Установить Ollama», чтобы скачать его заново.",
         invalid_archive:
           "adehq не удалось распаковать проверенный пакет Ollama.",
         package_missing: "Выбранная версия Ollama отсутствует.",
@@ -3110,6 +3116,15 @@ export const ru: typeof en = {
     installed: "Установленные модели",
     empty: "Локальных моделей пока нет. Выберите модель из каталога ниже.",
     catalogue: "Каталог моделей",
+    reviewedDownload: "Скачивание появится вместе с движком llama.cpp",
+    reviewedFit: {
+      unknown: "Совместимость с этим компьютером неизвестна",
+      fits: "Подходит этому компьютеру",
+      tight: "Впритык",
+      insufficient: "Не хватит видеопамяти",
+    },
+    notEnoughMemory: "Не хватит памяти",
+    fitAlternative: "или",
     catalogueMore: (count: number) => `Показать все модели (${count})`,
     catalogueFewer: "Свернуть каталог",
     catalogueExcluded: "Не включены из-за лицензии",

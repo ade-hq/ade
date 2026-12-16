@@ -15,6 +15,7 @@ import type {
   Local_models_fit_profile as FitProfile,
   Local_models_job as Job,
   Local_models_licence_exclusion as LicenceExclusion,
+  Local_models_memory_fit as MemoryFit,
   Local_models_problem as Problem,
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
@@ -64,7 +65,7 @@ function packageSize(pack: ReviewedModel["packages"][number]): number {
   return pack.files.reduce((total, file) => total + file.bytes, 0);
 }
 
-function ReviewedModelItem(props: { model: ReviewedModel }) {
+function ReviewedModelItem(props: { model: ReviewedModel; fit: MemoryFit }) {
   const model = () => props.model;
   const primaryFit = () => model().profiles[0];
   const requiredSize = () =>
@@ -85,6 +86,13 @@ function ReviewedModelItem(props: { model: ReviewedModel }) {
           <Show when={primaryFit()}>
             {(fit) => <span>{fitLabel(fit())}</span>}
           </Show>
+          <span data-memory-fit={props.fit}>
+            {props.fit === "insufficient" &&
+            model().profiles.some((profile) => profile.kind !== "gpu")
+              ? text.notEnoughMemory
+              : text.reviewedFit[props.fit]}
+          </span>
+          <span class="muted">{text.reviewedDownload}</span>
         </summary>
         <div class="local-models-review-detail">
           <p>
@@ -97,29 +105,34 @@ function ReviewedModelItem(props: { model: ReviewedModel }) {
               {text.fitContext((4096).toLocaleString(strings.locale))}
             </strong>
             <For each={model().profiles}>
-              {(fit) => (
-                <p>
-                  {fitLabel(fit)}
-                  <Show when={fit.kind === "gpu" && fit.split_percent}>
-                    {(split) => (
-                      <>
-                        {" · "}
-                        <span class="muted">
-                          <For each={split()}>
-                            {(percent, index) => (
-                              <>
-                                {index() > 0 && ", "}
-                                <span class="local-models-nowrap">
-                                  {text.gpuSplit(index() + 1, percent)}
-                                </span>
-                              </>
-                            )}
-                          </For>
-                        </span>
-                      </>
-                    )}
+              {(fit, index) => (
+                <>
+                  <Show when={index() > 0}>
+                    <p class="muted">{text.fitAlternative}</p>
                   </Show>
-                </p>
+                  <p>
+                    {fitLabel(fit)}
+                    <Show when={fit.kind === "gpu" && fit.split_percent}>
+                      {(split) => (
+                        <>
+                          {" · "}
+                          <span class="muted">
+                            <For each={split()}>
+                              {(percent, card) => (
+                                <>
+                                  {card() > 0 && ", "}
+                                  <span class="local-models-nowrap">
+                                    {text.gpuSplit(card() + 1, percent)}
+                                  </span>
+                                </>
+                              )}
+                            </For>
+                          </span>
+                        </>
+                      )}
+                    </Show>
+                  </p>
+                </>
               )}
             </For>
           </div>
@@ -157,6 +170,7 @@ function ReviewedModelItem(props: { model: ReviewedModel }) {
 
 function ReviewedCatalogue(props: {
   models: ReviewedModel[];
+  fit?: View["reviewed_fit"];
   exclusions?: LicenceExclusion[];
 }) {
   const [expanded, setExpanded] = createSignal(false);
@@ -170,7 +184,12 @@ function ReviewedCatalogue(props: {
         <p class="muted">{text.fitEstimate}</p>
         <ul id="reviewed-model-list">
           <For each={shown()}>
-            {(model) => <ReviewedModelItem model={model} />}
+            {(model) => (
+              <ReviewedModelItem
+                model={model}
+                fit={props.fit?.[model.name] ?? "unknown"}
+              />
+            )}
           </For>
         </ul>
       </Show>
@@ -453,6 +472,7 @@ export function LocalModelsPage(props: { title: string }) {
       >
         <ReviewedCatalogue
           models={view()?.reviewed_catalogue ?? []}
+          fit={view()?.reviewed_fit}
           exclusions={view()?.licence_exclusions}
         />
       </Show>

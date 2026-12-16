@@ -268,16 +268,22 @@ pub(crate) async fn inference_memory() -> InferenceMemory {
     let ram_available_bytes = proc_file("/proc/meminfo")
         .ok()
         .and_then(|contents| memory_bytes(&contents, "MemAvailable:"));
-    let amd = fs::read_dir("/sys/class/drm").ok().and_then(|entries| {
-        entries
-            .flatten()
-            .filter_map(|entry| amdgpu_available(&entry.path().join("device")))
-            .max()
-    });
-    let nvidia = nvidia_available().await;
+    let gpu_available_bytes = fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let index = name.to_str()?.strip_prefix("card")?;
+            // Connector entries (card0-DP-1, etc.) are not separate GPUs.
+            index.parse::<u32>().ok()?;
+            amdgpu_available(&entry.path().join("device"))
+        })
+        .chain(nvidia_available().await)
+        .collect();
     InferenceMemory {
         ram_available_bytes,
-        vram_available_bytes: amd.max(nvidia),
+        gpu_available_bytes,
     }
 }
 
@@ -294,7 +300,17 @@ fn amdgpu_available(device: &Path) -> Option<u64> {
     (total > 0).then_some(total.saturating_sub(used))
 }
 
-async fn nvidia_available() -> Option<u64> {
+async fn nvidia_available() -> Vec<u64> {
+    let Some(readings) = nvidia_readings().await else {
+        return Vec::new();
+    };
+    readings
+        .lines()
+        .filter_map(|line| line.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024))
+        .collect()
+}
+
+async fn nvidia_readings() -> Option<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(1),
         tokio::process::Command::new("/usr/bin/nvidia-smi")
@@ -305,14 +321,8 @@ async fn nvidia_available() -> Option<u64> {
     .await
     .ok()?
     .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    std::str::from_utf8(&output.stdout)
-        .ok()?
-        .lines()
-        .filter_map(|line| line.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024))
-        .max()
+    output.status.success().then_some(())?;
+    String::from_utf8(output.stdout).ok()
 }
 
 pub(crate) fn covering_mount(path: &Path) -> Option<PathBuf> {

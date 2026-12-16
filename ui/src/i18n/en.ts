@@ -3051,6 +3051,12 @@ export const en = {
       stop: "Stop Ollama",
       rollback: "Restore previous version",
       updateReady: (version: string) => `Version ${version} is ready to start.`,
+      updateFailed: (version: string) => `Version ${version} failed to start.`,
+      updateRestored: (version: string) =>
+        `The update failed to start. Previous version ${version} is running again.`,
+      storage: "Ollama storage and removal",
+      removeHint:
+        "To remove managed Ollama and its downloaded models, stop it and remove this folder on the computer running adehq.",
       phases: {
         downloading: "Downloading Ollama…",
         verifying: "Verifying download…",
@@ -3069,7 +3075,7 @@ export const en = {
           "Couldn’t download the Ollama package. Check your connection and retry.",
         cancelled: "Installation cancelled.",
         digest_mismatch:
-          "The download failed the checksum check. Download it again.",
+          "The download failed the checksum check. Select “Install Ollama” to download it again.",
         invalid_archive: "adehq couldn’t unpack the verified Ollama package.",
         package_missing: "The selected Ollama version is missing.",
         process: "Couldn’t start or stop managed Ollama.",
@@ -3097,6 +3103,15 @@ export const en = {
     installed: "Installed models",
     empty: "No local models installed. Choose one from the catalogue below.",
     catalogue: "Model catalogue",
+    reviewedDownload: "Downloads will be available with the llama.cpp engine",
+    reviewedFit: {
+      unknown: "Hardware compatibility unknown",
+      fits: "Fits this computer",
+      tight: "Tight fit",
+      insufficient: "Not enough video memory",
+    },
+    notEnoughMemory: "Not enough memory",
+    fitAlternative: "or",
     catalogueMore: (count: number) => `Show all ${count} models`,
     catalogueFewer: "Show fewer models",
     catalogueExcluded: "Not included by licence",

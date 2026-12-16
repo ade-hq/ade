@@ -107,7 +107,7 @@ function bridge(
     version: null,
     models: [],
     ram_available_bytes: 6 * 1024 ** 3,
-    vram_available_bytes: 5 * 1024 ** 3,
+    vram_available_bytes: 24 * 1024 ** 3,
     catalogue: setup.catalogue.map((model) => ({
       ...model,
       fit:
@@ -118,6 +118,11 @@ function bridge(
             : "fits",
     })),
     reviewed_catalogue: setup.reviewedCatalogue,
+    reviewed_fit: {
+      "Qwen4-35B-A3B": "tight",
+      "Qwen3.8-27B": "tight",
+      "Inkling-2-Mini": "tight",
+    },
     licence_exclusions: setup.licenceExclusions,
     job: null,
     problem: null,
@@ -148,6 +153,10 @@ function bridge(
         local.using_managed = true;
         local.models = [];
         local.job = null;
+        break;
+      case "activate_managed":
+        managed.failure = { code: "readiness" };
+        managed.staged_failed = true;
         break;
       case "refresh":
         if (local.state === "connected") break;
@@ -194,7 +203,11 @@ function bridge(
     managed.install.phase = "installed";
     managed.install.downloaded_bytes = managed.download_bytes;
     managed.staged_version = managed.pin_version;
+    managed.storage_path = "/home/owner/.local/share/ade/runtimes/ollama";
     managed.can_install = false;
+  });
+  window.addEventListener("ade-fixture-stage-update", () => {
+    managed.staged_version = "0.40.23";
   });
 
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -385,6 +398,17 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   ]);
   const first = summaries.first();
   await expect(first.getByText(fit, { exact: true })).toBeVisible();
+  await expect(summaries.locator('[data-memory-fit="tight"]')).toHaveText(
+    Array<string>(3).fill(english ? "Tight fit" : "Впритык"),
+  );
+  await expect(
+    summaries.getByText(
+      english
+        ? "Downloads will be available with the llama.cpp engine"
+        : "Скачивание появится вместе с движком llama.cpp",
+      { exact: true },
+    ),
+  ).toHaveCount(3);
   const detail = rows.first().locator(".local-models-review-detail");
   await expect(detail).toBeHidden();
   await first.click();
@@ -395,6 +419,9 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   await expect(split.first()).toBeVisible();
   await expect(split.last()).toBeVisible();
   await expect(detail).toContainText("GPU 1 60%, GPU 2 40%");
+  await expect(
+    detail.getByText(english ? "or" : "или", { exact: true }),
+  ).toBeVisible();
   await expect(
     detail.getByRole("link", {
       name: english ? "Pinned weight files" : "Закреплённые файлы весов",
@@ -511,6 +538,11 @@ async function captureManaged(
       ? "Контрольная сумма пакета не совпала"
       : "download failed the checksum check",
   );
+  await expect(engine.getByRole("alert")).toContainText(
+    ru
+      ? "Нажмите «Установить Ollama», чтобы скачать его заново."
+      : "Select “Install Ollama” to download it again.",
+  );
   await capture(page, info, `${language}-managed-failure`, rail);
   await install.click();
   await page.evaluate(() =>
@@ -535,6 +567,27 @@ async function captureManaged(
       .first(),
   ).toBeEnabled();
   await capture(page, info, `${language}-managed-ready`, rail);
+  if (ru && page.viewportSize()?.width === 390) {
+    await engine
+      .getByText("Хранилище и удаление Ollama", { exact: true })
+      .click();
+    await expect(engine.locator(".local-models-storage code")).toBeVisible();
+    await expect(engine.locator(".local-models-storage code")).toHaveText(
+      "/home/owner/.local/share/ade/runtimes/ollama",
+    );
+    await page.evaluate(() =>
+      dispatchEvent(new Event("ade-fixture-stage-update")),
+    );
+    const activate = engine.getByRole("button", {
+      name: "Запустить новую версию",
+      exact: true,
+    });
+    await activate.click();
+    await expect(activate).toHaveCount(0);
+    await expect(engine.getByRole("alert")).toContainText(
+      "Новая версия не запустилась. Снова работает предыдущая версия 0.40.22.",
+    );
+  }
 }
 
 test("a Resources bookmark opens the new Local Models route", async ({

@@ -1939,6 +1939,7 @@ export type Local_models_view = {
   models: Local_models_installed_model[];
   catalogue: Local_models_catalogue_model[];
   reviewed_catalogue?: Local_models_reviewed_model[];
+  reviewed_fit?: Record<string, Local_models_memory_fit>;
   licence_exclusions?: Local_models_licence_exclusion[];
   job: Local_models_job | null;
   problem: Local_models_problem | null;
@@ -3636,7 +3637,7 @@ export type Local_models_catalogue_model = {
   tools_verified: boolean;
   manifest_digest: string;
   memory_bytes: number;
-  fit: "unknown" | "fits" | "tight" | "insufficient";
+  fit: Local_models_memory_fit;
 };
 
 export type Local_models_reviewed_model = {
@@ -3647,6 +3648,9 @@ export type Local_models_reviewed_model = {
   profiles: Local_models_fit_profile[];
   packages: Local_models_catalogue_package[];
 };
+
+export type Local_models_memory_fit =
+  "unknown" | "fits" | "tight" | "insufficient";
 
 export type Local_models_licence_exclusion = {
   name: string;
@@ -3708,6 +3712,8 @@ export type Local_models_managed = {
   installed_version: string | null;
   staged_version: string | null;
   can_install: boolean;
+  staged_failed?: boolean;
+  storage_path?: string;
   can_rollback: boolean;
   process: Local_models_managed_process;
   transition: ("starting" | "stopping" | "rolling_back") | null;

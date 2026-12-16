@@ -78,6 +78,10 @@ pub struct ManagedView {
     download_bytes: u64,
     installed_version: Option<String>,
     staged_version: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    staged_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    storage_path: Option<String>,
     can_install: bool,
     can_rollback: bool,
     process: ProcessState,
@@ -101,6 +105,7 @@ struct Activity {
     transition: Option<Transition>,
     install: Option<InstallJob>,
     failure: Option<Failure>,
+    failed_staged_version: Option<String>,
 }
 
 pub(super) struct Managed {
@@ -130,13 +135,12 @@ impl Managed {
         self.home().join("models")
     }
 
+    fn directory(&self) -> PathBuf {
+        self.paths.dirs().data.join("runtimes").join(SLOT)
+    }
+
     fn home(&self) -> PathBuf {
-        self.paths
-            .dirs()
-            .data
-            .join("runtimes")
-            .join(SLOT)
-            .join("home")
+        self.directory().join("home")
     }
 
     pub(super) fn snapshot(&self) -> ManagedView {
@@ -152,6 +156,7 @@ impl Managed {
                 .expect("managed Ollama supervisor")
                 .status()
         };
+        let failed_staged_version = activity.failed_staged_version.clone();
         drop(activity);
         let inventory = self.store.inventory(SLOT);
         let failure = failure.or_else(|| inventory.as_ref().err().copied());
@@ -162,11 +167,19 @@ impl Managed {
             .any(|package| {
                 package.version == self.pin.version && package.sha256 == self.pin.sha256
             });
+        let staged_failed = inventory
+            .staged
+            .as_ref()
+            .is_some_and(|package| failed_staged_version.as_ref() == Some(&package.version));
+        let storage_path = (inventory.active.is_some() || inventory.staged.is_some())
+            .then(|| self.directory().to_string_lossy().into_owned());
         ManagedView {
             pin_version: self.pin.version.clone(),
             download_bytes: self.pin.download_bytes,
             installed_version: inventory.active.map(|package| package.version),
             staged_version: inventory.staged.map(|package| package.version),
+            staged_failed,
+            storage_path,
             can_install,
             can_rollback: inventory.previous.is_some(),
             process,
@@ -274,7 +287,9 @@ impl Managed {
                     .transpose()
             });
             let mut failure = result.as_ref().err().copied();
-            if restore_active && stopped && matches!(result, Err(Failure::Readiness)) {
+            let failed_update =
+                restore_active && stopped && matches!(result, Err(Failure::Readiness));
+            if failed_update {
                 result = handle
                     .block_on(start(
                         &mut supervisor,
@@ -301,6 +316,11 @@ impl Managed {
             }
             activity.transition = None;
             activity.failure = failure;
+            if failed_update {
+                activity.failed_staged_version = snapshot.staged_version;
+            } else if matches!(package, Some(StartPackage::Staged)) && failure.is_none() {
+                activity.failed_staged_version = None;
+            }
         });
         Ok(())
     }
