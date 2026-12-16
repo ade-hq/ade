@@ -180,9 +180,14 @@
 }
 
 .local-models-job progress,
-.local-models-managed progress {
+.local-models-managed progress,
+.local-models-llama-actions progress {
   inline-size: 100%;
   accent-color: var(--accent-primary);
+}
+
+.local-models-llama-actions {
+  margin-block-start: var(--space-2);
 }
 
 .local-models-job[data-job="failed"] {

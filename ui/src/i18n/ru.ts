@@ -3125,6 +3125,54 @@ export const ru: typeof en = {
     simpleEngines: "Простые движки",
     runtimeName: "Ollama",
     external: "Внешняя Ollama",
+    llama: {
+      title: "llama-server",
+      missing: "Можно установить",
+      ready: "Движок установлен",
+      running: "Модель запущена",
+      crashed: "llama-server неожиданно завершил работу",
+      failed: "Операция с движком завершилась ошибкой",
+      install: (size: string) => `Установить llama-server · ${size}`,
+      installToRun: "Установите llama-server для запуска",
+      start: "Запустить модель",
+      restart: "Перезапустить модель",
+      stop: "Остановить модель",
+      downloadingModel: "Скачивание весов…",
+      unavailable: "Скачивание для llama-server недоступно на этом компьютере",
+      transitions: {
+        starting: "Запуск модели…",
+        stopping: "Остановка модели…",
+        rolling_back: "Запуск предыдущей версии движка…",
+      },
+      installPhases: {
+        downloading: "Скачивание llama-server…",
+        verifying: "Проверка загрузки…",
+        extracting: "Распаковка llama-server…",
+        cancelling: "Отмена установки…",
+        publishing: "Сохранение установки…",
+        cancelled: "Установка отменена",
+        failed: "Не удалось установить движок",
+      },
+      failures: {
+        unqualified: "llama-server недоступен на этой платформе.",
+        invalid_pin: "Некорректные данные проверенной загрузки.",
+        busy: "llama-server занят. Повторите попытку после завершения операции.",
+        storage:
+          "adehq не удалось прочитать или записать данные в хранилище пакетов.",
+        download:
+          "Не удалось скачать файлы. Проверьте соединение и повторите попытку.",
+        cancelled: "Скачивание отменено.",
+        digest_mismatch:
+          "Контрольная сумма не совпала. Попробуйте скачать файлы заново.",
+        invalid_archive: "adehq не удалось распаковать проверенный пакет.",
+        package_missing: "Выбранная версия движка или веса модели отсутствуют.",
+        process: "Не удалось запустить или остановить llama-server.",
+        readiness:
+          "llama-server завершил работу или не прошёл проверку запуска.",
+        recovery_required:
+          "adehq не удалось проверить, что предыдущий процесс llama-server остановлен. Перезагрузите компьютер и повторите попытку.",
+      },
+    },
     managed: {
       title: "Ollama под управлением adehq",
       missing: "Доступна для установки",
@@ -3193,7 +3241,7 @@ export const ru: typeof en = {
     disconnect: "Не использовать в adehq",
     refresh: "Проверить снова",
     installed: "Установленные модели",
-    empty: "Локальных моделей пока нет. Выберите модель из каталога ниже.",
+    empty: "Локальных моделей пока нет. Выберите модель из каталога.",
     catalogue: "Каталог моделей",
     reviewedEngine: (engine: string) => `Движок: ${engine}`,
     reviewedFit: {

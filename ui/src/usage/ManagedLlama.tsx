@@ -1,0 +1,261 @@
+import { Match, Show, Switch } from "solid-js";
+import type {
+  Local_models_llama as Llama,
+  Local_models_llama_command as Command,
+  Local_models_managed_failure as Failure,
+  Local_models_managed_install as Transfer,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+import { installing, managedFailure } from "./ManagedOllama";
+
+const text = strings.localModels;
+const llama = text.llama;
+type Actions = {
+  engine: Llama;
+  act: (command: Command) => void;
+  disabled: boolean;
+  pending: boolean;
+  size: (bytes: number) => string;
+};
+
+function failureText(failure: Failure, size: Actions["size"]) {
+  return failure.code === "disk_shortage"
+    ? text.diskShortage(size(failure.required), size(failure.available))
+    : llama.failures[failure.code];
+}
+
+function TransferProgress(props: {
+  transfer: Transfer;
+  label: string;
+  size: Actions["size"];
+}) {
+  return (
+    <>
+      <progress
+        aria-label={props.label}
+        max={Math.max(1, props.transfer.total_bytes)}
+        value={props.transfer.downloaded_bytes}
+      />
+      <p class="muted">
+        {text.progress(
+          props.size(props.transfer.downloaded_bytes),
+          props.size(props.transfer.total_bytes),
+        )}
+      </p>
+    </>
+  );
+}
+
+function canCancel(transfer: Transfer | null | undefined) {
+  return (
+    transfer?.phase === "downloading" ||
+    transfer?.phase === "verifying" ||
+    transfer?.phase === "extracting"
+  );
+}
+
+export function ManagedLlama(props: Actions) {
+  const runtime = () => props.engine.runtime;
+  const process = () => runtime().process;
+  const install = () => runtime().install;
+  const version = () => runtime().installed_version ?? runtime().staged_version;
+  const running = () => process().state === "running";
+  const failure = () => managedFailure(runtime());
+  const status = () => {
+    const transition = runtime().transition;
+    if (transition) return llama.transitions[transition];
+    const transfer = install();
+    if (transfer && transfer.phase !== "installed")
+      return llama.installPhases[transfer.phase];
+    if (running()) return llama.running;
+    if (process().state === "crashed") return llama.crashed;
+    if (failure()) return llama.failed;
+    return version() ? llama.ready : llama.missing;
+  };
+
+  return (
+    <section class="local-models-managed" aria-labelledby="managed-llama">
+      <div class="local-models-line">
+        <div class="local-models-name">
+          <h4 id="managed-llama">{llama.title}</h4>
+          <p>
+            <span role="status" data-connected={running() ? "" : undefined}>
+              {status()}
+            </span>
+            <span class="muted"> · {version() ?? runtime().pin_version}</span>
+          </p>
+          <Show when={running() && props.engine.loaded_model}>
+            {(model) => <p class="muted">{model()}</p>}
+          </Show>
+          <Show when={failure()}>
+            {(problem) => (
+              <p role="alert">{failureText(problem(), props.size)}</p>
+            )}
+          </Show>
+        </div>
+        <div class="local-models-actions">
+          <Show when={runtime().can_install && !installing(install())}>
+            <button
+              type="button"
+              disabled={props.disabled}
+              onClick={() => props.act({ kind: "install" })}
+            >
+              {llama.install(props.size(runtime().download_bytes))}
+            </button>
+          </Show>
+          <Show when={canCancel(install())}>
+            <button
+              type="button"
+              disabled={props.pending}
+              onClick={() => props.act({ kind: "cancel_install" })}
+            >
+              {text.cancel}
+            </button>
+          </Show>
+          <Show when={running() || process().state === "crashed"}>
+            <button
+              type="button"
+              disabled={props.disabled}
+              onClick={() => props.act({ kind: "stop" })}
+            >
+              {llama.stop}
+            </button>
+          </Show>
+        </div>
+      </div>
+      <Show when={installing(install()) && install()}>
+        {(progress) => (
+          <TransferProgress
+            transfer={progress()}
+            label={llama.title}
+            size={props.size}
+          />
+        )}
+      </Show>
+    </section>
+  );
+}
+
+export function LlamaModelActions(
+  props: Actions & { model: string; openEngines: () => void },
+) {
+  const entry = () =>
+    props.engine.models.find(({ name }) => name === props.model);
+  const runtime = () => props.engine.runtime;
+  const running = () =>
+    runtime().process.state === "running" &&
+    props.engine.loaded_model === props.model;
+  const progress = () =>
+    props.engine.download?.name === props.model
+      ? props.engine.download.progress
+      : undefined;
+
+  return (
+    <Show when={entry()}>
+      {(model) => (
+        <div class="local-models-llama-actions">
+          <div class="local-models-actions">
+            <Switch>
+              <Match when={installing(progress())}>
+                <span role="status">
+                  {progress()?.phase === "cancelling"
+                    ? text.phases.cancelling
+                    : llama.downloadingModel}
+                </span>
+                <Show when={canCancel(progress())}>
+                  <button
+                    type="button"
+                    disabled={props.pending}
+                    onClick={() => props.act({ kind: "cancel_download" })}
+                  >
+                    {text.cancel}
+                  </button>
+                </Show>
+              </Match>
+              <Match when={!model().installed}>
+                <Show when={progress()?.phase === "cancelled"}>
+                  <span class="muted">{text.phases.cancelled}</span>
+                </Show>
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={() =>
+                    props.act({ kind: "download", model: props.model })
+                  }
+                >
+                  {progress()?.phase === "failed" ? text.retry : text.download}
+                </button>
+              </Match>
+              <Match when={running()}>
+                <span data-connected="">{llama.running}</span>
+              </Match>
+              <Match
+                when={runtime().installed_version || runtime().staged_version}
+              >
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={() =>
+                    props.act({ kind: "start", model: props.model })
+                  }
+                >
+                  {runtime().process.state === "crashed"
+                    ? llama.restart
+                    : llama.start}
+                </button>
+              </Match>
+              <Match when={model().installed}>
+                <span class="muted">{text.catalogueInstalled}</span>
+                <a href="#managed-llama" onClick={props.openEngines}>
+                  {llama.installToRun}
+                </a>
+              </Match>
+            </Switch>
+            <Show
+              when={
+                model().installed &&
+                runtime().installed_version &&
+                runtime().staged_version
+              }
+            >
+              <button
+                type="button"
+                disabled={props.disabled}
+                onClick={() =>
+                  props.act({ kind: "activate", model: props.model })
+                }
+              >
+                {text.managed.activate}
+              </button>
+            </Show>
+            <Show when={model().installed && runtime().can_rollback}>
+              <button
+                type="button"
+                disabled={props.disabled}
+                onClick={() =>
+                  props.act({ kind: "rollback", model: props.model })
+                }
+              >
+                {text.managed.rollback}
+              </button>
+            </Show>
+          </div>
+          <Show when={installing(progress()) && progress()}>
+            {(transfer) => (
+              <TransferProgress
+                transfer={transfer()}
+                label={props.model}
+                size={props.size}
+              />
+            )}
+          </Show>
+          <Show when={progress()?.failure}>
+            {(problem) => (
+              <p role="alert">{failureText(problem(), props.size)}</p>
+            )}
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}

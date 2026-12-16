@@ -9,18 +9,21 @@ import {
   onCleanup,
   untrack,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { ErrorMessage, useCore } from "../core/parts";
 import type { Args, Result } from "../ipc/wire";
 import type {
   Local_models_fit_profile as FitProfile,
   Local_models_job as Job,
   Local_models_licence_exclusion as LicenceExclusion,
+  Local_models_llama_command as LlamaCommand,
   Local_models_memory_fit as MemoryFit,
   Local_models_problem as Problem,
   Local_models_reviewed_fit as ReviewedFit,
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
 
@@ -75,6 +78,7 @@ function verdictLabel(fit: MemoryFit, needsVram: boolean) {
 function ReviewedModelItem(props: {
   model: ReviewedModel;
   result?: ReviewedFit;
+  actions?: JSX.Element;
 }) {
   const model = () => props.model;
   const verdict = () => props.result?.fit ?? "unknown";
@@ -186,6 +190,7 @@ function ReviewedModelItem(props: {
           </For>
         </div>
       </details>
+      {props.actions}
     </li>
   );
 }
@@ -196,15 +201,20 @@ function ReviewedCatalogue(props: {
   gpus?: View["gpu_memory"];
   ram?: View["ram_available_bytes"];
   exclusions?: LicenceExclusion[];
+  modelActions?: (model: ReviewedModel) => JSX.Element;
+  additionalCount: number;
+  additionalControls: JSX.Element;
+  additionalRows: JSX.Element;
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const featured = 3;
   const shown = () =>
     expanded() ? props.models : props.models.slice(0, featured);
+  const count = () => props.models.length + props.additionalCount;
   return (
     <section class="card local-models-list" aria-labelledby="reviewed-models">
       <h3 id="reviewed-models">{text.catalogue}</h3>
-      <Show when={props.models.length}>
+      <Show when={count()}>
         <p class="muted">{text.fitEstimate}</p>
         <Show when={props.gpus?.length || props.ram != null}>
           <p class="local-models-metadata muted">
@@ -224,27 +234,28 @@ function ReviewedCatalogue(props: {
             </Show>
           </p>
         </Show>
+        <Show when={expanded()}>{props.additionalControls}</Show>
         <ul id="reviewed-model-list">
           <For each={shown()}>
             {(model) => (
               <ReviewedModelItem
                 model={model}
                 result={props.fit?.[model.name]}
+                actions={props.modelActions?.(model)}
               />
             )}
           </For>
+          <Show when={expanded()}>{props.additionalRows}</Show>
         </ul>
       </Show>
-      <Show when={props.models.length > featured}>
+      <Show when={props.models.length > featured || props.additionalCount}>
         <button
           type="button"
           aria-expanded={expanded() ? "true" : "false"}
           aria-controls="reviewed-model-list"
           onClick={() => setExpanded(!expanded())}
         >
-          {expanded()
-            ? text.catalogueFewer
-            : text.catalogueMore(props.models.length)}
+          {expanded() ? text.catalogueFewer : text.catalogueMore(count())}
         </button>
       </Show>
       <Show when={props.exclusions?.length}>
@@ -384,29 +395,51 @@ export function LocalModelsPage(props: { title: string }) {
 
   const connected = () => view()?.state === "connected";
   const managed = () => view()?.managed;
+  const llama = () => view()?.llama;
+  const llamaRuntime = () => llama()?.runtime;
+  const mergedCatalogue = () => llama() !== undefined;
   const usingManaged = () => view()?.using_managed === true;
   const job = () => view()?.job ?? null;
-  const working = createMemo(
+  const ollamaWorking = createMemo(
     () =>
       job()?.state === "running" ||
       job()?.state === "cancelling" ||
       Boolean(managed()?.transition) ||
       installing(managed()?.install),
   );
+  const llamaWorking = createMemo(
+    () =>
+      Boolean(llamaRuntime()?.transition) ||
+      installing(llamaRuntime()?.install),
+  );
+  const working = createMemo(
+    () =>
+      ollamaWorking() ||
+      llamaWorking() ||
+      installing(llama()?.download?.progress),
+  );
   const enginesNeedAttention = createMemo(() => {
     const engine = managed();
     return Boolean(
-      working() ||
+      ollamaWorking() ||
       view()?.models.length ||
       view()?.problem ||
       job()?.problem ||
       engine?.staged_version ||
       engine?.process.state === "crashed" ||
-      managedFailure(engine),
+      managedFailure(engine) ||
+      llamaWorking() ||
+      llamaRuntime()?.staged_version ||
+      llamaRuntime()?.process.state === "running" ||
+      llamaRuntime()?.process.state === "crashed" ||
+      managedFailure(llamaRuntime()),
     );
   });
   const polling = createMemo(
-    () => working() || managed()?.process.state === "running",
+    () =>
+      working() ||
+      managed()?.process.state === "running" ||
+      llama()?.runtime.process.state === "running",
   );
   const disabled = () => pending() || working();
   const installed = (tag: string) =>
@@ -505,12 +538,112 @@ export function LocalModelsPage(props: { title: string }) {
     });
   };
 
+  const openEngines = () => setEnginesExpanded(true);
+
+  const llamaAction = (command: LlamaCommand) => {
+    if (
+      command.kind === "start" ||
+      command.kind === "activate" ||
+      command.kind === "rollback"
+    ) {
+      openEngines();
+    }
+    void act({ action: "llama", command });
+  };
+
   const runtimeStatus = () => {
     if (!core) return text.demo;
     const state = view()?.state;
     if (state) return text[state];
     return core.connection().state === "live" ? text.unchecked : text.offline;
   };
+
+  const ollamaControls = (merged: boolean) => (
+    <>
+      <Show when={!merged}>
+        <p class="local-models-metadata muted">
+          <span>
+            {text.availableRam(memorySize(view()?.ram_available_bytes))}
+          </span>
+          <span>
+            {text.availableVram(memorySize(view()?.vram_available_bytes))}
+          </span>
+        </p>
+        <p class="muted">{text.memoryHint}</p>
+      </Show>
+      <Show when={showStore()}>
+        <div class="local-models-store">
+          <label for="local-models-store">{text.store}</label>
+          <input
+            id="local-models-store"
+            type="text"
+            value={store()}
+            maxlength={4096}
+            autocomplete="off"
+            spellcheck={false}
+            aria-describedby="local-models-store-help"
+            onInput={(event) => setStore(event.currentTarget.value)}
+          />
+          <p id="local-models-store-help" class="muted">
+            {text.storeHint}
+          </p>
+        </div>
+      </Show>
+    </>
+  );
+
+  const ollamaRows = (merged: boolean) => (
+    <For each={view()?.catalogue}>
+      {(model) => (
+        <li class="local-models-line">
+          <div class="local-models-name">
+            <a href={model.source} target="_blank" rel="noopener noreferrer">
+              <code title={model.tag}>{model.tag}</code>
+            </a>
+            <p class="local-models-metadata muted">
+              <Show when={merged}>
+                <span>{text.reviewedEngine(text.runtimeName)}</span>
+              </Show>
+              <span>{model.publisher}</span>
+              <span>{model.licence}</span>
+              <span>{size(model.download_bytes)}</span>
+              <span>
+                {text.context}{" "}
+                {model.context_tokens.toLocaleString(strings.locale)}
+              </span>
+            </p>
+            <p class="muted">
+              <Show when={model.tools_declared} fallback={text.toolsNo}>
+                {model.tools_verified
+                  ? text.toolsVerified
+                  : text.toolsUnverified}
+              </Show>
+            </p>
+            <p class="local-models-metadata">
+              <strong data-memory-fit={model.fit}>{text.fit[model.fit]}</strong>
+              <span class="muted">
+                {text.memoryNeed(memorySize(model.memory_bytes))}
+              </span>
+            </p>
+          </div>
+          <Show
+            when={!installed(model.tag)}
+            fallback={<span class="muted">{text.catalogueInstalled}</span>}
+          >
+            <Show when={connected()}>
+              <button
+                type="button"
+                disabled={disabled()}
+                onClick={() => download(model.tag)}
+              >
+                {text.download}
+              </button>
+            </Show>
+          </Show>
+        </li>
+      )}
+    </For>
+  );
 
   return (
     <div class="usage local-models" data-usage="local-models">
@@ -525,7 +658,8 @@ export function LocalModelsPage(props: { title: string }) {
       <Show
         when={
           view()?.reviewed_catalogue?.length ||
-          view()?.licence_exclusions?.length
+          view()?.licence_exclusions?.length ||
+          (mergedCatalogue() && view()?.catalogue.length)
         }
       >
         <ReviewedCatalogue
@@ -534,6 +668,39 @@ export function LocalModelsPage(props: { title: string }) {
           gpus={view()?.gpu_memory}
           ram={view()?.ram_available_bytes}
           exclusions={view()?.licence_exclusions}
+          modelActions={(model) => (
+            <Show
+              when={llama()}
+              fallback={
+                <Show when={mergedCatalogue() && model.engine === "llama.cpp"}>
+                  <p class="muted">{text.llama.unavailable}</p>
+                </Show>
+              }
+            >
+              {(engine) => (
+                <LlamaModelActions
+                  model={model.name}
+                  engine={engine()}
+                  disabled={disabled()}
+                  pending={pending()}
+                  act={llamaAction}
+                  openEngines={openEngines}
+                  size={size}
+                />
+              )}
+            </Show>
+          )}
+          additionalCount={
+            mergedCatalogue() ? (view()?.catalogue.length ?? 0) : 0
+          }
+          additionalControls={
+            <Show when={mergedCatalogue() && view()?.catalogue.length}>
+              {ollamaControls(true)}
+            </Show>
+          }
+          additionalRows={
+            <Show when={mergedCatalogue()}>{ollamaRows(true)}</Show>
+          }
         />
       </Show>
       <details
@@ -552,6 +719,17 @@ export function LocalModelsPage(props: { title: string }) {
         </summary>
         <div class="local-models-engine-content">
           <section aria-labelledby="local-models-runtime">
+            <Show when={llama()}>
+              {(engine) => (
+                <ManagedLlama
+                  engine={engine()}
+                  disabled={disabled()}
+                  pending={pending()}
+                  act={llamaAction}
+                  size={size}
+                />
+              )}
+            </Show>
             <Show when={managed()}>
               {(engine) => (
                 <ManagedOllama
@@ -563,7 +741,11 @@ export function LocalModelsPage(props: { title: string }) {
                 />
               )}
             </Show>
-            <Show when={!usingManaged()}>
+            <Show
+              when={
+                !usingManaged() && !(llama() && view()?.state === "unsupported")
+              }
+            >
               <div class="local-models-line">
                 <div class="local-models-name">
                   <strong>
@@ -762,7 +944,7 @@ export function LocalModelsPage(props: { title: string }) {
             </section>
           </Show>
 
-          <Show when={view()?.catalogue.length}>
+          <Show when={!mergedCatalogue() && view()?.catalogue.length}>
             <details class="local-models-library">
               <summary id="local-models-catalogue">
                 {text.ollamaCatalogue}
@@ -771,97 +953,8 @@ export function LocalModelsPage(props: { title: string }) {
                 class="local-models-list"
                 aria-labelledby="local-models-catalogue"
               >
-                <p class="local-models-metadata muted">
-                  <span>
-                    {text.availableRam(memorySize(view()?.ram_available_bytes))}
-                  </span>
-                  <span>
-                    {text.availableVram(
-                      memorySize(view()?.vram_available_bytes),
-                    )}
-                  </span>
-                </p>
-                <p class="muted">{text.memoryHint}</p>
-                <Show when={showStore()}>
-                  <div class="local-models-store">
-                    <label for="local-models-store">{text.store}</label>
-                    <input
-                      id="local-models-store"
-                      type="text"
-                      value={store()}
-                      maxlength={4096}
-                      autocomplete="off"
-                      spellcheck={false}
-                      aria-describedby="local-models-store-help"
-                      onInput={(event) => setStore(event.currentTarget.value)}
-                    />
-                    <p id="local-models-store-help" class="muted">
-                      {text.storeHint}
-                    </p>
-                  </div>
-                </Show>
-                <ul>
-                  <For each={view()?.catalogue}>
-                    {(model) => (
-                      <li class="local-models-line">
-                        <div class="local-models-name">
-                          <a
-                            href={model.source}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            <code title={model.tag}>{model.tag}</code>
-                          </a>
-                          <p class="local-models-metadata muted">
-                            <span>{model.publisher}</span>
-                            <span>{model.licence}</span>
-                            <span>{size(model.download_bytes)}</span>
-                            <span>
-                              {text.context}{" "}
-                              {model.context_tokens.toLocaleString(
-                                strings.locale,
-                              )}
-                            </span>
-                          </p>
-                          <p class="muted">
-                            <Show
-                              when={model.tools_declared}
-                              fallback={text.toolsNo}
-                            >
-                              {model.tools_verified
-                                ? text.toolsVerified
-                                : text.toolsUnverified}
-                            </Show>
-                          </p>
-                          <p class="local-models-metadata">
-                            <strong data-memory-fit={model.fit}>
-                              {text.fit[model.fit]}
-                            </strong>
-                            <span class="muted">
-                              {text.memoryNeed(memorySize(model.memory_bytes))}
-                            </span>
-                          </p>
-                        </div>
-                        <Show
-                          when={!installed(model.tag)}
-                          fallback={
-                            <span class="muted">{text.catalogueInstalled}</span>
-                          }
-                        >
-                          <Show when={connected()}>
-                            <button
-                              type="button"
-                              disabled={disabled()}
-                              onClick={() => download(model.tag)}
-                            >
-                              {text.download}
-                            </button>
-                          </Show>
-                        </Show>
-                      </li>
-                    )}
-                  </For>
-                </ul>
+                {ollamaControls(false)}
+                <ul>{ollamaRows(false)}</ul>
               </section>
             </details>
           </Show>

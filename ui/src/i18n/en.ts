@@ -3116,6 +3116,53 @@ export const en = {
     simpleEngines: "Simple engines",
     runtimeName: "Ollama",
     external: "External Ollama",
+    llama: {
+      title: "llama-server",
+      missing: "Available to install",
+      ready: "Engine installed",
+      running: "Running",
+      crashed: "llama-server exited unexpectedly",
+      failed: "Engine operation failed",
+      install: (size: string) => `Install llama-server · ${size}`,
+      installToRun: "Install llama-server to run",
+      start: "Run model",
+      restart: "Restart model",
+      stop: "Stop model",
+      downloadingModel: "Downloading weights…",
+      unavailable: "llama-server downloads are unavailable on this computer",
+      transitions: {
+        starting: "Starting model…",
+        stopping: "Stopping model…",
+        rolling_back: "Starting the previous engine version…",
+      },
+      installPhases: {
+        downloading: "Downloading llama-server…",
+        verifying: "Verifying download…",
+        extracting: "Unpacking llama-server…",
+        cancelling: "Cancelling installation…",
+        publishing: "Saving installation…",
+        cancelled: "Installation cancelled",
+        failed: "Installation failed",
+      },
+      failures: {
+        unqualified: "llama-server is unavailable on this platform.",
+        invalid_pin: "The reviewed download details are invalid.",
+        busy: "llama-server is busy. Try again when the current operation finishes.",
+        storage: "adehq couldn’t read or write the package store.",
+        download:
+          "Couldn’t complete the download. Check your connection and retry.",
+        cancelled: "Download cancelled.",
+        digest_mismatch:
+          "The download failed the checksum check. Try downloading it again.",
+        invalid_archive: "adehq couldn’t unpack the verified package.",
+        package_missing:
+          "The selected engine version or model weights are missing.",
+        process: "Couldn’t start or stop llama-server.",
+        readiness: "llama-server exited or failed its startup check.",
+        recovery_required:
+          "adehq couldn’t verify that its old llama-server process stopped. Restart the computer before trying again.",
+      },
+    },
     managed: {
       title: "Ollama managed by adehq",
       missing: "Available to install",
@@ -3182,7 +3229,7 @@ export const en = {
     disconnect: "Stop using in adehq",
     refresh: "Check again",
     installed: "Installed models",
-    empty: "No local models installed. Choose one from the catalogue below.",
+    empty: "No local models installed. Choose one from the catalogue.",
     catalogue: "Model catalogue",
     reviewedEngine: (engine: string) => `Engine: ${engine}`,
     reviewedFit: {

@@ -55,6 +55,7 @@ function bridge(
     licenceExclusions: typeof licenceExclusions;
     failFirstLoad?: boolean;
     activeInstall?: NonNullable<View["managed"]>["install"];
+    llama?: NonNullable<View["llama"]>;
     reviewedHardware?: Pick<
       View,
       "gpu_memory" | "reviewed_fit" | "vram_available_bytes"
@@ -143,12 +144,74 @@ function bridge(
     job: null,
     problem: null,
     managed,
+    ...(setup.llama && { llama: setup.llama }),
   };
   let checks = 0;
   let cancelRefused = false;
   let refuseRefresh = setup.failFirstLoad ?? false;
+
+  function llamaAction(
+    llama: NonNullable<View["llama"]>,
+    command: Extract<
+      Args<"local_models.action">,
+      { action: "llama" }
+    >["command"],
+  ) {
+    const runtime = llama.runtime;
+    switch (command.kind) {
+      case "install":
+        runtime.install = {
+          phase: "downloading",
+          downloaded_bytes: 12_500_000,
+          total_bytes: runtime.download_bytes,
+          failure: null,
+        };
+        break;
+      case "cancel_install":
+        if (runtime.install) runtime.install.phase = "cancelled";
+        break;
+      case "download":
+        llama.download = {
+          name: command.model,
+          progress: {
+            phase: "downloading",
+            downloaded_bytes: 510_000_000,
+            total_bytes: 32_897_838_496,
+            failure: null,
+          },
+        };
+        break;
+      case "cancel_download":
+        if (llama.download) llama.download.progress.phase = "cancelled";
+        break;
+      case "start":
+        if (
+          runtime.staged_version &&
+          llama.models.some(
+            (model) => model.name === command.model && model.installed,
+          )
+        ) {
+          runtime.installed_version = runtime.staged_version;
+          runtime.staged_version = null;
+          runtime.process = {
+            state: "running",
+            version: runtime.installed_version,
+          };
+          llama.loaded_model = command.model;
+        }
+        break;
+      case "stop":
+        runtime.process = { state: "stopped" };
+        llama.loaded_model = null;
+        break;
+    }
+  }
+
   function modelAction(args: Args<"local_models.action">): View {
     switch (args.action) {
+      case "llama":
+        if (local.llama) llamaAction(local.llama, args.command);
+        break;
       case "install_managed":
         managed.install = {
           phase: "downloading",
@@ -226,6 +289,31 @@ function bridge(
   window.addEventListener("ade-fixture-stage-update", () => {
     managed.staged_version = "0.40.23";
   });
+  if (local.llama) {
+    const llama = local.llama;
+    window.addEventListener("ade-fixture-llama-install-error", () => {
+      const install = llama.runtime.install;
+      if (!install) return;
+      install.phase = "failed";
+      install.failure = { code: "digest_mismatch" };
+    });
+    window.addEventListener("ade-fixture-llama-install-ready", () => {
+      const runtime = llama.runtime;
+      if (!runtime.install) return;
+      runtime.install.phase = "installed";
+      runtime.install.downloaded_bytes = runtime.download_bytes;
+      runtime.staged_version = runtime.pin_version;
+      runtime.can_install = false;
+    });
+    window.addEventListener("ade-fixture-llama-download-ready", () => {
+      const download = llama.download;
+      if (!download) return;
+      download.progress.phase = "installed";
+      download.progress.downloaded_bytes = download.progress.total_bytes;
+      const model = llama.models.find(({ name }) => name === download.name);
+      if (model) model.installed = true;
+    });
+  }
 
   const callbacks = new Map<number, (message: unknown) => void>();
   const encoder = new TextEncoder();
@@ -375,12 +463,14 @@ async function capture(
   info: TestInfo,
   name: string,
   railLabel?: string,
+  focus?: Locator,
 ) {
   await page.evaluate(async () => {
     await document.fonts.ready;
     document.querySelector(".shell")?.scrollTo(0, 0);
     window.scrollTo(0, 0);
   });
+  await focus?.scrollIntoViewIfNeeded();
   const width = page.viewportSize()?.width;
   const path = (suffix = "") =>
     info.outputPath(
@@ -927,6 +1017,138 @@ for (const viewport of sizes) {
       });
       await page.goto("/?section=local-models");
       await captureManaged(page, info, language);
+    });
+  }
+}
+
+for (const viewport of sizes) {
+  for (const language of ["ru", "en"] as const) {
+    test(`Managed llama-server in ${language} at ${viewport.width}px`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const rail = ru ? "Локальные модели" : "Local models";
+      const model = "Qwen4-35B-A3B";
+      await page.setViewportSize(viewport);
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await addCoreBridge(page, bridge, {
+        catalogue,
+        reviewedCatalogue,
+        licenceExclusions,
+        llama: {
+          runtime: {
+            pin_version: "b13361",
+            download_bytes: 28_895_798,
+            installed_version: null,
+            staged_version: null,
+            can_install: true,
+            can_rollback: false,
+            process: { state: "stopped" },
+            transition: null,
+            install: null,
+            failure: null,
+          },
+          models: reviewedCatalogue
+            .filter(({ engine }) => engine === "llama.cpp")
+            .map(({ name }) => ({ name, installed: false })),
+          loaded_model: null,
+          download: null,
+        },
+        reviewedHardware: {
+          vram_available_bytes: 25_556_414_464,
+          gpu_memory: [
+            { total_bytes: 25_753_026_560, available_bytes: 25_556_414_464 },
+            { total_bytes: 25_753_026_560, available_bytes: 24_078_293_248 },
+          ],
+          reviewed_fit: {
+            [model]: { fit: "fits", placements: ["fits", "insufficient"] },
+          },
+        },
+      });
+      await page.goto("/?section=local-models");
+
+      const engines = page.getByRole("region", {
+        name: ru ? "Простые движки" : "Simple engines",
+      });
+      const engine = engines.getByRole("region", { name: "llama-server" });
+      const install = engine.getByRole("button", {
+        name: ru ? /^Установить llama-server/ : /^Install llama-server/,
+      });
+      await page.locator(".local-models-engines > summary").click();
+      await install.click();
+      await expect(engine.getByRole("progressbar")).toHaveAttribute(
+        "value",
+        "12500000",
+      );
+      await capture(page, info, `${language}-llama-install`, rail, engine);
+      await engine
+        .getByRole("button", { name: ru ? "Отмена" : "Cancel", exact: true })
+        .click();
+      await expect(engine.getByRole("progressbar")).toHaveCount(0);
+      await install.click();
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-llama-install-error")),
+      );
+      await expect(engine.getByRole("alert")).toContainText(
+        ru ? "Контрольная сумма не совпала" : "failed the checksum check",
+      );
+      await capture(page, info, `${language}-llama-failure`, rail, engine);
+      await install.click();
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-llama-install-ready")),
+      );
+      await expect(engine.getByRole("status")).toHaveText(
+        ru ? "Движок установлен" : "Engine installed",
+      );
+
+      const catalog = page.getByRole("region", {
+        name: ru ? "Каталог моделей" : "Model catalogue",
+        exact: true,
+      });
+      await expect(page.locator(".local-models-library")).toHaveCount(0);
+      const entries = catalog.locator("#reviewed-model-list > li");
+      const reviewed = entries.filter({ hasText: model });
+      const download = reviewed.getByRole("button", {
+        name: ru ? "Скачать" : "Download",
+        exact: true,
+      });
+      await download.click();
+      await expect(reviewed.getByRole("progressbar")).toBeVisible();
+      await reviewed
+        .getByRole("button", { name: ru ? "Отмена" : "Cancel", exact: true })
+        .click();
+      await expect(reviewed.getByRole("progressbar")).toHaveCount(0);
+      await download.click();
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-llama-download-ready")),
+      );
+      await reviewed
+        .getByRole("button", {
+          name: ru ? "Запустить модель" : "Run model",
+          exact: true,
+        })
+        .click();
+      await expect(engine.getByRole("status")).toHaveText(
+        ru ? "Модель запущена" : "Running",
+      );
+      await expect(reviewed.locator("[data-connected]")).toBeVisible();
+      await capture(page, info, `${language}-llama-ready`, rail);
+      await catalog
+        .getByRole("button", {
+          name: ru ? /^Показать все модели/ : /^Show all/,
+        })
+        .click();
+      await expect(
+        entries.filter({ hasText: "qwen2.5-coder:7b" }),
+      ).toBeVisible();
+      await engine
+        .getByRole("button", { name: ru ? "Остановить модель" : "Stop model" })
+        .click();
+      await expect(engine.getByRole("status")).toHaveText(
+        ru ? "Движок установлен" : "Engine installed",
+      );
     });
   }
 }
