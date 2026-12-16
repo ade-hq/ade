@@ -205,20 +205,36 @@ fn sync_path(paths: &dyn Paths, path: &Path) -> Result<(), PlatformError> {
     paths.sync_file(&file)
 }
 
-/// 4.9, NotDurable in step 6: repeat the durability step once by flushing the directory. Where
-/// Windows' file system refuses that flush (`Unsupported`), the renamed file is flushed through a
-/// new write-through handle instead (4.8).
+/// 4.9, NotDurable in step 6: repeat the durability step once. Linux and macOS flush the directory.
+/// Windows flushes the directory too and always flushes the renamed file again through a new
+/// write-through handle (4.8): Microsoft documents `FlushFileBuffers` for files and volumes, not
+/// directories, so a directory flush that works does not stand in for the file's own flush.
 fn repeat_durability(
     paths: &dyn Paths,
     dir: &Path,
     final_path: &Path,
 ) -> Result<(), PlatformError> {
-    match paths.sync_dir(dir) {
-        Err(PlatformError::Unsupported { what }) => {
-            let file = open_write_through(final_path).ok_or(PlatformError::Unsupported { what })?;
-            paths.sync_file(&file?)
-        }
-        other => other,
+    repeat_flushes(paths, dir, final_path, open_write_through)
+}
+
+/// `reopen` gives the published file's write-through handle where the file is flushed again
+/// (Windows) and None where the directory flush alone repeats the step. With a handle, the repeat
+/// holds only when the file flush works and the directory flush works or is `Unsupported`; the
+/// file flush runs whatever the directory flush returned.
+fn repeat_flushes(
+    paths: &dyn Paths,
+    dir: &Path,
+    final_path: &Path,
+    reopen: fn(&Path) -> Option<Result<std::fs::File, PlatformError>>,
+) -> Result<(), PlatformError> {
+    let directory = paths.sync_dir(dir);
+    let Some(file) = reopen(final_path) else {
+        return directory;
+    };
+    let file = file.and_then(|file| paths.sync_file(&file));
+    match directory {
+        Ok(()) | Err(PlatformError::Unsupported { .. }) => file,
+        Err(error) => Err(error),
     }
 }
 
@@ -268,5 +284,58 @@ mod tests {
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
         assert_ne!(a, b);
+    }
+
+    fn reopen(path: &Path) -> Option<Result<std::fs::File, PlatformError>> {
+        Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|e| PlatformError::io("open", e)),
+        )
+    }
+
+    fn no_reopen(_path: &Path) -> Option<Result<std::fs::File, PlatformError>> {
+        None
+    }
+
+    #[test]
+    fn repeat_flushes_the_published_file_where_it_reopens() {
+        use crate::fake::Durability::{self, Fails, Unsupported, Works};
+        use crate::fake::{self, FakeConfig};
+        type Reopen = fn(&Path) -> Option<Result<std::fs::File, PlatformError>>;
+
+        let root = std::env::temp_dir().join(format!("ade-backup-repeat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (platform, handle) = fake::platform(FakeConfig::new(&root)).expect("fake platform");
+        let dir = root.join("backups");
+        std::fs::create_dir_all(&dir).expect("backups");
+        let published = dir.join("store-v1.db");
+        std::fs::write(&published, b"backup").expect("published");
+
+        // (directory flush, file flush, reopen, whether the repeat holds)
+        let cases: [(Durability, Durability, Reopen, bool); 8] = [
+            // Windows: a directory flush that works does not hide a failed file flush.
+            (Works, Fails, reopen, false),
+            (Works, Works, reopen, true),
+            (Unsupported, Works, reopen, true),
+            (Unsupported, Fails, reopen, false),
+            (Fails, Works, reopen, false),
+            // Linux and macOS: the directory flush alone repeats the step.
+            (Works, Fails, no_reopen, true),
+            (Fails, Works, no_reopen, false),
+            (Unsupported, Works, no_reopen, false),
+        ];
+        for (n, (directory, file, reopen, holds)) in cases.into_iter().enumerate() {
+            handle.set_faults(|f| {
+                f.paths.sync_dir = directory;
+                f.paths.sync_file = file;
+            });
+            let result = repeat_flushes(platform.paths.as_ref(), &dir, &published, reopen);
+            assert_eq!(result.is_ok(), holds, "case {n}: {result:?}");
+        }
+        drop(platform);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

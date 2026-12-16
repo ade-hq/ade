@@ -535,11 +535,12 @@ jobs:
       - name: Run Clippy for the native target
         run: bun run lint:rust
       # ADE-276: the Windows platform's own tests (process, PTY, IPC, paths) block the job, while
-      # the workspace run below stays report-only until ADE-49.
+      # the workspace run below stays report-only until ADE-49. --no-fail-fast runs every test
+      # binary of the crate before the step fails, so one failure does not hide the others.
       - name: Run the Windows platform tests
         if: matrix.name == 'Windows'
         timeout-minutes: 8
-        run: cargo test --locked -p ade-platform
+        run: cargo test --locked -p ade-platform --no-fail-fast
       - name: Run unit tests
         id: unit-tests
         timeout-minutes: ${{ matrix.name == 'macOS' && 40 || 15 }}
