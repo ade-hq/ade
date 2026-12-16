@@ -2288,19 +2288,19 @@ textarea.role-input {
 
 /* ProjectTabs.tsx marks the sides that have more tabs. */
 .project-tabs[data-more-start] {
-  mask-image: linear-gradient(to right, transparent, black 2rem);
+  mask-image: linear-gradient(to right, transparent, var(--text) 2rem);
 }
 
 .project-tabs[data-more-end] {
-  mask-image: linear-gradient(to left, transparent, black 2rem);
+  mask-image: linear-gradient(to left, transparent, var(--text) 2rem);
 }
 
 .project-tabs[data-more-start][data-more-end] {
   mask-image: linear-gradient(
     to right,
     transparent,
-    black 2rem,
-    black calc(100% - 2rem),
+    var(--text) 2rem,
+    var(--text) calc(100% - 2rem),
     transparent
   );
 }
