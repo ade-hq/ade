@@ -1,0 +1,133 @@
+name: Claude managed-mode qualification
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      incompatible_stream:
+        description: Remove result correlation fields to prove the replay rejects the stream
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: claude-managed-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      VERSION_FILE: crates/ade-core/runtime/claude-managed-version.txt
+      FIXTURES: crates/ade-core/tests/fixtures/claude
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Resolve the newest Claude Code version
+        id: candidate
+        env:
+          INCOMPATIBLE_STREAM: ${{ inputs.incompatible_stream }}
+        run: |
+          git ls-files --error-unmatch "$VERSION_FILE" "$FIXTURES/managed-stream.jsonl" "$FIXTURES/managed-transcript.jsonl" >/dev/null
+          qualified=$(<"$VERSION_FILE")
+          scratch=$(mktemp -d "$RUNNER_TEMP/claude-qualification.XXXXXX")
+          mkdir "$scratch/npm-home" "$scratch/npm"
+          cd "$scratch/npm"
+          version=$(env -i PATH="$PATH" HOME="$scratch/npm-home" npm view \
+            @anthropic-ai/claude-code@latest version --registry=https://registry.npmjs.org)
+          for release in "$qualified" "$version"; do
+            if [[ ! "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Expected a stable Claude Code release number" >&2
+              exit 1
+            fi
+          done
+          printf 'Qualified Claude Code: %s. npm latest: %s.\n' "$qualified" "$version"
+          newest=$(printf '%s\n%s\n' "$qualified" "$version" | sort -V | tail -n 1)
+          if [[ "$INCOMPATIBLE_STREAM" != true && ( "$version" == "$qualified" || "$version" != "$newest" ) ]]; then
+            echo "There is no newer release to qualify."
+            exit 0
+          fi
+          printf 'version=%s\nqualified=%s\nscratch=%s\n' "$version" "$qualified" "$scratch" >> "$GITHUB_OUTPUT"
+
+      - name: Record the new and resumed stream with a loopback model
+        if: steps.candidate.outputs.version != ''
+        env:
+          VERSION: ${{ steps.candidate.outputs.version }}
+          SCRATCH: ${{ steps.candidate.outputs.scratch }}
+          INCOMPATIBLE_STREAM: ${{ inputs.incompatible_stream }}
+        run: |
+          (
+            cd "$SCRATCH/npm"
+            env -i PATH="$PATH" HOME="$SCRATCH/npm-home" npm install \
+              "@anthropic-ai/claude-code@$VERSION" --registry=https://registry.npmjs.org \
+              --ignore-scripts --no-audit --no-fund --no-save
+          )
+          binary="$SCRATCH/npm/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+          test -x "$binary"
+          # Bring up loopback in a fresh network namespace, then drop root before running Claude.
+          sudo -n unshare --net -- bash -euc '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups -- "${@:3}"
+          ' bash "$(id -u)" "$(id -g)" /usr/bin/python3 "$PWD/scripts/ci/record-claude-managed.py" \
+            "$binary" "$VERSION" "$SCRATCH/recording" "${INCOMPATIBLE_STREAM:-false}"
+          cp "$SCRATCH/recording/managed-stream.jsonl" "$SCRATCH/recording/managed-transcript.jsonl" "$FIXTURES/"
+
+      - name: Install the build dependencies
+        if: steps.candidate.outputs.version != ''
+        run: |
+          bash scripts/ci/hosted-setup.sh bun build
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Replay the recording through ADE's managed runtime
+        if: steps.candidate.outputs.version != ''
+        env:
+          SCRATCH: ${{ steps.candidate.outputs.scratch }}
+        run: |
+          replay=agents::managed::tests::replays_recorded_claude_approval_results_resume_and_transcript
+          cargo test --locked -p ade-core --lib "$replay" -- --exact | tee "$SCRATCH/replay.log"
+          grep -Fx "test $replay ... ok" "$SCRATCH/replay.log"
+
+      - name: Prepare the version raise for review
+        if: steps.candidate.outputs.version != '' && !inputs.incompatible_stream
+        env:
+          VERSION: ${{ steps.candidate.outputs.version }}
+          QUALIFIED: ${{ steps.candidate.outputs.qualified }}
+          SCRATCH: ${{ steps.candidate.outputs.scratch }}
+        run: |
+          printf '%s\n' "$VERSION" > "$VERSION_FILE"
+          node scripts/check-public.mjs
+          git diff --check
+          git diff --no-ext-diff --binary -- "$VERSION_FILE" "$FIXTURES/managed-stream.jsonl" \
+            "$FIXTURES/managed-transcript.jsonl" > "$SCRATCH/claude-qualification.patch"
+          printf 'Proposed managed Claude Code version raise from %s to %s. Patch base %s.\n' \
+            "$QUALIFIED" "$VERSION" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the qualification patch
+        if: steps.candidate.outputs.version != '' && !inputs.incompatible_stream
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: claude-qualification-${{ steps.candidate.outputs.version }}
+          path: |
+            ${{ steps.candidate.outputs.scratch }}/claude-qualification.patch
+            ${{ steps.candidate.outputs.scratch }}/recording/managed-stream.jsonl
+            ${{ steps.candidate.outputs.scratch }}/recording/managed-transcript.jsonl
+          if-no-files-found: error
