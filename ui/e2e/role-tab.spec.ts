@@ -766,6 +766,162 @@ test("the project's share saves at once with its accounts unchanged", async ({
   ]);
 });
 
+for (const width of [390, 1024, 1200, 1440]) {
+  for (const language of ["ru", "en"] as const) {
+    test.describe(`project tab overflow at ${width}px in ${language}`, () => {
+      test.use({
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
+      });
+
+      test("the shell shows where to reach the remaining tabs", async ({
+        page,
+      }, info) => {
+        await page.addInitScript((locale) => {
+          localStorage.setItem("ade.ui.language.v1", locale);
+        }, language);
+        await addCoreBridge(page, coreBridge, { project, terminal, epoch, at });
+        const url = `/?project=${projectId}&tab=terminals&terminal=${terminalId}`;
+        await page.goto(url);
+        // The normal 1024px shell uses a drawer. Also cover the pane with
+        // both columns beside it, as in the desktop Resources captures.
+        if (width === 1024) {
+          await page.addStyleTag({
+            content: `
+              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+              .sections { grid-row: 2; grid-column: 1; display: flex; }
+              .shell { grid-row: 2; grid-column: 2; }
+              .topbar-menu { display: none; }
+            `,
+          });
+        }
+        const ru = language === "ru";
+        const row = page.getByRole("tablist", {
+          name: ru ? "Разделы проекта" : "Project tabs",
+          exact: true,
+        });
+        const selected = row.getByRole("tab", {
+          name: ru ? "Терминалы" : "Terminals",
+          exact: true,
+        });
+        const more = page.getByRole("button", {
+          name: ru
+            ? "Прокрутить к следующим разделам проекта"
+            : "Scroll to more project tabs",
+          exact: true,
+        });
+        const earlier = page.getByRole("button", {
+          name: ru
+            ? "Прокрутить к предыдущим разделам проекта"
+            : "Scroll to earlier project tabs",
+          exact: true,
+        });
+        const last = row.getByRole("tab", {
+          name: ru ? "Настройки" : "Settings",
+          exact: true,
+        });
+        await expect(selected).toHaveAttribute("aria-selected", "true");
+        await page.evaluate(() => document.fonts.ready);
+
+        const hasOverflow = () =>
+          row.evaluate((el) => el.scrollWidth > el.clientWidth);
+        const tabFits = (tab: Locator) =>
+          tab.evaluate((el) => {
+            const viewport = el
+              .closest('[role="tablist"]')!
+              .getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return (
+              box.left >= viewport.left - 1 && box.right <= viewport.right + 1
+            );
+          });
+        if (width === 1200 && ru)
+          expect(
+            await hasOverflow(),
+            "the 1200px regression needs clipped tabs",
+          ).toBe(true);
+        if (await hasOverflow()) {
+          await expect(
+            more,
+            "a visible control at the clipped edge",
+          ).toBeVisible();
+        } else {
+          await expect(more).toBeHidden();
+          await expect(earlier).toBeHidden();
+        }
+        await expect.poll(() => tabFits(selected)).toBe(true);
+
+        if (width > 390) {
+          await expect(page.locator(".shell > .rail")).toBeVisible();
+          const rail = page.locator(".workspace > .sections");
+          await expect(rail).toBeVisible();
+          await expect(
+            rail.getByRole("link", {
+              name: ru ? "Локальные модели" : "Local models",
+              exact: true,
+            }),
+          ).toBeVisible();
+          const clipped = await rail
+            .locator(".section-link > span")
+            .evaluateAll((labels) =>
+              labels.flatMap((label) => {
+                const range = document.createRange();
+                range.selectNodeContents(label);
+                const [line, ...rest] = range.getClientRects();
+                const box = label.getBoundingClientRect();
+                return line &&
+                  rest.length === 0 &&
+                  line.left >= box.left - 1 &&
+                  line.right <= box.right + 1
+                  ? []
+                  : [label.textContent];
+              }),
+            );
+          expect(clipped, "every sections rail label fits on one line").toEqual(
+            [],
+          );
+        }
+
+        await shot(page, {
+          path: info.outputPath(
+            `${info.project.name}-ade-250-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+
+        if (await hasOverflow()) {
+          const before = await row.evaluate((el) => el.scrollLeft);
+          if (width === 390) await more.tap();
+          else await more.click();
+          await expect
+            .poll(() => row.evaluate((el) => el.scrollLeft))
+            .toBeGreaterThan(before);
+          await expect(earlier).toBeVisible();
+          await expect(selected).toHaveAttribute("aria-selected", "true");
+        }
+
+        await selected.focus();
+        await page.keyboard.press("End");
+        await expect(last).toBeFocused();
+        await expect(last).toHaveAttribute("aria-selected", "true");
+        await expect.poll(() => tabFits(last)).toBe(true);
+        await expect(more).toBeHidden();
+        await page.reload();
+        await expect(last).toHaveAttribute("aria-selected", "true");
+        await expect.poll(() => tabFits(last)).toBe(true);
+
+        if (width === 1200 && ru) {
+          await page.setViewportSize({ width: 2200, height: 900 });
+          await expect.poll(hasOverflow).toBe(false);
+          await expect(more).toBeHidden();
+          await expect(earlier).toBeHidden();
+        }
+      });
+    });
+  }
+}
+
 for (const width of [390, 1440]) {
   test(`role actions explain the lease at ${width}px`, async ({
     page,
