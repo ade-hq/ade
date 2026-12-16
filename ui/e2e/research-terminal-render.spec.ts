@@ -3,14 +3,23 @@
 // terminal draws research-terminal-render.sample.ts at device pixel ratios 1,
 // 1.25 and 1.5, with the WebGL renderer and with the DOM one it falls back to,
 // and the page at the four window widths. Each test writes what the renderer
-// measured (columns, rows, the cell in CSS and device pixels) to metrics.json
-// beside its shot and prints it to the log.
+// measured (columns, rows, the cell in CSS and device pixels, the WebGL glyph
+// canvas) to metrics.json beside its shot and prints it to the log, and fails
+// when the renderer is not the one asked for or the glyph canvas would clip or
+// stretch the grid.
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { renderSample, sampleLines } from "./research-terminal-render.sample";
+import {
+  columns,
+  renderSample,
+  sampleLines,
+} from "./research-terminal-render.sample";
 import { shot } from "./support/core-build";
 
 type Renderer = "webgl" | "dom";
+type Metrics = NonNullable<Awaited<ReturnType<typeof measure>>>;
+
+const widest = Math.max(...sampleLines.map(columns));
 
 async function openSample(page: Page, renderer: Renderer) {
   await page.addInitScript(
@@ -23,7 +32,7 @@ async function openSample(page: Page, renderer: Renderer) {
   await page.goto("./?terminal=demo");
   const screen = page.locator(".terminal-screen");
   await expect(screen).toHaveAttribute("data-attachment", "attached");
-  await expect(screen).toHaveAttribute("data-renderer", /^(webgl|dom)$/);
+  await expect(screen).toHaveAttribute("data-renderer", renderer);
   // The sample is written once the view has sent its size.
   await expect(screen.locator(".terminal-empty")).toHaveCount(0);
   await expect(screen).not.toHaveAttribute("data-cols", "32");
@@ -45,10 +54,20 @@ async function measure(page: Page, info: TestInfo, name: string) {
     const screen = document.querySelector(".terminal-screen");
     const grid = screen?.querySelector<HTMLElement>(".xterm-screen");
     if (!screen || !grid) return null;
-    const canvas = grid.querySelector("canvas");
+    // xterm's overlay layers (the link underline) are canvases with an
+    // `xterm-<name>-layer` class at the grid's logical size; the WebGL
+    // renderer draws the glyphs into its own canvas, which has no class and
+    // takes its backing size from the browser's device-pixel observer.
+    const glyphs = grid.querySelector<HTMLCanvasElement>(
+      'canvas:not([class$="-layer"])',
+    );
+    const overlay = grid.querySelector<HTMLCanvasElement>(
+      'canvas[class$="-layer"]',
+    );
     const cols = Number(screen.getAttribute("data-cols"));
     const rows = Number(screen.getAttribute("data-rows"));
     const box = grid.getBoundingClientRect();
+    const glyphBox = glyphs?.getBoundingClientRect();
     const dpr = window.devicePixelRatio;
     return {
       dpr,
@@ -56,8 +75,22 @@ async function measure(page: Page, info: TestInfo, name: string) {
       cols,
       rows,
       cssCell: { width: box.width / cols, height: box.height / rows },
-      deviceCell: canvas
-        ? { width: canvas.width / cols, height: canvas.height / rows }
+      deviceCell: glyphs
+        ? { width: glyphs.width / cols, height: glyphs.height / rows }
+        : null,
+      glyphCanvas:
+        glyphs && glyphBox
+          ? {
+              width: glyphs.width,
+              height: glyphs.height,
+              cssWidth: glyphBox.width,
+              cssHeight: glyphBox.height,
+              // An existing WebGL2 context comes back; a 2D canvas gives null.
+              webgl2: glyphs.getContext("webgl2") !== null,
+            }
+          : null,
+      logicalCanvas: overlay
+        ? { width: overlay.width, height: overlay.height }
         : null,
       // Where the grid starts, in device pixels; a fraction here resamples it.
       deviceOrigin: { x: box.left * dpr, y: box.top * dpr },
@@ -72,11 +105,59 @@ async function measure(page: Page, info: TestInfo, name: string) {
   return metrics;
 }
 
+/**
+ * The WebGL glyph canvas holds the whole grid at whole device pixels: backed
+ * at the size xterm laid the grid out at (smaller clips the right and bottom
+ * columns), a whole number of device pixels per cell, and shown at its
+ * backing size (a CSS box that differs stretches every glyph).
+ */
+function expectWholeGrid(metrics: Metrics | null) {
+  expect(metrics, "the terminal's metrics").not.toBeNull();
+  if (!metrics || metrics.renderer !== "webgl") return;
+  const { glyphCanvas, logicalCanvas, cols, rows, dpr } = metrics;
+  expect(glyphCanvas, "the WebGL glyph canvas").not.toBeNull();
+  expect(logicalCanvas, "xterm's overlay canvas").not.toBeNull();
+  if (!glyphCanvas || !logicalCanvas) return;
+  expect(glyphCanvas.webgl2, "the glyph canvas draws with WebGL2").toBe(true);
+  expect(
+    { width: glyphCanvas.width, height: glyphCanvas.height },
+    "the glyph canvas backs the whole grid",
+  ).toEqual(logicalCanvas);
+  expect(
+    Number.isInteger(glyphCanvas.width / cols) &&
+      Number.isInteger(glyphCanvas.height / rows),
+    `whole device pixels per cell: ${glyphCanvas.width}/${cols} by ${glyphCanvas.height}/${rows}`,
+  ).toBe(true);
+  expect(
+    Math.abs(glyphCanvas.cssWidth * dpr - glyphCanvas.width),
+    "the glyph canvas is shown at its backing width",
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(glyphCanvas.cssHeight * dpr - glyphCanvas.height),
+    "the glyph canvas is shown at its backing height",
+  ).toBeLessThanOrEqual(1);
+}
+
 for (const dpr of [1, 1.25, 1.5]) {
   test.describe(`terminal rendering at device pixel ratio ${dpr}`, () => {
     test.use({
       deviceScaleFactor: dpr,
       viewport: { width: 1024, height: 1100 },
+      // Chromium's device-pixel observer, which sizes the WebGL glyph canvas,
+      // follows the browser's own scale rather than the emulated one: at an
+      // emulated 1.25 the canvas was backed at its CSS size, stretched, and
+      // cut the grid at a fifth from the right. Chromium starts at the scale
+      // it emulates, as a display at that scale would run it.
+      launchOptions: [
+        async ({ browserName }, use) => {
+          await use(
+            browserName === "chromium"
+              ? { args: [`--force-device-scale-factor=${dpr}`] }
+              : {},
+          );
+        },
+        { scope: "worker" },
+      ],
     });
 
     for (const renderer of ["webgl", "dom"] as const) {
@@ -86,10 +167,13 @@ for (const dpr of [1, 1.25, 1.5]) {
         const screen = await openSample(page, renderer);
         const name = `dpr${dpr}-${renderer}`;
         const metrics = await measure(page, info, name);
-        expect(metrics?.rows ?? 0).toBeGreaterThanOrEqual(sampleLines.length);
         await shot(screen, {
           path: info.outputPath(`${info.project.name}-${name}.png`),
         });
+        // The whole sample is on screen, unwrapped, after the shot is kept.
+        expect(metrics?.rows ?? 0).toBeGreaterThanOrEqual(sampleLines.length);
+        expect(metrics?.cols ?? 0).toBeGreaterThanOrEqual(widest);
+        expectWholeGrid(metrics);
 
         if (dpr !== 1 || renderer !== "webgl" || !metrics) return;
         // A selection over three lines of the listing, the pointer left on
@@ -123,11 +207,12 @@ for (const width of [390, 1024, 1200, 1440]) {
   }, info) => {
     await page.setViewportSize({ width, height: 1100 });
     await openSample(page, "webgl");
-    await measure(page, info, `page-${width}`);
+    const metrics = await measure(page, info, `page-${width}`);
     await shot(page, {
       path: info.outputPath(`${info.project.name}-page-${width}.png`),
       fullPage: true,
       animations: "disabled",
     });
+    expectWholeGrid(metrics);
   });
 }

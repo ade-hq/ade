@@ -1,0 +1,77 @@
+ADE Terminal Icons (ui/public/fonts/ade-terminal-icons-regular.woff2) is a modified subset of
+Symbols Nerd Font Mono 3.5.1 from Nerd Fonts (https://github.com/ryanoasis/nerd-fonts, release
+v3.5.1, NerdFontsSymbolsOnly.tar.xz, SHA-256
+01172f37db8543edb102e5cb5c64101c9f4686630804d49b419aa07b23a69996; SymbolsNerdFontMono-Regular.ttf,
+SHA-256 fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749). It keeps the icon sets
+that shell prompts and file listings draw and that the bundled JetBrains Mono and ADE Terminal
+Symbols lack: Powerline Extra Symbols (U+E0A3, U+E0B4-E0D7), Seti-UI and custom (U+E5FA-E6B7),
+Devicons (U+E700-E8EF), Font Awesome's classic block (U+F000-F2FF), Font Logos (U+F300-F381) and
+Octicons (U+F400-F533). Each icon is scaled to one JetBrains Mono cell and centred on its line;
+the Powerline glyphs are stretched to fill the cell. The font is renamed.
+
+Nerd Fonts lists the licence of each icon set in its license-audit.md. The parts in this font are
+under the MIT License, CC BY 4.0 and the Unlicense, as follows.
+
+MIT License: Nerd Fonts, Devicons, Octicons, Seti-UI and Powerline Extra Symbols
+
+Copyright (c) 2014 Ryan L McIntyre (Nerd Fonts)
+Copyright (c) 2016 Ryan L McIntyre (Powerline Extra Symbols)
+Copyright (c) 2015 konpa (Devicons)
+Copyright (c) 2023 GitHub Inc. (Octicons)
+Copyright (c) 2014 Jesse Weed (Seti-UI)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+CC BY 4.0: Font Awesome
+
+The icons at U+F000-F2FF are Font Awesome Free 6.5.1 icons by Fonticons, Inc.
+(https://fontawesome.com), licensed under the Creative Commons Attribution 4.0 International
+License (https://creativecommons.org/licenses/by/4.0/). Nerd Fonts built its font from the Font
+Awesome release SVGs; ADE took the icons from that font, scaled them to one terminal cell and
+renamed the font. Fonticons, Inc. does not endorse ADE.
+
+The Unlicense: Font Logos
+
+The icons at U+F300-F381 are from Font Logos 1.3.0 (https://github.com/lukas-w/font-logos),
+released into the public domain under the Unlicense. The logos are trademarks of their owners.
+
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org>

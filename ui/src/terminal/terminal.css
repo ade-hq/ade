@@ -130,6 +130,17 @@
   background-clip: padding-box;
 }
 
+/* The DOM renderer (ADE-280) writes each run of same-styled cells as one text
+   span, where JetBrains Mono's contextual alternates join `=>`, `->`, `!=` or
+   `===` into ligatures; a terminal shows the characters it was sent. The
+   WebGL renderer draws cell by cell and never joins them. */
+.terminal-mount .xterm-rows {
+  font-variant-ligatures: none;
+  font-feature-settings:
+    "calt" 0,
+    "liga" 0;
+}
+
 /* A view that does not own the size draws the PTY's columns as they are. */
 .terminal-screen[data-size-owner="false"] .terminal-mount,
 .terminal-display[data-actions="open"] .terminal-mount {
