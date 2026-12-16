@@ -17,7 +17,7 @@ check_bundle() {
     fi
     if [[ -f $entry ]]; then
       case $relative in
-        fonts/inter-OFL.txt|fonts/jetbrains-mono-OFL.txt|*.html|*.js|*.css|*.svg|*.png|*.jpg|*.jpeg|*.webp|*.gif|*.ico|*.woff|*.woff2|*.ttf) ;;
+        fonts/inter-OFL.txt|fonts/jetbrains-mono-OFL.txt|fonts/ade-terminal-icons-LICENSE.txt|fonts/ade-terminal-symbols-OFL.txt|*.html|*.js|*.css|*.svg|*.png|*.jpg|*.jpeg|*.webp|*.gif|*.ico|*.woff|*.woff2|*.ttf) ;;
         *) echo "Unexpected bundle file: $relative" >&2; exit 1 ;;
       esac
     elif [[ ! -d $entry ]]; then
