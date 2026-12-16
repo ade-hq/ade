@@ -493,7 +493,7 @@ impl Service {
                 if let Some(result) = receipt.check(&*store)? {
                     return Ok(result);
                 }
-                let outgoing = mail::prepare_send(self, &store, caller, &request.args)?;
+                let outgoing = mail::prepare_send(self, &store, caller, principal, &request.args)?;
                 let project = &outgoing.mail.project_id;
                 receipt.request.scope.project_id = Some(project.clone());
                 receipt

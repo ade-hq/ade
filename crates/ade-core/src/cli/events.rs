@@ -153,6 +153,7 @@ async fn print_events(client: &mut Client<'_>, result: &Value) {
         let text = field(message, "text").replace(['\n', '\r'], " ");
         let notice = &message["notice"];
         if notice.is_null() {
+            super::mail::print_owner_context(message);
             println!("mail {} {text}", field(message, "id"));
             continue;
         }

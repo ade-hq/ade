@@ -545,7 +545,9 @@ fn prompt(
     }
     let _ = write!(
         prompt,
-        "If you cannot go on, run: ade task return {key} --blocked --summary \"<what you need decided>\"\nYour messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>"
+        "If you cannot go on, run: ade task return {key} --blocked --summary \"<what you need decided>\"\nYour messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>\n{}\nWhen a message has owner_source: phone, follow this guidance for its reply. {}",
+        super::mail::COMMAND_GUIDANCE,
+        super::mail::PHONE_GUIDANCE,
     );
     prompt
 }

@@ -4964,6 +4964,7 @@
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "origin": { "description": "core-ipc 7: the installation the message was written on, kept when another forwards it.", "type": "object", "required": ["installation_id"], "properties": { "installation_id": { "$ref": "#/$defs/Uuid7" } } },
       "from": { "$ref": "#/$defs/TaskActor" },
+      "owner_source": { "description": "Core-assigned sender source for this owner message. Absent for an unknown source or non-owner mail.", "enum": ["computer", "phone"] },
       "to": { "oneOf": [{ "$ref": "#/$defs/TaskHolder" }, { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false }] },
       "kind": { "enum": ["note", "question", "answer", "notice"] }, "notice": { "description": "Set when kind is notice.", "oneOf": [{ "$ref": "#/$defs/TaskNotice" }, { "type": "null" }] }, "text": { "$ref": "#/$defs/TaskMailText" },
       "reply_to": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "sent_at": { "$ref": "#/$defs/Timestamp" }, "delivery": { "$ref": "#/$defs/TaskMailDelivery" } } },

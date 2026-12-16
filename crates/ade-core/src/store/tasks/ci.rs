@@ -373,6 +373,7 @@ fn final_notice(
         task_id: Some(task_id.into()),
         origin: TaskMailOrigin { installation_id },
         from,
+        owner_source: None,
         to: match holder {
             crate::wire::tasks::TaskHolder::Role { role_id } => TaskMailbox::Role { role_id },
             crate::wire::tasks::TaskHolder::Cli { session } => TaskMailbox::Cli { session },

@@ -18,8 +18,17 @@ use crate::{
         tasks::{Inbox, NewMail},
     },
     supervisor::{Service, now, timestamp},
-    wire::{agents::AdapterHandoverUnavailable as Unavailable, events::SubscriptionData, tasks::*},
+    wire::{
+        agents::AdapterHandoverUnavailable as Unavailable,
+        common::{AuthScheme, Principal, PrincipalKind},
+        events::SubscriptionData,
+        tasks::*,
+    },
 };
+
+pub(crate) const COMMAND_GUIDANCE: &str =
+    "Put each command you suggest in a shell-labelled code block. Say where to run it.";
+pub(crate) const PHONE_GUIDANCE: &str = "The owner may be away from the computer. Include the relevant details here. If a step requires the computer, say what it needs and ask whether the owner can reach it.";
 
 /// An inbox answer without a limit, and the largest text one answer carries.
 const PAGE: u64 = 20;
@@ -388,6 +397,7 @@ pub(crate) fn prepare_send(
     service: &Service,
     store: &Store,
     caller: &Caller,
+    principal: &Principal,
     args: &MailSendArgs,
 ) -> Result<Outgoing, TaskFault> {
     const OP: &str = "mail.send";
@@ -429,11 +439,24 @@ pub(crate) fn prepare_send(
         return Err(invalid("/args/reply_to", "An answer replies to a question"));
     }
     let at = now();
+    let from = record::actor(caller)?;
+    let owner_source = match (&from, principal.kind, principal.via) {
+        (TaskActor::Owner, PrincipalKind::Owner, AuthScheme::Peer) => {
+            Some(TaskMailSource::Computer)
+        }
+        (
+            TaskActor::Owner,
+            PrincipalKind::Phone,
+            AuthScheme::PhoneSession | AuthScheme::RemoteSession,
+        ) => Some(TaskMailSource::Phone),
+        _ => None,
+    };
     let mail = NewMail {
         id: Uuid::now_v7().to_string(),
         project_id: project.id,
         task_id: args.task_id.clone(),
-        from: record::actor(caller)?,
+        from,
+        owner_source,
         to,
         kind,
         text: args.text.clone(),
@@ -448,6 +471,7 @@ pub(crate) fn prepare_send(
             installation_id: store.installation_id().to_string(),
         },
         from: mail.from.clone(),
+        owner_source: mail.owner_source,
         to: mail.to.clone(),
         kind,
         notice: None,

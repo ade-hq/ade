@@ -2,6 +2,8 @@ use std::{process::ExitCode, time::Duration};
 
 use serde_json::{Value, json};
 
+use crate::tasks::mail::{COMMAND_GUIDANCE, PHONE_GUIDANCE};
+
 use super::{
     Args, Client, Failure,
     args::Options,
@@ -159,10 +161,23 @@ fn print(result: &Value, json_output: bool, inbox: bool) {
             field(&message["delivery"], "state")
         );
         if inbox {
+            print_owner_context(message);
             println!("{}", field(message, "text"));
         }
     }
     if inbox && result["more"].as_u64().is_some_and(|more| more > 0) {
         println!("{} more messages", result["more"]);
+    }
+}
+
+pub(super) fn print_owner_context(message: &Value) {
+    match message["owner_source"].as_str() {
+        Some("computer") => println!("From computer"),
+        Some("phone") => {
+            println!("From phone");
+            println!("{COMMAND_GUIDANCE}");
+            println!("{PHONE_GUIDANCE}");
+        }
+        _ => {}
     }
 }

@@ -371,6 +371,8 @@ Messages stay inside a project. `origin.installation_id` is the installation the
 
 The core sets `sent_at`. Text typed by agents carries no time of its own (3.5).
 
+The core assigns `owner_source` when it admits an owner's message. An owner admitted via `peer` gives `computer`. Paired browser admissions via `phone-session` (LAN) or `remote-session` (relay) give `phone`. An absent field means the source is unknown or the sender is outside these owner admissions. Older messages omit it. The sender supplies no source or device identifier in `mail.send`. A permitted retry returns the original message and source.
+
 ### 3.2 Delivery states
 
 | State | Meaning |
@@ -402,6 +404,8 @@ The core stores mail before signaling the recipient. `delivery.reach` reports ho
 | `owner` | The window and phone show the owner's mail. |
 
 A notice carries a mailbox reference or unread count. The reader uses `ade mail inbox` and `ade mail ack` or an ADE MCP tool with the same caller and scope. A turn-bound hook can expose a mailbox instruction as context or a client notice at its own callback. A hook that only runs at a turn boundary offers `on_read`. Never type a notice, payload or pointer into a PTY (control 7.2).
+
+The task brief tells the agent to put each suggested command in a shell-labelled code block and say where to run it. For mail with `owner_source: phone`, the brief and the human-readable inbox and wait commands give this guidance. “The owner may be away from the computer. Include the relevant details here. If a step requires the computer, say what it needs and ask whether the owner can reach it.” The source describes the individual message. Handover excerpts carry the message text, and an authorized inbox read can recover its original source. Handover supplies no device context for the new generation.
 
 Until a qualified wake is available, an idle running role keeps mail `queued` with `reach: on_read` until it chooses to read or wait (4.2). This includes hand-ins and verdicts addressed to a lead or PM inside ADE. An already open authorized wait can take the mail. Viewing the unread mark leaves the message unread. Ordinary mail never stops, relaunches or refocuses a role or starts a synthetic prompt. Dispatch to a returned worker or reviewer uses the separate launch path of 2.2 after the generation ends.
 

@@ -1,12 +1,13 @@
 //! Rows of role mail and their delivery states (tasks.md 3.2).
 
 use rusqlite::{Connection, Row, params};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::*;
 use crate::wire::{
     agents::AccountClient,
-    tasks::{MailListArgs, MailListResult, TaskMailDeliveryFailed},
+    tasks::{MailListArgs, MailListResult, TaskMailDeliveryFailed, TaskMailSource},
 };
 
 /// A message is delivered this often without a confirmation before it fails.
@@ -31,11 +32,22 @@ pub struct NewMail {
     pub(crate) project_id: String,
     pub(crate) task_id: Option<String>,
     pub(crate) from: TaskActor,
+    pub(crate) owner_source: Option<TaskMailSource>,
     pub(crate) to: TaskMailbox,
     pub(crate) kind: TaskMailKind,
     pub(crate) text: String,
     pub(crate) reply_to: Option<String>,
     pub(crate) sent_at: Millis,
+}
+
+/// The existing author JSON also holds the optional source of owner mail.
+/// Its actor keys stay compatible with older rows and readers.
+#[derive(Serialize, Deserialize)]
+struct MailAuthor {
+    #[serde(flatten)]
+    actor: TaskActor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_source: Option<TaskMailSource>,
 }
 
 /// Whose unconfirmed messages a read is about.
@@ -68,7 +80,10 @@ pub(in crate::store) fn insert_mail(
             mail.id,
             mail.project_id,
             mail.task_id,
-            to_json(&mail.from)?,
+            to_json(&MailAuthor {
+                actor: mail.from.clone(),
+                owner_source: mail.owner_source,
+            })?,
             from_role,
             to_role,
             to_session,
@@ -107,6 +122,7 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
     let time = |column: &str| -> Result<Option<String>, StoreError> {
         Ok(row.get::<_, Option<Millis>>(column)?.map(timestamp))
     };
+    let author: MailAuthor = from_json(row, "from_actor")?;
     Ok(TaskMail {
         id: row.get("id")?,
         project_id: row.get("project_id")?,
@@ -114,7 +130,8 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
         origin: TaskMailOrigin {
             installation_id: row.get("origin_installation_id")?,
         },
-        from: from_json(row, "from_actor")?,
+        from: author.actor,
+        owner_source: author.owner_source,
         to: match (row.get("to_role_id")?, row.get("to_session")?) {
             (Some(role_id), _) => TaskMailbox::Role { role_id },
             (_, Some(session)) => TaskMailbox::Cli { session },

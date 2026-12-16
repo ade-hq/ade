@@ -195,6 +195,154 @@ fn end_generation(core: &Core, role: &Caller, n: u64) {
 }
 
 #[test]
+fn owner_mail_keeps_the_source_of_the_admitted_message() {
+    use crate::handover::RoleMessages;
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let worker = running_role(&db, &project, "builder", "worker");
+        let role_id = role_id(&worker);
+        let args = json!({"project_id":project,"to":to(&worker),"text":"Check the plan"});
+        let computer_id = Uuid::now_v7();
+        let computer = result(
+            &owner
+                .request("mail.send", args.clone(), Some(computer_id))
+                .await,
+        )["message"]
+            .clone();
+        assert_eq!(computer["owner_source"], "computer");
+
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        result(
+            &owner
+                .request("lan.configure", json!({"enabled":true,"port":port}), None)
+                .await,
+        );
+        let pairing_code = owner.request("lan.pairing_code", json!({}), None).await;
+        let mut pairing = core
+            .connect(
+                Authentication::Lan,
+                Some(json!({"scheme":"phone-pairing"})),
+                &FEATURES,
+            )
+            .await;
+        let paired = pairing
+            .request(
+                "device.pair",
+                json!({"code":result(&pairing_code)["code"],"name":"Test phone"}),
+                None,
+            )
+            .await;
+        let mut phone = core
+            .connect(
+                Authentication::Lan,
+                Some(json!({"scheme":"phone-session","proof":result(&paired)["token"]})),
+                &FEATURES,
+            )
+            .await;
+        let phone_principal: Principal =
+            serde_json::from_value(phone.welcome["principal"].clone()).unwrap();
+        let replay = phone
+            .request("mail.send", args.clone(), Some(computer_id))
+            .await;
+        assert_eq!(result(&replay)["message"], computer);
+        let from_phone = result(
+            &phone
+                .request("mail.send", args.clone(), Some(Uuid::now_v7()))
+                .await,
+        )["message"]
+            .clone();
+        assert_eq!(from_phone["owner_source"], "phone");
+        assert_eq!(from_phone["from"], json!({"kind":"owner"}));
+
+        let dispatch = |principal: &Principal, id: Uuid| {
+            core.service.dispatch_granted_as(
+                &Caller::Owner,
+                principal,
+                json!({"t":"req","id":1,"op":"mail.send","op_id":id,"args":args}),
+            )
+        };
+        // Exercise the relay admission's principal at the same dispatcher.
+        let remote = Principal {
+            via: AuthScheme::RemoteSession,
+            ..phone_principal.clone()
+        };
+        let relay = dispatch(&remote, Uuid::now_v7()).unwrap();
+        assert_eq!(relay["message"]["owner_source"], "phone");
+
+        let mut spoofed = args.clone();
+        spoofed["owner_source"] = json!("phone");
+        let refused = owner
+            .request("mail.send", spoofed, Some(Uuid::now_v7()))
+            .await;
+        assert_eq!(refused["error"]["code"], "invalid_argument");
+
+        let device = phone_principal.device_id.as_deref().unwrap();
+        result(
+            &owner
+                .request("device.revoke", json!({"device_id":device}), None)
+                .await,
+        );
+        // A request can outlive its connection in the dispatcher queue.
+        let refused = dispatch(&phone_principal, Uuid::now_v7()).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::CapabilityRevoked);
+
+        let old_id = Uuid::now_v7().to_string();
+        db.execute(
+            "INSERT INTO messages (id, project_id, origin_installation_id, from_actor, to_role_id, kind, text, sent_at, state)
+             VALUES (?1, ?2, (SELECT id FROM installation WHERE singleton = 1), '{\"kind\":\"owner\"}',
+                 ?3, 'note', 'An earlier note', ?4, 'queued')",
+            params![old_id, project, role_id, now()],
+        ).unwrap();
+        assert!(stored(&core, &old_id).get("owner_source").is_none());
+
+        let phone_id = from_phone["id"].as_str().unwrap();
+        let excerpts = core.service.open_for(role_id).unwrap();
+        assert_eq!(excerpts.len(), 4);
+        let phone_excerpt = excerpts
+            .iter()
+            .find(|excerpt| excerpt.contains(phone_id))
+            .unwrap();
+        assert!(phone_excerpt.ends_with("\nCheck the plan"));
+        assert!(!phone_excerpt.contains("phone") && !phone_excerpt.contains(mail::PHONE_GUIDANCE));
+        assert_delivery(&core, phone_id, "queued", 0);
+        let first = inbox(&core, &worker);
+        assert_eq!(first.len(), 4);
+        assert!(
+            first
+                .iter()
+                .any(|message| message["id"] == phone_id && message["owner_source"] == "phone")
+        );
+
+        end_generation(&core, &worker, 1);
+        db.execute(
+            "UPDATE terminals SET generation = 2 WHERE role_id = ?1",
+            [role_id],
+        )
+        .unwrap();
+        let stale = call(&core, &worker, "mail.inbox", json!({})).unwrap_err();
+        assert_eq!(stale.code, ErrorCode::CapabilityRevoked);
+        let next = inbox(&core, &at_generation(&worker, 2));
+        assert_eq!(next.len(), 4);
+        for message in next {
+            let prior = first
+                .iter()
+                .find(|prior| prior["id"] == message["id"])
+                .unwrap();
+            assert_eq!(prior.get("owner_source"), message.get("owner_source"));
+        }
+    });
+}
+
+#[test]
 fn a_delivery_waits_for_its_confirmation_by_generation_and_lease() {
     run(async {
         let core = Core::start();
