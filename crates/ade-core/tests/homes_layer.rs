@@ -619,7 +619,7 @@ fn the_local_file_row_reads_keys_and_the_second_base_file_by_name() {
             .as_ref()
             .is_some_and(|local| local.keys.is_some())
     );
-    assert_eq!(source.targets(), Client::ALL.to_vec());
+    assert_eq!(source.targets(), Client::REGISTERED.to_vec());
     assert_eq!(source.global(), Some(false));
     let mut others = source.other_base_files.clone();
     others.sort();
