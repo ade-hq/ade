@@ -1,6 +1,7 @@
 //! A receipt-backed prompt sent only to a Claude Code generation at rest.
 
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -394,7 +395,18 @@ fn remove_message(path: &Path, owner: &Path) {
     }
 }
 
-pub(crate) fn remove_role_messages(root: &Path, role: &str) {
+pub(crate) fn remove_role_messages(store: &Store, terminal: &TerminalRecord, role: &str) {
+    // Starting a stopped role can give its tab a different worktree.
+    let mut roots = HashSet::from([terminal.cwd_canonical.clone()]);
+    if let Ok(generations) = store.generations(Some(&terminal.id)) {
+        roots.extend(generations.into_iter().map(|row| row.cwd_canonical));
+    }
+    for root in roots {
+        remove_messages_at(root.as_path(), role);
+    }
+}
+
+fn remove_messages_at(root: &Path, role: &str) {
     let ade = root.join(".adehq");
     let messages = ade.join("messages");
     let owners = messages.join(format!(".{role}"));

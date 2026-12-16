@@ -519,6 +519,56 @@ fn terminal_send_uses_git_ignored_files_for_multiline_special_and_long_text() {
 }
 
 #[test]
+fn removing_a_role_cleans_message_files_from_its_previous_worktree() {
+    let mut fixture = Fixture::new();
+    let role = fixture.start("claude_code");
+    let terminal = &role["terminal"];
+    let role_id = &role["role"]["id"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = message_rest(&mut fixture, terminal, &launch);
+    let id = Uuid::now_v7();
+    let mut send = begin_message(&fixture.core, &message_args(terminal, "first\nsecond"), id);
+    let (_, line) = launch.input.recv_timeout(BOUND).unwrap();
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"\r");
+    let mut proof = recorded("UserPromptSubmit");
+    proof["session_id"] = json!(session);
+    proof["prompt"] = json!(String::from_utf8(line).unwrap());
+    fixture.report(terminal, "UserPromptSubmit", proof);
+    let reply = fixture.core.read(&mut *send);
+    let path = fixture.root.join(ok(&reply)["file"].as_str().unwrap());
+    assert!(path.exists());
+    ok(&fixture.write("agent.stop", json!({"role_id":role_id})));
+
+    let linked = fixture._temp.path().join("linked");
+    assert!(
+        git(
+            &fixture.root,
+            &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+        )
+        .status
+        .success()
+    );
+    let list = fixture.read("worktree.list", json!({"project_id":fixture.project}));
+    let worktree = ok(&list)["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worktree| worktree["location"] != "main")
+        .unwrap();
+    let restarted = fixture.write(
+        "agent.start",
+        json!({
+            "project_id":fixture.project, "role":{"key":"agent","title":"Agent"},
+            "client":"claude_code", "cwd":{"kind":"worktree","worktree_id":worktree["id"]}
+        }),
+    );
+    assert_eq!(ok(&restarted)["role"]["id"], *role_id);
+    assert_eq!(ok(&restarted)["terminal"]["worktree_id"], worktree["id"]);
+    ok(&fixture.write("role.remove", json!({"role_id":role_id})));
+    assert!(!path.exists());
+}
+
+#[test]
 fn terminal_send_is_unconfirmed_when_only_unrelated_prompts_are_reported() {
     let mut fixture = Fixture::new();
     let role = fixture.start("claude_code");

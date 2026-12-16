@@ -407,6 +407,11 @@ fn remove_with(
             for role in &roles {
                 crate::handover::remove_role_packs(&mut store, role);
             }
+            for terminal in &terminals {
+                if let Ok(Some(role)) = store.role_id(&terminal.id) {
+                    crate::pty::send::remove_role_messages(&store, terminal, &role);
+                }
+            }
         }
         (committed, terminals, roles, unfinished)
     };
