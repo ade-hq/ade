@@ -376,7 +376,14 @@
           "type": "boolean"
         },
         "llama": {
-          "$ref": "#/$defs/llama"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/llama"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

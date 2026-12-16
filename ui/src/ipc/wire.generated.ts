@@ -2092,7 +2092,7 @@ export type Local_models_view = {
   vram_available_bytes: number | null;
   managed?: Local_models_managed;
   using_managed?: boolean;
-  llama?: Local_models_llama;
+  llama?: Local_models_llama | null;
 };
 
 export type Local_models_action =
