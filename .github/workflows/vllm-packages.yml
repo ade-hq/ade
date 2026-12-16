@@ -81,6 +81,25 @@ jobs:
             "$RUNNER_TEMP/ade-vllm-runtime" "$RUNNER_TEMP/ade-vllm-qualification"
           rm -r -- "$RUNNER_TEMP/ade-vllm-runtime"
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Install locked dependencies
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        run: bun install --frozen-lockfile
+
+      - name: Build web assets for ade-core
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        run: bun run build
+
       - name: Verify archive staging and imports from two prefixes
         if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
         run: python3 scripts/ci/vllm/verify.py "$RUNNER_TEMP/ade-vllm-qualification" "$RUNNER_TEMP"
