@@ -5,6 +5,16 @@ import { createCoreStore } from "../ipc/store";
 import { strings } from "../strings";
 import { TerminalView } from "./view";
 
+declare global {
+  interface Window {
+    /**
+     * A VT transcript the demo session draws in place of its own, once the
+     * view has its size: the rendering sample of the terminal look (ADE-280).
+     */
+    ADE_DEMO_TRANSCRIPT?: string;
+  }
+}
+
 export default function TerminalDemo() {
   const [client, setClient] = createSignal<CoreClient>();
   const [failed, setFailed] = createSignal(false);
@@ -13,7 +23,11 @@ export default function TerminalDemo() {
   onSettled(() => {
     let disposed = false;
     let connection: CoreClient | undefined;
-    void CoreClient.connect(fixtureCore())
+    const transcript =
+      typeof window.ADE_DEMO_TRANSCRIPT === "string"
+        ? window.ADE_DEMO_TRANSCRIPT
+        : undefined;
+    void CoreClient.connect(fixtureCore({ transcript }))
       .then(async (connected) => {
         if (disposed) {
           connected.close();
