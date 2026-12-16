@@ -221,6 +221,7 @@ function CodexSetup(props: {
   return (
     <div class="dialogue-status dialogue-setup">
       <div role="status">
+        <p>{text.reasons.session_pending}</p>
         <p>
           {props.setup.state === "missing" && !props.setup.hook_json
             ? copy.missingManaged

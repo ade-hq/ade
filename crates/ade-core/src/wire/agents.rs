@@ -506,6 +506,7 @@ wire_enum!(CodexHookSetupState {
 
 /// Read-only setup advice for an unconfirmed Codex generation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CodexDialogueSetup {
     pub hooks_path: String,
     pub state: CodexHookSetupState,

@@ -44,15 +44,7 @@ pub fn forwarder(data: &Path) -> PathBuf {
 
 /// Kept homes can use the same stable launcher without running a projection.
 pub(crate) fn ensure_forwarder(data: &Path, core: &Path) -> std::io::Result<()> {
-    let path = forwarder(data);
-    if path.is_file() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(data.join("bin"))?;
-    match ade_platform::link_executable(core, &path) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_file() => Ok(()),
-        result => result,
-    }
+    super::service::ensure_stable_launcher(data, core, "ade-hook")
 }
 
 /// The command of one of ADE's entries: `exec`, so the hook host's shell replaces itself with the
@@ -407,6 +399,29 @@ fn plugins_enabled(bytes: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installs_the_forwarder_and_repairs_a_dangling_link_on_symlink_platforms() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = folder.path().join("data");
+        let core = folder.path().join("current-core");
+        std::fs::write(&core, b"current core").unwrap();
+        let path = forwarder(&data);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // The Windows launcher is a copy, so only Unix-like hosts can have a dangling link.
+        if ade_platform::host_os() != ade_platform::HostOs::Windows {
+            let old = folder.path().join("removed-core");
+            std::fs::write(&old, b"old core").unwrap();
+            ade_platform::link_executable(&old, &path).unwrap();
+            std::fs::remove_file(old).unwrap();
+            assert!(path.is_symlink());
+            assert!(!path.exists());
+        }
+
+        ensure_forwarder(&data, &core).unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"current core");
+    }
 
     #[test]
     fn ades_entries_come_first_and_reviewed_hooks_follow() {

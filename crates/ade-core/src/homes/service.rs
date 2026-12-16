@@ -96,25 +96,27 @@ impl RulesyncFinder for Found {
 /// (3.2), a catalogue key `ade-mcp` (2.5).
 pub const LAUNCHERS: [&str; 2] = ["ade-hook", "ade-mcp"];
 
+/// Leave live launchers in place and repair dangling links. A role launch and a projection may
+/// both ask for the same launcher, so keep the existence check and repair together.
+pub(crate) fn ensure_stable_launcher(data: &Path, core: &Path, name: &str) -> std::io::Result<()> {
+    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _install = INSTALL
+        .lock()
+        .expect("stable launcher install lock poisoned");
+    if data.join("bin").join(name).is_file() {
+        return Ok(());
+    }
+    ade_memory::launcher::install_link(data, core, name).map(|_| ())
+}
+
 /// Makes every launcher a projected Codex entry names, as links under `<data>/bin` to the core
 /// binary, so the entries work when Codex starts outside ADE. A launcher that already leads to a
 /// program is left as it is (the installer may point it at a newer core); `ade-memory` follows
 /// the core as at a role launch (S11-d).
 pub fn install_launchers(data: &Path, core: &Path) -> Result<(), ProjectionError> {
     let failed = |name: &str| ProjectionError::new(Reason::Io, format!("bin/{name}"));
-    let bin = data.join("bin");
-    std::fs::create_dir_all(&bin).map_err(|_| failed(""))?;
     for name in LAUNCHERS {
-        let link = bin.join(name);
-        if link.exists() {
-            continue;
-        }
-        match std::fs::remove_file(&link) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(failed(name)),
-        }
-        ade_platform::link_executable(core, &link).map_err(|_| failed(name))?;
+        ensure_stable_launcher(data, core, name).map_err(|_| failed(name))?;
     }
     ade_memory::launcher::install_launcher(data, core)
         .map(|_| ())

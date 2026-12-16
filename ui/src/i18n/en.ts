@@ -1028,7 +1028,7 @@ export const en = {
       truncated: "The text is cut.",
       codexSetup: {
         missing: `The ${appName} hooks are missing from this Codex home.`,
-        missingManaged: `The ${appName} hooks are missing from this Codex home. Check this account's projection in Accounts.`,
+        missingManaged: `The ${appName} hooks are missing from this Codex home. Open the account's projection in Accounts and check whether hooks.json was handed over to ${appName}.`,
         approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks. If /hooks asks you to approve them again, do so. Start a new role session if this one was open before approval, then send a prompt in the terminal.`,
         unreadable: "The hook file could not be checked for this Codex home.",

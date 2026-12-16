@@ -474,23 +474,47 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
         Some(DialogueUnavailable::SessionPending)
     );
 
-    // Stand in for the owner installing the proposal and Codex storing its approval.
-    fs::write(&hooks, &proposal).unwrap();
+    // Kept homes append ADE's group so existing hook indices keep their meaning.
+    let mut existing = serde_json::json!({
+        "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo existing"}]}]}
+    });
+    let definitions: serde_json::Value = serde_json::from_str(&proposal).unwrap();
+    existing["hooks"]["SessionStart"]
+        .as_array_mut()
+        .unwrap()
+        .push(definitions["hooks"]["SessionStart"][0].clone());
+    existing["hooks"]["PermissionRequest"] = definitions["hooks"]["PermissionRequest"].clone();
+    let installed = existing.to_string();
+    fs::write(&hooks, &installed).unwrap();
     assert_eq!(
         codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false).state,
         CodexHookSetupState::ApprovalNeeded,
     );
     let mut table = toml::Table::new();
-    let states: toml::Table = codex_hooks::expected(&home, &data)
+    let mut states: toml::Table = codex_hooks::expected(&home, &data)
         .into_iter()
         .map(|hook| {
             let entry = toml::Table::from_iter([(
                 "trusted_hash".to_owned(),
                 toml::Value::String("sha256:fixture".to_owned()),
             )]);
-            (hook.key, toml::Value::Table(entry))
+            let key = if hook.event_name == "sessionStart" {
+                format!("{}:1:0", hook.key.strip_suffix(":0:0").unwrap())
+            } else {
+                hook.key
+            };
+            (key, toml::Value::Table(entry))
         })
         .collect();
+    let existing_key = format!("{}:session_start:0:0", hooks.display());
+    let existing_entry = toml::Table::from_iter([
+        (
+            "trusted_hash".to_owned(),
+            toml::Value::String("sha256:existing".to_owned()),
+        ),
+        ("enabled".to_owned(), toml::Value::Boolean(false)),
+    ]);
+    states.insert(existing_key, toml::Value::Table(existing_entry));
     table.insert(
         "hooks".to_owned(),
         toml::Value::Table(toml::Table::from_iter([(
@@ -504,7 +528,7 @@ fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
         codex_hooks::dialogue_setup(&home_fs, &home, &data, true, false).state,
         CodexHookSetupState::ApprovalRecorded,
     );
-    assert_eq!(fs::read_to_string(&hooks).unwrap(), proposal);
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), installed);
     assert_eq!(fs::read_to_string(&config).unwrap(), approval);
     assert_eq!(
         read(&pending, &args).ok().unwrap().reason,

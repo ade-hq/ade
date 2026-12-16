@@ -892,6 +892,12 @@ for (const locale of ["ru", "en"] as const) {
       await expect(dialogue.getByRole("status")).toContainText(
         ru ? "нет нужных хуков" : "hooks are missing",
       );
+      const terminalFallback = ru
+        ? "Говорите с агентом в терминале."
+        : "Talk to the agent in the terminal.";
+      await expect(dialogue.getByRole("status")).toContainText(
+        terminalFallback,
+      );
       await expect(dialogue.getByRole("log")).toHaveCount(0);
       await shot(page, info, `codex-pending-${width}-${locale}`);
       const setup = dialogue.getByText(
@@ -916,6 +922,9 @@ for (const locale of ["ru", "en"] as const) {
         .click();
       await expect(dialogue.getByRole("status")).toContainText(
         ru ? "Codex сохранил подтверждение" : "Codex has saved an approval",
+      );
+      await expect(dialogue.getByRole("status")).toContainText(
+        terminalFallback,
       );
       await expect(dialogue.getByRole("log")).toHaveCount(0);
 
