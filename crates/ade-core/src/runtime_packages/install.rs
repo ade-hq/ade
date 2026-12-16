@@ -241,7 +241,11 @@ fn install(
     result
 }
 
-fn extract_bundle(archive: impl Read, dest: &Path, pin: &PackagePin) -> Result<(), Failure> {
+pub(super) fn extract_bundle(
+    archive: impl Read,
+    dest: &Path,
+    pin: &PackagePin,
+) -> Result<(), Failure> {
     let rule = Rule {
         strip_first: false,
         only: None,

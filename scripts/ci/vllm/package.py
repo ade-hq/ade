@@ -14,6 +14,8 @@ import tarfile
 from urllib.parse import quote, unquote, urlsplit
 import zipfile
 
+from licences import notice_path, require_review, validate_bundled
+
 HERE = Path(__file__).resolve().parent
 PROFILE = "vllm-rocm100-linux-x86_64"
 VERSION = "0.34.0+rocm100"
@@ -40,7 +42,11 @@ SETUPTOOLS = {
     "url": "https://files.pythonhosted.org/packages/0d/6d/b4752b044bf94cb802d88a888dc7d288baaf77d7910b7dedda74b5ceea0c/setuptools-79.0.1-py3-none-any.whl",
     "sha256": "e147c0549f27767ba362f9da434eab9c5dc0045d5304feb602a0af001089fc51",
 }
-LOCK_INPUTS = {"python": PYTHON, "rocm_metapackage_sdist": ROCM, "rocm_build_backend": SETUPTOOLS}
+ROCM_BUILD_ENV = {"SOURCE_DATE_EPOCH": "1700000000", "ROCM_SDK_TARGET_FAMILY": "gfx1100"}
+LOCK_INPUTS = {
+    "python": PYTHON, "rocm_metapackage_sdist": ROCM, "rocm_build_backend": SETUPTOOLS,
+    "rocm_build_environment": ROCM_BUILD_ENV,
+}
 SELECTION_REASON = (
     "vLLM 0.35.0 ROCm publishes a CPython 3.14 wheel whose exact Quark pin requires Python <3.14. "
     "The official 0.34.0 ROCm 10.0 wheel targets CPython 3.12, which satisfies that Quark pin."
@@ -68,6 +74,7 @@ ORIGINS = {
     "files.pythonhosted.org", "github.com", "wheels.vllm.ai",
     "stable.repo.amd.com", "raw.githubusercontent.com",
 }
+NOTICE_ORIGINS = {"sourceware.org", "git.kernel.org", "gitlab.inria.fr"}
 ENTRYPOINT = "bin/ade-vllm"
 ARCHIVE = PROFILE + ".tar.zst"
 
@@ -89,9 +96,12 @@ def name_key(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def check_url(url):
+def check_url(url, *, supplemental=False):
     parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.netloc not in ORIGINS or parsed.query or parsed.fragment:
+    origins = ORIGINS | NOTICE_ORIGINS if supplemental else ORIGINS
+    query_allowed = supplemental and parsed.netloc in NOTICE_ORIGINS
+    if (parsed.scheme != "https" or parsed.netloc not in origins or parsed.fragment
+            or (parsed.query and not query_allowed)):
         raise ValueError(f"Unexpected upstream artifact origin: {parsed.hostname}")
     return unquote(Path(parsed.path).name)
 
@@ -101,8 +111,8 @@ def verify(path, digest):
         raise ValueError(f"SHA-256 mismatch for {path.name}")
 
 
-def download(source, directory):
-    filename = check_url(source["url"])
+def download(source, directory, *, supplemental=False):
+    filename = check_url(source["url"], supplemental=supplemental)
     if filename != source["filename"] or filename in ("", ".", ".."):
         raise ValueError("Artifact filename does not match its URL")
     dest = directory / filename
@@ -135,37 +145,56 @@ def rocm_metawheel(python, work, wheelhouse):
     setuptools = download(SETUPTOOLS, work)
     source = download(ROCM, work)
     pip(python, "install", "--no-index", "--no-deps", setuptools)
-    build_env = dict(os.environ, SOURCE_DATE_EPOCH="1700000000", ROCM_SDK_TARGET_FAMILY="gfx1100")
+    build_env = dict(os.environ, **ROCM_BUILD_ENV)
     pip(python, "wheel", "--no-index", "--no-build-isolation", "--no-deps",
         "--wheel-dir", wheelhouse, source, env=build_env)
     return wheelhouse / "rocm-10.0.0-py3-none-any.whl"
 
 
-def metadata(wheel):
+def bundled_libraries(name, members):
+    if name == "rocm-sdk-core":
+        prefix = "_rocm_sdk_core/lib/rocm_sysdeps/lib/"
+    elif name in ("numpy", "scipy", "opencv-python-headless"):
+        prefix = f"{name.replace('-', '_')}.libs/"
+    else:
+        return []
+    return sorted(path for path in members if path.startswith(prefix)
+                  and re.search(r"\.so(?:\.[0-9.]+)?$", path))
+
+
+def metadata(wheel, *, include_legacy_license=False):
     with zipfile.ZipFile(wheel) as archive:
-        members = [name for name in archive.namelist()
-                   if name.count("/") == 1 and name.endswith(".dist-info/METADATA")]
-        if len(members) != 1:
+        members = archive.namelist()
+        dist_metadata = [name for name in members
+                         if name.count("/") == 1 and name.endswith(".dist-info/METADATA")]
+        if len(dist_metadata) != 1:
             raise ValueError(f"Expected one top-level distribution METADATA in {wheel.name}")
-        info = email.message_from_bytes(archive.read(members[0]))
+        info = email.message_from_bytes(archive.read(dist_metadata[0]))
         notices = [
-            name for name in archive.namelist()
+            name for name in members
             if not name.endswith("/") and (
                 "/licenses/" in name.lower()
                 or re.match(r"(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT|THIRD[_-]PARTY)([._-]|$)",
                             Path(name).name, re.I)
             )
         ]
-    return {
-        "name": name_key(info["Name"]),
+    name = name_key(info["Name"])
+    legacy = info["License"]
+    result = {
+        "name": name,
         "version": info["Version"],
         "license_expression": info["License-Expression"],
-        "legacy_license": info["License"],
+        "legacy_license_sha256": hashlib.sha256(legacy.encode("utf-8")).hexdigest()
+        if legacy is not None else None,
         "license_classifiers": [
             item for item in info.get_all("Classifier", []) if item.startswith("License ::")
         ],
         "notice_paths": sorted(notices),
+        "bundled_libraries": bundled_libraries(name, members),
     }
+    if include_legacy_license:
+        result["legacy_license"] = legacy
+    return result
 
 
 def validate_stack(entries):
@@ -209,11 +238,15 @@ def discover(python, work, wheelhouse, output, rocm_wheel):
         upstream = candidate["download_info"]["archive_info"].get("hashes", {}).get("sha256")
         if url == rocm_wheel.as_uri():
             wheel = rocm_wheel
-            entry = {"filename": wheel.name, "source": "rocm-metawheel"}
+            entry = {"filename": wheel.name, "source": "rocm-metawheel", "hash_source": "built"}
         else:
-            entry = {"filename": check_url(url), "url": url}
+            entry = {
+                "filename": check_url(url), "url": url,
+                "hash_source": "upstream" if upstream and urlsplit(url).hostname == "files.pythonhosted.org"
+                else "first_download",
+            }
             wheel = download({**entry, **({"sha256": upstream} if upstream else {})}, wheelhouse)
-        entries.append({**entry, **metadata(wheel), "sha256": sha256(wheel)})
+        entries.append({**entry, **metadata(wheel, include_legacy_license=True), "sha256": sha256(wheel)})
         if wheel != rocm_wheel:
             wheel.unlink()
     validate_stack(entries)
@@ -228,19 +261,39 @@ def setuptools_requirement():
     return f"setuptools @ {SETUPTOOLS['url']}#sha256={SETUPTOOLS['sha256']}"
 
 
-def wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, lock):
+def preflight_lock(lock):
     if (lock["schema_version"], lock["profile"]) != (1, PROFILE):
         raise ValueError("Unknown vLLM wheel lock format or profile")
     if lock["inputs"] != LOCK_INPUTS or lock["selection_reason"] != SELECTION_REASON:
         raise ValueError("The reviewed lock must match the pinned packaging inputs")
-    entries = lock["wheels"]
-    validate_stack(entries)
+    validate_stack(lock["wheels"])
+    if not lock["standalone_components"]:
+        raise ValueError("Standalone Python licence inventory missing")
+    wheels_by_name = {entry["name"]: entry for entry in lock["wheels"]}
+    blocked = []
+    for entry in lock["wheels"] + lock["standalone_components"]:
+        validate_bundled(entry)
+        if host := entry.get("shared_notice_from"):
+            if host == entry["name"] or not wheels_by_name.get(host, {}).get("notice_paths"):
+                raise ValueError(f"Missing host-wheel notices for {entry['name']}")
+        for component in [entry, *entry.get("bundled_components", [])]:
+            if component.get("blocked"):
+                blocked.append(f"{component['name']} {component['version']}: {component['blocked']}")
+            else:
+                require_review(component)
+            for notice in component.get("supplemental_notices", []):
+                if check_url(notice["url"], supplemental=True) != notice["filename"]:
+                    raise ValueError(f"Unexpected supplemental notice filename for {component['name']}")
+    if blocked:
+        raise ValueError("Unresolved licence evidence:\n" + "\n".join(blocked))
+    for entry in lock["wheels"]:
+        if entry["hash_source"] not in ("upstream", "first_download", "built"):
+            raise ValueError(f"Unknown hash source for {entry['name']}")
+
+
+def wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, entries):
     requirements = work / "requirements.txt"
     for entry in entries:
-        if not entry.get("reviewed_license") or re.search(
-            r"\b(?:A?GPL)(?:-|\b)", entry["reviewed_license"], re.I
-        ):
-            raise ValueError(f"Missing redistributable licence review for {entry['name']}")
         wheel = rocm_wheel if entry.get("source") == "rocm-metawheel" else download(entry, wheelhouse)
         verify(wheel, entry["sha256"])
         observed = metadata(wheel)
@@ -262,50 +315,64 @@ def wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, lock):
         shutil.rmtree(site / "bin")
     for direct_url in site.glob("*.dist-info/direct_url.json"):
         direct_url.unlink()
+    shutil.rmtree(site / "pip", ignore_errors=False)
+    for dist_info in site.glob("pip-*.dist-info"):
+        shutil.rmtree(dist_info)
+    for executable in (runtime / "python/bin").glob("pip*"):
+        executable.unlink()
     ensurepip = site.parent / "ensurepip"
     if ensurepip.is_dir():
         shutil.rmtree(ensurepip)
     return site
 
 
-def write_notices(runtime, site, entries):
+def write_notices(runtime, site, lock):
     notices = runtime / "notices"
     notices.mkdir()
-    python_notices = [
-        path.relative_to(runtime).as_posix() for path in (runtime / "python").rglob("*")
-        if path.is_file() and re.match(r"(LICENSE|LICENCE|COPYING|NOTICE)([._-]|$)", path.name, re.I)
-        and not path.is_relative_to(site)
-    ]
-    if not python_notices:
-        raise ValueError("Standalone Python licence notices missing")
-    inventory = [{
-        "name": "cpython", "version": "3.12.16+20261215",
-        "license": "Python-2.0", "notice_paths": sorted(python_notices),
-    }]
-    components = [{
-        "type": "application", "name": "CPython", "version": "3.12.16+20261215",
-        "hashes": [{"alg": "SHA-256", "content": PYTHON["sha256"]}],
-        "licenses": [{"expression": "Python-2.0"}],
-    }]
-    for entry in entries:
-        paths = [(site / path).resolve() for path in entry["notice_paths"]]
+    inventory = []
+    components = []
+    wheels_by_name = {entry["name"]: entry for entry in lock["wheels"]}
+
+    def record(entry, parent=None, *, standalone=False):
+        name = f"{parent}/{entry['name']}" if parent else entry["name"]
+        installed_root = runtime / "python" if standalone else site
+        paths = [(installed_root / notice_path(path)).resolve() for path in entry["notice_paths"]]
+        if host := entry.get("shared_notice_from"):
+            paths.extend((site / notice_path(path)).resolve()
+                         for path in wheels_by_name[host]["notice_paths"])
         for number, notice in enumerate(entry.get("supplemental_notices", [])):
-            dest = notices / entry["name"] / str(number)
+            dest = notices / name / str(number)
             dest.mkdir(parents=True)
-            paths.append(download(notice, dest))
-        if not paths or not all(path.is_relative_to(runtime) and path.is_file() for path in paths):
-            raise ValueError(f"Missing installed licence notices for {entry['name']}")
+            paths.append(download(notice, dest, supplemental=True))
+        if not paths or not all(path.is_relative_to(runtime) and path.is_file()
+                                and path.stat().st_size for path in paths):
+            raise ValueError(f"Missing or empty installed licence notice for {name}")
+        sources = entry.get("source_urls", [])
         inventory.append({
-            "name": entry["name"], "version": entry["version"],
+            "name": name, "version": entry["version"],
             "license": entry["reviewed_license"],
-            "notice_paths": [path.relative_to(runtime).as_posix() for path in paths],
+            "notice_paths": sorted({path.relative_to(runtime).as_posix() for path in paths}),
+            "source_urls": sources,
         })
-        components.append({
-            "type": "library", "name": entry["name"], "version": entry["version"],
-            "purl": f"pkg:pypi/{entry['name']}@{quote(entry['version'], safe='')}",
-            "hashes": [{"alg": "SHA-256", "content": entry["sha256"]}],
+        component = {
+            "type": "library", "name": name, "version": entry["version"],
             "licenses": [{"expression": entry["reviewed_license"]}],
-        })
+        }
+        if "sha256" in entry:
+            component["hashes"] = [{"alg": "SHA-256", "content": entry["sha256"]}]
+        if parent is None and not standalone:
+            component["purl"] = f"pkg:pypi/{name}@{quote(entry['version'], safe='')}"
+        if sources:
+            component["externalReferences"] = [{"type": "source-distribution", "url": url}
+                                                for url in sources]
+        components.append(component)
+
+    for entry in lock["standalone_components"]:
+        record(entry, standalone=True)
+    for entry in lock["wheels"]:
+        record(entry)
+        for bundled in entry.get("bundled_components", []):
+            record(bundled, parent=entry["name"])
     dump(notices / "licenses.json", inventory)
     dump(runtime / "sbom.cdx.json", {
         "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
@@ -390,6 +457,9 @@ def main():
     output = args.output.resolve()
     work.mkdir()
     output.mkdir()
+    if args.mode == "build":
+        lock = json.loads((HERE / "wheel-lock.json").read_text(encoding="utf-8"))
+        preflight_lock(lock)
     runtime = work / "archive-root"
     python = bootstrap(work, runtime)
     wheelhouse = work / "wheelhouse"
@@ -401,9 +471,8 @@ def main():
     if args.mode == "discover":
         discover(python, work, wheelhouse, output, rocm_wheel)
         return
-    lock = json.loads((HERE / "wheel-lock.json").read_text(encoding="utf-8"))
-    site = wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, lock)
-    write_notices(runtime, site, lock["wheels"])
+    site = wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, lock["wheels"])
+    write_notices(runtime, site, lock)
     dump(runtime / "notices/sources.json", lock)
     shutil.rmtree(wheelhouse)
     shutil.rmtree(python.parent.parent)
