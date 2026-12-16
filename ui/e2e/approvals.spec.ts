@@ -154,23 +154,38 @@ const tags: Record<string, string> = {
 /** Nothing of an element is cut off on its line. */
 const whole = (element: Element) => element.scrollWidth <= element.clientWidth;
 
-async function captureApproval(item: Locator, path: string) {
+async function captureApproval(item: Locator, width: number, path: string) {
   const page = item.page();
   await page.evaluate(() => document.fonts.ready);
-  await item.evaluate((element) =>
-    element.scrollIntoView({ block: "center", behavior: "instant" }),
-  );
+  if (width === 390) {
+    // Keep the sticky header above the crop even for a row taller than the viewport.
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  } else {
+    await item.evaluate((element) =>
+      element.scrollIntoView({ block: "center", behavior: "instant" }),
+    );
+  }
 
   // WebKit's locator screenshot can stall waiting for animation frames.
   // Sample the rendered bounds before capturing the same area of the page.
-  let previous: Awaited<ReturnType<Locator["boundingBox"]>> = null;
+  let previous:
+    { x: number; y: number; width: number; height: number } | undefined;
   await expect
     .poll(
       async () => {
-        const box = await item.boundingBox();
+        const box = await item.evaluate((element) => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return {
+            x: x + window.scrollX,
+            y: y + window.scrollY,
+            width,
+            height,
+          };
+        });
         const stable =
-          box !== null &&
-          previous !== null &&
+          box.width > 0 &&
+          box.height > 0 &&
+          previous !== undefined &&
           box.x === previous.x &&
           box.y === previous.y &&
           box.width === previous.width &&
@@ -183,12 +198,15 @@ async function captureApproval(item: Locator, path: string) {
     .toBe(true);
 
   const clip = previous!;
-  const viewport = page.viewportSize()!;
+  const documentSize = await page.evaluate(() => ({
+    width: document.documentElement.scrollWidth,
+    height: document.documentElement.scrollHeight,
+  }));
   expect(clip.x).toBeGreaterThanOrEqual(0);
   expect(clip.y).toBeGreaterThanOrEqual(0);
-  expect(clip.x + clip.width).toBeLessThanOrEqual(viewport.width);
-  expect(clip.y + clip.height).toBeLessThanOrEqual(viewport.height);
-  await shot(page, { path, clip, animations: "disabled" });
+  expect(clip.x + clip.width).toBeLessThanOrEqual(documentSize.width);
+  expect(clip.y + clip.height).toBeLessThanOrEqual(documentSize.height);
+  await shot(page, { path, clip, fullPage: true, animations: "disabled" });
 }
 
 for (const width of widths) {
@@ -225,6 +243,7 @@ for (const width of widths) {
       ).toHaveCount(reason === "overage_account" ? 1 : 0);
       await captureApproval(
         item,
+        width,
         info.outputPath(`approval-${reason}-${String(width)}.png`),
       );
     }
