@@ -10,28 +10,37 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from package import ARCHIVE, ENTRYPOINT, HERE, PROFILE, VERSION, dump, sha256
+from package import (
+    ARCHIVE, BUILD_MANIFEST_SCHEMA, ENTRYPOINT, HERE, PROFILE, STAGING_MARGIN_BYTES, VERSION, dump, sha256,
+)
 
 
 class StageError(Exception):
-    pass
+    def __init__(self, code, measured, allowed, detail=""):
+        self.code = code
+        message = f"{code}: measured_bytes={measured}, allowed_bytes={allowed}"
+        super().__init__(f"{message}, {detail}" if detail else message)
 
 
 def validate_transfer(archive, manifest, available):
     sizes = manifest["sizes"]
     if sizes["peak_staging_bytes"] > available:
-        raise StageError("disk_shortage")
-    if archive.stat().st_size != sizes["compressed_bytes"]:
-        raise StageError("size_mismatch")
-    if sha256(archive) != manifest["sha256"]:
-        raise StageError("digest_mismatch")
+        raise StageError("disk_shortage", sizes["peak_staging_bytes"], available)
+    received = archive.stat().st_size
+    if received != sizes["compressed_bytes"]:
+        raise StageError("size_mismatch", received, sizes["compressed_bytes"])
+    digest = sha256(archive)
+    if digest != manifest["sha256"]:
+        raise StageError("digest_mismatch", received, sizes["compressed_bytes"],
+                         f"measured_sha256={digest}, expected_sha256={manifest['sha256']}")
 
 
 def require_stage_error(expected, *args):
     try:
         validate_transfer(*args)
     except StageError as error:
-        if str(error) == expected:
+        if error.code == expected:
+            print(f"Expected staging refusal: {error}", flush=True)
             return
         raise
     raise AssertionError(f"Expected staging to fail with {expected}")
@@ -40,13 +49,14 @@ def require_stage_error(expected, *args):
 class BoundedStream:
     def __init__(self, source, limit):
         self.source = source
-        self.remaining = limit
+        self.limit = limit
+        self.bytes_read = 0
 
     def read(self, size):
-        data = self.source.read(min(size, self.remaining + 1))
-        self.remaining -= len(data)
-        if self.remaining < 0:
-            raise StageError("unpack_limit_exceeded")
+        data = self.source.read(min(size, self.limit - self.bytes_read + 1))
+        self.bytes_read += len(data)
+        if self.bytes_read > self.limit:
+            raise StageError("unpack_limit_exceeded", self.bytes_read, self.limit)
         return data
 
 
@@ -59,7 +69,8 @@ def extract(archive, prefix, sizes):
             with tarfile.open(fileobj=stream, mode="r|") as tar:
                 for member in tar:
                     if member.name in names or not (member.isdir() or member.isfile() or member.islnk()):
-                        raise StageError("invalid_archive")
+                        raise StageError("invalid_archive", stream.bytes_read, stream.limit,
+                                         "duplicate path or unsupported member type")
                     names.add(member.name)
                     extracted += member.size
                     tar.extract(member, prefix, filter="data")
@@ -69,11 +80,14 @@ def extract(archive, prefix, sizes):
             decoder.kill()
             raise
         if decoder.wait():
-            raise StageError("invalid_archive")
-    if sizes["unpack_limit_bytes"] - stream.remaining != sizes["tar_stream_bytes"]:
-        raise StageError("tar_stream_size_mismatch")
+            raise StageError("invalid_archive", stream.bytes_read, stream.limit, "decoder failed")
+    if stream.bytes_read != sizes["tar_stream_bytes"]:
+        raise StageError("tar_stream_size_mismatch", stream.bytes_read, sizes["tar_stream_bytes"])
     if extracted != sizes["expanded_bytes"]:
-        raise StageError("expanded_size_mismatch")
+        raise StageError("expanded_size_mismatch", extracted, sizes["expanded_bytes"])
+    if len(names) != sizes["archive_entry_count"]:
+        raise StageError("archive_entry_count_mismatch", stream.bytes_read, sizes["tar_stream_bytes"],
+                         f"measured_entries={len(names)}, expected_entries={sizes['archive_entry_count']}")
 
 
 def verify_notices(prefix, output):
@@ -100,13 +114,24 @@ def main(output, temp):
     archive = output / ARCHIVE
     manifest = json.loads((output / "build-manifest.json").read_text(encoding="utf-8"))
     if (manifest["schema_version"], manifest["profile"], manifest["version"], manifest["entrypoint"]) != (
-        1, PROFILE, VERSION, ENTRYPOINT
+        BUILD_MANIFEST_SCHEMA, PROFILE, VERSION, ENTRYPOINT
     ):
         raise ValueError("Unknown build manifest identity")
     sizes = manifest["sizes"]
+    print(json.dumps(sizes, sort_keys=True), flush=True)
+    stream_limit = sizes["tar_stream_bytes"] + STAGING_MARGIN_BYTES
+    if sizes["unpack_limit_bytes"] != stream_limit:
+        raise StageError("invalid_stream_budget", sizes["unpack_limit_bytes"], stream_limit)
+    block_bytes = os.statvfs(temp).f_frsize
+    if block_bytes > sizes["allocation_block_bytes"]:
+        raise StageError("allocation_block_exceeds_manifest", block_bytes, sizes["allocation_block_bytes"])
+    allocation = stream_limit + sizes["archive_entry_count"] * sizes["allocation_block_bytes"]
+    if sizes["allocated_limit_bytes"] != allocation:
+        raise StageError("invalid_allocation_budget", sizes["allocated_limit_bytes"], allocation)
     peak = sizes["peak_staging_bytes"]
-    if peak != sizes["compressed_bytes"] + sizes["unpack_limit_bytes"]:
-        raise ValueError("Incorrect staging budget")
+    required = sizes["compressed_bytes"] + allocation
+    if peak != required:
+        raise StageError("invalid_peak_staging_budget", peak, required)
     require_stage_error("disk_shortage", archive, manifest, peak - 1)
     wrong_digest = hashlib.sha256(bytes.fromhex(manifest["sha256"])).hexdigest()
     require_stage_error("digest_mismatch", archive, dict(manifest, sha256=wrong_digest), peak)
@@ -141,8 +166,10 @@ def main(output, temp):
                 ))
             usage = subprocess.check_output(["du", "-s", "-B1", prefix], text=True)
             allocated = int(usage.split()[0])
-            if allocated > sizes["unpack_limit_bytes"]:
-                raise StageError("allocated_size_exceeds_unpack_limit")
+            if allocated > allocation:
+                raise StageError("allocated_size_exceeds_allocation_limit", allocated, allocation)
+            print(f"{extractor} allocation: measured_bytes={allocated}, allowed_bytes={allocation}",
+                  flush=True)
             verify_notices(prefix, output)
             result = subprocess.run([prefix / ENTRYPOINT, "--ade-import-smoke"],
                                     check=True, capture_output=True, text=True,
@@ -152,12 +179,12 @@ def main(output, temp):
                 raise ValueError("Interpreter escaped its installation prefix")
             results.append({
                 "prefix": relative, "extractor": extractor, "allocated_bytes": allocated,
-                "unpack_limit_bytes": sizes["unpack_limit_bytes"], "versions": record["versions"],
+                "allocated_limit_bytes": allocation, "unpack_limit_bytes": stream_limit,
+                "versions": record["versions"],
             })
     dump(output / "archive-verification.json", {
         "digest_mismatch": "refused", "disk_shortage": "refused", "gpu_import_smokes": results,
     })
-    print(json.dumps(sizes, sort_keys=True))
 
 
 if __name__ == "__main__":

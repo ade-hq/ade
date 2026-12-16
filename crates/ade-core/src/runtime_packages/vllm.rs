@@ -12,6 +12,8 @@ pub const PROFILE: &str = "vllm-rocm100-linux-x86_64";
 pub const VERSION: &str = "0.34.0+rocm100";
 pub const ENTRYPOINT: &str = "bin/ade-vllm";
 pub const MIN_GLIBC: (u16, u16) = (2, 35);
+const BUILD_MANIFEST_SCHEMA: u32 = 2;
+const STAGING_MARGIN_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Facts gathered by the caller for the selected device. V1 does not probe a GPU.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -73,6 +75,9 @@ pub struct BundleSizes {
     pub expanded_bytes: u64,
     pub tar_stream_bytes: u64,
     pub unpack_limit_bytes: u64,
+    pub archive_entry_count: u64,
+    pub allocation_block_bytes: u64,
+    pub allocated_limit_bytes: u64,
     pub peak_staging_bytes: u64,
 }
 
@@ -91,15 +96,25 @@ impl BuildManifest {
     /// Validate the manifest for the archive assembled on the qualification runner.
     pub fn qualification_digest(&self) -> Result<[u8; 32], Failure> {
         let sizes = self.sizes;
-        if self.schema_version != 1
+        let allocation_limit = sizes
+            .archive_entry_count
+            .checked_mul(sizes.allocation_block_bytes)
+            .and_then(|rounding| sizes.unpack_limit_bytes.checked_add(rounding));
+        if self.schema_version != BUILD_MANIFEST_SCHEMA
             || self.profile != PROFILE
             || self.version != VERSION
             || self.entrypoint != ENTRYPOINT
             || sizes.compressed_bytes == 0
             || sizes.expanded_bytes == 0
             || sizes.tar_stream_bytes < sizes.expanded_bytes
-            || sizes.unpack_limit_bytes < sizes.tar_stream_bytes
-            || sizes.compressed_bytes.checked_add(sizes.unpack_limit_bytes)
+            || sizes.tar_stream_bytes.checked_add(STAGING_MARGIN_BYTES)
+                != Some(sizes.unpack_limit_bytes)
+            || sizes.archive_entry_count == 0
+            || sizes.allocation_block_bytes == 0
+            || allocation_limit != Some(sizes.allocated_limit_bytes)
+            || sizes
+                .compressed_bytes
+                .checked_add(sizes.allocated_limit_bytes)
                 != Some(sizes.peak_staging_bytes)
         {
             return Err(Failure::InvalidPin);

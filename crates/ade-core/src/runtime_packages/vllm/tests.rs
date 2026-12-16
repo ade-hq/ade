@@ -1,18 +1,26 @@
 use super::*;
 
 fn manifest() -> BuildManifest {
+    let compressed_bytes = 100;
+    let tar_stream_bytes = 10_240;
+    let allocation_block_bytes = 4096;
+    let unpack_limit_bytes = tar_stream_bytes + STAGING_MARGIN_BYTES;
+    let allocated_limit_bytes = unpack_limit_bytes + allocation_block_bytes;
     BuildManifest {
-        schema_version: 1,
+        schema_version: BUILD_MANIFEST_SCHEMA,
         profile: PROFILE.into(),
         version: VERSION.into(),
         entrypoint: ENTRYPOINT.into(),
         sha256: "9f".repeat(32),
         sizes: BundleSizes {
-            compressed_bytes: 100,
+            compressed_bytes,
             expanded_bytes: 400,
-            tar_stream_bytes: 512,
-            unpack_limit_bytes: 800,
-            peak_staging_bytes: 900,
+            tar_stream_bytes,
+            unpack_limit_bytes,
+            archive_entry_count: 1,
+            allocation_block_bytes,
+            allocated_limit_bytes,
+            peak_staging_bytes: compressed_bytes + allocated_limit_bytes,
         },
     }
 }
@@ -71,20 +79,46 @@ fn prerequisites_identify_which_host_input_failed() {
 fn qualification_manifest_validates_staging_budget_and_digest() {
     let mut manifest = manifest();
     assert_eq!(
-        manifest.sizes.compressed_bytes + manifest.sizes.unpack_limit_bytes,
+        manifest.sizes.compressed_bytes + manifest.sizes.allocated_limit_bytes,
         manifest.sizes.peak_staging_bytes
     );
     assert_eq!(manifest.qualification_digest().unwrap(), [0x9f; 32]);
     assert_eq!(manifest.entrypoint, ENTRYPOINT);
     assert_eq!(manifest.version, VERSION);
 
-    manifest.sizes.peak_staging_bytes = 899;
+    manifest.sizes.peak_staging_bytes -= 1;
     assert!(matches!(
         manifest.qualification_digest(),
         Err(Failure::InvalidPin)
     ));
-    manifest.sizes.peak_staging_bytes = 900;
+    manifest.sizes.peak_staging_bytes += 1;
     manifest.sha256 = "not-a-digest".into();
+    assert!(matches!(
+        manifest.qualification_digest(),
+        Err(Failure::InvalidPin)
+    ));
+}
+
+#[test]
+fn many_small_files_need_an_allocation_budget_above_the_stream_limit() {
+    let mut manifest = manifest();
+    let sizes = &mut manifest.sizes;
+    // Each byte of file data needs a padded tar record and a header. On disk
+    // each file occupies a full filesystem block.
+    sizes.archive_entry_count = 65_536;
+    sizes.expanded_bytes = sizes.archive_entry_count;
+    sizes.tar_stream_bytes = (sizes.archive_entry_count * 1024 + 1024).next_multiple_of(10_240);
+    sizes.unpack_limit_bytes = sizes.tar_stream_bytes + STAGING_MARGIN_BYTES;
+    let allocated_bytes = sizes.archive_entry_count * sizes.allocation_block_bytes;
+    assert!(allocated_bytes > sizes.unpack_limit_bytes);
+    sizes.allocated_limit_bytes = sizes.unpack_limit_bytes + allocated_bytes;
+    sizes.peak_staging_bytes = sizes.compressed_bytes + sizes.allocated_limit_bytes;
+    assert_eq!(manifest.qualification_digest().unwrap(), [0x9f; 32]);
+
+    // Even a self-consistent staging total must account for block rounding.
+    manifest.sizes.allocated_limit_bytes = manifest.sizes.unpack_limit_bytes;
+    manifest.sizes.peak_staging_bytes =
+        manifest.sizes.compressed_bytes + manifest.sizes.allocated_limit_bytes;
     assert!(matches!(
         manifest.qualification_digest(),
         Err(Failure::InvalidPin)

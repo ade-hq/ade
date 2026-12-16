@@ -80,6 +80,8 @@ WHEEL_ORIGINS = {"files.pythonhosted.org", "wheels.vllm.ai", "stable.repo.amd.co
 ROCM_WHEEL = "rocm-10.0.0-py3-none-any.whl"
 ENTRYPOINT = "bin/ade-vllm"
 ARCHIVE = PROFILE + ".tar.zst"
+BUILD_MANIFEST_SCHEMA = 2
+STAGING_MARGIN_BYTES = 128 * 1024 * 1024
 
 
 def run(*args, **kwargs):
@@ -477,11 +479,14 @@ def assemble_archive(runtime, output):
             inode_sizes[(stat.st_dev, stat.st_ino)] = stat.st_size
 
     path = output / ARCHIVE
+    entry_count = 0
     with path.open("wb") as dest:
         with subprocess.Popen(["zstd", "-q", "-T2", "-3", "-c"], stdin=subprocess.PIPE,
                               stdout=dest) as encoder:
             with tarfile.open(fileobj=encoder.stdin, mode="w|", format=tarfile.GNU_FORMAT) as archive:
                 def headers(member):
+                    nonlocal entry_count
+                    entry_count += 1
                     member.uid = member.gid = member.mtime = 0
                     member.uname = member.gname = ""
                     member.mode &= 0o755
@@ -498,14 +503,19 @@ def assemble_archive(runtime, output):
                 raise RuntimeError("Zstandard encoding failed")
 
     compressed = path.stat().st_size
-    unpack_limit = stream_bytes + 128 * 1024 * 1024
+    unpack_limit = stream_bytes + STAGING_MARGIN_BYTES
+    block_bytes = os.statvfs(output).f_frsize
+    # Allow block rounding for each archived filesystem entry, including directories.
+    allocated_limit = unpack_limit + entry_count * block_bytes
     dump(output / "build-manifest.json", {
-        "schema_version": 1, "profile": PROFILE, "version": VERSION, "entrypoint": ENTRYPOINT,
+        "schema_version": BUILD_MANIFEST_SCHEMA, "profile": PROFILE, "version": VERSION,
+        "entrypoint": ENTRYPOINT,
         "sha256": sha256(path),
         "sizes": {
             "compressed_bytes": compressed, "expanded_bytes": sum(inode_sizes.values()),
             "tar_stream_bytes": stream_bytes, "unpack_limit_bytes": unpack_limit,
-            "peak_staging_bytes": compressed + unpack_limit,
+            "archive_entry_count": entry_count, "allocation_block_bytes": block_bytes,
+            "allocated_limit_bytes": allocated_limit, "peak_staging_bytes": compressed + allocated_limit,
         },
     })
     shutil.copyfile(runtime / "sbom.cdx.json", output / "sbom.cdx.json")
