@@ -792,7 +792,7 @@
 }
 
 .project-accounts-preferred .project-account-list > li > .muted::before {
-  content: " · ";
+  content: " ·\00a0";
 }
 
 .project-accounts-shares {

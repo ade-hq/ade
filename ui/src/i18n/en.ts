@@ -3707,7 +3707,7 @@ export const en = {
     },
     project: {
       title: "Project accounts",
-      order: `${appName} prefers the first account for each client in the list when starting from this project.`,
+      order: `${appName} picks the first account listed for each client when you start from a project.`,
       autoMove: "Automatically move sessions",
       autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription from the list above at no extra cost.`,
       share: "Project share",
