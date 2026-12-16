@@ -14,6 +14,7 @@ pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   context
   project list | ci
+  project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
     --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT]
@@ -87,6 +88,13 @@ pub(super) enum Command {
     Context,
     ProjectList,
     ProjectCi,
+    ProjectRunShow,
+    ProjectRunClear,
+    ProjectRunSet {
+        label: String,
+        command: String,
+        worktree: bool,
+    },
     RoleList,
     RoleShow(String),
     RoleWrite(roles::Write),
@@ -115,6 +123,9 @@ impl Command {
         matches!(
             self,
             Self::ProjectCi
+                | Self::ProjectRunShow
+                | Self::ProjectRunClear
+                | Self::ProjectRunSet { .. }
                 | Self::RoleList
                 | Self::RoleShow(_)
                 | Self::RoleWrite(_)
@@ -151,6 +162,20 @@ impl Args {
         let mut words = Vec::new();
         let mut saw_json = false;
         while let Some(word) = args.next() {
+            if matches!(word.as_str(), "--label" | "--command" | "--cwd")
+                && words
+                    .iter()
+                    .map(String::as_str)
+                    .take(3)
+                    .eq(["project", "run", "set"])
+            {
+                words.push(word);
+                words.push(
+                    args.next()
+                        .ok_or_else(|| Failure::usage("A run option needs a value"))?,
+                );
+                continue;
+            }
             let slot = match word.as_str() {
                 "--json" if !saw_json => {
                     saw_json = true;
@@ -187,6 +212,9 @@ impl Args {
             ["context"] => Command::Context,
             ["project", "list"] => Command::ProjectList,
             ["project", "ci"] => Command::ProjectCi,
+            ["project", "run", "show"] => Command::ProjectRunShow,
+            ["project", "run", "clear"] => Command::ProjectRunClear,
+            ["project", "run", "set", options @ ..] => project_run(options)?,
             ["role", "list"] => Command::RoleList,
             ["role", "show", role] if key(role) => Command::RoleShow((*role).into()),
             [
@@ -437,4 +465,33 @@ impl<'a> Options<'a> {
             _ => Err(Failure::usage("This command takes at most one task key")),
         }
     }
+}
+
+fn project_run(options: &[&str]) -> Result<Command, Failure> {
+    let mut label = None;
+    let mut command = None;
+    let mut worktree = None;
+    let (pairs, rest) = options.as_chunks::<2>();
+    for pair in pairs {
+        match pair {
+            ["--label", value] if label.is_none() => label = Some((*value).into()),
+            ["--command", value] if command.is_none() => command = Some((*value).into()),
+            ["--cwd", value @ ("main" | "worktree")] if worktree.is_none() => {
+                worktree = Some(*value == "worktree");
+            }
+            _ => {
+                return Err(Failure::usage(
+                    "Use --label TEXT --command COMMAND [--cwd main|worktree]",
+                ));
+            }
+        }
+    }
+    if !rest.is_empty() {
+        return Err(Failure::usage("A run option needs a value"));
+    }
+    Ok(Command::ProjectRunSet {
+        label: label.ok_or_else(|| Failure::usage("Missing --label TEXT"))?,
+        command: command.ok_or_else(|| Failure::usage("Missing --command COMMAND"))?,
+        worktree: worktree.unwrap_or(false),
+    })
 }

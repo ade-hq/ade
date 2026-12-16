@@ -4,6 +4,11 @@ import {
   createProjectTerminals,
   type TerminalCommands,
 } from "../core/ProjectTerminals";
+import {
+  ProjectRunButton,
+  ProjectRunSettings,
+  createProjectRun,
+} from "../core/ProjectRun";
 import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
@@ -91,6 +96,8 @@ export function ProjectPage(props: {
     if (view) terminals.setRoleView(view);
     tabs.select("terminals");
   };
+  const run =
+    core && createProjectRun(core, projectId, () => props.active, openTerminal);
   if (terminals) {
     const commands: TerminalCommands = {
       available: () =>
@@ -116,7 +123,25 @@ export function ProjectPage(props: {
   return (
     <article class="project-page" aria-labelledby="project-title">
       <BackButton onBack={props.navigation.back} />
-      <ProjectHeader project={props.project} />
+      <ProjectHeader
+        project={props.project}
+        run={
+          run ? (
+            <Show when={run.available()}>
+              <ProjectRunButton
+                run={run}
+                edit={() => tabs.select("settings")}
+                openTerminal={openTerminal}
+                openAgent={(id) => {
+                  if (single()) tabs.select("overview");
+                  else if (id && openTeam) openTeam({ kind: "agent", id });
+                  else tabs.select("agents");
+                }}
+              />
+            </Show>
+          ) : undefined
+        }
+      />
 
       <ProjectTabBar tabs={tabs} />
 
@@ -261,6 +286,13 @@ export function ProjectPage(props: {
             project={props.project}
             core={core}
             open={props.active && tabs.selected() === "settings"}
+            run={
+              run ? (
+                <Show when={run.available()}>
+                  <ProjectRunSettings run={run} />
+                </Show>
+              ) : undefined
+            }
             remove={
               core ? (
                 <CoreProjectRemoval

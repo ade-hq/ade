@@ -23,6 +23,7 @@ mod entities;
 mod handovers;
 mod moves;
 mod operations;
+mod project_run;
 mod recovery;
 mod restoration;
 mod sprints;
@@ -413,6 +414,8 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    PutRunBinding(&'a str, Option<&'a crate::project_run::Binding>),
+    PutProjectRun(&'a crate::project_run::Run),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).
     PutRecovery(RecoveryWrite<'a>),
     /// A generation ended while its adapter held a verified limit (recovery.md).

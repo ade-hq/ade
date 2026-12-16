@@ -67,6 +67,12 @@ impl Ring {
         self.state.lock().expect("PTY ring poisoned").head
     }
 
+    pub(super) fn diagnostic_tail(&self) -> String {
+        let state = self.state.lock().expect("PTY ring poisoned");
+        let start = state.head.saturating_sub(4096).max(state.base());
+        crate::project_run::plain_tail(&state.copy(start, state.head), start != 0)
+    }
+
     pub fn is_closed(&self) -> bool {
         self.state.lock().expect("PTY ring poisoned").closed
     }

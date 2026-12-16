@@ -78,11 +78,12 @@ struct Location {
     common_dir: Option<CanonicalPath>,
 }
 
-struct Start {
+struct Start<'a> {
     cwd: Cwd,
     shell: Option<ShellArgs>,
     env: Vec<EnvEntry>,
     accounts: Accounts,
+    project_run: Option<&'a crate::project_run::Launch>,
     target: Target,
 }
 
@@ -126,9 +127,43 @@ impl Manager {
                 shell: args.shell.clone(),
                 env: args.env.clone().unwrap_or_default(),
                 accounts: shell_accounts(accounts, args.accounts.as_ref())?,
+                project_run: None,
                 target: Target::New {
                     title: args.title.clone(),
                     size: args.size.unwrap_or(DEFAULT_SIZE),
+                },
+            },
+        )
+    }
+
+    pub(crate) fn start_bound(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        run: &crate::project_run::Launch,
+    ) -> Result<JsonObject> {
+        let shell = run.shell.clone().ok_or_else(|| {
+            error(
+                ErrorCode::Unavailable,
+                "The host shell is unavailable",
+                false,
+                json!({"dependency": "shell"}),
+            )
+        })?;
+        self.start(
+            service,
+            store,
+            receipt,
+            Start {
+                cwd: run.cwd.clone(),
+                shell: Some(shell),
+                env: Vec::new(),
+                accounts: Accounts::Disabled,
+                project_run: Some(run),
+                target: Target::New {
+                    title: Some(run.label().into()),
+                    size: DEFAULT_SIZE,
                 },
             },
         )
@@ -152,6 +187,18 @@ impl Manager {
         let row = {
             let store = store.lock().expect("store poisoned");
             refuse_role_tab(&store, &args.terminal_id, agents, "agent.relaunch")?;
+            if store
+                .terminal_run(&args.terminal_id)
+                .map_err(store_failure)?
+                .is_some()
+            {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "Run this command from the project button",
+                    false,
+                    json!({"reason":"project_run_tab"}),
+                ));
+            }
             terminal(&store, &args.terminal_id)?
         };
         self.start(
@@ -166,6 +213,7 @@ impl Manager {
                 }),
                 env: args.env.clone().unwrap_or_default(),
                 accounts: shell_accounts(accounts, args.accounts.as_ref())?,
+                project_run: None,
                 target: Target::Respawn {
                     id: args.terminal_id.clone(),
                     generation: args.expect_generation,
@@ -204,6 +252,7 @@ impl Manager {
                     account_id: account_id.into(),
                     resolved_by: ResolvedBy::Explicit,
                 }),
+                project_run: None,
                 target: Target::New {
                     title: Some(format!("Sign in to {}", account.account.label)),
                     size: DEFAULT_SIZE,
@@ -217,7 +266,7 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         receipt: &Receipt,
-        start: Start,
+        start: Start<'_>,
     ) -> Result<JsonObject> {
         let env_names = validate_env(&start.env)?;
         if !matches!(start.accounts, Accounts::Disabled)
@@ -391,15 +440,20 @@ impl Manager {
             // Shutdown takes the same map lock to collect the admitted sessions.
             let mut sessions = new_tab.then(|| self.sessions.lock().expect("PTY manager poisoned"));
             self.check_stopping()?;
-            if let Some(result) = receipt.admit(
-                &mut store,
-                &progress,
-                &[
-                    Change::PutTerminal(&row),
-                    Change::SetTerminalAccounts(&row.id, &bindings),
-                    Change::PutGeneration(&generation),
-                ],
-            )? {
+            let mut changes = vec![
+                Change::PutTerminal(&row),
+                Change::SetTerminalAccounts(&row.id, &bindings),
+                Change::PutGeneration(&generation),
+            ];
+            let run = start
+                .project_run
+                .map(|run| run.admission(service, &store, &row))
+                .transpose()?;
+            if let Some((binding, run)) = &run {
+                changes.push(Change::PutRunBinding(&run.project_id, Some(binding)));
+                changes.push(Change::PutProjectRun(run));
+            }
+            if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
                 return Ok(result);
             }
             if let Some(sessions) = sessions.as_mut() {
@@ -701,6 +755,13 @@ impl Manager {
                     Change::PutTerminal(&row),
                     Change::PutGeneration(&generation),
                 ];
+                let run = crate::project_run::finish(
+                    &store,
+                    &generation,
+                    Some("spawn_failed".into()),
+                    || session.ring.diagnostic_tail(),
+                )?;
+                crate::project_run::changes(&run, &mut changes);
                 if let Some(commit) = &mut handover {
                     store.clean_claude_directory(
                         &service.platform.paths.dirs().state,
@@ -730,6 +791,9 @@ impl Manager {
                     );
                 }
                 crate::tasks::publish(service, &store, since);
+                if run.is_some() {
+                    crate::tasks::mail::flush(service, &store);
+                }
                 self.publish_updated(service, &store, row)?;
                 if let Some(receipt) = receipt {
                     publish_receipt(service, &store, receipt)?;
@@ -878,6 +942,11 @@ impl Manager {
             }
             self.publish_updated(service, &store, row.clone())?;
             if let Some(plan) = &role {
+                if let Some(project) = row.project_id.as_deref()
+                    && crate::project_run::pickup(service, &mut store, project).is_err()
+                {
+                    service.trace("project.run.mail_pickup_failed");
+                }
                 publish_role(
                     service,
                     &store,
@@ -988,6 +1057,11 @@ impl Manager {
         let sign_in_account = process
             .as_ref()
             .and_then(|process| process.sign_in_account.clone());
+        let keep_output = receipt.request.op == "project.run.stop";
+        let already_exited = keep_output
+            && process
+                .as_ref()
+                .is_some_and(|process| matches!(process.tree.try_wait(), Ok(Some(_))));
         let ended = process.as_ref().map(|process| {
             let grace = args
                 .grace_ms
@@ -1003,7 +1077,9 @@ impl Manager {
         });
         let (generation, outcome) = match ended {
             Some(end) => {
-                let outcome = if end.stop.forced {
+                let outcome = if already_exited {
+                    CloseOutcome::AlreadyExited
+                } else if end.stop.forced {
                     CloseOutcome::Forced
                 } else {
                     CloseOutcome::Graceful
@@ -1029,13 +1105,21 @@ impl Manager {
         if let Some(end) = generation
             && let Some(current) = generations.iter_mut().find(|item| item.n == row.generation)
         {
-            apply_end(current, end, EndReason::Closed, final_seq, at);
+            let reason = if already_exited {
+                EndReason::Exited
+            } else {
+                EndReason::Closed
+            };
+            apply_end(current, end, reason, final_seq, at);
             let process = process.expect("the stopped generation is still retained");
             self.remember(&session, current, process);
             changed_generation = Some(current.clone());
         }
         let already_closed = row.state == State::Closed;
-        if !already_closed {
+        if keep_output && changed_generation.is_some() {
+            row.state = State::Exited;
+            row.updated_at = at;
+        } else if !keep_output && !already_closed {
             row.state = State::Closed;
             row.updated_at = at;
             row.closed_at = Some(at);
@@ -1043,7 +1127,9 @@ impl Manager {
         let mut view = self
             .view(service, &store, row.clone(), &generations)
             .map_err(store_failure)?;
-        view.attached = 0;
+        if !keep_output {
+            view.attached = 0;
+        }
         let result = object(CloseResult {
             terminal: view.clone(),
             outcome,
@@ -1052,6 +1138,16 @@ impl Manager {
         if let Some(current) = &changed_generation {
             changes.push(Change::PutGeneration(current));
         }
+        let run = changed_generation
+            .as_ref()
+            .map(|generation| {
+                crate::project_run::finish(&store, generation, None, || {
+                    session.ring.diagnostic_tail()
+                })
+            })
+            .transpose()?
+            .flatten();
+        crate::project_run::changes(&run, &mut changes);
         settle(
             &mut store,
             &receipt,
@@ -1059,6 +1155,16 @@ impl Manager {
             &Completion::Succeeded(result.clone()),
             &changes,
         )?;
+        if keep_output {
+            if changed_generation.is_some() {
+                self.publish_updated(service, &store, row)?;
+                publish_exit(service, &view, final_seq);
+            }
+            crate::tasks::mail::flush(service, &store);
+            publish_receipt(service, &store, &receipt)?;
+            self.wait_changed.notify_waiters();
+            return Ok(result);
+        }
         if !already_closed {
             if changed_generation.is_some() {
                 publish_exit(service, &view, final_seq);
@@ -1235,6 +1341,10 @@ impl Manager {
                 at,
             });
         }
+        let run = crate::project_run::finish(&store, &generation, None, || {
+            session.ring.diagnostic_tail()
+        })?;
+        crate::project_run::changes(&run, &mut changes);
         let result = if let Some((receipt, progress)) = stop_receipt {
             let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
             let agent = view.agent.as_ref().ok_or_else(internal)?;
@@ -1273,6 +1383,9 @@ impl Manager {
             None
         };
         crate::tasks::publish(service, &store, since);
+        if run.is_some() {
+            crate::tasks::mail::flush(service, &store);
+        }
         self.remember(session, &generation, process);
         if generation.survivors == Survivors::None {
             store.clean_claude_directory(

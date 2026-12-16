@@ -374,7 +374,7 @@ fn settle_remaining_operation(
         // A creation's operations are settled together with their creation, below.
         "project.create" | "project.create_choose_account" | "project.create_cancel" => Ok(()),
         "terminal.close" => settle_terminal_close(store, id, &operation.request.scope, &progress),
-        "terminal.create" | "terminal.respawn" => {
+        "terminal.create" | "terminal.respawn" | "project.run.start" => {
             progress.phase = Some("spawning".into());
             let outcome = interrupted("spawning");
             store.update_operation(id, &progress, Some(&outcome), now(), &[])

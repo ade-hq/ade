@@ -182,6 +182,8 @@ impl Store {
             "SELECT * FROM messages WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
                  AND (?4 IS NULL OR task_id = ?4)
                  AND (state = 'queued' OR (state = 'delivered' AND NOT ?5))
+                 AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
+                      OR id IN (SELECT message_id FROM project_run_mail))
                  AND id NOT IN (SELECT value FROM json_each(?7))
              ORDER BY id LIMIT ?6",
             params![
@@ -224,6 +226,8 @@ impl Store {
             "SELECT count(*) FROM messages WHERE project_id = ?1
                  AND (to_role_id = ?2 OR to_session = ?3) AND (?4 IS NULL OR task_id = ?4)
                  AND state IN ('queued', 'delivered')
+                 AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
+                      OR id IN (SELECT message_id FROM project_run_mail))
                  AND id NOT IN (SELECT value FROM json_each(?5))",
             params![inbox.project_id, role, session, inbox.task_id, except],
             |row| row.get::<_, i64>(0),
