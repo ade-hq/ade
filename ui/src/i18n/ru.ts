@@ -1401,6 +1401,8 @@ export const ru: typeof en = {
       noArchived: "В архиве пока нет задач.",
       assignees: "Исполнители",
       allAssignees: "Все исполнители",
+      boardAssignees: "Исполнители на доске",
+      noBoardAssignees: "Не назначены",
       unassigned: "Без исполнителя",
       labels: "Метки",
       allLabels: "Все метки",

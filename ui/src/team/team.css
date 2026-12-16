@@ -589,6 +589,14 @@
   overflow-wrap: anywhere;
 }
 
+.task-detail .team-view-head h3,
+.roster-task-title {
+  min-inline-size: 0;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
+
 .team-facts {
   display: flex;
   flex-wrap: wrap;
@@ -1129,7 +1137,8 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0 var(--space-1);
-  padding-inline: var(--space-4);
+  padding-inline: calc(var(--space-4) + 2.5rem + var(--space-3) + 1px)
+    var(--space-4);
   padding-block-end: var(--space-2);
   font-size: var(--text-sm);
   min-inline-size: 0;
@@ -2262,8 +2271,17 @@ textarea.role-input {
 @container (min-width: 52rem) {
   .roster-table[data-live] :is(.roster-columns, .agent-row) {
     grid-template-columns:
-      2.5rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(4.5rem, 0.7fr)
-      minmax(6rem, 0.8fr) minmax(4.5rem, 0.7fr) 1.25rem;
+      2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(4.5rem, 0.7fr)
+      minmax(7.25rem, 0.8fr) minmax(4.5rem, 0.7fr) 1.25rem;
+  }
+
+  .roster-table[data-live] .roster-task {
+    padding-inline-start: calc(var(--space-3) + 2rem + var(--space-3) + 1px);
+  }
+
+  .roster-table[data-live] .agent-row-state {
+    padding-inline-end: var(--space-2);
+    overflow-wrap: normal;
   }
 
   .roster-table[data-live] .agent-row-identity {

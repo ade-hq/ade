@@ -1404,6 +1404,8 @@ export const en = {
       noArchived: "No archived tasks.",
       assignees: "Assignees",
       allAssignees: "All assignees",
+      boardAssignees: "Board assignees",
+      noBoardAssignees: "None on the board",
       unassigned: "Unassigned",
       labels: "Labels",
       allLabels: "All labels",
@@ -1537,7 +1539,7 @@ export const en = {
     },
     task: {
       branch: "Branch",
-      holder: "Assigned to",
+      holder: "Currently with",
       updated: "Updated",
       path: "Task path",
       history: "Handoffs",

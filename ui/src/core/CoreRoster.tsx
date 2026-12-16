@@ -16,6 +16,7 @@ import { modelIdAttributes } from "../clients/model-name";
 import { clientModel } from "../team/session";
 import type {
   Common_AdapterRole,
+  Common_ControlRole,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -76,6 +77,12 @@ function folder(path: string): string {
   );
 }
 
+function rosterTitle(title: string, control: Common_ControlRole | undefined) {
+  if (control?.set === "pm" && (title === "PM" || title === "ПМ"))
+    return strings.control.sets.pm;
+  return title;
+}
+
 export function createRoleAccount(
   controls: ProjectTerminalActions,
   terminal: () => Common_Terminal | undefined,
@@ -112,6 +119,8 @@ function RoleRow(props: {
   const controlId = createUniqueId();
   const modelId = createUniqueId();
   const agent = () => props.terminal.agent!;
+  const control = useRoleControl(() => agent().role_id);
+  const title = () => rosterTitle(props.terminal.title, control());
   const { bound, account } = createRoleAccount(
     props.controls,
     () => props.terminal,
@@ -131,11 +140,13 @@ function RoleRow(props: {
         data-tone={rosterTone(props.terminal)}
         aria-hidden="true"
       >
-        {agentShort(props.terminal.title)}
+        {agentShort(title())}
       </span>
       <span class="agent-row-identity">
-        <AgentRowName id={nameId} name={props.terminal.title} />
-        <RosterRole roleId={agent().role_id} id={controlId} />
+        <AgentRowName id={nameId} name={title()} />
+        <Show when={control()}>
+          {(current) => <RoleControlLine control={current()} id={controlId} />}
+        </Show>
       </span>
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(agent().model)}>
@@ -175,18 +186,6 @@ function RoleRow(props: {
   );
 }
 
-/**
- * control.md section 10: a role's set, who started it and an active keep.
- */
-function RosterRole(props: { roleId: string; id?: string }) {
-  const control = useRoleControl(() => props.roleId);
-  return (
-    <Show when={control()}>
-      {(current) => <RoleControlLine control={current()} id={props.id} />}
-    </Show>
-  );
-}
-
 function RosterLaunch(props: {
   roleId: string;
   terminal: Common_Terminal;
@@ -220,6 +219,8 @@ function WaitingRow(props: {
   const nameId = createUniqueId();
   const modelId = createUniqueId();
   const live = text.roster.live;
+  const control = useRoleControl(() => props.role.id);
+  const title = () => rosterTitle(props.role.title, control());
   const start = () => {
     const role = props.role;
     props.controls.mutateRole("agent.start", {
@@ -241,11 +242,13 @@ function WaitingRow(props: {
       aria-describedby={props.role.model ? modelId : undefined}
     >
       <span class="agent-mark" data-tone="muted" aria-hidden="true">
-        {agentShort(props.role.title)}
+        {agentShort(title())}
       </span>
       <span class="agent-row-identity">
-        <AgentRowName id={nameId} name={props.role.title} />
-        <RosterRole roleId={props.role.id} />
+        <AgentRowName id={nameId} name={title()} />
+        <Show when={control()}>
+          {(current) => <RoleControlLine control={current()} />}
+        </Show>
       </span>
       <span class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(props.role.model)}>
@@ -268,7 +271,7 @@ function WaitingRow(props: {
           type="button"
           class="ov-button"
           disabled={props.controls.busy()}
-          aria-label={live.start(props.role.title)}
+          aria-label={live.start(title())}
           onClick={start}
         >
           {live.startShort}
@@ -277,7 +280,7 @@ function WaitingRow(props: {
           type="button"
           class="ov-button"
           disabled={props.controls.busy()}
-          aria-label={live.remove(props.role.title)}
+          aria-label={live.remove(title())}
           onClick={() =>
             props.controls.mutateRole("role.remove", {
               role_id: props.role.id,

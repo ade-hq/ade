@@ -120,8 +120,7 @@ export function ProjectPage(props: {
 
       <ProjectTabBar tabs={tabs} />
 
-      {/* ADE-73 review B3: from 44rem only this scrolls; the header and the
-          tabs above it stay. */}
+      {/* From 64rem only the tab body scrolls. */}
       <div class="project-body">
         <div
           role="tabpanel"

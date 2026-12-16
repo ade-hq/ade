@@ -263,11 +263,13 @@ export function BoardTaskDetails(props: {
                   <dd>{text.columns[boardStatus(props.task)]}</dd>
                 </div>
                 <div>
-                  <dt>{text.assignees}</dt>
+                  <dt>{text.boardAssignees}</dt>
                   <dd>
                     <Show
                       when={props.task.board?.assignees.length}
-                      fallback={<span class="muted">{text.unassigned}</span>}
+                      fallback={
+                        <span class="muted">{text.noBoardAssignees}</span>
+                      }
                     >
                       <ul class="board-name-list">
                         <For each={props.task.board?.assignees ?? []}>

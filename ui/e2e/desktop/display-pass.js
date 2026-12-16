@@ -28,6 +28,10 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Агенты",
           terminals: "Терминалы",
           models: "Модели",
+          settings: "Настройки",
+          holder: "Сейчас у",
+          boardAssignees: "Исполнители на доске",
+          unassigned: "Не назначены",
         }
       : {
           overview: "Overview",
@@ -35,6 +39,10 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Agents",
           terminals: "Terminals",
           models: "Models",
+          settings: "Settings",
+          holder: "Currently with",
+          boardAssignees: "Board assignees",
+          unassigned: "None on the board",
         };
   const marks = [];
 
@@ -123,15 +131,22 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     window.scrollTo(0, 0);
   };
 
-  async function capture(name, selector, { scroll = false } = {}) {
+  const settleLayout = () =>
+    new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+
+  async function capture(
+    name,
+    selector,
+    { scroll = false, keep = false } = {},
+  ) {
     try {
       const target = await requireView(selector);
       if (scroll) target.scrollIntoView({ block: "start" });
-      else paneTop();
+      else if (!keep) paneTop();
       await document.fonts.ready;
-      await new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      );
+      await settleLayout();
       const filename = `${lang}-${width}-${name}`;
       if (!(await call("e2e_shot", { name: filename })))
         throw new Error("no display capture");
@@ -159,9 +174,69 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     }
   }
 
+  async function captureScrolled(name, selector) {
+    const target = await requireView(selector);
+    const header = await requireView(".project-head-run");
+    paneTop();
+    await settleLayout();
+    const scroller =
+      width < 704
+        ? document.scrollingElement
+        : visible(width < 1024 ? ".pane" : ".project-body");
+    const top = target.getBoundingClientRect().top;
+    const headerTop = header.getBoundingClientRect().top;
+    scroller.scrollTop = 280;
+    await settleLayout();
+    const scroll = scroller.scrollTop;
+    if (
+      scroll <= 0 ||
+      Math.abs(top - target.getBoundingClientRect().top - scroll) > 1
+    )
+      throw new Error("project content must move by exactly the scroll offset");
+    if (width < 1024) {
+      const main = visible(".project-head-main");
+      const extra = visible(".project-head-extra");
+      const bar = visible(".app-header.topbar");
+      const bounds = main.getBoundingClientRect();
+      const stickyTop =
+        width < 704
+          ? bar.getBoundingClientRect().bottom
+          : scroller.getBoundingClientRect().top;
+      if (
+        Math.abs(bounds.top - stickyTop) > 1 ||
+        extra.getBoundingClientRect().bottom > bounds.bottom + 1 ||
+        !main.contains(
+          document.elementFromPoint(bounds.left + 4, bounds.bottom - 4),
+        )
+      )
+        throw new Error(
+          "the compact project row must cover the scrolled content",
+        );
+    } else if (Math.abs(headerTop - header.getBoundingClientRect().top) > 1) {
+      throw new Error(
+        "the desktop project header must stay above the tab body",
+      );
+    }
+    await capture(name, selector, { keep: true });
+    paneTop();
+    await settleLayout();
+    if (Math.abs(headerTop - header.getBoundingClientRect().top) > 1)
+      throw new Error(
+        "the project header must return to its original position",
+      );
+    if (width < 1024) {
+      const row = visible(".project-head-main").getBoundingClientRect();
+      if (
+        visible(".project-head-extra").getBoundingClientRect().bottom <=
+        row.bottom
+      )
+        throw new Error("the project details must be visible again at the top");
+    }
+  }
+
   await openProject(fixture.sandbox);
   if (width === 390) {
-    for (const selector of [".app-header.topbar", ".project-head"]) {
+    for (const selector of [".app-header.topbar", ".project-head-main"]) {
       const style = getComputedStyle(await requireView(selector));
       if (
         style.position !== "sticky" ||
@@ -205,10 +280,42 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       ? items
       : null;
   });
+  await until("the PM title and role chip agree", () => {
+    const chip = fullTeam.querySelector(
+      '.role-control[data-set="pm"] .role-set',
+    );
+    return (
+      chip &&
+      text(chip) ===
+        text(chip.closest(".agent-row").querySelector(".agent-row-name"))
+    );
+  });
+  for (const row of rows) {
+    const identity = row.querySelector(".agent-row-name");
+    const taskKey = row.querySelector(".roster-task-key");
+    if (
+      taskKey &&
+      Math.abs(
+        taskKey.getBoundingClientRect().left -
+          identity.getBoundingClientRect().left,
+      ) > 1
+    )
+      throw new Error("the held task must align with its role name");
+  }
   // The table header appears at the same container width as the ⋯ column.
   if (shown(fullTeam.querySelector(".roster-columns"))) {
     await document.fonts.ready;
     for (const row of rows) {
+      const state = row.querySelector(".agent-row-state .agent-state");
+      const folder = row.querySelector(".agent-row-task");
+      if (
+        state &&
+        folder &&
+        folder.getBoundingClientRect().left -
+          state.getBoundingClientRect().right <
+          8
+      )
+        throw new Error("the roster state and folder must have a visible gap");
       const taskLine = row.querySelector(".roster-task");
       if (taskLine) {
         const style = getComputedStyle(taskLine);
@@ -264,19 +371,31 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   const allTasks = lang === "ru" ? "Все задачи" : "All tasks";
   (await requireText('[role="option"]', allTasks)).click();
   await openTaskRow(fixture.worst.key, fixture.worst.title);
-  if (width === 390) {
-    const title = await requireView(".task-detail h3[data-view-title]");
-    if (
-      text(title) !== fixture.worst.title ||
-      title.getBoundingClientRect().right > width + 1 ||
-      title.scrollWidth > title.clientWidth + 1 ||
-      title.scrollHeight > title.clientHeight + 1 ||
-      getComputedStyle(title).textOverflow === "ellipsis"
-    )
-      throw new Error(
-        "the full task title must fit the phone without truncation",
-      );
-  }
+  const title = await requireView(".task-detail h3[data-view-title]");
+  const style = getComputedStyle(title);
+  if (
+    text(title) !== fixture.worst.title ||
+    title.getBoundingClientRect().right > width + 1 ||
+    style.overflowWrap !== "normal" ||
+    style.textOverflow !== "ellipsis" ||
+    style.overflowX !== "hidden"
+  )
+    throw new Error(
+      "task headings must truncate long words without splitting them",
+    );
+  const holder = await requireText(
+    ".task-detail .team-facts dt",
+    labels.holder,
+  );
+  await requireText(
+    ".task-detail .board-detail-facts dt",
+    labels.boardAssignees,
+  );
+  await requireText(".task-detail .board-detail-facts dd", labels.unassigned);
+  if (text(holder.nextElementSibling) !== "Разработчик 1")
+    throw new Error(
+      "the task must show its actual holder alongside the empty board assignment",
+    );
   await capture("worst-task", ".task-detail");
   for (const part of ["messages", "review", "checks", "merge"]) {
     await until(part, () => taskPart(`task-${part}`));
@@ -290,6 +409,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       scroll: true,
     });
   }
+  await captureScrolled("worst-task-scrolled", ".task-detail");
   (await requireView(".task-detail .team-back")).click();
   await capture("worst-board", ".built-in-board");
 
@@ -367,6 +487,10 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("worst-role-dialogue", dialogueMessage, {
     scroll: width === 390,
   });
+
+  await projectPanel(labels.settings);
+  await capture("project-settings-top", ".project-settings");
+  await captureScrolled("project-settings-scrolled", ".project-settings");
 
   await switchProject(fixture.empty);
   await projectPanel(labels.tasks);

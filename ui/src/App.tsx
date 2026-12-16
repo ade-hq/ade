@@ -61,13 +61,15 @@ function settleFocus(next: string | null, previous: string | null) {
 }
 
 /**
- * Wide layouts scroll the project's body under its header and tabs (ADE-73
- * review B3). Phones scroll the document.
+ * Wide layouts scroll the tab body, tablets scroll the pane, and phones
+ * scroll the document.
  */
 function projectScroller() {
   const body = document.querySelector<HTMLElement>(".pane .project-body");
-  return body && getComputedStyle(body).overflowY === "auto"
-    ? body
+  if (body && getComputedStyle(body).overflowY === "auto") return body;
+  const pane = body?.closest(".pane");
+  return pane && getComputedStyle(pane).overflowY === "auto"
+    ? pane
     : document.scrollingElement;
 }
 

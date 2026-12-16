@@ -44,15 +44,13 @@ export function ProjectHeader(props: { project: Project }) {
   // ADE-73: the path is in the tooltips only, as on the project cards.
   const subtitle = () =>
     [props.project.path, projectStateText(props.project), branch()].join(" · ");
-  // ADE-73 review B3: on a phone the header stays under the bar (sticky.ts).
   let head: HTMLDivElement | undefined;
   onSettled(() => {
     if (head) measureSticky(head, "--project-head-block-size");
   });
   return (
-    <div class="project-head" ref={(element) => (head = element)}>
-      <ProjectIcon name={props.project.name} large />
-      <div class="project-head-text">
+    <div class="project-head">
+      <div class="project-head-main" ref={(element) => (head = element)}>
         <div class="project-head-title">
           <h2
             id="project-title"
@@ -63,6 +61,17 @@ export function ProjectHeader(props: { project: Project }) {
           </h2>
           <StateBadge project={props.project} />
         </div>
+        <button
+          type="button"
+          class="ov-button project-head-run"
+          onClick={() => notice.say(text.later.run)}
+        >
+          <PlayIcon />
+          {text.header.run}
+        </button>
+      </div>
+      <div class="project-head-extra">
+        <ProjectIcon name={props.project.name} large />
         <p class="project-head-kind" title={subtitle()}>
           {/* Read with the line, as the tooltip shows it. */}
           <span class="visually-hidden" translate="no">
@@ -80,32 +89,24 @@ export function ProjectHeader(props: { project: Project }) {
             {branch()}
           </span>
         </p>
-      </div>
-      <div class="project-head-actions">
-        <button
-          type="button"
-          class="ov-button"
-          onClick={() => notice.say(text.later.ide)}
-        >
-          <OpenIcon />
-          {text.header.openIde}
-        </button>
-        <button
-          type="button"
-          class="ov-button"
-          onClick={() => notice.say(text.later.run)}
-        >
-          <PlayIcon />
-          {text.header.run}
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          aria-label={text.header.more}
-          onClick={() => notice.say(text.later.more)}
-        >
-          <MoreIcon />
-        </button>
+        <div class="project-head-actions">
+          <button
+            type="button"
+            class="ov-button project-head-ide"
+            onClick={() => notice.say(text.later.ide)}
+          >
+            <OpenIcon />
+            {text.header.openIde}
+          </button>
+          <button
+            type="button"
+            class="icon-button project-head-more"
+            aria-label={text.header.more}
+            onClick={() => notice.say(text.later.more)}
+          >
+            <MoreIcon />
+          </button>
+        </div>
       </div>
     </div>
   );

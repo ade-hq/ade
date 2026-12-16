@@ -597,10 +597,8 @@ article.project-page > .back {
   min-block-size: 0;
 }
 
-/* From 44rem the page fills the pane and only its body scrolls, so the
-   header and the tabs stay put. Positioned, as the columns are (styles.css),
-   so a text hidden for the eye stays inside its scroll. */
-@media (min-width: 44rem) {
+/* From 64rem only the tab body scrolls, with the header and tabs above it. */
+@media (min-width: 64rem) {
   article.project-page {
     block-size: 100%;
     padding-inline: 0;
@@ -624,9 +622,7 @@ article.project-page > .back {
   }
 }
 
-/* Below 44rem the document scrolls: the bar and the project's header stay at
-   the top, the header under the bar. Both are measured (sticky.ts), so what
-   a scroll brings into view lands under them, not behind them. */
+/* On a phone the document scrolls under the app bar. */
 @media (max-width: 43.99rem) {
   html {
     scroll-padding-block-start: calc(
@@ -642,15 +638,11 @@ article.project-page > .back {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
 
-  .project-head {
-    position: sticky;
-    z-index: 21;
-    inset-block-start: var(--app-header-block-size, 3.5rem);
-    margin-inline: calc(-1 * clamp(var(--space-4), 1.6vw, var(--space-6)));
-    padding: var(--space-2) clamp(var(--space-4), 1.6vw, var(--space-6));
-    border-block-end: 1px solid var(--glass-edge);
-    background-color: var(--surface);
+@media (44rem <= width < 64rem) {
+  .pane {
+    scroll-padding-block-start: var(--project-head-block-size, 0px);
   }
 }
 
@@ -658,10 +650,10 @@ article.project-page > .back {
    second row, under the actions too, so it gets all the free width. */
 .project-head {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
   grid-template-areas:
-    "icon title actions"
-    "icon kind kind";
+    "icon title run ide more"
+    "icon kind kind kind kind";
   align-items: center;
   gap: 0 var(--space-4);
   /* A faint aura from the avatar's corner. */
@@ -672,7 +664,7 @@ article.project-page > .back {
   );
 }
 
-.project-head > .project-icon {
+.project-head .project-icon {
   grid-area: icon;
 }
 
@@ -699,7 +691,9 @@ article.project-page > .back {
   }
 }
 
-.project-head-text {
+.project-head-main,
+.project-head-extra,
+.project-head-actions {
   display: contents;
 }
 
@@ -760,14 +754,19 @@ article.project-page > .back {
   margin-inline: var(--space-2);
 }
 
-.project-head-actions {
-  grid-area: actions;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
+.project-head-run {
+  grid-area: run;
 }
 
-.project-head-actions .ov-button {
+.project-head-ide {
+  grid-area: ide;
+}
+
+.project-head-more {
+  grid-area: more;
+}
+
+.project-head .ov-button {
   padding-inline: var(--space-4);
   font-size: var(--text-md);
   font-weight: 500;
@@ -837,30 +836,50 @@ article.project-page > .back {
    title would otherwise get only a sliver beside them. */
 @container (max-width: 50rem) {
   .project-head {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: auto auto auto minmax(0, 1fr);
     grid-template-areas:
-      "icon title"
-      "icon kind"
-      "actions actions";
+      "icon title title title"
+      "icon kind kind kind"
+      "run ide more .";
   }
 
-  .project-head-actions {
+  .project-head :is(.project-head-run, .project-head-ide, .project-head-more) {
     margin-block-start: var(--space-2);
   }
 }
 
-@container (max-width: 40rem) {
-  /* A phone. The header stays at the top (ADE-73 review B3), so it is
-     compact: a smaller icon beside the title, the title and its line at most
-     two lines each, wrapping between words; their tooltips hold all of
-     them. The actions keep a row of their own. */
+@media (width < 64rem) {
   .project-head {
+    display: contents;
+  }
+
+  /* The secondary row scrolls under this row. Both stay in normal flow, so
+     crossing the sticky edge never changes the content's scroll position. */
+  .project-head-main,
+  .project-head-extra {
+    display: grid;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    margin-inline: calc(-1 * clamp(var(--space-4), 1.6vw, var(--space-6)));
+    padding: var(--space-2) clamp(var(--space-4), 1.6vw, var(--space-6));
+    background-color: var(--surface);
+  }
+
+  .project-head-main {
+    position: sticky;
+    z-index: 21;
+    inset-block-start: 0;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title run";
+    border-block-end: 1px solid var(--glass-edge);
+  }
+
+  .project-head-extra {
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas:
-      "icon title"
       "icon kind"
       "actions actions";
-    gap: 0 var(--space-3);
+    margin-block-start: calc(-1 * var(--space-2));
   }
 
   .project-head .project-icon.large {
@@ -870,11 +889,11 @@ article.project-page > .back {
   }
 
   .project-head-title h2 {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    font-size: var(--text-lg);
+  }
+
+  .project-head-title .state-badge {
+    display: none;
   }
 
   /* Plain wrapping text: a line breaks after a separator, never before. */
@@ -902,23 +921,26 @@ article.project-page > .back {
     content: "\a0";
   }
 
-  /* One row on a phone: the two actions share it with «⋯». */
-  .project-head-actions {
-    flex-wrap: nowrap;
-    gap: var(--space-2);
-    inline-size: 100%;
-    margin-block-start: var(--space-2);
-    margin-inline-start: 0;
-  }
-
-  .project-head-actions .ov-button {
-    flex: 1 1 auto;
+  .project-head .ov-button {
     padding-inline: var(--space-3);
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
 
-  .project-head-actions .icon-button {
-    flex: none;
+  .project-head :is(.project-head-run, .project-head-ide, .project-head-more) {
+    margin-block-start: 0;
+  }
+
+  .project-head-actions {
+    grid-area: actions;
+    display: flex;
+    gap: var(--space-2);
+  }
+}
+
+@media (max-width: 43.99rem) {
+  .project-head-main {
+    inset-block-start: var(--app-header-block-size, 3.5rem);
   }
 }
 
