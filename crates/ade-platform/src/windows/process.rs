@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
 };
+use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE,
     OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -223,7 +224,7 @@ impl Tree {
         let mut complete = whole;
         let mut processes = Vec::with_capacity(pids.len());
         for pid in pids {
-            match live_identity(pid) {
+            match member_identity(self.job.raw(), pid) {
                 Ok(Some(identity)) => processes.push(identity),
                 Ok(None) => {}
                 Err(_) => complete = false,
@@ -262,7 +263,7 @@ impl Tree {
             let mut live = 0;
             let mut unreadable = false;
             for pid in pids {
-                match live_identity(pid) {
+                match member_identity(self.job.raw(), pid) {
                     Ok(Some(_)) => live += 1,
                     Ok(None) => {}
                     Err(_) => unreadable = true,
@@ -587,7 +588,7 @@ fn from_live_tree(tree: &Tree, record: &RecordedTree, deadline: Instant) -> Surv
     };
     let mut opened_all = true;
     for pid in pids {
-        match live_identity(pid) {
+        match member_identity(tree.job.raw(), pid) {
             Ok(Some(found)) => {
                 if found == record.root || record.members.contains(&found) {
                     answer
@@ -664,6 +665,25 @@ pub(super) fn open_process(
     }
 }
 
+/// The identity of `pid` from a job's process list, read on a handle that is checked to be in
+/// `job`: a listed member can end and its pid be reused between the list and the open, and that
+/// process is not the job's. None when it has ended, is gone, or is not in the job (1.5.2).
+pub(super) fn member_identity(job: HANDLE, pid: u32) -> io::Result<Option<ProcessIdentity>> {
+    let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        Ok(Some(process)) => process,
+        Ok(None) => return Ok(None),
+        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut inside = 0;
+    // SAFETY: a process handle with query access, ADE's own job handle and an output BOOL.
+    check(unsafe { IsProcessInJob(raw(&process), job, &mut inside) })?;
+    if inside == 0 || signaled(raw(&process)) {
+        return Ok(None);
+    }
+    Ok(Some(identity(pid, creation_time(raw(&process))?)))
+}
+
 /// The identity of `pid` while it runs; None once it has ended or no such process exists.
 /// A process ADE may not open belongs to another account, so it is none of ADE's.
 pub(super) fn live_identity(pid: u32) -> io::Result<Option<ProcessIdentity>> {
@@ -677,4 +697,50 @@ pub(super) fn live_identity(pid: u32) -> io::Result<Option<ProcessIdentity>> {
         return Ok(None);
     }
     Ok(Some(identity(pid, creation_time(raw(&process))?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Command, Stdio};
+
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    use super::*;
+
+    /// A pid taken from a job's list counts only while the process behind it is in that job
+    /// (1.5.2): this process is not in the test's job, and a child assigned to it is.
+    #[test]
+    fn member_identity_checks_the_job() {
+        let job = Job::new().expect("a job");
+        // SAFETY: no arguments.
+        let me = unsafe { GetCurrentProcessId() };
+        assert_eq!(member_identity(job.raw(), me).expect("query"), None);
+        assert!(live_identity(me).expect("query").is_some());
+
+        // A child that starts no process of its own, so nothing escapes before the assignment.
+        let mut child = Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a child");
+        let pid = child.id();
+        assert_eq!(member_identity(job.raw(), pid).expect("query"), None);
+        // SAFETY: the job and the child's process handle both live through the call.
+        let assigned = check(unsafe { AssignProcessToJobObject(job.raw(), child.as_raw_handle()) });
+        if assigned.is_err() {
+            let _ = child.kill();
+        }
+        assigned.expect("assign the child to the job");
+        let found = member_identity(job.raw(), pid)
+            .expect("query")
+            .expect("the child is a member");
+        assert_eq!(found.pid, pid);
+        assert_eq!(Some(found), live_identity(pid).expect("query"));
+        job.terminate(1).expect("end the job");
+        child.wait().expect("reap the child");
+        assert_eq!(member_identity(job.raw(), pid).expect("query"), None);
+    }
 }

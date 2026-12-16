@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION,
-    ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
+    HANDLE,
 };
 use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -159,6 +160,20 @@ fn open(path: &Path, access: u32, flags: u32) -> io::Result<OwnedHandle> {
             std::ptr::null_mut(),
         )
     })
+}
+
+fn flush(handle: HANDLE) -> io::Result<()> {
+    // SAFETY: a file or directory handle with write access.
+    check(unsafe { FlushFileBuffers(handle) })
+}
+
+/// A file system that cannot flush (some network redirectors) says so as `Unsupported`.
+fn flush_error(error: io::Error, op: &'static str) -> PlatformError {
+    if is_code(&error, ERROR_INVALID_FUNCTION) || is_code(&error, ERROR_NOT_SUPPORTED) {
+        PlatformError::unsupported("FlushFileBuffers on this file system")
+    } else {
+        PlatformError::io(op, error)
+    }
 }
 
 fn attributes(handle: HANDLE) -> io::Result<u32> {
@@ -384,13 +399,24 @@ impl Paths for WinPaths {
     }
 
     fn sync_file(&self, file: &File) -> Result<(), PlatformError> {
-        file.sync_all().map_err(|error| {
-            if is_code(&error, ERROR_INVALID_FUNCTION) || is_code(&error, ERROR_NOT_SUPPORTED) {
-                PlatformError::unsupported("FlushFileBuffers on this file system")
-            } else {
-                PlatformError::io("flush a file", error)
+        let flushed = match flush(file.as_raw_handle()) {
+            // FlushFileBuffers needs write access. A handle opened for reading is reopened for
+            // writing on the same file; the flush covers the file, whichever handle asks.
+            Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => {
+                // SAFETY: a valid file handle; the reopened handle is owned below.
+                owned(unsafe {
+                    ReOpenFile(
+                        file.as_raw_handle(),
+                        GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        0,
+                    )
+                })
+                .and_then(|handle| flush(raw(&handle)))
             }
-        })
+            result => result,
+        };
+        flushed.map_err(|error| flush_error(error, "flush a file"))
     }
 
     fn durable_rename(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
@@ -470,10 +496,13 @@ impl Paths for WinPaths {
         })
     }
 
-    fn sync_dir(&self, _dir: &Path) -> Result<(), PlatformError> {
-        Err(PlatformError::unsupported(
-            "a directory flush on Windows (4.8)",
-        ))
+    /// 4.8: `FlushFileBuffers` on the directory itself, opened for writing with
+    /// `FILE_FLAG_BACKUP_SEMANTICS`, which is how a directory handle is opened at all.
+    fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError> {
+        absolute("directory to flush", dir)?;
+        let handle = open(dir, GENERIC_WRITE, FILE_FLAG_BACKUP_SEMANTICS)
+            .map_err(|e| PlatformError::io("open the directory to flush", e))?;
+        flush(raw(&handle)).map_err(|error| flush_error(error, "flush a directory"))
     }
 
     fn long_paths(&self) -> LongPathSupport {

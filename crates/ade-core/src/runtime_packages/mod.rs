@@ -26,6 +26,7 @@ const INVENTORY: &str = "inventory.json";
 #[serde(rename_all = "snake_case")]
 pub enum Qualification {
     Linux,
+    Windows,
     Unqualified,
 }
 
@@ -102,6 +103,8 @@ impl Store {
     pub fn qualification() -> Qualification {
         match host_os() {
             HostOs::Linux => Qualification::Linux,
+            // ADE-276: zip packages, directory flushes and the free-space read exist there.
+            HostOs::Windows => Qualification::Windows,
             _ => Qualification::Unqualified,
         }
     }

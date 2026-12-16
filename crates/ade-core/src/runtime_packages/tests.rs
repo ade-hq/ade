@@ -473,3 +473,90 @@ fn releasing_the_slot_unlocks_even_when_a_duplicate_descriptor_remains_open() {
     drop(inherited);
     drop(next);
 }
+
+const WINDOWS_EXECUTABLE: &str = "bin/runtime.cmd";
+
+/// A stored zip holding one batch file, written field by field as the zip reader's tests do.
+fn zip_bundle(version: &str) -> Vec<u8> {
+    let name = WINDOWS_EXECUTABLE.as_bytes();
+    let data = format!("@echo off\r\necho {version}\r\n").into_bytes();
+    let mut crc = flate2::Crc::new();
+    crc.update(&data);
+    let sizes = [crc.sum(), data.len() as u32, data.len() as u32];
+    let mut out = Vec::new();
+    out.extend(0x0403_4b50u32.to_le_bytes());
+    // Version needed, flags, stored, time and date.
+    out.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    sizes
+        .iter()
+        .for_each(|value| out.extend(value.to_le_bytes()));
+    out.extend((name.len() as u16).to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out.extend(name);
+    out.extend(&data);
+    let central = out.len();
+    out.extend(0x0201_4b50u32.to_le_bytes());
+    // Made by and needed (MS-DOS, 2.0), flags, stored, time and date.
+    out.extend([20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    sizes
+        .iter()
+        .for_each(|value| out.extend(value.to_le_bytes()));
+    out.extend((name.len() as u16).to_le_bytes());
+    // Extra and comment lengths, disk, internal and external attributes, local header offset.
+    out.extend([0; 16]);
+    out.extend(name);
+    let central_size = out.len() - central;
+    out.extend(0x0605_4b50u32.to_le_bytes());
+    out.extend([0, 0, 0, 0, 1, 0, 1, 0]);
+    out.extend((central_size as u32).to_le_bytes());
+    out.extend((central as u32).to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
+/// The ordinary install path on Windows (ADE-276): a zip pin downloads, verifies, unpacks through
+/// the zip reader, flushes the files and directories, checks the volume's free space and
+/// publishes, twice over. The Linux rows above cover the same path there.
+#[tokio::test(flavor = "multi_thread")]
+async fn windows_installs_a_zip_package_through_the_store() {
+    if Store::qualification() != Qualification::Windows {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let platform = ade_platform::native(PlatformConfig {
+        root_override: Some(root.path().to_owned()),
+        instance_suffix: Some(Uuid::now_v7().simple().to_string()[16..].to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let store = Store::new(&platform);
+    let folder = store.directory(RUNTIME).unwrap();
+    for version in ["1", "2"] {
+        let bundle = zip_bundle(version);
+        let (mut url, worker) = fixture(bundle.clone(), Body::Full).await;
+        // The fixture serves any path; the name picks the zip reader.
+        url.set_path("/bundle.zip");
+        let pin = PackagePin {
+            os: HostOs::Windows,
+            executable: WINDOWS_EXECUTABLE.into(),
+            ..pin(version, url, &bundle)
+        };
+        let job = store.install(&Handle::current(), pin).unwrap();
+        let progress = complete(&job).await;
+        assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
+        assert_eq!(progress.downloaded_bytes, bundle.len() as u64);
+        worker.await.unwrap();
+
+        let staged = store.inventory(RUNTIME).unwrap().staged.unwrap();
+        assert_eq!(staged.version, version);
+        let installed = folder
+            .join("packages")
+            .join(staged.directory.to_string())
+            .join(WINDOWS_EXECUTABLE);
+        assert_eq!(
+            fs::read(installed).unwrap(),
+            format!("@echo off\r\necho {version}\r\n").into_bytes()
+        );
+        assert!(!folder.join("stage").exists());
+    }
+}

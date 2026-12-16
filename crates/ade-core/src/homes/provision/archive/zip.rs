@@ -6,7 +6,11 @@
 //! entries, no zip64, no encryption, no multi-disk archives. Every entry's local header must agree
 //! with its central record, its data must lie before the central directory, and no two entries may
 //! share bytes, so one archive has exactly one reading.
+//!
+//! The names are checked as Windows and macOS compare them before anything is written: two names
+//! that differ only in case would land in one place there, implicit parent folders included.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -87,6 +91,62 @@ fn component_ok(part: &str) -> bool {
     }
     let stem = part.split('.').next().unwrap_or(part).to_ascii_lowercase();
     !WINDOWS_DEVICE_NAMES.contains(&stem.trim_end())
+}
+
+/// A component as a case-insensitive file system compares it. Windows upcases each character and
+/// macOS folds case; folding through both refuses whatever either would treat as one name.
+fn folded(part: &str) -> String {
+    // A character whose mapping is longer than one keeps itself, as a file system's table does.
+    fn one(mut mapped: impl ExactSizeIterator<Item = char>, c: char) -> char {
+        if mapped.len() == 1 {
+            mapped.next().unwrap_or(c)
+        } else {
+            c
+        }
+    }
+    part.chars()
+        .map(|c| {
+            let lower = one(c.to_lowercase(), c);
+            one(lower.to_uppercase(), lower)
+        })
+        .collect()
+}
+
+/// Every place an archive writes, keyed as a case-insensitive file system sees it, with the
+/// spelling that first named it and whether it is a folder.
+#[derive(Default)]
+struct Places(HashMap<Vec<String>, (PathBuf, bool)>);
+
+impl Places {
+    /// Adds `relative` and each folder above it, refusing a second spelling of a place, a place
+    /// that is both a file and a folder, and a file named twice.
+    fn add(&mut self, relative: &Path, folder: bool) -> Result<(), ArchiveError> {
+        let parts: Vec<&str> = relative
+            .iter()
+            .map(|part| part.to_str().expect("archive names are UTF-8"))
+            .collect();
+        let mut key = Vec::with_capacity(parts.len());
+        let mut spelled = PathBuf::new();
+        for (index, part) in parts.iter().enumerate() {
+            key.push(folded(part));
+            spelled.push(part);
+            let is_folder = folder || index + 1 < parts.len();
+            match self.0.get(&key) {
+                None => {
+                    self.0.insert(key.clone(), (spelled.clone(), is_folder));
+                }
+                Some((first, _)) if *first != spelled => {
+                    return Err(bad("two names differ only in case"));
+                }
+                Some((_, was_folder)) if *was_folder != is_folder => {
+                    return Err(bad("a name is both a file and a folder"));
+                }
+                Some(_) if !is_folder => return Err(bad("an entry names a path twice")),
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The archive's name as a relative path, and whether it names a folder.
@@ -339,6 +399,18 @@ pub(crate) fn extract_zip<R: Read + Seek>(
     sorted.sort_unstable();
     if sorted.windows(2).any(|pair| pair[1].0 < pair[0].1) {
         return Err(bad("two entries share bytes"));
+    }
+    // Every name the archive keeps, links resolved within it included, stays apart from the others
+    // on a case-insensitive file system. Refused and skipped links write nothing.
+    let mut places = Places::default();
+    for entry in &entries {
+        if matches!(entry.kind, Kind::Link) && !matches!(rule.links, Links::WithinArchive) {
+            continue;
+        }
+        let (path, _) = entry_path(&entry.name)?;
+        if let Some(relative) = target(&path, rule)? {
+            places.add(&relative, matches!(entry.kind, Kind::Directory))?;
+        }
     }
 
     let mut total = 0u64;

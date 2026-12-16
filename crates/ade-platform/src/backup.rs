@@ -205,9 +205,9 @@ fn sync_path(paths: &dyn Paths, path: &Path) -> Result<(), PlatformError> {
     paths.sync_file(&file)
 }
 
-/// 4.9, NotDurable in step 6: repeat the durability step once. Linux and macOS flush the directory;
-/// Windows has no directory flush (`sync_dir` is Unsupported) and flushes the renamed file through
-/// a new write-through handle instead (4.8).
+/// 4.9, NotDurable in step 6: repeat the durability step once by flushing the directory. Where
+/// Windows' file system refuses that flush (`Unsupported`), the renamed file is flushed through a
+/// new write-through handle instead (4.8).
 fn repeat_durability(
     paths: &dyn Paths,
     dir: &Path,

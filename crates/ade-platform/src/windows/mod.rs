@@ -6,6 +6,7 @@ mod env;
 mod ipc;
 mod job;
 mod lifetime;
+mod machine;
 mod paths;
 mod pipe;
 mod pipes;
@@ -38,7 +39,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
         reason: "no sandbox on Windows until S9 qualifies one (contract section 7)",
     });
     Ok(Platform {
-        machine_load: Arc::new(crate::api::machine::UnsupportedMachineLoad),
+        machine_load: Arc::new(machine::WinMachineLoad),
         network: Arc::new(crate::api::network::UnsupportedNetwork),
         pty,
         processes,
