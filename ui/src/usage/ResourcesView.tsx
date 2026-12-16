@@ -1,4 +1,4 @@
-// «Ресурсы»: «Расход», «Модели» and «Нагрузка» under one switch
+// «Ресурсы»: «Расход», «Рейтинг моделей» and «Нагрузка» under one switch
 // (docs/contracts/usage.md 6.1, 6.3). The part, the scope, the period and the
 // dimension are in the address.
 import { Match, Show, Switch, createSignal, useContext } from "solid-js";

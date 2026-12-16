@@ -2,6 +2,7 @@
 
 mod fit;
 mod ollama;
+mod reviewed;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +139,7 @@ impl Registry {
             ram_available_bytes,
             vram_available_bytes,
             catalogue,
+            reviewed_catalogue: reviewed::CATALOGUE.clone(),
             job: state.job.clone(),
             problem: state.problem.clone(),
         }

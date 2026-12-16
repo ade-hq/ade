@@ -1022,7 +1022,7 @@ A loader that finds the file invalid at run time (a build that skipped the test)
 ### 6.1 Where the views live
 
 - Rail «Лимиты» (`section=limits`): the global view of section 2.
-- Rail «Ресурсы» (`section=resources`): a switch of three parts, «Расход», «Модели» and «Нагрузка» (`view=spend|models|load`, default `spend`). «Нагрузка» is the machine load card and its breakdown that the overview already shows (the `machine` topic, core-ipc 7.1, 7.3); it adds no wire.
+- Rail «Ресурсы» (`section=resources`): a switch of three parts, «Расход», «Рейтинг моделей» and «Нагрузка» (`view=spend|models|load`, default `spend`). The Spend breakdown names its grouping explicitly («По проектам», «По аккаунтам», «По моделям», «По ролям»). «Нагрузка» is the machine load card and its breakdown that the overview already shows (the `machine` topic, core-ipc 7.1, 7.3); it adds no wire.
 - Address parameters beside `section`, so a reload and the back gesture keep the view: `scope=<project id>` (a project's scope, from the overview's links), `period=24h|7d|30d` (default `7d`, or `YYYY-MM` for Spend), `by=project|account|matrix|model|task-kind|role` (default `project`, or `role` within a scope, or `model` within the scope of a single-agent project). The open row's detail stays in the current view state. Back closes the section as for other sections.
 - Project overview: the existing cards read the new operations (6.4). Their links open the rail sections with the project's `scope`.
 

@@ -63,6 +63,59 @@ pub struct CatalogueModel {
     pub manifest_digest: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CatalogueSource {
+    pub repository: String,
+    pub revision: String,
+    pub licence: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CatalogueFile {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CataloguePackage {
+    #[serde(flatten)]
+    pub source: CatalogueSource,
+    pub files: Vec<CatalogueFile>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FitProfile {
+    Gpu {
+        cards: u8,
+        vram_gib: u16,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        split_percent: Vec<u8>,
+    },
+    Ram {
+        ram_gib: u16,
+    },
+    Unified {
+        ram_gib: u16,
+    },
+    Server {
+        ram_gib: u16,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ReviewedModel {
+    pub name: String,
+    pub model: CatalogueSource,
+    pub variant: String,
+    pub context_tokens: u32,
+    pub profiles: Vec<FitProfile>,
+    pub packages: Vec<CataloguePackage>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryFit {
@@ -128,6 +181,8 @@ pub struct View {
     pub ram_available_bytes: Option<u64>,
     pub vram_available_bytes: Option<u64>,
     pub catalogue: Vec<CatalogueModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_catalogue: Vec<ReviewedModel>,
     pub job: Option<Job>,
     pub problem: Option<Problem>,
 }

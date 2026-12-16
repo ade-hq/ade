@@ -110,6 +110,104 @@ fn catalogue_compares_single_memory_pools_and_keeps_unknown_readings() {
     assert_eq!(fit(), MemoryFit::Fits);
 }
 
+#[test]
+fn reviewed_catalogue_keeps_shortlist_order_and_complete_weight_pins() {
+    use std::collections::HashSet;
+
+    use crate::wire::local_models::FitProfile;
+
+    fn hex(value: &str, length: usize) -> bool {
+        value.len() == length
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }
+
+    let models = Registry::default().view().reviewed_catalogue;
+    let source_count = serde_json::from_str::<Vec<serde_json::Value>>(reviewed::SOURCE)
+        .unwrap()
+        .len();
+    assert_eq!(
+        models.len(),
+        source_count,
+        "all bundled models pass the licence policy"
+    );
+    assert_eq!(
+        models
+            .iter()
+            .take(3)
+            .map(|model| model.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Qwen4-35B-A3B", "Qwen3.8-27B", "Inkling-2-Mini"]
+    );
+    let mut names = HashSet::new();
+    for model in &models {
+        assert!(names.insert(&model.name), "duplicate model {}", model.name);
+        assert!(hex(&model.model.revision, 40));
+        assert!(model.context_tokens >= 4096);
+        assert!(!model.profiles.is_empty());
+        assert!(model.packages.iter().any(|pack| !pack.optional));
+        for pack in &model.packages {
+            assert!(hex(&pack.source.revision, 40));
+            assert!(!pack.files.is_empty());
+            let mut paths = HashSet::new();
+            for file in &pack.files {
+                assert!(!file.path.is_empty() && paths.insert(&file.path));
+                assert!(file.bytes > 0 && hex(&file.sha256, 64));
+            }
+        }
+        for fit in &model.profiles {
+            if let FitProfile::Gpu {
+                cards,
+                vram_gib,
+                split_percent,
+            } = fit
+            {
+                assert!(*cards > 0 && *vram_gib > 0);
+                if !split_percent.is_empty() {
+                    assert_eq!(split_percent.len(), usize::from(*cards));
+                    assert!(split_percent.iter().all(|share| *share > 0));
+                    assert_eq!(
+                        split_percent.iter().copied().map(u16::from).sum::<u16>(),
+                        100
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(models[0].packages[0].files.len(), 3);
+    assert_eq!(
+        models[0].packages[0]
+            .files
+            .iter()
+            .map(|file| file.bytes)
+            .sum::<u64>(),
+        32_897_838_496
+    );
+    assert_eq!(models[2].packages[0].files.len(), 2);
+    assert!(models[2].packages[1].optional);
+    assert!(
+        Work::from_action(&Action::Pull {
+            tag: models[0].name.clone(),
+            model_store: None,
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn permissive_policy_checks_publishers_and_every_pack_including_sidecars() {
+    let mut model = reviewed::CATALOGUE[2].clone();
+    assert!(reviewed::is_permissive(&model));
+    for licence in ["", "AGPL-3.0-only", "CC-BY-NC-4.0", "other"] {
+        model.model.licence = licence.into();
+        assert!(!reviewed::is_permissive(&model), "{licence}");
+    }
+    model.model.licence = "Apache-2.0".into();
+    model.packages[1].source.licence = "other".into();
+    assert!(!reviewed::is_permissive(&model));
+}
+
 #[tokio::test]
 async fn unreadable_daemon_path_cannot_measure_an_unrelated_host_mount() {
     if host_os() != HostOs::Linux {

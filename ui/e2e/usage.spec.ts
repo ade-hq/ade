@@ -283,7 +283,9 @@ test.describe("every fold opens all it names", () => {
     await capture(page, info, "unallocated-coverage");
   });
 
-  test("«Модели»: every model and every kind", async ({ page }, info) => {
+  test("«Рейтинг моделей»: every model and every kind", async ({
+    page,
+  }, info) => {
     await open(page, "section=resources&view=models&data=worst");
     await page.getByRole("button", { name: /^Ещё 39 моделей$/ }).click();
     // 40 models, and one row per client whose model is not known.
@@ -556,10 +558,10 @@ for (const viewport of sizes) {
     }, info) => {
       const prices = new Set<string>();
       for (const [by, label] of [
-        ["project", "Проекты"],
-        ["account", "Аккаунты"],
-        ["model", "Модели"],
-        ["role", "Роли"],
+        ["project", "По проектам"],
+        ["account", "По аккаунтам"],
+        ["model", "По моделям"],
+        ["role", "По ролям"],
       ] as const) {
         await open(page, "section=resources");
         await page
@@ -623,7 +625,9 @@ for (const viewport of sizes) {
       await expect(page.locator(".usage-price")).not.toContainText("$");
     });
 
-    test("«Модели» without a rating, and one open", async ({ page }, info) => {
+    test("«Рейтинг моделей» without a rating, and one open", async ({
+      page,
+    }, info) => {
       await open(page, "section=resources&view=models");
       const text =
         "Рейтинга пока нет: adehq ещё не ведёт задачи и не знает, какие из них закрыла модель.";
@@ -741,11 +745,11 @@ for (const viewport of sizes) {
       await expect(
         page
           .getByRole("group", { name: "Разбивка" })
-          .getByRole("button", { name: "Проекты" }),
+          .getByRole("button", { name: "По проектам" }),
       ).toHaveCount(0);
       await overview();
       await page.getByRole("link", { name: "Все модели" }).click();
-      await expect(pressed(page, "Что показать")).toHaveText("Модели");
+      await expect(pressed(page, "Что показать")).toHaveText("Рейтинг моделей");
       await overview();
       await page.getByRole("link", { name: "Все лимиты" }).click();
       await expect(page).toHaveURL(/section=limits/);
@@ -809,7 +813,7 @@ for (const viewport of sizes) {
       await open(page, "section=resources&by=role");
       await page
         .getByRole("group", { name: "Разбивка" })
-        .getByRole("button", { name: "Роли", exact: true })
+        .getByRole("button", { name: "По ролям", exact: true })
         .focus();
       await page.keyboard.press("Tab");
       const first = opener(spendRows(page).first());
@@ -1868,7 +1872,7 @@ for (const viewport of sizes) {
       await expect(loading).toHaveCount(0);
 
       await setHeld(page, true);
-      await choose("Разбивка", "Аккаунты");
+      await choose("Разбивка", "По аккаунтам");
       await expect(row).toHaveCount(0);
       await expect(total).toHaveCount(0);
       await setHeld(page, false);
@@ -1882,8 +1886,8 @@ for (const viewport of sizes) {
       await setHeld(page, false);
       await expect(total).toBeVisible();
 
-      // «Модели» and «Лимиты» are no different.
-      await choose("Что показать", "Модели");
+      // «Рейтинг моделей» and «Лимиты» are no different.
+      await choose("Что показать", "Рейтинг моделей");
       await expect(page.locator(".section-empty")).toContainText("Моделей нет");
       await setHeld(page, true);
       await choose("Период", "30 д");
@@ -2016,7 +2020,7 @@ for (const viewport of sizes) {
       await switches.click();
       await page
         .getByRole("group", { name: "Разбивка" })
-        .getByRole("button", { name: "Модели", exact: true })
+        .getByRole("button", { name: "По моделям", exact: true })
         .click();
       await expect
         .poll(async () => (await asked(page, "usage.spend")).slice(1))
@@ -2040,20 +2044,20 @@ for (const viewport of sizes) {
       await expect(page.locator(".usage")).toBeVisible();
       await expect(pressed(page, "Что показать")).toHaveText("Расход");
       await expect(pressed(page, "Период")).toHaveText("30 д");
-      await expect(pressed(page, "Разбивка")).toHaveText("Модели");
+      await expect(pressed(page, "Разбивка")).toHaveText("По моделям");
       await expect
         .poll(() => asked(page, "usage.spend"))
         .toEqual([{ period: "30d", by: "model", limit }]);
 
       await page
         .getByRole("group", { name: "Что показать" })
-        .getByRole("button", { name: "Модели", exact: true })
+        .getByRole("button", { name: "Рейтинг моделей", exact: true })
         .click();
       await expect
         .poll(() => asked(page, "usage.models"))
         .toEqual([{ period: "30d" }]);
       await page.reload();
-      await expect(pressed(page, "Что показать")).toHaveText("Модели");
+      await expect(pressed(page, "Что показать")).toHaveText("Рейтинг моделей");
       await expect(pressed(page, "Период")).toHaveText("30 д");
     });
 

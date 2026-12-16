@@ -1133,7 +1133,7 @@
         await open("resources");
         await until("beta in «Расход»", () => usageRow("row", "beta"));
         await press("30 д", usageChoice("Период"));
-        await press("Модели", usageChoice("Разбивка"));
+        await press("По моделям", usageChoice("Разбивка"));
         const row = await until(`${usageModel} in «Расход»`, () =>
           usageRow("row", usageModel),
         );
@@ -1150,9 +1150,9 @@
         await shot("usage-spend-1440");
       },
     );
-    await check("«Модели» and «Нагрузка» open", async () => {
-      await press("Модели", usageChoice("Что показать"));
-      await until(`${usageModel} in «Модели»`, () =>
+    await check("«Рейтинг моделей» and «Нагрузка» open", async () => {
+      await press("Рейтинг моделей", usageChoice("Что показать"));
+      await until(`${usageModel} in «Рейтинг моделей»`, () =>
         usageRow("model", usageModel),
       );
       await shot("usage-models-1440");
@@ -1183,15 +1183,20 @@
           : null,
       );
       await press("24 ч", usageChoice("Период"));
-      await press("Роли", usageChoice("Разбивка"));
+      await press("По ролям", usageChoice("Разбивка"));
       await until("a role of beta", () =>
         usageView()?.querySelector('tr[data-row^="role:"]'),
       );
     });
-    await check("«Модели» keeps the scope and the period", async () => {
-      await press("Модели", usageChoice("Что показать"));
-      await until(`${usageModel} of beta`, () => usageRow("model", usageModel));
-    });
+    await check(
+      "«Рейтинг моделей» keeps the scope and the period",
+      async () => {
+        await press("Рейтинг моделей", usageChoice("Что показать"));
+        await until(`${usageModel} of beta`, () =>
+          usageRow("model", usageModel),
+        );
+      },
+    );
     // The page goes away here; its next ready starts this file again, and
     // `usageResumed` takes the scenario up.
     sessionStorage.setItem(
@@ -1225,26 +1230,29 @@
   }
 
   async function usageAfterReload(search) {
-    await check("a reload finds the same view of «Модели»", async () => {
-      await until(`${usageModel} of beta again`, () =>
-        usageRow("model", usageModel),
-      );
-      const found = [
-        location.search,
-        usageChosen("Что показать"),
-        usageChosen("Период"),
-        text(document.querySelector(".usage-scope-name")),
-      ];
-      const wanted = [search, "Модели", "24 ч", "beta"];
-      if (found.join() !== wanted.join())
-        throw new Error(`after the reload: ${found.join(", ")}`);
-      await press("Расход", usageChoice("Что показать"));
-      await until("a role of beta again", () =>
-        usageView()?.querySelector('tr[data-row^="role:"]'),
-      );
-      if (usageChosen("Разбивка") !== "Роли")
-        throw new Error(`«Расход» is split by ${usageChosen("Разбивка")}`);
-    });
+    await check(
+      "a reload finds the same view of «Рейтинг моделей»",
+      async () => {
+        await until(`${usageModel} of beta again`, () =>
+          usageRow("model", usageModel),
+        );
+        const found = [
+          location.search,
+          usageChosen("Что показать"),
+          usageChosen("Период"),
+          text(document.querySelector(".usage-scope-name")),
+        ];
+        const wanted = [search, "Рейтинг моделей", "24 ч", "beta"];
+        if (found.join() !== wanted.join())
+          throw new Error(`after the reload: ${found.join(", ")}`);
+        await press("Расход", usageChoice("Что показать"));
+        await until("a role of beta again", () =>
+          usageView()?.querySelector('tr[data-row^="role:"]'),
+        );
+        if (usageChosen("Разбивка") !== "По ролям")
+          throw new Error(`«Расход» is split by ${usageChosen("Разбивка")}`);
+      },
+    );
     await check("the two accounts leave", async () => {
       // The later runs choose among the accounts they know.
       await openSettings("accounts");

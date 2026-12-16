@@ -1938,6 +1938,7 @@ export type Local_models_view = {
   version: string | null;
   models: Local_models_installed_model[];
   catalogue: Local_models_catalogue_model[];
+  reviewed_catalogue?: Local_models_reviewed_model[];
   job: Local_models_job | null;
   problem: Local_models_problem | null;
   ram_available_bytes: number | null;
@@ -3617,6 +3618,15 @@ export type Local_models_catalogue_model = {
   fit: "unknown" | "fits" | "tight" | "insufficient";
 };
 
+export type Local_models_reviewed_model = {
+  name: string;
+  model: Local_models_catalogue_source;
+  variant: string;
+  context_tokens: number;
+  profiles: Local_models_fit_profile[];
+  packages: Local_models_catalogue_package[];
+};
+
 export type Local_models_job = {
   id: Common_Uuid7;
   kind: "pull" | "try" | "delete";
@@ -5143,6 +5153,40 @@ export type Common_UsageOutcomesAvailable = {
   min_coverage_percent: 80;
 };
 
+export type Local_models_catalogue_source = {
+  repository: string;
+  revision: string;
+  licence: string;
+};
+
+export type Local_models_fit_profile =
+  | {
+      kind: "gpu";
+      cards: number;
+      vram_gib: number;
+      split_percent?: number[];
+    }
+  | {
+      kind: "ram";
+      ram_gib: number;
+    }
+  | {
+      kind: "unified";
+      ram_gib: number;
+    }
+  | {
+      kind: "server";
+      ram_gib: number;
+    };
+
+export type Local_models_catalogue_package = {
+  repository: string;
+  revision: string;
+  licence: string;
+  files: Local_models_catalogue_file[];
+  optional?: boolean;
+};
+
 export type Common_ControlRequester =
   | {
       kind: "role";
@@ -5812,6 +5856,12 @@ export type Common_UsageMatrixCell = {
 export type Common_UsageKind = {
   source: "role_key";
   key: Common_Slug;
+};
+
+export type Local_models_catalogue_file = {
+  path: string;
+  bytes: number;
+  sha256: string;
 };
 
 export type Common_ControlTerms = {

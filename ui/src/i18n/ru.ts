@@ -3060,6 +3060,29 @@ export const ru: typeof en = {
     installed: "Установленные модели",
     empty: "Локальных моделей пока нет. Выберите модель из каталога ниже.",
     catalogue: "Каталог моделей",
+    catalogueMore: (count: number) => `Показать все модели (${count})`,
+    catalogueFewer: "Свернуть каталог",
+    ollamaCatalogue: "Библиотека Ollama",
+    variantSize: (size: string) => `${size} весов`,
+    maxContext: (tokens: string) => `Контекст модели до ${tokens} токенов`,
+    fitContext: (tokens: string) => `Оценка запуска при ${tokens} токенах`,
+    fitEstimate:
+      "Оценки рассчитаны на один запрос. Фактический расход памяти зависит от движка и настроек.",
+    oneGpu: (memory: string) => `Нужна 1 видеокарта с ${memory}`,
+    severalGpus: (cards: number, memory: string) =>
+      `Нужны ${counted(cards, {
+        one: "видеокарта",
+        few: "видеокарты",
+        many: "видеокарт",
+        other: "видеокарты",
+      })} по ${memory}`,
+    needsRam: (memory: string) => `Нужно ${memory} ОЗУ`,
+    needsUnified: (memory: string) => `Нужно ${memory} объединённой памяти`,
+    serverRam: (memory: string) => `Серверный класс · ${memory} ОЗУ`,
+    gpuSplit: (card: number, percent: number) => `GPU ${card} ${percent}%`,
+    modelCard: "Карточка издателя",
+    pinnedFiles: "Закреплённые файлы весов",
+    optionalFiles: (size: string) => `Дополнительные веса · ${size}`,
     catalogueInstalled: "Установлена",
     download: "Скачать",
     context: "Контекст",
@@ -3136,7 +3159,7 @@ export const ru: typeof en = {
     partsLabel: "Что показать",
     parts: {
       spend: "Расход",
-      models: "Модели",
+      models: "Рейтинг моделей",
       load: "Нагрузка",
     } satisfies Record<ResourcePart, string>,
     periodLabel: "Период",
@@ -3174,7 +3197,7 @@ export const ru: typeof en = {
       priceHint:
         "Суммы по ценам API недоступны: adehq хранит итоги по задачам без дат запросов.",
       scopeHint:
-        "Расход вне назначений по задачам не учитывается, в том числе работа PM, лидов и постоянных ролей.",
+        "Расход вне назначений по задачам не учитывается, в том числе работа ПМ, лидов и постоянных ролей.",
     },
     monthCoverage: {
       launchHistory:
@@ -3193,10 +3216,10 @@ export const ru: typeof en = {
     } satisfies Record<Period, string>,
     byLabel: "Разбивка",
     by: {
-      project: "Проекты",
-      account: "Аккаунты",
-      model: "Модели",
-      role: "Роли",
+      project: "По проектам",
+      account: "По аккаунтам",
+      model: "По моделям",
+      role: "По ролям",
     } satisfies Record<Dimension, string>,
     scope: "Проект",
     allProjects: "Все проекты",

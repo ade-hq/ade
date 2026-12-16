@@ -211,6 +211,13 @@
             "$ref": "#/$defs/catalogue_model"
           }
         },
+        "reviewed_catalogue": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reviewed_model"
+          },
+          "minItems": 1
+        },
         "job": {
           "anyOf": [
             {
@@ -355,6 +362,222 @@
         "manifest_digest",
         "memory_bytes",
         "fit"
+      ],
+      "additionalProperties": false
+    },
+    "catalogue_source": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "licence": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "repository",
+        "revision",
+        "licence"
+      ],
+      "additionalProperties": false
+    },
+    "catalogue_file": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "path",
+        "bytes",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "catalogue_package": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "licence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogue_file"
+          },
+          "minItems": 1
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repository",
+        "revision",
+        "licence",
+        "files"
+      ],
+      "additionalProperties": false
+    },
+    "fit_profile": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "gpu"
+            },
+            "cards": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 255
+            },
+            "vram_gib": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "split_percent": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "minItems": 2
+            }
+          },
+          "required": [
+            "kind",
+            "cards",
+            "vram_gib"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "ram"
+            },
+            "ram_gib": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "kind",
+            "ram_gib"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "unified"
+            },
+            "ram_gib": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "kind",
+            "ram_gib"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "server"
+            },
+            "ram_gib": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "kind",
+            "ram_gib"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "reviewed_model": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "$ref": "#/$defs/catalogue_source"
+        },
+        "variant": {
+          "type": "string",
+          "minLength": 1
+        },
+        "context_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fit_profile"
+          },
+          "minItems": 1
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogue_package"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "name",
+        "model",
+        "variant",
+        "context_tokens",
+        "profiles",
+        "packages"
       ],
       "additionalProperties": false
     },

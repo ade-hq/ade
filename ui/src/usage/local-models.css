@@ -66,6 +66,29 @@
   overflow-wrap: normal;
 }
 
+.local-models-review summary {
+  cursor: pointer;
+  overflow-wrap: normal;
+}
+
+.local-models-review summary > span {
+  display: block;
+  margin-block-start: var(--space-1);
+}
+
+.local-models-review summary > .local-models-metadata {
+  display: flex;
+}
+
+.local-models-review-detail {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--canvas);
+}
+
 .local-models-store,
 .local-models-prompt,
 .local-models-confirm {

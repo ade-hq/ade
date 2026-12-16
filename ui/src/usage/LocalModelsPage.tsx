@@ -12,8 +12,10 @@ import {
 import { ErrorMessage, useCore } from "../core/parts";
 import type { Args, Result } from "../ipc/wire";
 import type {
+  Local_models_fit_profile as FitProfile,
   Local_models_job as Job,
   Local_models_problem as Problem,
+  Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import "./local-models.css";
@@ -39,6 +41,140 @@ function size(bytes: number): string {
     unitDisplay: "short",
     maximumFractionDigits: 1,
   }).format(value);
+}
+
+function fitLabel(profile: FitProfile): string {
+  switch (profile.kind) {
+    case "gpu":
+      return profile.cards === 1
+        ? text.oneGpu(text.gib(String(profile.vram_gib)))
+        : text.severalGpus(profile.cards, text.gib(String(profile.vram_gib)));
+    case "ram":
+      return text.needsRam(text.gib(String(profile.ram_gib)));
+    case "unified":
+      return text.needsUnified(text.gib(String(profile.ram_gib)));
+    case "server":
+      return text.serverRam(text.gib(String(profile.ram_gib)));
+  }
+}
+
+function packageSize(pack: ReviewedModel["packages"][number]): number {
+  return pack.files.reduce((total, file) => total + file.bytes, 0);
+}
+
+function ReviewedModelItem(props: { model: ReviewedModel }) {
+  const model = () => props.model;
+  const primaryFit = () => model().profiles[0];
+  const requiredSize = () =>
+    model().packages.reduce(
+      (total, pack) => total + (pack.optional ? 0 : packageSize(pack)),
+      0,
+    );
+  return (
+    <li>
+      <details class="local-models-review">
+        <summary>
+          <strong>{model().name}</strong>
+          <span class="local-models-metadata muted">
+            <span>{model().variant}</span>
+            <span>{model().model.licence}</span>
+            <span>{text.variantSize(size(requiredSize()))}</span>
+          </span>
+          <Show when={primaryFit()}>
+            {(fit) => <span>{fitLabel(fit())}</span>}
+          </Show>
+        </summary>
+        <div class="local-models-review-detail">
+          <p>
+            {text.maxContext(
+              model().context_tokens.toLocaleString(strings.locale),
+            )}
+          </p>
+          <div>
+            <strong>
+              {text.fitContext((4096).toLocaleString(strings.locale))}
+            </strong>
+            <For each={model().profiles}>
+              {(fit) => (
+                <p>
+                  {fitLabel(fit)}
+                  <Show when={fit.kind === "gpu" && fit.split_percent}>
+                    {(split) => (
+                      <>
+                        {" · "}
+                        <span class="muted">{textSplit(split())}</span>
+                      </>
+                    )}
+                  </Show>
+                </p>
+              )}
+            </For>
+          </div>
+          <p>
+            <a
+              href={`https://huggingface.co/${model().model.repository}/blob/${model().model.revision}/README.md`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {text.modelCard}
+            </a>
+          </p>
+          <For each={model().packages}>
+            {(pack) => (
+              <p>
+                <a
+                  href={`https://huggingface.co/${pack.repository}/tree/${pack.revision}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {pack.optional
+                    ? text.optionalFiles(size(packageSize(pack)))
+                    : text.pinnedFiles}
+                </a>
+                <span class="muted"> · {pack.licence}</span>
+              </p>
+            )}
+          </For>
+        </div>
+      </details>
+    </li>
+  );
+}
+
+function textSplit(split: number[]): string {
+  return split
+    .map((percent, index) => text.gpuSplit(index + 1, percent))
+    .join(", ");
+}
+
+function ReviewedCatalogue(props: { models: ReviewedModel[] }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const featured = 3;
+  const shown = () =>
+    expanded() ? props.models : props.models.slice(0, featured);
+  return (
+    <section class="card local-models-list" aria-labelledby="reviewed-models">
+      <h3 id="reviewed-models">{text.catalogue}</h3>
+      <p class="muted">{text.fitEstimate}</p>
+      <ul id="reviewed-model-list">
+        <For each={shown()}>
+          {(model) => <ReviewedModelItem model={model} />}
+        </For>
+      </ul>
+      <Show when={props.models.length > featured}>
+        <button
+          type="button"
+          aria-expanded={expanded() ? "true" : "false"}
+          aria-controls="reviewed-model-list"
+          onClick={() => setExpanded(!expanded())}
+        >
+          {expanded()
+            ? text.catalogueFewer
+            : text.catalogueMore(props.models.length)}
+        </button>
+      </Show>
+    </section>
+  );
 }
 
 function problemText(problem: Problem): string {
@@ -166,6 +302,14 @@ export function LocalModelsPage(props: { title: string }) {
   let revision = 0;
   onCleanup(() => revision++);
 
+  function updateView(next: View) {
+    setView((current) =>
+      current?.reviewed_catalogue
+        ? { ...next, reviewed_catalogue: current.reviewed_catalogue }
+        : next,
+    );
+  }
+
   async function act(action: Action) {
     if (!core || pending()) return;
     const current = ++revision;
@@ -174,7 +318,7 @@ export function LocalModelsPage(props: { title: string }) {
     setPollFailure(undefined);
     try {
       const result = await core.localModelsAction(action);
-      if (current === revision) setView(result);
+      if (current === revision) updateView(result);
     } catch (cause) {
       if (current === revision) setActionFailure({ cause });
     } finally {
@@ -205,7 +349,7 @@ export function LocalModelsPage(props: { title: string }) {
       try {
         const result = await core.localModels();
         if (!disposed && current === revision && !pending()) {
-          setView(result);
+          updateView(result);
           setPollFailure(undefined);
         }
       } catch (cause) {
@@ -245,6 +389,9 @@ export function LocalModelsPage(props: { title: string }) {
           {props.title}
         </h2>
       </div>
+      <Show when={view()?.reviewed_catalogue}>
+        {(models) => <ReviewedCatalogue models={models()} />}
+      </Show>
       <section
         class="card local-models-runtime"
         aria-labelledby="local-models-runtime"
@@ -444,7 +591,7 @@ export function LocalModelsPage(props: { title: string }) {
           class="card local-models-list"
           aria-labelledby="local-models-catalogue"
         >
-          <h3 id="local-models-catalogue">{text.catalogue}</h3>
+          <h3 id="local-models-catalogue">{text.ollamaCatalogue}</h3>
           <p class="local-models-metadata muted">
             <span>
               {text.availableRam(memorySize(view()?.ram_available_bytes))}

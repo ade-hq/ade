@@ -21,6 +21,16 @@ const catalogue = JSON.parse(
   ),
 ) as Omit<View["catalogue"][number], "fit">[];
 
+const reviewedCatalogue = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/src/local_models/reviewed-catalogue.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as NonNullable<View["reviewed_catalogue"]>;
+
 const sizes = [
   { width: 390, height: 844 },
   { width: 1024, height: 900 },
@@ -28,7 +38,12 @@ const sizes = [
   { width: 1440, height: 900 },
 ] as const;
 
-function bridge(setup: FixtureBuild & { catalogue: typeof catalogue }) {
+function bridge(
+  setup: FixtureBuild & {
+    catalogue: typeof catalogue;
+    reviewedCatalogue: typeof reviewedCatalogue;
+  },
+) {
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
   const started = "2026-12-15T02:00:00.000Z";
   const limits = {
@@ -79,6 +94,7 @@ function bridge(setup: FixtureBuild & { catalogue: typeof catalogue }) {
             ? "tight"
             : "fits",
     })),
+    reviewed_catalogue: setup.reviewedCatalogue,
     job: null,
     problem: null,
   };
@@ -286,6 +302,84 @@ async function capture(
   }
 }
 
+async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
+  const name = english ? "Model catalogue" : "Каталог моделей";
+  const rail = english ? "Local models" : "Локальные модели";
+  const fit = english
+    ? "Needs 2 GPUs with 24 GiB each"
+    : "Нужны 2 видеокарты по 24 ГиБ";
+  const catalogue = page.getByRole("region", { name, exact: true });
+  const rows = catalogue.getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  const summaries = rows.locator("summary");
+  await expect(summaries.locator("strong")).toHaveText([
+    "Qwen4-35B-A3B",
+    "Qwen3.8-27B",
+    "Inkling-2-Mini",
+  ]);
+  const first = summaries.first();
+  await expect(first.getByText(fit, { exact: true })).toBeVisible();
+  const detail = rows.first().locator(".local-models-review-detail");
+  await expect(detail).toBeHidden();
+  await first.click();
+  await expect(
+    detail.getByText("GPU 1 60%, GPU 2 40%", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    detail.getByRole("link", {
+      name: english ? "Pinned weight files" : "Закреплённые файлы весов",
+    }),
+  ).toHaveAttribute("href", /\/tree\/[0-9a-f]{40}$/);
+  expect(
+    await summaries.evaluateAll((items) =>
+      items.every((item) => item.scrollWidth <= item.clientWidth),
+    ),
+  ).toBe(true);
+  await capture(page, info, english ? "en-fit-detail" : "ru-fit-detail", rail);
+  await first.click();
+  if (page.viewportSize()?.width === 390) {
+    const all = catalogue.getByRole("button", {
+      name: english ? "Show all 16 models" : "Показать все модели (16)",
+    });
+    await all.click();
+    await expect(rows).toHaveCount(16);
+    await expect(rows.last()).toContainText("GLM-5.3-Flash");
+    await catalogue
+      .getByRole("button", {
+        name: english ? "Show fewer models" : "Свернуть каталог",
+      })
+      .click();
+    await expect(rows).toHaveCount(3);
+  }
+}
+
+async function checkResources(page: Page, info: TestInfo, english: boolean) {
+  const name = english ? "Resources" : "Ресурсы";
+  const resources = page.locator('[data-section="resources"]');
+  await expect(resources.getByRole("heading", { name })).toBeVisible();
+  await expect(
+    resources
+      .getByRole("group", {
+        name: english ? "What to show" : "Что показать",
+      })
+      .getByRole("button", {
+        name: english ? "Model ranking" : "Рейтинг моделей",
+        exact: true,
+      }),
+  ).toBeVisible();
+  await expect(
+    resources
+      .getByRole("group", {
+        name: english ? "Breakdown" : "Разбивка",
+      })
+      .getByRole("button", {
+        name: english ? "By model" : "По моделям",
+        exact: true,
+      }),
+  ).toBeVisible();
+  await capture(page, info, english ? "en-resources" : "ru-resources", name);
+}
+
 test("a Resources bookmark opens the new Local Models route", async ({
   page,
 }) => {
@@ -307,7 +401,9 @@ for (const viewport of sizes) {
     page,
   }, info) => {
     await page.setViewportSize(viewport);
-    await addCoreBridge(page, bridge, { catalogue });
+    await page.goto("/?section=resources");
+    await checkResources(page, info, false);
+    await addCoreBridge(page, bridge, { catalogue, reviewedCatalogue });
     await page.goto("/?section=resources");
     const resources = page.locator('[data-section="resources"]');
     await expect(
@@ -338,6 +434,7 @@ for (const viewport of sizes) {
       pageBody.getByRole("heading", { level: 2, name: "Локальные модели" }),
     ).toBeFocused();
     await expect(pageBody.getByText("Ollama не запущена")).toBeVisible();
+    await checkCatalogue(page, info, false);
     await expect(
       pageBody.getByRole("group", { name: "Что показать" }),
     ).toHaveCount(0);
@@ -359,7 +456,9 @@ for (const viewport of sizes) {
     await expect(
       pageBody.getByRole("button", { name: "Не использовать в adehq" }),
     ).toBeVisible();
-    const modelList = pageBody.getByRole("region", { name: "Каталог моделей" });
+    const modelList = pageBody.getByRole("region", {
+      name: "Библиотека Ollama",
+    });
     const row = (tag: string) =>
       modelList.getByRole("listitem").filter({
         has: page.getByRole("link", { name: tag, exact: true }),
@@ -420,7 +519,9 @@ for (const viewport of sizes) {
     await page.addInitScript(() => {
       localStorage.setItem("ade.ui.language.v1", "en");
     });
-    await addCoreBridge(page, bridge, { catalogue });
+    await page.goto("/?section=resources");
+    await checkResources(page, info, true);
+    await addCoreBridge(page, bridge, { catalogue, reviewedCatalogue });
     await page.goto("/?section=local-models");
     const pageBody = page.locator('[data-section="local-models"]');
     await expect(
@@ -430,6 +531,7 @@ for (const viewport of sizes) {
       pageBody.getByRole("region", { name: "Engines", exact: true }),
     ).toBeVisible();
     await expect(pageBody.getByText("Ollama isn’t running")).toBeVisible();
+    await checkCatalogue(page, info, true);
     await pageBody.getByRole("button", { name: "Check again" }).click();
     await pageBody
       .getByRole("button", { name: "Connect", exact: true })
@@ -438,7 +540,7 @@ for (const viewport of sizes) {
       pageBody.getByRole("region", { name: "Installed models" }),
     ).toContainText("smollm2:135m");
     await expect(
-      pageBody.getByRole("region", { name: "Model catalogue" }),
+      pageBody.getByRole("region", { name: "Ollama library" }),
     ).toBeVisible();
     await capture(page, info, "en-connected", "Local models");
   });
