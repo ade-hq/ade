@@ -228,8 +228,13 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("worst-role-terminal", ".role-view-terminal .terminal-screen", {
     scroll: width === 390,
   });
-  const dialogue = await requireView(".role-views button:nth-of-type(2)");
-  dialogue.click();
+  const dialogue = await until(
+    "the dialogue panel or its toggle",
+    () =>
+      visible(".role-view-dialogue:not([hidden])") ??
+      visible(".role-views button:nth-of-type(2)"),
+  );
+  if (dialogue instanceof HTMLButtonElement) dialogue.click();
   await requireText(".role-view-dialogue", "Focus stays on Reset.");
   await capture("worst-role-dialogue", ".role-view-dialogue:not([hidden])", {
     scroll: width === 390,
