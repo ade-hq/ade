@@ -177,7 +177,7 @@ impl LoginKeychain {
                 thread::Builder::new()
                     .name("ade-login-keychain".into())
                     .spawn(move || {
-                        let _prompt_gate =
+                        let prompt_gate =
                             PROMPT_GATE.write().unwrap_or_else(|err| err.into_inner());
                         if Instant::now() < deadline {
                             let result = store.open().and_then(|(keychain, _)| {
@@ -186,6 +186,8 @@ impl LoginKeychain {
                                 }
                                 autoreleasepool(|_| action(keychain))
                             });
+                            // A caller can start a silent operation as soon as it receives this.
+                            drop(prompt_gate);
                             let _ = send.send(result);
                         }
                     })
@@ -481,11 +483,16 @@ mod tests {
                 .prompt_user(false)
                 .create(&path)
                 .expect("create disposable keychain");
-            Self {
+            let mut fixture = Self {
                 store: LoginKeychain { path: Some(path) },
                 handle,
                 dir,
-            }
+            };
+            fixture
+                .handle
+                .unlock(Some(&credential))
+                .expect("unlock disposable keychain");
+            fixture
         }
 
         fn lock(&self) {
