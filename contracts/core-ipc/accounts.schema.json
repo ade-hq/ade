@@ -3,6 +3,665 @@
   "$id": "https://ade.invalid/core-ipc/v1/accounts.schema.json",
   "title": "Accounts registry operations (optional accounts feature)",
   "$defs": {
+    "import_account_choice": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "label": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "skip": {
+          "type": "boolean"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/AccountKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overage": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/AccountOverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ceiling": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "make_default": {
+          "type": "boolean"
+        },
+        "reviewed": {
+          "type": "boolean"
+        },
+        "replacement": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_pin_choice": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "skip": {
+          "type": "boolean"
+        },
+        "apply": {
+          "type": "boolean"
+        },
+        "reduced": {
+          "type": "boolean"
+        },
+        "share": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_role_choice": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "skip": {
+          "type": "boolean"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_choices": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_account_choice"
+          }
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_pin_choice"
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_role_choice"
+          }
+        },
+        "holds_reviewed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_preview_args": {
+      "type": "object",
+      "required": [
+        "accounts_path",
+        "compact_path"
+      ],
+      "properties": {
+        "previous_preview_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "accounts_path": {
+          "$ref": "common.schema.json#/$defs/DisplayPath"
+        },
+        "compact_path": {
+          "$ref": "common.schema.json#/$defs/DisplayPath"
+        },
+        "choices": {
+          "$ref": "#/$defs/import_choices"
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_token_args": {
+      "type": "object",
+      "required": [
+        "preview_id"
+      ],
+      "properties": {
+        "preview_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_account_row": {
+      "type": "object",
+      "required": [
+        "source_id",
+        "label",
+        "client",
+        "home",
+        "disposition",
+        "issue",
+        "review",
+        "replacement_required",
+        "paused",
+        "kind",
+        "overage",
+        "current_ceiling",
+        "reserve_ceiling",
+        "switch_ceiling",
+        "ceiling",
+        "is_default"
+      ],
+      "properties": {
+        "source_id": { "type": "string" },
+        "label": {
+          "type": "string"
+        },
+        "client": {
+          "anyOf": [
+            { "$ref": "common.schema.json#/$defs/AccountClient" },
+            { "type": "null" }
+          ]
+        },
+        "home": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/DisplayPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disposition": {
+          "type": "string"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review": {
+          "type": "boolean"
+        },
+        "replacement_required": {
+          "type": "boolean"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/AccountKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overage": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/AccountOverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_ceiling": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reserve_ceiling": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "switch_ceiling": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ceiling": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_default": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_pin_row": {
+      "type": "object",
+      "required": [
+        "name",
+        "project_id",
+        "disposition",
+        "issue",
+        "original",
+        "reduced",
+        "current",
+        "current_share",
+        "share"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disposition": {
+          "type": "string"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "original": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reduced": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "current": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "current_share": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "share": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_role_row": {
+      "type": "object",
+      "required": [
+        "title",
+        "session_id",
+        "project_id",
+        "key",
+        "seat",
+        "disposition",
+        "issue",
+        "suggested_account",
+        "selected_account",
+        "effort_deferred"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "common.schema.json#/$defs/ControlSet"
+        },
+        "disposition": {
+          "type": "string"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suggested_account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selected_account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effort_deferred": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_preview_result": {
+      "type": "object",
+      "required": [
+        "preview_id",
+        "ready",
+        "accounts",
+        "pins",
+        "roles",
+        "projects",
+        "account_options"
+      ],
+      "properties": {
+        "preview_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_account_row"
+          }
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_pin_row"
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_role_row"
+          }
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "common.schema.json#/$defs/Uuid7"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "account_options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "selection",
+              "label",
+              "client",
+              "home"
+            ],
+            "properties": {
+              "selection": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "client": {
+                "$ref": "common.schema.json#/$defs/AccountClient"
+              },
+              "home": {
+                "$ref": "common.schema.json#/$defs/DisplayPath"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_receipt": {
+      "type": "object",
+      "required": [
+        "accounts",
+        "pins",
+        "roles"
+      ],
+      "properties": {
+        "accounts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pins": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "roles": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_preview_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.import.preview"
+        },
+        "args": {
+          "$ref": "#/$defs/import_preview_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "import_preview_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/import_preview_result"
+        }
+      }
+    },
+    "import_confirm_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.import.confirm"
+        },
+        "args": {
+          "$ref": "#/$defs/import_token_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "import_confirm_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/import_receipt"
+        }
+      }
+    },
+    "import_cancel_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.import.cancel"
+        },
+        "args": {
+          "$ref": "#/$defs/import_token_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "import_cancel_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
     "generator_get_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

@@ -86,6 +86,9 @@ requests! {
     AccountProbeHome(Call<accounts::ProbeHomeArgs>) => "account.probe_home", "accounts", "probe_home_request";
     AccountList(Call<accounts::ListArgs>) => "account.list", "accounts", "list_request";
     AccountRegister(IdempotentCall<accounts::RegisterArgs>) => "account.register", "accounts", "register_request";
+    AccountImportPreview(Call<accounts::ImportPreviewArgs>) => "account.import.preview", "accounts", "import_preview_request";
+    AccountImportConfirm(Call<accounts::ImportTokenArgs>) => "account.import.confirm", "accounts", "import_confirm_request";
+    AccountImportCancel(Call<accounts::ImportTokenArgs>) => "account.import.cancel", "accounts", "import_cancel_request";
     AccountCreate(IdempotentCall<accounts::CreateArgs>) => "account.create", "accounts", "create_request";
     AccountUpdate(Call<accounts::UpdateArgs>) => "account.update", "accounts", "update_request";
     AccountGeneratorGet(Call<accounts::GeneratorGetArgs>) => "account.generator.get", "accounts", "generator_get_request";

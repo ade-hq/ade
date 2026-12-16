@@ -27,6 +27,8 @@ import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { AccountImport } from "./AccountImport";
+import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { createInstallClient } from "./InstallClient";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
@@ -115,6 +117,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </button>
       </div>
       <p class="muted">{text.lead}</p>
+      <Show when={canPickFolder()}>
+        <AccountImport actions={props.actions} />
+      </Show>
       <Show when={detecting()}>
         <p class="core-progress" role="status">
           {text.detecting}

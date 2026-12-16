@@ -364,6 +364,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         },
       };
     },
+    importPreview: (args) => live().request("account.import.preview", args),
+    importConfirm: (args) => live().request("account.import.confirm", args),
+    importCancel: (args) => live().request("account.import.cancel", args),
     probeHome: (args) => live().request("account.probe_home", args),
     generatorOptions: (args) => live().request("account.generator.get", args),
     generatorPreview: (args) =>

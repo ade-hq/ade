@@ -299,6 +299,15 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/list_response" => {
             round_trip::<Success<accounts::ListResult>>(example)
         }
+        "accounts.schema.json#/$defs/import_preview_response" => {
+            round_trip::<Success<accounts::ImportPreview>>(example)
+        }
+        "accounts.schema.json#/$defs/import_confirm_response" => {
+            round_trip::<Success<accounts::ImportReceipt>>(example)
+        }
+        "accounts.schema.json#/$defs/import_cancel_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
         "accounts.schema.json#/$defs/register_response" => {
             round_trip::<Success<accounts::RegisterResult>>(example)
         }

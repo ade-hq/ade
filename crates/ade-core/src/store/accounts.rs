@@ -403,29 +403,7 @@ impl Store {
         settings: &AccountProjectSettings,
     ) -> Result<(), StoreError> {
         let tx = self.connection.transaction()?;
-        let project = &settings.project_id;
-        tx.execute(
-            "INSERT INTO project_account_settings (project_id, auto_move, limit_share_percent)
-             VALUES (?1, ?2, ?3) ON CONFLICT (project_id) DO UPDATE SET
-             auto_move = excluded.auto_move, limit_share_percent = excluded.limit_share_percent",
-            params![project, settings.auto_move, settings.limit_share_percent],
-        )?;
-        tx.execute(
-            "DELETE FROM project_accounts WHERE project_id = ?1",
-            [project],
-        )?;
-        for (position, entry) in (0_i64..).zip(&settings.allowed) {
-            tx.execute(
-                "INSERT INTO project_accounts (project_id, account_id, position, spend_cap)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    project,
-                    entry.account_id,
-                    position,
-                    entry.spend_cap.as_ref().map(to_json).transpose()?
-                ],
-            )?;
-        }
+        replace_project_accounts(&tx, settings)?;
         tx.commit()?;
         Ok(())
     }
@@ -456,6 +434,36 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(super) fn replace_project_accounts(
+    connection: &Connection,
+    settings: &AccountProjectSettings,
+) -> Result<(), StoreError> {
+    let project = &settings.project_id;
+    connection.execute(
+        "INSERT INTO project_account_settings (project_id, auto_move, limit_share_percent)
+         VALUES (?1, ?2, ?3) ON CONFLICT (project_id) DO UPDATE SET
+         auto_move = excluded.auto_move, limit_share_percent = excluded.limit_share_percent",
+        params![project, settings.auto_move, settings.limit_share_percent],
+    )?;
+    connection.execute(
+        "DELETE FROM project_accounts WHERE project_id = ?1",
+        [project],
+    )?;
+    for (position, entry) in (0_i64..).zip(&settings.allowed) {
+        connection.execute(
+            "INSERT INTO project_accounts (project_id, account_id, position, spend_cap)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                project,
+                entry.account_id,
+                position,
+                entry.spend_cap.as_ref().map(to_json).transpose()?
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn set_terminal_accounts(
