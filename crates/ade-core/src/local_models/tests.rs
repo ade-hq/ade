@@ -88,6 +88,7 @@ fn fixture_registry(ollama: Ollama) -> Registry {
 #[test]
 fn catalogue_compares_single_memory_pools_and_keeps_unknown_readings() {
     use crate::wire::local_models::MemoryFit;
+    use ade_platform::GpuMemory;
 
     let registry = Registry::default();
     let fit = || {
@@ -103,35 +104,68 @@ fn catalogue_compares_single_memory_pools_and_keeps_unknown_readings() {
     assert_eq!(fit(), MemoryFit::Unknown);
     registry.lock().memory = InferenceMemory {
         ram_available_bytes: Some(3 * GIB),
-        gpu_available_bytes: vec![3 * GIB],
+        gpus: vec![GpuMemory {
+            total_bytes: 6 * GIB,
+            available_bytes: 3 * GIB,
+        }],
     };
     assert_eq!(fit(), MemoryFit::Insufficient);
-    registry.lock().memory.gpu_available_bytes = vec![5 * GIB];
+    registry.lock().memory.gpus[0].available_bytes = 5 * GIB;
     assert_eq!(fit(), MemoryFit::Fits);
 }
 
 #[test]
 fn reviewed_fit_checks_each_card_and_accepts_an_alternative() {
     use crate::wire::local_models::MemoryFit::{Fits, Insufficient, Tight, Unknown};
+    use ade_platform::GpuMemory;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+    const RX_TOTAL: u64 = 25_753_026_560;
+    const RX_FREE: u64 = 25_556_414_464;
+    const RX_DESKTOP_FREE: u64 = 22_979_166_208;
     let registry = Registry::default();
     for (cards, expected) in [
         (vec![], Unknown),
-        (vec![24], Insufficient),
-        (vec![24, 24], Tight),
-        (vec![16, 32], Insufficient),
-        (vec![24, 30], Tight),
-        (vec![30, 30], Fits),
-        (vec![48], Tight),
-        (vec![64], Fits),
+        (vec![(RX_TOTAL, RX_FREE)], Insufficient),
+        (vec![(RX_TOTAL, RX_TOTAL); 2], Fits),
+        (
+            vec![(RX_TOTAL, RX_FREE), (RX_TOTAL, RX_DESKTOP_FREE)],
+            Tight,
+        ),
+        (
+            vec![(RX_TOTAL, 18 * GIB), (RX_TOTAL, RX_FREE)],
+            Insufficient,
+        ),
+        (
+            vec![(16 * GIB, 16 * GIB), (32 * GIB, 32 * GIB)],
+            Insufficient,
+        ),
+        (vec![(48 * GIB, 43 * GIB)], Tight),
+        (vec![(48 * GIB, 48 * GIB)], Fits),
     ] {
         registry.lock().memory = InferenceMemory {
             ram_available_bytes: Some(128 * GIB),
-            gpu_available_bytes: cards.into_iter().map(|gib| gib * GIB).collect(),
+            gpus: cards
+                .into_iter()
+                .map(|(total_bytes, available_bytes)| GpuMemory {
+                    total_bytes,
+                    available_bytes,
+                })
+                .collect(),
         };
-        assert_eq!(registry.view().reviewed_fit["Qwen4-35B-A3B"], expected);
+        assert_eq!(registry.view().reviewed_fit["Qwen4-35B-A3B"].fit, expected);
     }
+
+    registry.lock().memory.gpus = vec![GpuMemory {
+        total_bytes: RX_TOTAL,
+        available_bytes: RX_FREE,
+    }];
+    let snapshot = registry.view();
+    assert_eq!(snapshot.reviewed_fit["Qwen3.8-27B"].fit, Fits);
+    assert_eq!(
+        snapshot.reviewed_fit["Qwen4-35B-A3B"].placements,
+        [Insufficient, Insufficient]
+    );
 }
 
 #[test]

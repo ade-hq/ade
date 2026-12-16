@@ -54,8 +54,8 @@ pub use desktop::{
 };
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use host::{
-    HostOs, InferenceMemory, covering_mount, host_os, inference_memory, is_runnable_file,
-    link_executable, replace_process, restrict_to_owner,
+    GpuMemory, HostOs, InferenceMemory, covering_mount, host_os, inference_memory,
+    is_runnable_file, link_executable, replace_process, restrict_to_owner,
 };
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;

@@ -140,6 +140,18 @@ pub enum MemoryFit {
     Insufficient,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct ReviewedFit {
+    pub fit: MemoryFit,
+    pub placements: Vec<MemoryFit>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GpuMemory {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Problem {
@@ -198,7 +210,9 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviewed_catalogue: Vec<ReviewedModel>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub reviewed_fit: BTreeMap<String, MemoryFit>,
+    pub reviewed_fit: BTreeMap<String, ReviewedFit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpu_memory: Vec<GpuMemory>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licence_exclusions: Vec<LicenceExclusion>,
     pub job: Option<Job>,

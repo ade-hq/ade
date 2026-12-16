@@ -1,55 +1,76 @@
-use crate::wire::local_models::{FitProfile, MemoryFit};
+use crate::wire::local_models::{FitProfile, GpuMemory, MemoryFit, ReviewedFit};
 
 const GIB: u64 = 1024 * 1024 * 1024;
+// The driver may reserve part of the advertised capacity before reporting total VRAM.
+const VRAM_CLASS_TOLERANCE: u64 = 64 * 1024 * 1024;
 
 pub(super) fn estimate(required: u64, available: Option<u64>) -> MemoryFit {
-    let headroom = required.div_ceil(5).max(512 * 1024 * 1024);
     match available {
         None => MemoryFit::Unknown,
         Some(available) if available < required => MemoryFit::Insufficient,
-        Some(available) if available - required < headroom => MemoryFit::Tight,
+        Some(available) if available - required < headroom(required) => MemoryFit::Tight,
         Some(_) => MemoryFit::Fits,
     }
+}
+
+fn headroom(required: u64) -> u64 {
+    required.div_ceil(5).max(512 * 1024 * 1024)
 }
 
 pub(super) fn reviewed(
     profiles: &[FitProfile],
     ram_available_bytes: Option<u64>,
-    sorted_gpus: &[u64],
-) -> MemoryFit {
+    sorted_gpus: &[GpuMemory],
+) -> ReviewedFit {
     use MemoryFit::{Fits, Insufficient, Tight, Unknown};
 
-    let mut best = Insufficient;
-    for profile in profiles {
-        let fit = match *profile {
+    let placements: Vec<_> = profiles
+        .iter()
+        .map(|profile| match *profile {
             FitProfile::Gpu {
                 cards, vram_gib, ..
-            } => {
-                if sorted_gpus.is_empty() {
-                    Unknown
-                } else {
-                    let available = cards
-                        .checked_sub(1)
-                        .and_then(|index| sorted_gpus.get(usize::from(index)))
-                        .copied()
-                        .unwrap_or(0);
-                    estimate(u64::from(vram_gib) * GIB, Some(available))
-                }
-            }
+            } => gpu_fit(cards, vram_gib, sorted_gpus),
             FitProfile::Ram { ram_gib } | FitProfile::Server { ram_gib } => {
-                estimate(u64::from(ram_gib) * GIB, ram_available_bytes)
+                estimate_class(ram_gib, ram_available_bytes)
             }
             // Ordinary host RAM doesn't establish that the machine has unified memory.
             FitProfile::Unified { .. } => Unknown,
-        };
-        match fit {
-            Fits => return Fits,
-            Tight => best = Tight,
-            Unknown if best == Insufficient => best = Unknown,
-            _ => {}
-        }
+        })
+        .collect();
+    let fit = placements
+        .iter()
+        .copied()
+        .max_by_key(|fit| match fit {
+            Insufficient => 0,
+            Unknown => 1,
+            Tight => 2,
+            Fits => 3,
+        })
+        .unwrap_or(Unknown);
+    ReviewedFit { fit, placements }
+}
+
+fn gpu_fit(cards: u8, vram_gib: u16, sorted_gpus: &[GpuMemory]) -> MemoryFit {
+    if sorted_gpus.is_empty() {
+        return MemoryFit::Unknown;
     }
-    if profiles.is_empty() { Unknown } else { best }
+    let class_bytes = u64::from(vram_gib) * GIB;
+    let card = cards.checked_sub(1).and_then(|index| {
+        sorted_gpus
+            .iter()
+            .filter(|gpu| gpu.total_bytes >= class_bytes.saturating_sub(VRAM_CLASS_TOLERANCE))
+            .nth(usize::from(index))
+    });
+    match card {
+        Some(gpu) => estimate_class(vram_gib, Some(gpu.available_bytes)),
+        None => MemoryFit::Insufficient,
+    }
+}
+
+fn estimate_class(gib: u16, available: Option<u64>) -> MemoryFit {
+    // The reviewed capacity class already includes working headroom.
+    let class_bytes = u64::from(gib) * GIB;
+    estimate(class_bytes.saturating_sub(headroom(class_bytes)), available)
 }
 
 #[cfg(test)]

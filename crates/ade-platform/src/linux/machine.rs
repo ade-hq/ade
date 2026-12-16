@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::portable::names::DESKTOP_EXE;
 use crate::{
-    BootId, Containment, CpuCounters, InferenceMemory, MachineCounters, MachineLoadSource,
-    PlatformError, ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
+    BootId, Containment, CpuCounters, GpuMemory, InferenceMemory, MachineCounters,
+    MachineLoadSource, PlatformError, ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
 };
 
 use super::{
@@ -268,7 +268,7 @@ pub(crate) async fn inference_memory() -> InferenceMemory {
     let ram_available_bytes = proc_file("/proc/meminfo")
         .ok()
         .and_then(|contents| memory_bytes(&contents, "MemAvailable:"));
-    let gpu_available_bytes = fs::read_dir("/sys/class/drm")
+    let gpus = fs::read_dir("/sys/class/drm")
         .into_iter()
         .flatten()
         .flatten()
@@ -277,17 +277,17 @@ pub(crate) async fn inference_memory() -> InferenceMemory {
             let index = name.to_str()?.strip_prefix("card")?;
             // Connector entries (card0-DP-1, etc.) are not separate GPUs.
             index.parse::<u32>().ok()?;
-            amdgpu_available(&entry.path().join("device"))
+            amdgpu_memory(&entry.path().join("device"))
         })
-        .chain(nvidia_available().await)
+        .chain(nvidia_memory().await)
         .collect();
     InferenceMemory {
         ram_available_bytes,
-        gpu_available_bytes,
+        gpus,
     }
 }
 
-fn amdgpu_available(device: &Path) -> Option<u64> {
+fn amdgpu_memory(device: &Path) -> Option<GpuMemory> {
     let read = |field| {
         fs::read_to_string(device.join(field))
             .ok()?
@@ -297,16 +297,27 @@ fn amdgpu_available(device: &Path) -> Option<u64> {
     };
     let total = read("mem_info_vram_total")?;
     let used = read("mem_info_vram_used")?;
-    (total > 0).then_some(total.saturating_sub(used))
+    (total > 0).then_some(GpuMemory {
+        total_bytes: total,
+        available_bytes: total.saturating_sub(used),
+    })
 }
 
-async fn nvidia_available() -> Vec<u64> {
+async fn nvidia_memory() -> Vec<GpuMemory> {
     let Some(readings) = nvidia_readings().await else {
         return Vec::new();
     };
     readings
         .lines()
-        .filter_map(|line| line.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024))
+        .filter_map(|line| {
+            let (total, free) = line.split_once(',')?;
+            let mib = |value: &str| value.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024);
+            let total_bytes = mib(total)?;
+            (total_bytes > 0).then_some(GpuMemory {
+                total_bytes,
+                available_bytes: mib(free)?,
+            })
+        })
         .collect()
 }
 
@@ -314,7 +325,10 @@ async fn nvidia_readings() -> Option<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(1),
         tokio::process::Command::new("/usr/bin/nvidia-smi")
-            .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+            .args([
+                "--query-gpu=memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ])
             .kill_on_drop(true)
             .output(),
     )

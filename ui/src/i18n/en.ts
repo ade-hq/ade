@@ -3142,7 +3142,8 @@ export const en = {
       tight: "Tight fit",
       insufficient: "Not enough video memory",
     },
-    notEnoughMemory: "Not enough memory",
+    gpuMemory: (card: number, free: string, total: string) =>
+      `GPU ${card} · ${free} of ${total} free`,
     fitAlternative: "or",
     catalogueMore: (count: number) => `Show all ${count} models`,
     catalogueFewer: "Show fewer models",
