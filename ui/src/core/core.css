@@ -608,6 +608,17 @@
   margin: 0;
 }
 
+.role-tab-account dt {
+  flex: none;
+}
+
+.role-tab-account dd {
+  min-inline-size: 0;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
+
 .role-tab-actions {
   position: relative;
   display: flex;

@@ -710,9 +710,9 @@ export function RoleTabHeader(props: {
           </div>
           <dl class="role-tab-facts">
             <Show when={!props.sandbox}>
-              <div>
+              <div class="role-tab-account">
                 <dt>{text.account}</dt>
-                <dd>{accountLabel()}</dd>
+                <dd title={accountLabel()}>{accountLabel()}</dd>
               </div>
             </Show>
             <div>

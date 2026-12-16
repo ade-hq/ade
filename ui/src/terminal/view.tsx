@@ -308,10 +308,14 @@ export function TerminalView(props: {
       if (status() === "attached")
         send(Uint8Array.from(data, (byte) => byte.charCodeAt(0)));
     });
-    const output = terminal.onWriteParsed(() => {
+    const output = terminal.onRender(() => {
       if (hasOutput()) return;
       const buffer = terminal.buffer.active;
-      for (let row = buffer.baseY; row < buffer.baseY + terminal.rows; row++) {
+      for (
+        let row = buffer.viewportY;
+        row < buffer.viewportY + terminal.rows;
+        row++
+      ) {
         if (buffer.getLine(row)?.translateToString(true).trim()) {
           setHasOutput(true);
           break;

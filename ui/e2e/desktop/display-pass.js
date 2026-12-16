@@ -93,6 +93,11 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     )
       throw new Error("the long roster account must stay on one line");
     if (liveTeam) {
+      const reserve = await requireView(
+        `${roster} .agent-row-account[title="Replay reserve"]`,
+      );
+      if (reserve.scrollWidth > reserve.clientWidth + 1)
+        throw new Error("the live roster clips an account label that can wrap");
       const state = row.querySelector(".agent-row-state");
       range.selectNodeContents(state);
       const bounds = state.getBoundingClientRect();
@@ -291,6 +296,14 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("worst-team", ".roster-table[data-live]");
   await projectPanel(labels.terminals);
   await selectCompanionTerminal(fixture.limitTerminal);
+  const roleAccount = await requireText(".role-tab-account dd", longAccount);
+  if (
+    roleAccount.getAttribute("title") !== longAccount ||
+    getComputedStyle(roleAccount).overflowWrap !== "normal"
+  )
+    throw new Error(
+      "the role account must retain its full label without breaking words",
+    );
   await capture("full-role-limit", ".role-tab-limit", { scroll: true });
   await selectCompanionTerminal(fixture.dialogueTerminal);
   const roleTitle = await requireView(".role-tab-title h5");

@@ -2271,7 +2271,7 @@ textarea.role-input {
     overflow-wrap: anywhere;
   }
 
-  .roster-table[data-live] .agent-row-state {
+  .roster-table[data-live] :is(.agent-row-state, .agent-row-account) {
     white-space: normal;
   }
 }
