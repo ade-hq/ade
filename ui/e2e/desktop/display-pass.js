@@ -239,7 +239,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   );
   if (dialogue instanceof HTMLButtonElement) dialogue.click();
   const dialogueMessage =
-    '.role-view-dialogue:not([hidden]) .dialogue-message[data-role="agent"]';
+    '.role-view-dialogue:not([hidden]) .dialogue-message[data-role="assistant"]';
   await requireText(dialogueMessage, "Focus stays on Reset.");
   await capture("worst-role-dialogue", dialogueMessage, {
     scroll: width === 390,
