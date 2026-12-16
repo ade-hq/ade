@@ -86,7 +86,7 @@ jobs:
           sudo -n unshare --net -- bash -euc '
             ip link set lo up
             exec setpriv --reuid="$1" --regid="$2" --clear-groups -- "${@:3}"
-          ' bash "$(id -u)" "$(id -g)" /usr/bin/python3 "$PWD/scripts/ci/record-claude-managed.py" \
+          ' bash "$(id -u)" "$(id -g)" "$(command -v node)" "$PWD/scripts/ci/record-claude-managed.mjs" \
             "$binary" "$VERSION" "$SCRATCH/recording" "${INCOMPATIBLE_STREAM:-false}"
           cp "$SCRATCH/recording/managed-stream.jsonl" "$SCRATCH/recording/managed-transcript.jsonl" "$FIXTURES/"
 
