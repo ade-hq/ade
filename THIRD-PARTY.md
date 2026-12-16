@@ -35,6 +35,7 @@ Shipped with the web interface. The font files are in `ui/public/fonts/` with th
 | --- | --- | --- |
 | Inter | SIL Open Font License 1.1, Copyright 2016 The Inter Project Authors (`ui/public/fonts/inter-OFL.txt`) | Interface font, served as woff2 files |
 | JetBrains Mono | SIL Open Font License 1.1, Copyright 2020 The JetBrains Mono Project Authors (`ui/public/fonts/jetbrains-mono-OFL.txt`) | Terminal and code font |
+| ADE Terminal Symbols, a subset of Adwaita Mono 50.0 (GNOME adwaita-fonts) | SIL Open Font License 1.1, Copyright 2015-2025 Renzhi Li and the Inter and Adwaita authors; the source, its SHA-256 and what was changed are at the top of `ui/public/fonts/ade-terminal-symbols-OFL.txt` | The terminal's symbols that JetBrains Mono lacks: braille spinners, dingbats, technical and geometric symbols |
 | OpenAI Blossom mark (`ui/src/clients/marks/OAI_OpenAI-Blossom_White.svg`) | The vendor's brand terms, not an open licence; source, hash and terms in `ui/src/clients/marks/SOURCES.md`. OpenAI and Codex are trademarks of OpenAI | The vendor's own unmodified mark beside the name of Codex only |
 | solid-js, @solidjs/web, @solidjs/signals, seroval, seroval-plugins, csstype | MIT | The interface framework and its runtime |
 | @xterm/xterm, @xterm/addon-fit, @xterm/addon-webgl | MIT | The terminal view |

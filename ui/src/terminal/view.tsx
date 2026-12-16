@@ -12,7 +12,6 @@ import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
 import { OutputActions } from "../output/OutputActions";
 import type { OutputAction } from "../output/detect";
-import { themeToken } from "../shell/themes";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
@@ -21,6 +20,7 @@ import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { MIN_FONT_SIZE, wantedAtBase } from "./size";
+import { terminalTheme } from "./theme";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
@@ -45,13 +45,20 @@ function actionKey(action: PanelAction) {
     label,
   ]);
 }
-// The bundled JetBrains Mono first; a glyph it lacks (a few agent TUI
-// symbols) comes from a common Linux mono or symbol font before any other.
+// The bundled JetBrains Mono first, then the bundled symbols it lacks that
+// agent TUIs draw (ADE Terminal Symbols: braille spinners, dingbats, technical
+// symbols). Nerd Font icons come from a Nerd Font the system has; any other
+// glyph from a common mono or symbol font before the generic one (ADE-280).
 const fontFamily =
-  '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans Symbols 2", monospace';
-// The references draw no terminal: the size and the line height stay as
-// before, so a phone-width screen keeps its rows and columns.
-const fontSize = 13;
+  '"JetBrains Mono", "ADE Terminal Symbols", "Symbols Nerd Font Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans Symbols 2", monospace';
+// 10 pt. JetBrains Mono advances 0.6 em, so a column is 8.004 CSS px: whole
+// device pixels at 100, 125, 150 and 200 %. xterm's WebGL renderer floors the
+// column to device pixels, and at 13 px it fitted the 7.8 px letters into
+// 7 px columns (ADE-280). Rows are the font's own line, as in a native
+// terminal: 18 px at 100 %.
+const fontSize = 13.34;
+// One glyph of each bundled font, so both load before xterm measures.
+const fontSample = "WЖ⠋";
 
 export function TerminalView(props: {
   terminalId: string;
@@ -179,17 +186,22 @@ export function TerminalView(props: {
       fontSize,
       fontWeight: "400",
       fontWeightBold: "700",
+      lineHeight: 1,
+      letterSpacing: 0,
+      cursorStyle: "block",
+      cursorBlink: false,
+      cursorInactiveStyle: "outline",
+      // Dim and dark text stays readable: xterm lifts text under 4.5:1 to it
+      // (dim text to half), and leaves block and powerline glyphs as they are.
+      minimumContrastRatio: 4.5,
+      // A fallback glyph wider than its cell is narrowed to it (WebGL only).
+      rescaleOverlappingGlyphs: true,
+      // A thinner scrollbar than xterm's 14 px; the fit reserves its width.
+      overviewRuler: { width: 10 },
       // The scrollback is the core's terminal history from the attach result
       // (core-ipc 4.5.4, ADE-39); nothing is written before an attachment.
       disableStdin: true,
-      // xterm draws on a canvas, so it takes the theme's colours as values,
-      // read from the tokens when the terminal mounts.
-      theme: {
-        background: themeToken("--terminal-background"),
-        foreground: themeToken("--terminal-foreground"),
-        cursor: themeToken("--terminal-cursor"),
-        selectionBackground: themeToken("--terminal-selection"),
-      },
+      theme: terminalTheme(),
       screenReaderMode: screenReaderMode(),
       linkHandler: agentOutput() ? agentLinkHandler : undefined,
     });
@@ -570,11 +582,13 @@ export function TerminalView(props: {
     function start() {
       if (!cancelled) dispose = mountTerminal();
     }
-    // xterm measures the cell when it opens. Load its font first so a later
-    // font swap cannot change the fitted grid halfway through a resize.
-    void document.fonts
-      .load(`${fontSize}px ${fontFamily}`, "WЖ")
-      .then(start, start);
+    // xterm measures the cell when it opens and keeps each glyph it draws.
+    // Load its fonts, bold too, first so a later font swap cannot change the
+    // fitted grid halfway through a resize or leave a fallback glyph drawn.
+    void Promise.all([
+      document.fonts.load(`${fontSize}px ${fontFamily}`, fontSample),
+      document.fonts.load(`700 ${fontSize}px ${fontFamily}`, fontSample),
+    ]).then(start, start);
     return () => {
       cancelled = true;
       dispose?.();
