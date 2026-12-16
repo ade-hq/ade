@@ -24,6 +24,7 @@
         "result": {
           "preview_id": "01a254bc-f780-7000-8000-5eed00000001",
           "ready": false,
+          "not_imported": ["accounts.json/limits"],
           "accounts": [
             {
               "source_id": "fixture",

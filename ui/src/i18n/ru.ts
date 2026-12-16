@@ -3820,6 +3820,11 @@ export const ru: typeof en = {
   accounts: {
     importRouter: {
       title: "Импорт настроек роутера",
+      notImported: "Не переносится",
+      refreshed:
+        "Предпросмотр обновлён. Выбор для неизменившихся строк сохранён.",
+      removed: (rows: string) => `Больше нет в предпросмотре: ${rows}`,
+      rowChanged: "Строка добавилась или изменилась. Проверьте её.",
       intro:
         "Выберите accounts.json и compact.json из одной конфигурации. Проверьте изменения перед импортом.",
       selectFile: (file: string) => `Выбрать ${file}`,
@@ -3922,6 +3927,7 @@ export const ru: typeof en = {
         expected_string: "Ожидается строка.",
         expected_boolean: "Ожидается логическое значение.",
         expected_number: "Ожидается число.",
+        expected_safe_integer: "Ожидается целое число в безопасном диапазоне.",
         expected_positive_integer: "Ожидается положительное целое число.",
         expected_array: "Ожидается массив.",
         expected_nonempty_array: "Ожидается непустой массив.",
@@ -3964,7 +3970,9 @@ export const ru: typeof en = {
         confirm_reduced_pin:
           "Подтвердите сокращённый список или пропустите его.",
         invalid_share: "Укажите целый процент доли от 0 до 100.",
-        choose_role_project: "Выберите проект роли или восстановите его в ADE.",
+        choose_role_project: "Выберите проект роли.",
+        source_project_unavailable:
+          "Добавьте исходный проект роли в ADE и снова проверьте выбор.",
         choose_role_account: "Выберите аккаунт роли.",
         duplicate_role_key:
           "Несколько ролей претендуют на этот ключ в проекте.",

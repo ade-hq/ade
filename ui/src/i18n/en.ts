@@ -3807,6 +3807,10 @@ export const en = {
         "Accounts use their existing folders. Keep those folders available after switching. Check sign-in separately.",
       deferred:
         "API budgets, routing weights, credit rules, recovery and compaction are deferred. Imported sessions remain pending. The import starts no clients.",
+      notImported: "Not imported",
+      refreshed: "Preview refreshed. Choices for unchanged rows were kept.",
+      removed: (rows: string) => `Removed from the preview: ${rows}`,
+      rowChanged: "New or changed since the previous preview. Review this row.",
       holds:
         "I reviewed active timed holds in the router. They require separate handling.",
       preview: "Preview",
@@ -3901,6 +3905,7 @@ export const en = {
         expected_string: "Expected a string.",
         expected_boolean: "Expected a boolean.",
         expected_number: "Expected a number.",
+        expected_safe_integer: "Expected an integer in the safe range.",
         expected_positive_integer: "Expected a positive integer.",
         expected_array: "Expected an array.",
         expected_nonempty_array: "Expected a nonempty array.",
@@ -3942,7 +3947,9 @@ export const en = {
           "No usable account in this pin. Skip it or resolve an account.",
         confirm_reduced_pin: "Approve the reduced list or skip this pin.",
         invalid_share: "Use a whole-number share from 0 to 100.",
-        choose_role_project: "Choose or resolve the role’s project.",
+        choose_role_project: "Choose the role’s project.",
+        source_project_unavailable:
+          "Register the role’s source project in ADE, then review again.",
         choose_role_account: "Explicitly select the role’s account.",
         duplicate_role_key: "Multiple roles claim this project key.",
         ambiguous_seat: "Choose PM, lead or a worker key.",
