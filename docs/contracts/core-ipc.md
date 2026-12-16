@@ -399,7 +399,7 @@ Default grants. The S12 card owns the final sets; this table shows only that eac
 | Reviewer | `worktree.list`, `terminal.list` (reads of the assigned task) | `task` |
 | Lead | `worktree.list`, `worktree.create`, `worktree.remove`, `terminal.list` (worktrees for its own project's tasks, with the core's base, holder and target checks) | `project` |
 | PM | none (task and mail operations are S12's) | |
-| Duty runner | none (typed compact, recover and resume operations are S12's; no raw input) | |
+| Duty runner | none (native compaction and reread, recovery and resume are S12's) | |
 | Owner, desktop credential | `*`; raw input only through the desktop's own `control` attachments to the live generation | `all` |
 | Owner, CLI | reads after an approved session; each `write`, `input` or `control` operation with its own `req.approval` | `all` |
 | Missing, revoked or mismatched capability | nothing: refused before dispatch, lists, reads and subscriptions included | |
