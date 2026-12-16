@@ -105,7 +105,7 @@ pub(crate) fn prepare(
                         json_config(&fs, parent, Path::new(name), qwen_subscription)
                     })
             }),
-        AccountClient::Antigravity => false,
+        AccountClient::Antigravity | AccountClient::OpenCode2 => false,
     }
 }
 
