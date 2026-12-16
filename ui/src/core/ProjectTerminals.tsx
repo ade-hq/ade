@@ -47,7 +47,60 @@ import { RoleTabHeader, UnreadMail } from "./RoleTabHeader";
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
 }));
+const TerminalTranscript = lazy(async () => ({
+  default: (await import("../terminal/Transcript")).TerminalTranscript,
+}));
 const text = strings.terminal;
+
+function stoppedRoleLabel(terminal: Common_Terminal) {
+  const exit = terminal.exit;
+  if (!exit) return text.stoppedRole.stopped;
+  if (exit.reason === "exited") {
+    const status = exit.status;
+    if (status.kind === "unix_signal")
+      return text.stoppedRole.signal(status.name ?? String(status.signal));
+    if ("code" in status && status.code !== 0)
+      return text.stoppedRole.code(status.code);
+  }
+  if (exit.reason === "spawn_failed" || exit.reason === "core_crash")
+    return text.stoppedRole.failed;
+  return text.stoppedRole.at(exit.at);
+}
+
+function StoppedRole(props: {
+  terminal: Common_Terminal;
+  client: ReturnType<ProjectTerminalActions["client"]>;
+}) {
+  const id = createUniqueId();
+  const [expanded, setExpanded] = createSignal(false);
+  return (
+    <div class="stopped-role">
+      <div class="stopped-role-actions">
+        <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+        <button
+          type="button"
+          class="quiet"
+          aria-expanded={expanded() ? "true" : "false"}
+          aria-controls={expanded() && props.client ? id : undefined}
+          disabled={!props.client}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {expanded() ? text.transcript.hide : text.transcript.show}
+        </button>
+      </div>
+      <Show when={expanded() && props.client} keyed>
+        {(client) => (
+          <TerminalTranscript
+            id={id}
+            terminalId={props.terminal.id}
+            generation={props.terminal.generation}
+            client={client}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
 
 export function createProjectTerminals(
   core: CoreActions,
@@ -386,7 +439,7 @@ export function ProjectTerminals(props: {
   const checkout = createUniqueId();
   const tabId = (terminalId: string) => `${panelId}-${terminalId}`;
   // The project keeps the user's choices while the terminal stream is closed.
-  const detachedTerminals = new Set<string>();
+  const detachedTerminals = new Map<string, number>();
   const [shellToFocus, setShellToFocus] = createSignal<string>();
   createEffect(
     () => props.open,
@@ -487,10 +540,15 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
-  // A role whose session has ended has no live screen worth half the room: wide,
-  // the dialogue takes the whole width and the terminal, still there, follows it.
   const sessionEnded = () =>
     terminal()?.state === "exited" || terminal()?.state === "lost";
+  const stoppedRole = () => isRole() && sessionEnded();
+  const stoppedKey = () => {
+    const current = terminal();
+    return current && stoppedRole()
+      ? `${current.id}:${current.generation}`
+      : undefined;
+  };
   const terminalShown = () =>
     props.sandbox ||
     !isRole() ||
@@ -786,7 +844,7 @@ export function ProjectTerminals(props: {
         <div
           class="role-view"
           data-role={isRole() ? "" : undefined}
-          data-ended={isRole() && sessionEnded() ? "" : undefined}
+          data-ended={stoppedRole() ? "" : undefined}
         >
           <div
             class="role-view-terminal"
@@ -802,8 +860,23 @@ export function ProjectTerminals(props: {
                 {strings.handover.inputHeld}
               </p>
             </Show>
+            <Show when={props.open && terminalShown() && stoppedKey()} keyed>
+              {(key) => {
+                const ended = terminal()!;
+                return (
+                  <StoppedRole
+                    terminal={stoppedKey() === key ? terminal()! : ended}
+                    client={client()}
+                  />
+                );
+              }}
+            </Show>
             <Show
-              when={props.open && terminalShown() ? client() : undefined}
+              when={
+                props.open && terminalShown() && !stoppedRole()
+                  ? client()
+                  : undefined
+              }
               keyed
             >
               {(connected) => (
@@ -818,14 +891,17 @@ export function ProjectTerminals(props: {
                       label={text.screen}
                       focusRequested={shellToFocus() === current().id}
                       onFocusHandled={() => setShellToFocus(undefined)}
-                      ended={
-                        Boolean(endedAgent()) ||
-                        terminal()?.state === "lost" ||
-                        terminal()?.state === "exited"
+                      ended={sessionEnded()}
+                      initiallyDetached={
+                        detachedTerminals.get(current().id) ===
+                        (isRole() ? current().generation : 0)
                       }
-                      initiallyDetached={detachedTerminals.has(current().id)}
                       onDetachChange={(detached) => {
-                        if (detached) detachedTerminals.add(current().id);
+                        if (detached)
+                          detachedTerminals.set(
+                            current().id,
+                            isRole() ? current().generation : 0,
+                          );
                         else detachedTerminals.delete(current().id);
                       }}
                     />

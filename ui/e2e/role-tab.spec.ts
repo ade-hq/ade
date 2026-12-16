@@ -109,6 +109,7 @@ function coreBridge({
   refuseRestart,
   relaunchRefusal,
   modelWithoutEffort,
+  terminalSnapshot,
   build,
   desktop,
 }: FixtureBuild & {
@@ -129,6 +130,7 @@ function coreBridge({
   /** The details of the `account_unusable` refusal `agent.relaunch` answers with. */
   relaunchRefusal?: object;
   modelWithoutEffort?: boolean;
+  terminalSnapshot?: string;
 }) {
   const core = {
     version: "0.1.0",
@@ -204,6 +206,21 @@ function coreBridge({
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
+  const unsupported = (id: number, op: string) =>
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: op,
+        retryable: false,
+        admitted: false,
+        details: {},
+      },
+    });
+  let stream = 0;
   const updateTerminal = (next: Common_Terminal) => {
     terminal = next;
     send({
@@ -282,6 +299,52 @@ function coreBridge({
                 break;
               case "terminal.list":
                 reply(frame.id, { terminals });
+                break;
+              case "terminal.attach": {
+                if (terminalSnapshot === undefined) {
+                  unsupported(frame.id, frame.op);
+                  break;
+                }
+                stream++;
+                const mode =
+                  (frame.args as { mode?: string }).mode ?? "control";
+                const bytes = encoder.encode(terminalSnapshot);
+                reply(frame.id, {
+                  stream,
+                  mode,
+                  mode_used: "snapshot",
+                  generation: terminal.generation,
+                  state: terminal.state,
+                  size: terminal.size,
+                  output_epoch: epoch,
+                  seq_head: bytes.length,
+                });
+                send({
+                  t: "evt",
+                  stream,
+                  name: "stream.snapshot",
+                  data: {
+                    snap: 1,
+                    seq: bytes.length,
+                    generation: terminal.generation,
+                    ...terminal.size,
+                    encoding: "vt-replay-1",
+                    bytes: bytes.length,
+                  },
+                });
+                const message = new Uint8Array(17 + bytes.length);
+                message[0] = 1;
+                const header = new DataView(message.buffer, 1);
+                header.setUint8(0, 2);
+                header.setUint8(1, 1);
+                header.setUint32(4, stream);
+                header.setBigUint64(8, BigInt(bytes.length));
+                message.set(bytes, 17);
+                channel?.({ index: index++, message });
+                break;
+              }
+              case "terminal.detach":
+                reply(frame.id, {});
                 break;
               case "role.list":
                 reply(frame.id, { roles: [] });
@@ -501,19 +564,7 @@ function coreBridge({
                 reply(frame.id, { move: moveRecord("done", "moved") });
                 break;
               default:
-                send({
-                  t: "res",
-                  id: frame.id,
-                  ev,
-                  ok: false,
-                  error: {
-                    code: "unsupported",
-                    message: frame.op,
-                    retryable: false,
-                    admitted: false,
-                    details: {},
-                  },
-                });
+                unsupported(frame.id, frame.op);
             }
             return null;
           }
@@ -2587,5 +2638,92 @@ for (const width of [390, 1024, 1200, 1440]) {
         animations: "disabled",
       });
     }
+  });
+}
+
+for (const language of ["ru", "en"] as const) {
+  test.describe(`the stopped role in ${language}`, () => {
+    test.use({ timezoneId: "UTC" });
+
+    test("shows the stopped state and transcript at phone and desktop widths", async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal,
+        epoch,
+        at,
+        terminalSnapshot:
+          "Earlier output\r\n\x1b[?1049h\x1b[HFull-screen output",
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const panel = page.locator(".project-terminals");
+      const stopped = panel.getByText(
+        ru ? "Агент остановлен в 04:00" : "Agent stopped at 04:00",
+        { exact: true },
+      );
+      const output = panel.getByRole("region", {
+        name: ru ? "Запись терминала" : "Terminal transcript",
+      });
+
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await expect(stopped).toBeVisible();
+        await expect(
+          panel.getByRole("button", {
+            name: ru ? "Запустить" : "Start",
+            exact: true,
+          }),
+        ).toBeVisible();
+        if (width !== 390) {
+          await expect(
+            page.getByRole("navigation", { name: ru ? "Проекты" : "Projects" }),
+          ).toBeVisible();
+        }
+        await expect(output).toHaveCount(0);
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(`ade-279-${language}-${width}-stopped.png`),
+          animations: "disabled",
+        });
+        await panel
+          .getByRole("button", { name: ru ? "Показать вывод" : "Show output" })
+          .click();
+        await expect(output).toContainText("Full-screen output");
+        await expect(output).toContainText("Earlier output");
+        await expect(panel.locator(".xterm")).toHaveCount(0);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-279-${language}-${width}-transcript.png`),
+          animations: "disabled",
+        });
+        if (width === 1024) {
+          const name = ru ? "Меню" : "Menu";
+          await page.getByRole("button", { name, exact: true }).click();
+          await expect(
+            page.getByRole("dialog", { name, exact: true }),
+          ).toBeVisible();
+          await shot(page, {
+            path: info.outputPath(`ade-279-${language}-1024-drawer.png`),
+            animations: "disabled",
+          });
+          await page.keyboard.press("Escape");
+        }
+        await panel
+          .getByRole("button", { name: ru ? "Скрыть вывод" : "Hide output" })
+          .click();
+      }
+    });
   });
 }

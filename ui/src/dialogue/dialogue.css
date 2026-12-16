@@ -23,6 +23,51 @@
   display: none;
 }
 
+.stopped-role {
+  min-inline-size: 0;
+  overflow-wrap: normal;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+.stopped-role-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.stopped-role-actions p {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.terminal-transcript {
+  min-inline-size: 0;
+  margin-block-start: var(--space-3);
+  color: var(--text-muted);
+}
+
+.terminal-transcript h6 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.terminal-transcript pre {
+  max-block-size: clamp(10rem, 50dvh, 30rem);
+  margin: 0;
+  overflow: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+}
+
 @media (min-width: 70rem) {
   .role-views {
     display: none;
@@ -34,13 +79,9 @@
     align-items: start;
   }
 
-  /* An ended session: the dialogue over the whole width, the terminal below it. */
+  /* The stopped state and the dialogue each have the full width. */
   .role-view[data-ended] {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .role-view[data-ended] > .role-view-dialogue {
-    order: -1;
   }
 
   /* Give the terminal and its actions the same row without covering either. */

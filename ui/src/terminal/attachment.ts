@@ -81,6 +81,10 @@ export class TerminalAttachment {
     return this.writable() !== undefined;
   }
 
+  get generation(): number | undefined {
+    return this.active?.generation;
+  }
+
   async attach(client: CoreClient, after?: Promise<void>): Promise<void> {
     if (this.active || this.unlisten.length) await this.detach();
     this.recovered = false;

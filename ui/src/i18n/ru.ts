@@ -998,6 +998,21 @@ export const ru: typeof en = {
     screenReader: "Экранный диктор в терминале",
     attach: "Подключить",
     detach: "Отключить",
+    stoppedRole: {
+      stopped: "Агент остановлен",
+      at: (iso: string) => `Агент остановлен в ${clock.format(new Date(iso))}`,
+      failed: "Агент завершился с ошибкой",
+      code: (code: number) => `Агент завершился с ошибкой (код выхода ${code})`,
+      signal: (signal: string) =>
+        `Агент завершился с ошибкой (сигнал ${signal})`,
+    },
+    transcript: {
+      show: "Показать вывод",
+      hide: "Скрыть вывод",
+      title: "Запись терминала",
+      loading: "Загружаем вывод терминала…",
+      unavailable: "Вывод терминала недоступен.",
+    },
     state: {
       detached: "Отключён",
       attaching: "Подключение…",
