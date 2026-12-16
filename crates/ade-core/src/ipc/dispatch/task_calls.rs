@@ -468,7 +468,7 @@ impl Service {
         if let Request::MailList(request) = request {
             return mail::list(self, &store, caller, &request.args).map(object);
         }
-        let _pass = self
+        let pass = self
             .lan
             .fence
             .pass(principal)
@@ -505,6 +505,8 @@ impl Service {
                     kind: "message".into(),
                     id: outgoing.mail.id.clone(),
                 });
+                // The receipt transaction takes the fence again and holds it through commit.
+                drop(pass);
                 let result = self.complete_journal(
                     &mut store,
                     receipt,
