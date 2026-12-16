@@ -107,7 +107,7 @@ function bridge(
     version: null,
     models: [],
     ram_available_bytes: 6 * 1024 ** 3,
-    vram_available_bytes: 24 * 1024 ** 3,
+    vram_available_bytes: 5 * 1024 ** 3,
     catalogue: setup.catalogue.map((model) => ({
       ...model,
       fit:
@@ -119,9 +119,9 @@ function bridge(
     })),
     reviewed_catalogue: setup.reviewedCatalogue,
     reviewed_fit: {
-      "Qwen4-35B-A3B": "tight",
-      "Qwen3.8-27B": "tight",
-      "Inkling-2-Mini": "tight",
+      "Qwen4-35B-A3B": "insufficient",
+      "Qwen3.8-27B": "insufficient",
+      "Inkling-2-Mini": "unknown",
     },
     licence_exclusions: setup.licenceExclusions,
     job: null,
@@ -398,8 +398,17 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   ]);
   const first = summaries.first();
   await expect(first.getByText(fit, { exact: true })).toBeVisible();
-  await expect(summaries.locator('[data-memory-fit="tight"]')).toHaveText(
-    Array<string>(3).fill(english ? "Tight fit" : "Впритык"),
+  await expect(
+    summaries.locator('[data-memory-fit="insufficient"]'),
+  ).toHaveText(
+    Array<string>(2).fill(
+      english ? "Not enough video memory" : "Не хватит видеопамяти",
+    ),
+  );
+  await expect(summaries.locator('[data-memory-fit="unknown"]')).toHaveText(
+    english
+      ? "Hardware compatibility unknown"
+      : "Совместимость с этим компьютером неизвестна",
   );
   await expect(
     summaries.getByText(
