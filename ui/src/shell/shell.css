@@ -376,6 +376,11 @@ button.primary .icon {
   white-space: nowrap;
 }
 
+.section-link[data-wrap-label] > span {
+  text-overflow: clip;
+  white-space: normal;
+}
+
 /* The current section: a filled pill, its icon in the accent. */
 .section-link[aria-current="page"] {
   background: var(--surface-raised);

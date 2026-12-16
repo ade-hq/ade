@@ -28,6 +28,7 @@ function SectionsNav(props: SectionsProps) {
       <li data-rail-end={section === "settings" ? "" : undefined}>
         <a
           class="section-link"
+          data-wrap-label={section === "local-models" ? "" : undefined}
           href={props.href(section)}
           aria-current={props.current === section ? "page" : undefined}
           onClick={(event) => {

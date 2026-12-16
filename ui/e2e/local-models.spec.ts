@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import { readFileSync } from "node:fs";
 import type { Args, Result } from "../src/ipc/wire";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -241,7 +247,22 @@ function bridge(setup: FixtureBuild & { catalogue: typeof catalogue }) {
   });
 }
 
-async function capture(page: Page, info: TestInfo, name: string) {
+async function expectRailLabel(nav: Locator, name: string) {
+  const link = nav.getByRole("link", { name, exact: true });
+  await expect(link).toHaveAttribute("aria-current", "page");
+  const label = link.getByText(name, { exact: true });
+  expect(
+    await label.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    "the active rail label fits without clipping",
+  ).toBe(true);
+}
+
+async function capture(
+  page: Page,
+  info: TestInfo,
+  name: string,
+  railLabel?: string,
+) {
   await page.evaluate(async () => {
     await document.fonts.ready;
     document.querySelector(".shell")?.scrollTo(0, 0);
@@ -253,13 +274,15 @@ async function capture(page: Page, info: TestInfo, name: string) {
       `${info.project.name}-${String(width)}-local-models-${name}${suffix}.png`,
     );
   await shot(page, { path: path(), fullPage: true, animations: "disabled" });
-  if (width === 1024) {
-    // At 1024 the app offers the sections in a drawer. Preserve one readable
-    // page capture and one with that drawer open.
+  if (width === 1024 || (width === 390 && railLabel)) {
     await page.locator(".topbar-menu").click();
-    await expect(page.locator("dialog[open]")).toBeVisible();
+    const drawer = page.locator("dialog.drawer[open]");
+    await expect(drawer).toBeVisible();
+    if (railLabel) await expectRailLabel(drawer, railLabel);
     await shot(page, { path: path("-rail"), animations: "disabled" });
     await page.keyboard.press("Escape");
+  } else if (railLabel) {
+    await expectRailLabel(page.locator(".sections"), railLabel);
   }
 }
 
@@ -346,7 +369,7 @@ for (const viewport of sizes) {
     await expect(row("qwen2.5-coder:7b").getByText("Впритык")).toBeVisible();
     await expect(row("qwen3:8b").getByText("Не хватит памяти")).toBeVisible();
     await expect(download("qwen3:8b")).toBeEnabled();
-    await capture(page, info, "ru-connected");
+    await capture(page, info, "ru-connected", "Локальные модели");
     await row("qwen3:8b").evaluate((item) =>
       item.scrollIntoView({ block: "end" }),
     );
@@ -412,10 +435,6 @@ for (const viewport of sizes) {
     await expect(
       pageBody.getByRole("region", { name: "Model catalogue" }),
     ).toBeVisible();
-    if (viewport.width >= 1200)
-      await expect(
-        page.locator(".sections").getByRole("link", { name: "Local models" }),
-      ).toHaveAttribute("aria-current", "page");
-    await capture(page, info, "en-connected");
+    await capture(page, info, "en-connected", "Local models");
   });
 }
