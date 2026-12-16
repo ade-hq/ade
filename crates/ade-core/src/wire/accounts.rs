@@ -877,3 +877,159 @@ pub struct ResolveResult {
     pub binding: AccountBinding,
     pub account: Account,
 }
+
+/// Owner's decisions are indexed by source row, in file order. Absent entries keep native settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportChoices {
+    #[serde(default)]
+    pub accounts: Vec<ImportAccountChoice>,
+    #[serde(default)]
+    pub pins: Vec<ImportPinChoice>,
+    #[serde(default)]
+    pub roles: Vec<ImportRoleChoice>,
+    #[serde(default)]
+    pub holds_reviewed: bool,
+}
+
+impl ImportChoices {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportAccountChoice {
+    pub label: Option<String>,
+    #[serde(default)]
+    pub skip: bool,
+    pub kind: Option<AccountKind>,
+    pub overage: Option<AccountOverage>,
+    pub ceiling: Option<u8>,
+    #[serde(default)]
+    pub make_default: bool,
+    #[serde(default)]
+    pub reviewed: bool,
+    /// Existing Qwen account selected as a replacement for a key-backed source row.
+    pub replacement: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportPinChoice {
+    #[serde(default)]
+    pub skip: bool,
+    #[serde(default)]
+    pub apply: bool,
+    #[serde(default)]
+    pub reduced: bool,
+    pub share: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRoleChoice {
+    #[serde(default)]
+    pub skip: bool,
+    pub project_id: Option<Uuid7>,
+    pub key: Option<String>,
+    pub account: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportPreviewArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_preview_id: Option<Uuid7>,
+    pub accounts_path: String,
+    pub compact_path: String,
+    #[serde(default, skip_serializing_if = "ImportChoices::is_empty")]
+    pub choices: ImportChoices,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportTokenArgs {
+    pub preview_id: Uuid7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPreview {
+    pub preview_id: Uuid7,
+    pub ready: bool,
+    pub accounts: Vec<ImportAccountRow>,
+    pub pins: Vec<ImportPinRow>,
+    pub roles: Vec<ImportRoleRow>,
+    pub projects: Vec<ImportProject>,
+    pub account_options: Vec<ImportAccountOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportProject {
+    pub id: Uuid7,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportAccountOption {
+    /// A live ADE account ID or an import row selector.
+    pub selection: String,
+    pub label: String,
+    pub client: AccountClient,
+    pub home: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportAccountRow {
+    pub source_id: String,
+    pub label: String,
+    pub client: Option<AccountClient>,
+    pub home: Option<String>,
+    pub disposition: String,
+    pub issue: Option<String>,
+    pub review: bool,
+    pub replacement_required: bool,
+    pub paused: bool,
+    pub kind: Option<AccountKind>,
+    pub overage: Option<AccountOverage>,
+    pub current_ceiling: Option<u8>,
+    pub reserve_ceiling: Option<u8>,
+    pub switch_ceiling: Option<u8>,
+    pub ceiling: Option<u8>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPinRow {
+    pub name: String,
+    pub project_id: Option<Uuid7>,
+    pub disposition: String,
+    pub issue: Option<String>,
+    pub original: Vec<String>,
+    pub reduced: Vec<String>,
+    pub current: Vec<String>,
+    pub current_share: Option<u8>,
+    pub share: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRoleRow {
+    pub title: String,
+    pub session_id: String,
+    pub project_id: Option<Uuid7>,
+    pub key: String,
+    pub seat: super::control::ControlSet,
+    pub disposition: String,
+    pub issue: Option<String>,
+    pub suggested_account: Option<String>,
+    pub selected_account: Option<String>,
+    pub effort_deferred: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportReceipt {
+    pub accounts: usize,
+    pub pins: usize,
+    pub roles: usize,
+}

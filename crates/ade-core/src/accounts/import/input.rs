@@ -1,0 +1,341 @@
+use std::{collections::HashSet, io::Read, path::Path};
+
+use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::{ImportError, ImportResult};
+
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum Shape {
+    String,
+    Bool,
+    Number,
+    PositiveInteger,
+    Null,
+    False,
+    Array(&'static Shape, bool),
+    Object(&'static [Field]),
+    Map(&'static Shape),
+    Either(&'static Shape, &'static Shape),
+}
+
+type Field = (&'static str, Shape, bool);
+
+use Shape::{
+    Array, Bool, Either, False, Map, Null, Number, Object, PositiveInteger, String as Text,
+};
+
+macro_rules! fields {
+    ($($name:ident $(! $required:literal)? : $shape:expr),* $(,)?) => {
+        Object(&[$((stringify!($name), $shape, false $(|| $required)?)),*])
+    };
+}
+
+const STRINGS: Shape = Array(&Text, false);
+const PAUSE: Shape = Either(&Text, &Null);
+const GRANT_RULE: Shape = fields!(prefer: STRINGS, exclude: STRINGS);
+const ACCOUNT: Shape = fields!(
+    id ! true: Text, client ! true: Text,
+    configDir: Text, codexHome: Text, qwenHome: Text, plan: Text, priceUsd: Number,
+    reservePct: Number, share: Number, shareNote: Text, paused: PAUSE, owner: Text,
+    note: Text, googleAccount: Text, groups: STRINGS, keyFile: Text, baseUrl: Text,
+    usageUrl: Text, workersPerDay: PositiveInteger,
+    credits: fields!(finishOnly: Bool, perTaskMax: Number, startKinds: STRINGS, weeklyMax: Number, note: Text),
+    api: fields!(
+        budgetUsd: Number, cycleEnd: Text, grantExpiresAt: Text, grantOnly: Bool,
+        reservePct: Number, taskCapUsd: Number, budgetNote: Text, consoleNote: Text,
+        haltsResetNote: Text, note: Text, keyFile: Text, haltsResetAt: Text,
+        refusalsResetAt: Text, paused: Either(&Either(&Text, &Null), &False),
+    ),
+);
+const PIN: Shape = fields!(
+    root: Text, name ! true: Text, accounts ! true: Array(&Text, true),
+    grantRouting: fields!(research: GRANT_RULE, helper: GRANT_RULE, review: GRANT_RULE),
+    overflow: Either(&Text, &Array(&fields!(account: Text, window: Text, maxPercent: Number), false)),
+    paused: PAUSE,
+);
+const ACCOUNTS: Shape = fields!(
+    accounts ! true: Array(&ACCOUNT, true), projects: Array(&PIN, false),
+    claudeSwitchAtPct: Number, claudeReserve: Bool, claudeReserveStays: STRINGS,
+    alertCommand: STRINGS, alertRoutes: fields!(info: Text),
+    modelArm: fields!(control: Text, enabled: Bool, start: Text, variant: Text),
+    effortPair: fields!(
+        arms: STRINGS, budgetUsd: Number, client: Text, enabled: Bool,
+        kind: Text, model: Text, ownerWord: Text, pairs: Number, start: Text,
+    ),
+);
+const COMPACT_PROJECT: Shape = fields!(
+    root: Text,
+    rules: Array(&fields!(path ! true: Text, headings: STRINGS), false),
+    decisions: Either(&Text, &False),
+    idleWithRoom: fields!(
+        backlog: fields!(command: STRINGS, timeoutSec: Number),
+        lead: fields!(role: Text),
+        pm: fields!(role: Text),
+    ),
+    watchers: Array(&fields!(argv: STRINGS, name: Text, stoppedMin: Number), false),
+);
+const SESSION: Shape = fields!(
+    role ! true: Text, sessionId ! true: Text, project: Text,
+    read: Array(&Either(&Text, &fields!(path ! true: Text, note: Text)), false),
+    language: Text, effort: Text, minTokens: Number, autocompactWindow: Number,
+);
+const COMPACT: Shape = fields!(
+    sessions ! true: Array(&SESSION, false), projects: Array(&COMPACT_PROJECT, false),
+    minTokens: Number, cacheAgeFromMin: Number, cacheAgeToMin: Number,
+    duty: fields!(
+        effort: Text, kind: Text, raiseStopped: Bool, waitBusyMin: Number,
+        workspace: Text, rolesWorkspaces: Map(&Text), notes: STRINGS,
+    ),
+    hungChild: fields!(quietMin: Number, waitQuietMin: Number, waits: STRINGS),
+    fanoutGuard: fields!(mode: Text),
+);
+
+pub(super) struct Inputs {
+    pub accounts: Value,
+    pub compact: Value,
+    pub digest: [[u8; 32]; 2],
+}
+
+pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
+    let (accounts_hash, accounts) = load(accounts, "accounts.json", ACCOUNTS)?;
+    let (compact_hash, compact) = load(compact, "compact.json", COMPACT)?;
+    for (file, value, array, key) in [
+        ("accounts.json", &accounts, "accounts", "id"),
+        ("compact.json", &compact, "sessions", "sessionId"),
+    ] {
+        let mut seen = HashSet::new();
+        for (index, row) in rows(value, array).iter().enumerate() {
+            let id = row[key].as_str().expect("validated ID");
+            if id.trim().is_empty() || !seen.insert(id) {
+                return Err(ImportError::source(
+                    file,
+                    format!("/{array}/{index}/{key}"),
+                    "empty_or_duplicate_id",
+                ));
+            }
+        }
+    }
+    Ok(Inputs {
+        accounts,
+        compact,
+        digest: [accounts_hash, compact_hash],
+    })
+}
+
+pub(super) fn rows<'a>(value: &'a Value, array: &str) -> &'a [Value] {
+    value[array].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn load(path: &str, file: &'static str, shape: Shape) -> ImportResult<([u8; 32], Value)> {
+    let bad_file = || ImportError::source(file, String::new(), "expected_readable_regular_file");
+    let path = Path::new(path);
+    if !path.is_absolute() || path.file_name().and_then(|name| name.to_str()) != Some(file) {
+        return Err(bad_file());
+    }
+    let handle = ade_platform::open_regular_nofollow(path).map_err(|_| bad_file())?;
+    let mut bytes = Vec::new();
+    handle
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| bad_file())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(ImportError::source(file, String::new(), "file_too_large"));
+    }
+    let mut diagnostic = None;
+    let mut decoder = serde_json::Deserializer::from_slice(&bytes);
+    let value = Node {
+        shape,
+        path: String::new(),
+        diagnostic: &mut diagnostic,
+    }
+    .deserialize(&mut decoder)
+    .and_then(|value| decoder.end().map(|()| value))
+    .map_err(|_| {
+        let (path, reason) = diagnostic.unwrap_or_default();
+        ImportError::source(
+            file,
+            path,
+            if reason.is_empty() {
+                "malformed_json"
+            } else {
+                reason
+            },
+        )
+    })?;
+    Ok((Sha256::digest(bytes).into(), value))
+}
+
+type Diagnostic = Option<(String, &'static str)>;
+
+struct Node<'a> {
+    shape: Shape,
+    path: String,
+    diagnostic: &'a mut Diagnostic,
+}
+
+impl Node<'_> {
+    fn fail<E: Error>(&mut self, reason: &'static str) -> E {
+        *self.diagnostic = Some((self.path.clone(), reason));
+        E::custom(reason)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Node<'_> {
+    type Value = Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl Shape {
+    fn select(self, accepts: impl Fn(Shape) -> bool + Copy) -> Option<Self> {
+        match self {
+            Either(a, b) => a.select(accepts).or_else(|| b.select(accepts)),
+            _ if accepts(self) => Some(self),
+            _ => None,
+        }
+    }
+
+    fn expected(self) -> &'static str {
+        match self {
+            Text => "expected_string",
+            Bool => "expected_boolean",
+            Number => "expected_number",
+            PositiveInteger => "expected_positive_integer",
+            Null => "expected_null",
+            False => "expected_false",
+            Array(..) => "expected_array",
+            Object(_) | Map(_) => "expected_object",
+            Either(&Text, &Null) => "expected_string_or_null",
+            Either(&Text, &False) => "expected_string_or_false",
+            Either(&Either(&Text, &Null), &False) => "expected_string_null_or_false",
+            Either(&Text, &Array(..)) => "expected_string_or_array",
+            Either(_, _) => "expected_path_string_or_object",
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for Node<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.shape.expected())
+    }
+
+    fn visit_str<E: Error>(mut self, value: &str) -> Result<Value, E> {
+        self.shape
+            .select(|shape| matches!(shape, Text))
+            .map(|_| Value::from(value))
+            .ok_or_else(|| self.fail(self.shape.expected()))
+    }
+
+    fn visit_bool<E: Error>(mut self, value: bool) -> Result<Value, E> {
+        self.shape
+            .select(|shape| matches!(shape, Bool) || !value && matches!(shape, False))
+            .map(|_| Value::from(value))
+            .ok_or_else(|| self.fail(self.shape.expected()))
+    }
+
+    fn visit_unit<E: Error>(mut self) -> Result<Value, E> {
+        self.shape
+            .select(|shape| matches!(shape, Null))
+            .map(|_| Value::Null)
+            .ok_or_else(|| self.fail(self.shape.expected()))
+    }
+
+    fn visit_i64<E: Error>(mut self, value: i64) -> Result<Value, E> {
+        if value >= 0 {
+            return self.visit_u64(value as u64);
+        }
+        self.shape
+            .select(|shape| matches!(shape, Number))
+            .map(|_| Value::from(value))
+            .ok_or_else(|| self.fail(self.shape.expected()))
+    }
+
+    fn visit_u64<E: Error>(mut self, value: u64) -> Result<Value, E> {
+        self.shape
+            .select(|shape| {
+                matches!(shape, Number) || value > 0 && matches!(shape, PositiveInteger)
+            })
+            .map(|_| Value::from(value))
+            .ok_or_else(|| self.fail(self.shape.expected()))
+    }
+
+    fn visit_f64<E: Error>(mut self, value: f64) -> Result<Value, E> {
+        self.shape
+            .select(|shape| matches!(shape, Number))
+            .map(|_| Value::from(value))
+            .ok_or_else(|| self.fail(self.shape.expected()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Value, A::Error> {
+        let Some(Array(item, nonempty)) = self.shape.select(|shape| matches!(shape, Array(..)))
+        else {
+            return Err(self.fail(self.shape.expected()));
+        };
+        let mut values = Vec::new();
+        while let Some(value) = seq.next_element_seed(Node {
+            shape: *item,
+            path: format!("{}/{}", self.path, values.len()),
+            diagnostic: self.diagnostic,
+        })? {
+            values.push(value);
+        }
+        if nonempty && values.is_empty() {
+            return Err(self.fail("expected_nonempty_array"));
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Value, A::Error> {
+        let mut fields = &[][..];
+        let mut keyed = None;
+        match self
+            .shape
+            .select(|shape| matches!(shape, Object(_) | Map(_)))
+        {
+            Some(Object(object)) => fields = object,
+            Some(Map(item)) => keyed = Some(*item),
+            _ => return Err(self.fail(self.shape.expected())),
+        }
+        let mut values = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let (field, shape) = if let Some(shape) = keyed {
+                ("*", shape)
+            } else if let Some((field, shape, _)) = fields.iter().find(|field| field.0 == key) {
+                (*field, *shape)
+            } else {
+                let reason = if matches!(key.as_str(), "version" | "schemaVersion") {
+                    "unsupported_version"
+                } else {
+                    "unknown_field"
+                };
+                return Err(self.fail(reason));
+            };
+            let mut node = Node {
+                shape,
+                path: format!("{}/{field}", self.path),
+                diagnostic: self.diagnostic,
+            };
+            if values.contains_key(&key) {
+                return Err(node.fail("duplicate_key"));
+            }
+            let value = map.next_value_seed(node)?;
+            values.insert(key, value);
+        }
+        for (field, _, required) in fields {
+            if *required && !values.contains_key(*field) {
+                self.path.push('/');
+                self.path.push_str(field);
+                return Err(self.fail("required_field"));
+            }
+        }
+        Ok(Value::Object(values))
+    }
+}

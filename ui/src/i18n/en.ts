@@ -3798,6 +3798,169 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    importRouter: {
+      title: "Import router settings",
+      intro:
+        "Choose accounts.json and compact.json from the same setup. Review the proposed changes before importing.",
+      selectFile: (file: string) => `Choose ${file}`,
+      homePolicy:
+        "Accounts use their existing folders. Keep those folders available after switching. Check sign-in separately.",
+      deferred:
+        "API budgets, routing weights, credit rules, recovery and compaction are deferred. Imported sessions remain pending. The import starts no clients.",
+      holds:
+        "I reviewed active timed holds in the router. They require separate handling.",
+      preview: "Preview",
+      refresh: "Review choices",
+      confirm: "Confirm import",
+      cancel: "Cancel",
+      close: "Close",
+      accounts: "Accounts",
+      pins: "Project pins",
+      roles: "Standing roles",
+      skip: "Skip this row",
+      choose: "Choose",
+      keep: "Keep setting",
+      label: "Account label",
+      kind: "Account kind",
+      overage: "Overage",
+      kinds: {
+        subscription: "Subscription",
+        api_key: "API key",
+        prepaid: "Prepaid",
+      },
+      overages: {
+        none: "No overage",
+        possible: "Overage possible",
+        unknown: "Overage unknown",
+      },
+      replacement: "Use an existing Qwen account",
+      reviewPolicy: "I reviewed the deferred credit, quota or key settings.",
+      makeDefault: "Use as this client's first default",
+      default: "Client default",
+      ceiling: "Subscription ceiling (%)",
+      ceilingHint: (
+        cap: number,
+        reserve: number | null,
+        threshold: number | null,
+      ) =>
+        `Suggested ${cap}%. Reserve ceiling ${reserve ?? "unset"}, Claude switch ceiling ${threshold ?? "unset"}.`,
+      paused:
+        "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
+      change: (before: string, after: string) => `Preview ${before} → ${after}`,
+      pinPolicy:
+        "ADE selects an explicit account first, then the saved role account, then the first matching client in this list, then the client default. A ceiling can stop a running generation.",
+      sourceOrder: "Source order",
+      currentOrder: "Current order",
+      proposedOrder: "Available in source order",
+      empty: "Empty",
+      applyPin: "Apply this order",
+      applyReduced: "Apply this reduced list",
+      share: "Project subscription share (%)",
+      project: "Project",
+      session: "Pending session",
+      effortDeferred:
+        "Source effort needs a supported native model. The native effort is kept.",
+      roleKey: "Role key (pm, lead or a worker slug)",
+      useKey: "Confirm this role key",
+      roleAccount: "Role account",
+      suggested: "Suggested",
+      seats: {
+        pm: "PM",
+        lead: "Lead",
+        worker: "Worker",
+        duty: "Duty",
+        reviewer: "Reviewer",
+        agent: "Agent",
+      },
+      receipt: (accounts: number, pins: number, roles: number) =>
+        `Saved ${accounts} accounts, ${pins} project settings and ${roles} roles.`,
+      dispositions: {
+        new: "New",
+        reuse: "Reuse",
+        keep: "Keep current",
+        update: "Update",
+        skipped: "Skipped",
+        deferred: "Deferred",
+        unchanged: "Unchanged",
+      },
+      reasons: {
+        failed: "The import request failed.",
+        expected_readable_regular_file:
+          "Choose the regular file with this exact name.",
+        file_too_large: "The file exceeds the import size limit.",
+        malformed_json: "Invalid JSON.",
+        unknown_field: "Unrecognized field.",
+        unsupported_version: "This source version is unsupported.",
+        duplicate_key: "Duplicate key.",
+        duplicate_id: "Empty or duplicate source ID.",
+        empty_or_duplicate_id: "Empty or duplicate source ID.",
+        unknown_client: "Unknown source client.",
+        invalid_account_label:
+          "Use an account ID of at most 80 characters without control characters.",
+        required_field: "Required field is missing.",
+        expected_string: "Expected a string.",
+        expected_boolean: "Expected a boolean.",
+        expected_number: "Expected a number.",
+        expected_positive_integer: "Expected a positive integer.",
+        expected_array: "Expected an array.",
+        expected_nonempty_array: "Expected a nonempty array.",
+        expected_object: "Expected an object.",
+        expected_string_or_null: "Expected a string or null.",
+        expected_string_or_false: "Expected a string or false.",
+        expected_string_null_or_false: "Expected a string, null or false.",
+        expected_string_or_array: "Expected a string or array.",
+        expected_path_string_or_object: "Expected a path string or object.",
+        source_changed: "The selected files changed. Preview them again.",
+        destination_changed:
+          "ADE settings or folder identities changed. Review a new preview.",
+        preview_expired: "This preview expired. Review it again.",
+        choices_required:
+          "Complete the required choices and review them again.",
+        home_unavailable: "The account home is missing or unavailable.",
+        home_taken: "A different client owns this home.",
+        home_changed: "The saved home identity changed.",
+        duplicate_home: "More than one source account claims this home.",
+        removed_account:
+          "ADE previously removed this account. Resolve it in Accounts or skip it.",
+        fixed_home: "Antigravity supports one account in its fixed home.",
+        choose_kind_overage: "Confirm the kind and overage policy.",
+        choose_client_default: "Choose one default for this client.",
+        keep_existing_default: "The existing client default must be kept.",
+        replacement_required:
+          "Choose an independently configured Qwen account.",
+        review_deferred_policy: "Review the deferred policy for this account.",
+        hold_requires_zero_or_skip:
+          "Choose a zero subscription ceiling or skip this held account.",
+        invalid_ceiling:
+          "Use a whole-number subscription ceiling from 0 to 100.",
+        project_paused:
+          "The source project is paused. Skip this row or lift the source pause.",
+        duplicate_project: "Multiple pins match this project.",
+        project_unavailable:
+          "Register or repair the project in ADE, then preview again.",
+        pin_empty:
+          "No usable account in this pin. Skip it or resolve an account.",
+        confirm_reduced_pin: "Approve the reduced list or skip this pin.",
+        invalid_share: "Use a whole-number share from 0 to 100.",
+        choose_role_project: "Choose or resolve the role’s project.",
+        choose_role_account: "Explicitly select the role’s account.",
+        duplicate_role_key: "Multiple roles claim this project key.",
+        ambiguous_seat: "Choose PM, lead or a worker key.",
+        invalid_role_key: "Use pm, lead or a valid worker slug.",
+        confirm_role_key:
+          "Confirm the role key. The title must contain 1 to 80 characters.",
+        role_client_or_set_conflict:
+          "The existing role uses a different client or control set.",
+        role_session_conflict:
+          "The existing role has a different session binding.",
+        role_occupied:
+          "The native role is occupied. Resolve it in ADE or skip this row.",
+        session_already_pending:
+          "A different role already has this pending session.",
+        read_path_not_absolute:
+          "Role read paths must be absolute or start with the home shorthand.",
+      },
+    },
     generator: {
       title: "Who updates this folder?",
       question: "Choose who updates the rules and skills",

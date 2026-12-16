@@ -9,6 +9,7 @@ pub(crate) mod gate;
 mod generator;
 mod generator_choices;
 pub(crate) mod icons;
+pub(crate) mod import;
 pub(crate) mod install;
 mod launch;
 mod models;
@@ -67,6 +68,7 @@ pub(crate) struct Registry {
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
+    imports: import::Previews,
     generator: generator_choices::Choices,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, HomeState>>,
@@ -93,6 +95,7 @@ impl Default for Registry {
             limits: limits::Policy::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
+            imports: import::Previews::default(),
             generator: generator_choices::Choices::default(),
             observed: Mutex::default(),
             scan: Mutex::default(),
@@ -753,6 +756,16 @@ impl Service {
     }
 
     fn inspect_home(&self, display: &str, client: AccountClient, op: &str) -> Result<Home> {
+        self.inspect_home_metadata(display, client, op, true)
+    }
+
+    fn inspect_home_metadata(
+        &self,
+        display: &str,
+        client: AccountClient,
+        op: &str,
+        shell_env: bool,
+    ) -> Result<Home> {
         let paths = &self.platform.paths;
         let path = Path::new(display);
         let canonical = paths
@@ -780,10 +793,11 @@ impl Service {
         let file_id = paths
             .file_id(resolved)
             .map_err(|cause| path_error(cause, path, op))?;
-        let base = matches!(
-            client.definition().home_layout,
-            crate::clients::HomeLayout::Xdg(_)
-        )
+        let base = (shell_env
+            && matches!(
+                client.definition().home_layout,
+                crate::clients::HomeLayout::Xdg(_)
+            ))
         .then(|| self.platform.shells.base_environment(false).ok())
         .flatten();
         let default = client
@@ -842,6 +856,10 @@ impl Service {
         );
         account.home.state = home_state(row.canonical.as_path());
         self.with_projection_state(&mut account, row.canonical.as_path());
+        self.publish_account_snapshot(account, added)
+    }
+
+    fn publish_account_snapshot(&self, account: Account, added: bool) -> Account {
         self.accounts
             .observed
             .lock()

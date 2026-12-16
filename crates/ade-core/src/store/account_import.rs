@@ -1,0 +1,188 @@
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+
+use crate::wire::{
+    accounts::{AccountBinding, AccountProjectSettings, ImportReceipt},
+    agents::{AccountClient, AdapterRole},
+};
+
+use super::{
+    AccountRecord, Change, Store, StoreError, accounts, entities,
+    entities::{enum_text, from_text, read_one, to_json},
+};
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct PendingRole {
+    pub client: AccountClient,
+    pub account_id: String,
+    pub session_id: String,
+    pub language: Option<String>,
+    pub read_paths: Vec<String>,
+}
+
+pub(crate) struct RoleWrite {
+    pub row: AdapterRole,
+    pub new: bool,
+    pub binding: AccountBinding,
+    pub pending: PendingRole,
+}
+
+impl Store {
+    pub(crate) fn import_removed_home(
+        &self,
+        canonical: &str,
+        file_id: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE removed_at IS NOT NULL
+             AND (home_canonical = ?1 OR home_file_id = ?2))",
+            [canonical, file_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn import_receipt(&self, id: &str) -> Result<Option<ImportReceipt>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT result FROM account_import_receipts WHERE preview_id = ?1",
+            [id],
+            |row| entities::from_json(row, "result"),
+        )
+    }
+
+    pub(crate) fn import_transaction(&self) -> Result<Transaction<'_>, StoreError> {
+        Ok(Transaction::new_unchecked(
+            &self.connection,
+            TransactionBehavior::Immediate,
+        )?)
+    }
+
+    pub(crate) fn import_pending_role(&self, id: &str) -> Result<Option<PendingRole>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM account_import_roles WHERE role_id = ?1",
+            [id],
+            |row| {
+                Ok(PendingRole {
+                    client: from_text(row, "client")?,
+                    account_id: row.get("account_id")?,
+                    session_id: row.get("session_id")?,
+                    language: row.get("language")?,
+                    read_paths: entities::from_json(row, "read_paths")?,
+                })
+            },
+        )
+    }
+
+    pub(crate) fn import_session_holder(
+        &self,
+        session: &str,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT role_id FROM account_import_roles WHERE session_id = ?1",
+            [session],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// Snapshot persistent import inputs. Usage samples and import receipts are
+    /// independent and can change while the owner is reviewing the plan.
+    pub(crate) fn import_destination(&self) -> Result<[u8; 32], StoreError> {
+        use rusqlite::types::ValueRef;
+        let mut digest = Sha256::new();
+        for sql in [
+            "SELECT * FROM accounts ORDER BY id",
+            "SELECT * FROM projects ORDER BY id",
+            "SELECT * FROM project_account_settings ORDER BY project_id",
+            "SELECT * FROM project_accounts ORDER BY project_id, position, account_id",
+            "SELECT * FROM roles ORDER BY id",
+            "SELECT * FROM role_accounts ORDER BY role_id, client",
+            "SELECT * FROM account_import_roles ORDER BY role_id",
+            "SELECT id, role_id, state, generation FROM terminals WHERE role_id IS NOT NULL ORDER BY id",
+        ] {
+            digest.update(sql.as_bytes());
+            let mut statement = self.connection.prepare(sql)?;
+            let count = statement.column_count();
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                digest.update([255]);
+                for index in 0..count {
+                    match row.get_ref(index)? {
+                        ValueRef::Null => digest.update([0]),
+                        ValueRef::Integer(value) => {
+                            digest.update([1]);
+                            digest.update(value.to_le_bytes());
+                        }
+                        ValueRef::Real(value) => {
+                            digest.update([2]);
+                            digest.update(value.to_le_bytes());
+                        }
+                        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                            digest.update([3]);
+                            digest.update(bytes.len().to_le_bytes());
+                            digest.update(bytes);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(digest.finalize().into())
+    }
+}
+
+pub(crate) fn apply(
+    connection: &Connection,
+    id: &str,
+    account_rows: &[(AccountRecord, bool)],
+    pins: &[AccountProjectSettings],
+    roles: &[RoleWrite],
+    at: i64,
+) -> Result<ImportReceipt, StoreError> {
+    let result = ImportReceipt {
+        accounts: account_rows.len(),
+        pins: pins.len(),
+        roles: roles.len(),
+    };
+    if result == ImportReceipt::default() {
+        return Ok(result);
+    }
+    for (row, _) in account_rows {
+        accounts::put(connection, row)?;
+    }
+    for pin in pins {
+        accounts::replace_project_accounts(connection, pin)?;
+    }
+    for role in roles {
+        let row = &role.row;
+        if role.new {
+            super::creations::put_waiting_role(connection, row, None, None, at)?;
+        } else {
+            connection.execute(
+                "UPDATE roles SET effort = ?2, updated_at = ?3 WHERE id = ?1",
+                params![row.id, row.effort, at],
+            )?;
+        }
+        entities::apply_changes(
+            connection,
+            &[Change::PutRoleAccount {
+                role: &row.id,
+                binding: &role.binding,
+            }],
+        )?;
+        let pending = &role.pending;
+        connection.execute(
+            "INSERT INTO account_import_roles (role_id, client, account_id, session_id, language, read_paths)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(role_id) DO UPDATE SET account_id = excluded.account_id,
+             language = excluded.language, read_paths = excluded.read_paths",
+            params![row.id, enum_text(pending.client)?, pending.account_id,
+                pending.session_id, pending.language, to_json(&pending.read_paths)?],
+        )?;
+    }
+    connection.execute(
+        "INSERT INTO account_import_receipts (preview_id, result) VALUES (?1, ?2)",
+        params![id, to_json(&result)?],
+    )?;
+    Ok(result)
+}

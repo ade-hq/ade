@@ -1,0 +1,222 @@
+//! Owner-confirmed, metadata-only import of two explicitly selected files.
+mod input;
+mod plan;
+
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use serde_json::json;
+
+use crate::{
+    store::{StoreError, account_import},
+    wire::{
+        accounts::{ImportPreview, ImportPreviewArgs, ImportReceipt},
+        common::{Error, ErrorCode},
+        events::SubscriptionData,
+    },
+};
+
+use super::{Service, internal, now, store_error};
+
+type ImportResult<T> = Result<T, ImportError>;
+
+enum ImportError {
+    Source {
+        file: &'static str,
+        field: String,
+        reason: &'static str,
+    },
+    Decision(&'static str),
+    Store,
+}
+
+impl ImportError {
+    fn source(file: &'static str, field: String, reason: &'static str) -> Self {
+        Self::Source {
+            file,
+            field,
+            reason,
+        }
+    }
+
+    fn wire(self) -> Error<ErrorCode> {
+        match self {
+            Self::Store => internal(),
+            Self::Source {
+                file,
+                field,
+                reason,
+            } => super::error(
+                ErrorCode::InvalidArgument,
+                "The import file could not be read",
+                false,
+                json!({"file": file, "field": field, "reason": reason}),
+            ),
+            Self::Decision(reason) => super::error(
+                ErrorCode::InvalidArgument,
+                "The import requires a new or completed preview",
+                false,
+                json!({"reason": reason}),
+            ),
+        }
+    }
+}
+
+impl From<StoreError> for ImportError {
+    fn from(_: StoreError) -> Self {
+        Self::Store
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Previews(Mutex<VecDeque<Prepared>>);
+
+struct Prepared {
+    at: Instant,
+    args: ImportPreviewArgs,
+    sources: [[u8; 32]; 2],
+    destination: [u8; 32],
+    ids: plan::Ids,
+    view: ImportPreview,
+    paths: Vec<ade_platform::FileId>,
+    unchanged: bool,
+}
+
+const LIFETIME: Duration = Duration::from_secs(15 * 60);
+const MAX_PREVIEWS: usize = 8;
+
+impl Service {
+    pub(crate) fn import_preview(&self, args: &ImportPreviewArgs) -> super::Result<ImportPreview> {
+        (|| -> ImportResult<_> {
+            let inputs = input::read(&args.accounts_path, &args.compact_path);
+            if let Some(id) = &args.previous_preview_id {
+                let previews = self.accounts.imports.0.lock().expect("previews poisoned");
+                let old = previews
+                    .iter()
+                    .find(|item| &item.view.preview_id == id && item.at.elapsed() < LIFETIME)
+                    .ok_or(ImportError::Decision("preview_expired"))?;
+                if old.args.accounts_path != args.accounts_path
+                    || old.args.compact_path != args.compact_path
+                    || !inputs
+                        .as_ref()
+                        .is_ok_and(|input| input.digest == old.sources)
+                {
+                    return Err(ImportError::Decision("source_changed"));
+                }
+            }
+            let inputs = inputs?;
+            let ids = plan::Ids::new(&inputs);
+            let handle = self.store_handle().ok_or(ImportError::Store)?;
+            let store = handle.lock().expect("store poisoned");
+            let destination = store.import_destination()?;
+            let plan = plan::build(self, &store, &inputs, &ids, &args.choices)?;
+            let view = plan.view;
+            let mut previews = self.accounts.imports.0.lock().expect("previews poisoned");
+            previews.retain(|item| item.at.elapsed() < LIFETIME);
+            if previews.len() >= MAX_PREVIEWS {
+                previews.pop_front();
+            }
+            previews.push_back(Prepared {
+                at: Instant::now(),
+                args: args.clone(),
+                sources: inputs.digest,
+                destination,
+                ids,
+                view: view.clone(),
+                paths: plan.paths,
+                unchanged: false,
+            });
+            Ok(view)
+        })()
+        .map_err(ImportError::wire)
+    }
+
+    pub(crate) fn import_cancel(&self, id: &str) {
+        self.accounts
+            .imports
+            .0
+            .lock()
+            .expect("previews poisoned")
+            .retain(|item| item.view.preview_id != id);
+    }
+
+    pub(crate) fn import_confirm(self: &Arc<Self>, id: &str) -> super::Result<ImportReceipt> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let store = handle.lock().expect("store poisoned");
+        if let Some(receipt) = store.import_receipt(id).map_err(store_error)? {
+            return Ok(receipt);
+        }
+        let plan = (|| -> ImportResult<_> {
+            let mut previews = self.accounts.imports.0.lock().expect("previews poisoned");
+            previews.retain(|item| item.at.elapsed() < LIFETIME);
+            let preview = previews
+                .iter_mut()
+                .find(|item| item.view.preview_id == id)
+                .ok_or(ImportError::Decision("preview_expired"))?;
+            if preview.unchanged {
+                return Ok(None);
+            }
+            if !preview.view.ready {
+                return Err(ImportError::Decision("choices_required"));
+            }
+            let inputs = input::read(&preview.args.accounts_path, &preview.args.compact_path)
+                .map_err(|_| ImportError::Decision("source_changed"))?;
+            if inputs.digest != preview.sources {
+                return Err(ImportError::Decision("source_changed"));
+            }
+
+            let tx = store.import_transaction()?;
+            if store.import_destination()? != preview.destination {
+                return Err(ImportError::Decision("destination_changed"));
+            }
+            let plan = plan::build(self, &store, &inputs, &preview.ids, &preview.args.choices)?;
+            if plan.view != preview.view || plan.paths != preview.paths {
+                return Err(ImportError::Decision("destination_changed"));
+            }
+            let receipt =
+                account_import::apply(&tx, id, &plan.accounts, &plan.pins, &plan.roles, plan.at)?;
+            tx.commit().map_err(StoreError::from)?;
+            preview.unchanged = receipt == ImportReceipt::default();
+            Ok(Some((receipt, plan)))
+        })()
+        .map_err(ImportError::wire)?;
+        let Some((receipt, plan)) = plan else {
+            return Ok(ImportReceipt::default());
+        };
+        let mut gates = Vec::new();
+        for (row, added) in plan.accounts {
+            if !added {
+                gates.push(crate::pty::GateScope::Account(row.account.id.clone()));
+            }
+            let mut account = row.account;
+            account.ceiling = super::gate::ceiling(
+                account.limit_ceiling_percent,
+                account.limits.as_ref(),
+                now(),
+            );
+            self.publish_account_snapshot(account, added);
+        }
+        for settings in plan.pins {
+            gates.push(crate::pty::GateScope::Project(settings.project_id.clone()));
+            self.hub
+                .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
+        }
+        for role in plan.roles {
+            let event = if role.new {
+                SubscriptionData::RoleAdded { role: role.row }
+            } else {
+                SubscriptionData::RoleUpdated { role: role.row }
+            };
+            self.hub.publish(event, None);
+        }
+        drop(store);
+        for scope in gates {
+            self.pty.check_gates(self, scope);
+        }
+        Ok(receipt)
+    }
+}
