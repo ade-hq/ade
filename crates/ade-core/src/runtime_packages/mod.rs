@@ -157,7 +157,7 @@ impl Store {
             path,
             paths: self.paths.clone(),
             disk: self.disk.clone(),
-            _lock: lock,
+            lock,
         })
     }
 }
@@ -194,7 +194,15 @@ struct Slot {
     path: PathBuf,
     paths: Arc<dyn Paths>,
     disk: Arc<dyn MachineLoadSource>,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the file description until exec. Release
+        // the advisory lock here so the next operation does not depend on that close.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Slot {

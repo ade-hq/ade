@@ -453,3 +453,23 @@ async fn same_boot_start_marker_requires_confirmation_and_reset_opens_the_slot()
         Err(Failure::PackageMissing)
     );
 }
+
+#[test]
+fn releasing_the_slot_unlocks_even_when_a_duplicate_descriptor_remains_open() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(platform) = linux_platform(root.path()) else {
+        return;
+    };
+    let store = Store::new(&platform);
+    let slot = store.lock(RUNTIME).unwrap();
+    // A duplicate descriptor shares the open file description, as a forked
+    // child does before close-on-exec. Keep it open across the next operation.
+    let inherited = slot.lock.try_clone().unwrap();
+    assert!(matches!(store.lock(RUNTIME), Err(Failure::Busy)));
+    drop(slot);
+    let next = store
+        .lock(RUNTIME)
+        .expect("drop releases the lock explicitly");
+    drop(inherited);
+    drop(next);
+}
