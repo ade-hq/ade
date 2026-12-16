@@ -46,9 +46,16 @@ impl<'a> Client<'a> {
                 name: "ade".into(),
                 version: ade_platform::build_id().to_string(),
             },
-            features: ["agents", "accounts", "usage", "control", "tasks"]
-                .map(String::from)
-                .to_vec(),
+            features: [
+                "agents",
+                "accounts",
+                "usage",
+                "control",
+                "tasks",
+                "project_run",
+            ]
+            .map(String::from)
+            .to_vec(),
             auth: Some(auth.clone()),
         };
         let deadline = Instant::now() + HELLO_BOUND;

@@ -1609,7 +1609,7 @@ fn store_failure(_: StoreError) -> Failure {
     internal()
 }
 
-fn wire_failure(failure: Failure) -> Error {
+pub(crate) fn wire_failure(failure: Failure) -> Error {
     let code = serde_json::to_value(failure.code).expect("error code serializes");
     Error {
         code: code.as_str().expect("error code is a string").into(),

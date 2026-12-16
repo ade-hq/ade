@@ -15,6 +15,7 @@ pub mod ipc;
 mod lan;
 mod local_models;
 mod meetings;
+pub mod project_run;
 pub mod projects;
 pub mod pty;
 mod remote;

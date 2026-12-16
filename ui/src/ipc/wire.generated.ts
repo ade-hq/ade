@@ -127,6 +127,69 @@ export type Wire = {
       result: Session_notification_status;
       idempotent: false;
     };
+    "project.run.show": {
+      args: {
+        project_id: Common_Uuid7;
+      };
+      result: {
+        binding: Projects_run_binding | null;
+        run: Projects_run_result | null;
+      };
+      idempotent: false;
+    };
+    "project.run.clear": {
+      args: {
+        project_id: Common_Uuid7;
+      };
+      result: Record<string, never>;
+      idempotent: true;
+    };
+    "project.run.set": {
+      args: {
+        project_id: Common_Uuid7;
+        label: string;
+        command: string;
+        checkout:
+          | {
+              kind: "main";
+            }
+          | {
+              kind: "caller_worktree";
+            }
+          | {
+              kind: "worktree";
+              worktree_id: Common_Uuid7;
+            };
+      };
+      result: Record<string, never>;
+      idempotent: true;
+    };
+    "project.run.start": {
+      args: {
+        project_id: Common_Uuid7;
+        revision: Common_Uuid7;
+        confirm?: Projects_run_terms;
+      };
+      result: Terminals_TerminalResult;
+      idempotent: true;
+    };
+    "project.run.stop": {
+      args: {
+        project_id: Common_Uuid7;
+        run_id: Common_Uuid7;
+      };
+      result: {
+        terminal: Common_Terminal;
+        outcome:
+          | "graceful"
+          | "forced"
+          | "already_exited"
+          | "already_closed"
+          | "ended_by_restart"
+          | "spawn_failed";
+      };
+      idempotent: true;
+    };
     "project.ci": {
       args: {
         project_id: Common_Uuid7;
@@ -1229,6 +1292,76 @@ export type Session_notification_channels = {
   telegram: boolean;
 };
 
+export type Projects_run_binding = {
+  revision: Common_Uuid7;
+  label: string;
+  command: string;
+  worktree_id: Common_Uuid7 | null;
+  bound_by: Projects_run_agent | null;
+  bound_at: number;
+  terms: Projects_run_terms;
+  confirmed: boolean;
+};
+
+export type Projects_run_result = {
+  id: Common_Uuid7;
+  terminal_id: Common_Uuid7 | null;
+  state: "active" | "succeeded" | "failed" | "stopped" | "interrupted";
+  exit_code: number | null;
+  signal: string | null;
+  finished_at: number | null;
+  start_error: string | null;
+  delivery: "none" | "queued" | "delivered" | "offline" | "failed";
+  recipient: Projects_run_agent | null;
+};
+
+export type Projects_run_terms = {
+  cwd: string;
+  shell: string | null;
+};
+
+export type Terminals_TerminalResult = {
+  terminal: Common_Terminal;
+};
+
+export type Common_Terminal = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7 | null;
+  worktree_id: Common_Uuid7 | null;
+  cwd: Common_DisplayPath;
+  shell: Common_Shell;
+  title: string;
+  title_user: string | null;
+  title_program: string | null;
+  size: Common_Size;
+  state: Common_TerminalState;
+  generation: number;
+  process: Common_ProcessIdentity | null;
+  exit: Common_Exit | null;
+  survivors: "none" | "possible";
+  output_epoch: Common_Uuid7;
+  seq_head: Common_Seq;
+  attached: number;
+  position: number;
+  created_at: Common_Timestamp;
+  return_stop_pending?: boolean;
+  unread_mail?: boolean;
+  accounts?: Common_AccountBinding[];
+  agent?: Common_AdapterBinding;
+  hand_session?: {
+    client?: Common_AccountClient;
+    model?: string;
+    effort?: string;
+    account_id?: Common_Uuid7;
+    transcript_path?: Common_DisplayPath;
+  };
+  account_move_blocked?: Common_AccountMoveBlocked;
+  restore_limit?: {
+    resets_at: Common_Timestamp | null;
+  };
+} & unknown &
+  unknown;
+
 export type Projects_ci_status =
   | {
       state: "not_github" | "connect_github" | "unavailable";
@@ -1405,44 +1538,6 @@ export type Worktrees_BranchOutcome = {
   detail?: string;
 };
 
-export type Common_Terminal = {
-  id: Common_Uuid7;
-  project_id: Common_Uuid7 | null;
-  worktree_id: Common_Uuid7 | null;
-  cwd: Common_DisplayPath;
-  shell: Common_Shell;
-  title: string;
-  title_user: string | null;
-  title_program: string | null;
-  size: Common_Size;
-  state: Common_TerminalState;
-  generation: number;
-  process: Common_ProcessIdentity | null;
-  exit: Common_Exit | null;
-  survivors: "none" | "possible";
-  output_epoch: Common_Uuid7;
-  seq_head: Common_Seq;
-  attached: number;
-  position: number;
-  created_at: Common_Timestamp;
-  return_stop_pending?: boolean;
-  unread_mail?: boolean;
-  accounts?: Common_AccountBinding[];
-  agent?: Common_AdapterBinding;
-  hand_session?: {
-    client?: Common_AccountClient;
-    model?: string;
-    effort?: string;
-    account_id?: Common_Uuid7;
-    transcript_path?: Common_DisplayPath;
-  };
-  account_move_blocked?: Common_AccountMoveBlocked;
-  restore_limit?: {
-    resets_at: Common_Timestamp | null;
-  };
-} & unknown &
-  unknown;
-
 export type Terminals_create_args = {
   cwd: Terminals_Cwd;
   shell?: Terminals_ShellArgs;
@@ -1450,10 +1545,6 @@ export type Terminals_create_args = {
   accounts?: Terminals_AccountBindings;
   size?: Common_SizeArgs;
   title?: string;
-};
-
-export type Terminals_TerminalResult = {
-  terminal: Common_Terminal;
 };
 
 export type Common_Seq = number;
@@ -3063,6 +3154,67 @@ export type Common_Account = {
 
 export type Common_OpNameSyntax = string;
 
+export type Projects_run_agent = {
+  role_id: Common_Uuid7;
+  title: string;
+  client: Common_AccountClient;
+};
+
+export type Common_Shell = {
+  program: Common_DisplayPath;
+  args: string[];
+};
+
+export type Common_ProcessIdentity = {
+  pid: number;
+  started: string;
+  boot: string;
+};
+
+export type Common_Exit = {
+  status: Common_ExitStatus;
+  reason: Common_EndReason;
+  forced: boolean;
+  at: Common_Timestamp;
+};
+
+export type Common_AccountBinding = {
+  client: Common_AccountClient;
+  account_id: Common_Uuid7;
+  resolved_by: "explicit" | "role" | "project" | "client_default";
+};
+
+export type Common_AdapterBinding = {
+  role_id: Common_Uuid7;
+  client: Common_AccountClient;
+  session_mode: Common_AdapterSessionMode;
+  model: Common_AdapterModel | null;
+  effort: Common_AdapterEffort | null;
+  session: Common_AdapterSession;
+  state: Common_AdapterState;
+  state_since: Common_Timestamp;
+  idle_confirmed_at: Common_Timestamp | null;
+  limit: Common_AdapterLimit | null;
+  last_error: string | null;
+  usage: Common_AdapterTokens | null;
+  notes: Common_AdapterNote[];
+  gate_stop?: Common_AccountGateStop;
+};
+
+export type Common_AccountClient =
+  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
+export type Common_AccountMoveBlocked = {
+  block_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  evidence: Common_AccountMoveEvidence;
+  skipped: Common_AccountMoveSkip[];
+  created_at: Common_Timestamp;
+};
+
 export type Projects_ci_run = {
   number: number;
   workflow: string;
@@ -3221,61 +3373,6 @@ export type Common_WorktreeStatus = {
   ahead: number | null;
   behind: number | null;
   computed_at: Common_Timestamp;
-};
-
-export type Common_Shell = {
-  program: Common_DisplayPath;
-  args: string[];
-};
-
-export type Common_ProcessIdentity = {
-  pid: number;
-  started: string;
-  boot: string;
-};
-
-export type Common_Exit = {
-  status: Common_ExitStatus;
-  reason: Common_EndReason;
-  forced: boolean;
-  at: Common_Timestamp;
-};
-
-export type Common_AccountBinding = {
-  client: Common_AccountClient;
-  account_id: Common_Uuid7;
-  resolved_by: "explicit" | "role" | "project" | "client_default";
-};
-
-export type Common_AdapterBinding = {
-  role_id: Common_Uuid7;
-  client: Common_AccountClient;
-  session_mode: Common_AdapterSessionMode;
-  model: Common_AdapterModel | null;
-  effort: Common_AdapterEffort | null;
-  session: Common_AdapterSession;
-  state: Common_AdapterState;
-  state_since: Common_Timestamp;
-  idle_confirmed_at: Common_Timestamp | null;
-  limit: Common_AdapterLimit | null;
-  last_error: string | null;
-  usage: Common_AdapterTokens | null;
-  notes: Common_AdapterNote[];
-  gate_stop?: Common_AccountGateStop;
-};
-
-export type Common_AccountClient =
-  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
-
-export type Common_AccountMoveBlocked = {
-  block_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  evidence: Common_AccountMoveEvidence;
-  skipped: Common_AccountMoveSkip[];
-  created_at: Common_Timestamp;
 };
 
 export type Terminals_Cwd =
@@ -4976,81 +5073,6 @@ export type Common_AccountLimitGate = {
   resets_at: Common_Timestamp | null;
 };
 
-export type Projects_ci_job = {
-  name: string;
-  status:
-    | "queued"
-    | "running"
-    | "passed"
-    | "failed"
-    | "skipped"
-    | "cancelled"
-    | "neutral"
-    | "unknown";
-  duration_seconds: number | null;
-};
-
-export type Common_ProjectCreationStepName =
-  "folder" | "repository" | "register" | "roles" | "start";
-
-export type Common_ProjectCreationItem = {
-  key: Common_Slug;
-  state: "pending" | "done" | "kept" | "started" | "started_lost" | "failed";
-  error?: Common_Error;
-};
-
-export type Common_ProjectCreationNext =
-  | "retry"
-  | "choose_another_name"
-  | "open_as_folder"
-  | "open_project"
-  | "choose_account"
-  | "sign_in"
-  | "install_client"
-  | "restart";
-
-export type Common_ProjectCreateCode =
-  | {
-      kind: "new";
-    }
-  | {
-      kind: "folder";
-      path: Common_PathArg;
-    }
-  | {
-      kind: "clone";
-      url: string;
-    };
-
-export type Common_ProjectCreateDraftRole = {
-  key: Common_ProjectCreateKey;
-  title: string;
-  client: Common_AccountClient;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
-  account_id?: Common_Uuid7;
-  start: "now" | "later";
-  standing?: Common_ProjectCreateStanding;
-  prompt?: Common_AdapterPrompt;
-};
-
-export type Common_ProjectCreateStanding = {
-  area: "design" | "marketing" | "content" | "outreach" | "devops" | "other";
-  reason: "account" | "channel" | "schedule" | "queue" | "approval";
-};
-
-export type Common_ProjectCreateRole = {
-  key: Common_Slug;
-  title: string;
-  client: Common_AccountClient;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
-  account_id?: Common_Uuid7;
-  start: "now" | "later";
-  standing?: Common_ProjectCreateStanding;
-  prompt?: Common_AdapterPrompt;
-};
-
 export type Common_ExitStatus =
   | {
       kind: "unix_code";
@@ -5153,6 +5175,81 @@ export type Common_AccountMoveSkip = {
     | "metered"
     | "billing_route_unknown"
     | "unavailable";
+};
+
+export type Projects_ci_job = {
+  name: string;
+  status:
+    | "queued"
+    | "running"
+    | "passed"
+    | "failed"
+    | "skipped"
+    | "cancelled"
+    | "neutral"
+    | "unknown";
+  duration_seconds: number | null;
+};
+
+export type Common_ProjectCreationStepName =
+  "folder" | "repository" | "register" | "roles" | "start";
+
+export type Common_ProjectCreationItem = {
+  key: Common_Slug;
+  state: "pending" | "done" | "kept" | "started" | "started_lost" | "failed";
+  error?: Common_Error;
+};
+
+export type Common_ProjectCreationNext =
+  | "retry"
+  | "choose_another_name"
+  | "open_as_folder"
+  | "open_project"
+  | "choose_account"
+  | "sign_in"
+  | "install_client"
+  | "restart";
+
+export type Common_ProjectCreateCode =
+  | {
+      kind: "new";
+    }
+  | {
+      kind: "folder";
+      path: Common_PathArg;
+    }
+  | {
+      kind: "clone";
+      url: string;
+    };
+
+export type Common_ProjectCreateDraftRole = {
+  key: Common_ProjectCreateKey;
+  title: string;
+  client: Common_AccountClient;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  account_id?: Common_Uuid7;
+  start: "now" | "later";
+  standing?: Common_ProjectCreateStanding;
+  prompt?: Common_AdapterPrompt;
+};
+
+export type Common_ProjectCreateStanding = {
+  area: "design" | "marketing" | "content" | "outreach" | "devops" | "other";
+  reason: "account" | "channel" | "schedule" | "queue" | "approval";
+};
+
+export type Common_ProjectCreateRole = {
+  key: Common_Slug;
+  title: string;
+  client: Common_AccountClient;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  account_id?: Common_Uuid7;
+  start: "now" | "later";
+  standing?: Common_ProjectCreateStanding;
+  prompt?: Common_AdapterPrompt;
 };
 
 export type Common_ControlRole = {

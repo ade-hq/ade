@@ -1,0 +1,158 @@
+.project-head:has(> .project-head-main > .run-control) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon title run"
+    "icon kind kind";
+}
+
+.run-control {
+  position: relative;
+  min-inline-size: 0;
+  max-inline-size: min(14rem, 45vw);
+}
+
+.run-control > .ov-button {
+  max-inline-size: 100%;
+}
+
+.run-control > .ov-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-control > .ov-button[aria-disabled="true"] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.run-tooltip {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  inline-size: max-content;
+  max-inline-size: min(28rem, calc(100vw - 2rem));
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+}
+
+.run-control:hover .run-tooltip,
+.run-control:focus-within .run-tooltip,
+.run-tooltip[data-open="true"] {
+  display: block;
+}
+
+.run-summary {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  justify-content: flex-end;
+  padding-block: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  min-inline-size: 0;
+}
+
+.run-summary strong[data-failed="true"] {
+  color: var(--danger);
+}
+
+.run-link {
+  border: 0;
+  padding: 0;
+  color: var(--accent-text);
+  background: transparent;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.project-run-dialog pre,
+.project-run-dialog dd,
+.project-run-settings :is(input, textarea, select) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.project-run-dialog pre,
+.project-run-dialog dd {
+  overflow-wrap: anywhere;
+}
+
+.project-run-dialog pre {
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  white-space: pre-wrap;
+}
+
+.project-run-dialog dl {
+  display: grid;
+  gap: var(--space-1);
+  margin-block: var(--space-3);
+}
+
+.project-run-dialog dd {
+  margin: 0;
+  font-family: var(--font-terminal);
+}
+
+.project-run-dialog dt {
+  color: var(--text-muted);
+}
+
+.run-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+
+.project-run-settings form,
+.project-run-settings label {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.project-run-settings :is(input, textarea, select) {
+  inline-size: 100%;
+  padding: var(--space-2);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.project-run-settings textarea {
+  font-family: var(--font-terminal);
+}
+
+@media (width < 64rem) {
+  .project-head-main:has(> .run-control) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title run";
+  }
+
+  .run-summary {
+    grid-area: run-summary;
+    justify-content: flex-start;
+  }
+
+  .project-head-main:has(> .run-summary) {
+    grid-template-areas:
+      "title run"
+      "run-summary run-summary";
+  }
+}
