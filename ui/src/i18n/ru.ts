@@ -3123,7 +3123,8 @@ export const ru: typeof en = {
       tight: "Впритык",
       insufficient: "Не хватит видеопамяти",
     },
-    notEnoughMemory: "Не хватит памяти",
+    gpuMemory: (card: number, free: string, total: string) =>
+      `GPU ${card} · свободно ${free} из ${total}`,
     fitAlternative: "или",
     catalogueMore: (count: number) => `Показать все модели (${count})`,
     catalogueFewer: "Свернуть каталог",

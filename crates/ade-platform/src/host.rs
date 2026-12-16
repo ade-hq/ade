@@ -41,10 +41,15 @@ pub fn covering_mount(path: &Path) -> Option<PathBuf> {
 #[derive(Default)]
 pub struct InferenceMemory {
     pub ram_available_bytes: Option<u64>,
-    pub gpu_available_bytes: Vec<u64>,
+    pub gpus: Vec<GpuMemory>,
 }
 
-/// Available host RAM and the free VRAM reading for each probed GPU.
+pub struct GpuMemory {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+/// Available host RAM and the dedicated VRAM readings for each probed GPU.
 pub async fn inference_memory() -> InferenceMemory {
     #[cfg(target_os = "linux")]
     {

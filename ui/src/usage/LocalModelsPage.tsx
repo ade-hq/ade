@@ -17,6 +17,7 @@ import type {
   Local_models_licence_exclusion as LicenceExclusion,
   Local_models_memory_fit as MemoryFit,
   Local_models_problem as Problem,
+  Local_models_reviewed_fit as ReviewedFit,
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -65,8 +66,18 @@ function packageSize(pack: ReviewedModel["packages"][number]): number {
   return pack.files.reduce((total, file) => total + file.bytes, 0);
 }
 
-function ReviewedModelItem(props: { model: ReviewedModel; fit: MemoryFit }) {
+function verdictLabel(fit: MemoryFit, needsVram: boolean) {
+  return fit === "insufficient" && !needsVram
+    ? text.fit.insufficient
+    : text.reviewedFit[fit];
+}
+
+function ReviewedModelItem(props: {
+  model: ReviewedModel;
+  result?: ReviewedFit;
+}) {
   const model = () => props.model;
+  const verdict = () => props.result?.fit ?? "unknown";
   const primaryFit = () => model().profiles[0];
   const requiredSize = () =>
     model().packages.reduce(
@@ -86,11 +97,11 @@ function ReviewedModelItem(props: { model: ReviewedModel; fit: MemoryFit }) {
           <Show when={primaryFit()}>
             {(fit) => <span>{fitLabel(fit())}</span>}
           </Show>
-          <span data-memory-fit={props.fit}>
-            {props.fit === "insufficient" &&
-            model().profiles.some((profile) => profile.kind !== "gpu")
-              ? text.notEnoughMemory
-              : text.reviewedFit[props.fit]}
+          <span data-memory-fit={verdict()}>
+            {verdictLabel(
+              verdict(),
+              model().profiles.every((profile) => profile.kind === "gpu"),
+            )}
           </span>
           <span class="muted">{text.reviewedDownload}</span>
         </summary>
@@ -132,6 +143,13 @@ function ReviewedModelItem(props: { model: ReviewedModel; fit: MemoryFit }) {
                       )}
                     </Show>
                   </p>
+                  <Show when={props.result?.placements[index()]}>
+                    {(result) => (
+                      <p data-memory-fit={result()}>
+                        {verdictLabel(result(), fit.kind === "gpu")}
+                      </p>
+                    )}
+                  </Show>
                 </>
               )}
             </For>
@@ -171,6 +189,8 @@ function ReviewedModelItem(props: { model: ReviewedModel; fit: MemoryFit }) {
 function ReviewedCatalogue(props: {
   models: ReviewedModel[];
   fit?: View["reviewed_fit"];
+  gpus?: View["gpu_memory"];
+  ram?: View["ram_available_bytes"];
   exclusions?: LicenceExclusion[];
 }) {
   const [expanded, setExpanded] = createSignal(false);
@@ -182,12 +202,30 @@ function ReviewedCatalogue(props: {
       <h3 id="reviewed-models">{text.catalogue}</h3>
       <Show when={props.models.length}>
         <p class="muted">{text.fitEstimate}</p>
+        <Show when={props.gpus?.length || props.ram != null}>
+          <p class="local-models-metadata muted">
+            <For each={props.gpus}>
+              {(gpu, index) => (
+                <span>
+                  {text.gpuMemory(
+                    index() + 1,
+                    memorySize(gpu.available_bytes),
+                    memorySize(gpu.total_bytes),
+                  )}
+                </span>
+              )}
+            </For>
+            <Show when={props.ram != null}>
+              <span>{text.availableRam(memorySize(props.ram))}</span>
+            </Show>
+          </p>
+        </Show>
         <ul id="reviewed-model-list">
           <For each={shown()}>
             {(model) => (
               <ReviewedModelItem
                 model={model}
-                fit={props.fit?.[model.name] ?? "unknown"}
+                result={props.fit?.[model.name]}
               />
             )}
           </For>
@@ -473,6 +511,8 @@ export function LocalModelsPage(props: { title: string }) {
         <ReviewedCatalogue
           models={view()?.reviewed_catalogue ?? []}
           fit={view()?.reviewed_fit}
+          gpus={view()?.gpu_memory}
+          ram={view()?.ram_available_bytes}
           exclusions={view()?.licence_exclusions}
         />
       </Show>

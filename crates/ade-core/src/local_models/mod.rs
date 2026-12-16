@@ -26,8 +26,8 @@ use crate::{
     wire::{
         common::{Error, ErrorCode},
         local_models::{
-            Action, CatalogueModel, InstalledModel, Job, JobKind, JobState, Problem, Runtime,
-            RuntimeState, View,
+            Action, CatalogueModel, GpuMemory, InstalledModel, Job, JobKind, JobState, Problem,
+            Runtime, RuntimeState, View,
         },
     },
 };
@@ -148,9 +148,17 @@ impl Registry {
         let lost =
             state.managed_api.is_some() && managed.as_ref().is_some_and(ManagedView::lost_process);
         let ram_available_bytes = state.memory.ram_available_bytes;
-        let mut gpus = state.memory.gpu_available_bytes.clone();
-        gpus.sort_unstable_by(|a, b| b.cmp(a));
-        let vram_available_bytes = gpus.first().copied();
+        let mut gpus: Vec<_> = state
+            .memory
+            .gpus
+            .iter()
+            .map(|gpu| GpuMemory {
+                total_bytes: gpu.total_bytes,
+                available_bytes: gpu.available_bytes,
+            })
+            .collect();
+        gpus.sort_by_key(|gpu| std::cmp::Reverse(gpu.available_bytes));
+        let vram_available_bytes = gpus.first().map(|gpu| gpu.available_bytes);
         let available = ram_available_bytes.max(vram_available_bytes);
         let mut catalogue = CATALOGUE.clone();
         for model in &mut catalogue {
@@ -183,6 +191,7 @@ impl Registry {
                     )
                 })
                 .collect(),
+            gpu_memory: gpus,
             licence_exclusions: reviewed::CATALOGUE.exclusions.clone(),
             job: state.job.clone(),
             problem: state.problem.clone(),

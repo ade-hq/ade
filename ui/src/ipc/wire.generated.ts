@@ -1939,7 +1939,8 @@ export type Local_models_view = {
   models: Local_models_installed_model[];
   catalogue: Local_models_catalogue_model[];
   reviewed_catalogue?: Local_models_reviewed_model[];
-  reviewed_fit?: Record<string, Local_models_memory_fit>;
+  reviewed_fit?: Record<string, Local_models_reviewed_fit>;
+  gpu_memory?: Local_models_gpu_memory[];
   licence_exclusions?: Local_models_licence_exclusion[];
   job: Local_models_job | null;
   problem: Local_models_problem | null;
@@ -3649,8 +3650,15 @@ export type Local_models_reviewed_model = {
   packages: Local_models_catalogue_package[];
 };
 
-export type Local_models_memory_fit =
-  "unknown" | "fits" | "tight" | "insufficient";
+export type Local_models_reviewed_fit = {
+  fit: Local_models_memory_fit;
+  placements: Local_models_memory_fit[];
+};
+
+export type Local_models_gpu_memory = {
+  total_bytes: number;
+  available_bytes: number;
+};
 
 export type Local_models_licence_exclusion = {
   name: string;
@@ -5197,6 +5205,9 @@ export type Common_UsageOutcomesAvailable = {
   min_tasks: 10;
   min_coverage_percent: 80;
 };
+
+export type Local_models_memory_fit =
+  "unknown" | "fits" | "tight" | "insufficient";
 
 export type Local_models_catalogue_source = {
   repository: string;

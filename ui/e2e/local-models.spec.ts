@@ -53,6 +53,10 @@ function bridge(
     catalogue: typeof catalogue;
     reviewedCatalogue: typeof reviewedCatalogue;
     licenceExclusions: typeof licenceExclusions;
+    reviewedHardware?: Pick<
+      View,
+      "gpu_memory" | "reviewed_fit" | "vram_available_bytes"
+    >;
   },
 ) {
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -119,10 +123,20 @@ function bridge(
     })),
     reviewed_catalogue: setup.reviewedCatalogue,
     reviewed_fit: {
-      "Qwen4-35B-A3B": "insufficient",
-      "Qwen3.8-27B": "insufficient",
-      "Inkling-2-Mini": "unknown",
+      "Qwen4-35B-A3B": {
+        fit: "insufficient",
+        placements: ["insufficient", "insufficient"],
+      },
+      "Qwen3.8-27B": { fit: "insufficient", placements: ["insufficient"] },
+      "Inkling-2-Mini": {
+        fit: "unknown",
+        placements: ["insufficient", "unknown"],
+      },
     },
+    gpu_memory: [
+      { total_bytes: 8 * 1024 ** 3, available_bytes: 5 * 1024 ** 3 },
+    ],
+    ...setup.reviewedHardware,
     licence_exclusions: setup.licenceExclusions,
     job: null,
     problem: null,
@@ -598,6 +612,54 @@ async function captureManaged(
     );
   }
 }
+
+test("reviewed catalogue explains fit on two 24 GiB GPUs", async ({
+  page,
+}, info) => {
+  await page.setViewportSize(sizes[0]);
+  await addCoreBridge(page, bridge, {
+    catalogue,
+    reviewedCatalogue,
+    licenceExclusions,
+    reviewedHardware: {
+      vram_available_bytes: 25_556_414_464,
+      gpu_memory: [
+        { total_bytes: 25_753_026_560, available_bytes: 25_556_414_464 },
+        { total_bytes: 25_753_026_560, available_bytes: 22_979_166_208 },
+      ],
+      reviewed_fit: {
+        "Qwen4-35B-A3B": {
+          fit: "tight",
+          placements: ["tight", "insufficient"],
+        },
+        "Qwen3.8-27B": { fit: "fits", placements: ["fits"] },
+        "Inkling-2-Mini": { fit: "fits", placements: ["fits", "unknown"] },
+      },
+    },
+  });
+  await page.goto("/?section=local-models");
+  const catalogueRegion = page.getByRole("region", { name: "Каталог моделей" });
+  await expect(
+    catalogueRegion.getByText("GPU 1 · свободно 23,8 ГиБ из 24 ГиБ"),
+  ).toBeVisible();
+  await expect(
+    catalogueRegion.getByText("GPU 2 · свободно 21,4 ГиБ из 24 ГиБ"),
+  ).toBeVisible();
+  const summaries = catalogueRegion.locator("#reviewed-model-list summary");
+  const first = summaries.first();
+  await expect(first.locator('[data-memory-fit="tight"]')).toHaveText(
+    "Впритык",
+  );
+  await expect(summaries.nth(1).locator('[data-memory-fit="fits"]')).toHaveText(
+    "Подходит этому компьютеру",
+  );
+  await first.click();
+  const placements = catalogueRegion.locator(
+    ".local-models-review-detail:visible [data-memory-fit]",
+  );
+  await expect(placements).toHaveText(["Впритык", "Не хватит видеопамяти"]);
+  await capture(page, info, "ru-two-gpus");
+});
 
 test("a Resources bookmark opens the new Local Models route", async ({
   page,
