@@ -11,6 +11,8 @@ binary="$target/release/ade-desktop"
 
 mkdir -p artifacts/desktop .tmp
 logs="$PWD/artifacts/desktop"
+# ADE-280, round 1 only: foot's reference shots of the terminal rendering sample; never fatal.
+bash scripts/ci/terminal-reference.sh || echo "terminal reference failed" >&2
 runtime=$(mktemp -d "$PWD/.tmp/desktop.XXXXXXXX")
 weston_pid=
 cleanup() {
