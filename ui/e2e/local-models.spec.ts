@@ -316,6 +316,11 @@ for (const viewport of sizes) {
     await expect(
       resources.getByRole("button", { name: "Локальные модели" }),
     ).toHaveCount(0);
+    if (viewport.width === 390) {
+      const parts = resources.getByRole("group", { name: "Что показать" });
+      await expect(parts).toHaveCSS("flex-wrap", "nowrap");
+      await expect(parts).toHaveCSS("overflow-x", "auto");
+    }
     const rail = page.locator(".sections");
     const drawer = page.locator("dialog.drawer");
     if (viewport.width < 1200) await page.locator(".topbar-menu").click();

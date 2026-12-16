@@ -1,6 +1,8 @@
 # Local models pilot
 
-Resources > Local models connects to an existing Ollama on the Linux computer running the core. The core uses HTTP on IPv4 loopback at port 11434. It sends requests directly, with proxy and redirect handling disabled. It checks the version and inventory under a shared three-second deadline. Connect and Disconnect attach and detach adehq for the lifetime of the core. Ollama remains an external process under its own MIT licence. [Ollama Linux setup](https://docs.ollama.com/linux), [Ollama licence](https://github.com/ollama/ollama/blob/main/LICENSE).
+Local models opens from the main navigation at `?section=local-models`. Bookmarks to `?section=resources&view=local-models` redirect to that section.
+
+Local models connects to an existing Ollama on the Linux computer running the core. The core uses HTTP on IPv4 loopback at port 11434. It sends requests directly, with proxy and redirect handling disabled. It checks the version and inventory under a shared three-second deadline. Connect and Disconnect attach and detach adehq for the lifetime of the core. Ollama remains an external process under its own MIT licence. [Ollama Linux setup](https://docs.ollama.com/linux), [Ollama licence](https://github.com/ollama/ollama/blob/main/LICENSE).
 
 ## Core IPC
 
