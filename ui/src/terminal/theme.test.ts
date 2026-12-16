@@ -31,8 +31,8 @@ const parsed = [
 test("every colour of the terminal theme is one xterm parses", () => {
   const theme = Object.entries(terminalTheme());
   // Background, foreground, cursor and its accent, two selections, three
-  // scrollbar states and the 16 ANSI colours.
-  expect(theme).toHaveLength(25);
+  // scrollbar states, the ruler's edge and the 16 ANSI colours.
+  expect(theme).toHaveLength(26);
   for (const [key, value] of theme) {
     expect(typeof value, key).toBe("string");
     const colour = String(value);
@@ -58,4 +58,10 @@ test("the selection and scrollbar colours stay translucent", () => {
     scrollbarSliderHoverBackground: "#ffffff3d",
     scrollbarSliderActiveBackground: "#ffffff52",
   });
+});
+
+test("the scrollbar's ruler has no visible edge", () => {
+  const theme = terminalTheme();
+  expect(theme.background).toMatch(/^#[\da-f]{6}$/i);
+  expect(theme.overviewRulerBorder).toBe(theme.background);
 });
