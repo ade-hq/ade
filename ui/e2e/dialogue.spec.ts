@@ -424,6 +424,20 @@ function coreBridge({
       });
     }
     if (frame.t !== "req") return null;
+    const unsupported = () =>
+      send({
+        t: "res",
+        id: frame.id,
+        ev,
+        ok: false,
+        error: {
+          code: "unsupported",
+          message: frame.op,
+          retryable: false,
+          admitted: false,
+          details: {},
+        },
+      });
     switch (frame.op) {
       case "core.status":
         reply(frame.id, { ...status, limits });
@@ -452,7 +466,7 @@ function coreBridge({
         reply(frame.id, { accounts: [] });
         break;
       case "terminal.attach": {
-        if (output === undefined) break;
+        if (output === undefined) return unsupported();
         const first = ++stream === 1;
         reply(frame.id, {
           stream,
@@ -521,19 +535,7 @@ function coreBridge({
         break;
       }
       default:
-        send({
-          t: "res",
-          id: frame.id,
-          ev,
-          ok: false,
-          error: {
-            code: "unsupported",
-            message: frame.op,
-            retryable: false,
-            admitted: false,
-            details: {},
-          },
-        });
+        unsupported();
     }
   }
 

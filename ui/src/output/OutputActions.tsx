@@ -1,5 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
+import {
+  For,
+  Show,
+  createSignal,
+  createUniqueId,
+  flush,
+  onCleanup,
+} from "solid-js";
 import { strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import { onHost, webTarget, type OutputAction } from "./detect";
@@ -7,9 +14,7 @@ import "./output.css";
 
 const text = strings.terminal.output;
 
-function copyLegacy(field: HTMLTextAreaElement): boolean {
-  field.focus();
-  field.setSelectionRange(0, field.value.length);
+function copyLegacy(): boolean {
   try {
     return document.execCommand("copy");
   } catch {
@@ -47,8 +52,13 @@ function OutputRow(props: {
   }
 
   function selectField() {
-    field?.focus({ preventScroll: true });
-    field?.setSelectionRange(0, field.value.length);
+    setFallback(true);
+    // The legacy clipboard call must stay in the tap that mounted this field.
+    flush();
+    if (!field?.isConnected) return false;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(0, field.value.length);
+    return true;
   }
 
   async function copy() {
@@ -62,7 +72,6 @@ function OutputRow(props: {
         return;
       } catch {
         if (!valid() || !button.isConnected) return;
-        setFallback(true);
         selectField();
         return;
       }
@@ -70,8 +79,7 @@ function OutputRow(props: {
 
     // LAN HTTP has no async clipboard API. Use the active tap to attempt
     // the legacy copy, retaining the same field if the browser denies it.
-    setFallback(true);
-    if (field && copyLegacy(field)) {
+    if (selectField() && copyLegacy()) {
       setFallback(false);
       button.focus({ preventScroll: true });
       setStatus("copied");

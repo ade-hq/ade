@@ -110,8 +110,6 @@ export function TerminalView(props: {
 
   function showActions() {
     setActionsOpen(true);
-    refreshActions();
-    actionsPanel?.scrollIntoView({ block: "nearest" });
   }
 
   function closeActions() {
@@ -460,7 +458,6 @@ export function TerminalView(props: {
           const previous = status();
           if (state === "attaching") lastWanted = undefined;
           setStatus(state);
-          refreshActions();
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
           if (
@@ -500,6 +497,18 @@ export function TerminalView(props: {
     const emulator = mounted();
     if (emulator) emulator.terminal.options.screenReaderMode = enabled;
   });
+  createEffect(
+    () => [actionsOpen(), status()] as const,
+    ([open], previous) => {
+      if (!open) return;
+      refreshActions();
+      if (!previous?.[0]) {
+        queueMicrotask(() =>
+          actionsPanel?.scrollIntoView({ block: "nearest" }),
+        );
+      }
+    },
+  );
   createEffect(
     () => [mounted(), props.focusRequested] as const,
     ([emulator, requested]) => {
