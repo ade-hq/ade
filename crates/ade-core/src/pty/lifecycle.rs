@@ -627,10 +627,6 @@ impl Manager {
                         )
                         .map_err(|_| internal())?;
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
-                        if let Some(prompt) = plan.managed_prompt.as_deref() {
-                            queue.initial(prompt);
-                        }
-                        queue.save(paths, &path)?;
                         let (child, runtime) = Runtime::spawn(
                             &service.platform,
                             spec,
@@ -638,6 +634,7 @@ impl Manager {
                             session.into(),
                             path,
                             queue,
+                            plan.managed_prompt.as_deref(),
                         )
                         .map_err(spawn_failure)?;
                         managed_runtime = Some(runtime);

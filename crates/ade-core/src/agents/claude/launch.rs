@@ -235,6 +235,29 @@ impl LaunchPlan {
         Self::build_for(request, env, at, None)
     }
 
+    pub(crate) fn use_managed_dialogue(&mut self, prompt: Option<&str>) -> io::Result<()> {
+        let recorded = self.recorded["args"]
+            .as_array_mut()
+            .ok_or_else(|| io::Error::other("missing Claude launch arguments"))?;
+        if let Some(prompt) = prompt {
+            if !self.spec.args.ends_with(&["--".into(), prompt.into()]) {
+                return Err(io::Error::other("missing Claude launch prompt"));
+            }
+            self.spec.args.truncate(self.spec.args.len() - 2);
+            recorded.truncate(self.spec.args.len());
+            self.managed_prompt = Some(prompt.into());
+        }
+        for flag in crate::agents::managed::FLAGS {
+            self.spec.args.push((*flag).into());
+            recorded.push(json!(flag));
+        }
+        self.generation
+            .binding
+            .notes
+            .push(AdapterNote::ManagedDialogue);
+        Ok(())
+    }
+
     pub(crate) fn build_replay(
         request: LaunchRequest<'_>,
         env: Environment,

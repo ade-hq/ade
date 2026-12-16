@@ -114,7 +114,7 @@ impl Queue {
         }
     }
 
-    pub(crate) fn initial(&mut self, text: &str) {
+    fn initial(&mut self, text: &str) {
         // The launch prompt joins the same FIFO as messages from the composer.
         if !text.trim().is_empty() {
             self.0.push(Turn::new(Uuid::now_v7(), text, false));
@@ -229,7 +229,8 @@ impl Runtime {
         size: PtySize,
         session: String,
         path: PathBuf,
-        queue: Queue,
+        mut queue: Queue,
+        launch_prompt: Option<&str>,
     ) -> Result<(crate::ipc::control::callers::Child, Self), PlatformError> {
         let mut child = platform.processes.spawn_piped(
             spec,
@@ -239,6 +240,16 @@ impl Runtime {
                 stderr: false,
             },
         )?;
+        if let Some(prompt) = launch_prompt {
+            queue.initial(prompt);
+        }
+        if queue.save(platform.paths.as_ref(), &path).is_err() {
+            let _ = child.tree.stop(Signal::Terminate, Duration::ZERO);
+            return Err(PlatformError::Io {
+                op: "save managed dialogue queue",
+                source: io::Error::other("could not persist the launch"),
+            });
+        }
         let mut stdin = child.stdin.take().expect("requested Claude stdin");
         let stdout = child.stdout.take().expect("requested Claude stdout");
         let tree: Arc<dyn ProcessTree> = Arc::from(child.tree);
@@ -560,11 +571,7 @@ impl Runtime {
                     && (frame["user_message_uuid"] == id
                         || frame["user_message_uuids"]
                             .as_array()
-                            .is_some_and(|ids| ids.iter().any(|value| value == &id))
-                        || (frame.get("user_message_uuids").is_none()
-                            && frame.get("user_message_uuid").is_none()
-                            && turn.view.state == State::Running
-                            && matches!(frame["origin"]["kind"].as_str(), None | Some("human"))))
+                            .is_some_and(|ids| ids.iter().any(|value| value == &id)))
                 {
                     self.transport.approvals.clear();
                     turn.finish(
