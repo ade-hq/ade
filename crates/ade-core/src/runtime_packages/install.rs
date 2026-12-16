@@ -172,9 +172,9 @@ fn install(
     let required = pin.download_bytes.saturating_add(pin.unpacked_limit);
     let available = slot
         .disk
-        .read(&slot.path)
+        .disk_space(&slot.path)
         .map_err(|_| Failure::Storage)?
-        .disk_available_bytes;
+        .available_bytes;
     if available < required {
         return Err(Failure::DiskShortage {
             required,
@@ -406,7 +406,10 @@ fn sync_tree(path: &Path, slot: &Slot, job: &InstallJob) -> Result<(), Failure> 
         if entry.file_type()?.is_dir() {
             sync_tree(&entry.path(), slot, job)?;
         } else {
-            File::open(entry.path())?.sync_all()?;
+            // Through the platform: on Windows a flush needs write access, which it arranges.
+            slot.paths
+                .sync_file(&File::open(entry.path())?)
+                .map_err(|_| Failure::Storage)?;
         }
     }
     slot.sync_dir(path)

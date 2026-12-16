@@ -434,6 +434,68 @@ fn refuses_duplicates_and_shared_bytes() {
     );
 }
 
+/// Names a case-insensitive file system (Windows, macOS) would take for one place are refused
+/// before a byte is written, implicit folders and links within the archive included.
+#[test]
+fn refuses_names_that_differ_only_in_case() {
+    let real = Item::stored("pkg/real.txt", b"content");
+    let cases = [
+        (
+            vec![Item::stored("Dir/a", b"1"), Item::stored("dir/b", b"2")],
+            "two names differ only in case",
+        ),
+        (
+            vec![Item::stored("A.txt", b"1"), Item::stored("a.txt", b"2")],
+            "two names differ only in case",
+        ),
+        (
+            vec![Item::folder("Pkg/"), Item::stored("pkg/a", b"1")],
+            "two names differ only in case",
+        ),
+        (
+            vec![
+                Item::stored("x/\u{c4}/a", b"1"),
+                Item::stored("x/\u{e4}/b", b"2"),
+            ],
+            "two names differ only in case",
+        ),
+        (
+            // The Kelvin sign folds to `k` on macOS.
+            vec![Item::stored("\u{212a}", b"1"), Item::stored("k", b"2")],
+            "two names differ only in case",
+        ),
+        (
+            vec![
+                real.clone(),
+                Item::stored("pkg/REAL.TXT", b"real.txt").unix(0o120_777),
+            ],
+            "two names differ only in case",
+        ),
+        (
+            vec![Item::stored("a", b"1"), Item::stored("a/b", b"2")],
+            "a name is both a file and a folder",
+        ),
+        (
+            vec![Item::folder("a/"), Item::stored("a", b"1")],
+            "a name is both a file and a folder",
+        ),
+    ];
+    for (items, expected) in cases {
+        let (sandbox, result) = unpack(&zip(&items), &rule(Links::WithinArchive));
+        let names: Vec<_> = items
+            .iter()
+            .map(|item| String::from_utf8_lossy(&item.name).into_owned())
+            .collect();
+        assert_eq!(
+            result.err().map(|error| error.0),
+            Some(expected),
+            "{names:?}"
+        );
+        let written = fs::read_dir(sandbox.path().join("dest")).unwrap().count();
+        assert_eq!(written, 0, "nothing is written for {names:?}");
+    }
+}
+
 #[test]
 fn refuses_what_it_does_not_read() {
     let mut encrypted = Item::stored("secret", b"x");

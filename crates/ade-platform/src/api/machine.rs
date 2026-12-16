@@ -10,6 +10,22 @@ pub trait MachineLoadSource: Send + Sync {
         trees: &[RecordedTree],
         previous: Option<&ProcessTicks>,
     ) -> Result<ProcessSample, PlatformError>;
+    /// Free and total bytes of the file system holding `path`, for space checks before a large
+    /// write. The default takes them from `read`; Windows answers this alone while its other
+    /// counters are `Unsupported`.
+    fn disk_space(&self, path: &Path) -> Result<DiskSpace, PlatformError> {
+        self.read(path).map(|counters| DiskSpace {
+            available_bytes: counters.disk_available_bytes,
+            total_bytes: counters.disk_total_bytes,
+        })
+    }
+}
+
+/// Bytes the caller may still write on a file system (after quotas), and its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub available_bytes: u64,
+    pub total_bytes: u64,
 }
 
 /// Cumulative CPU ticks keyed by PID and start time for two-sample deltas.
