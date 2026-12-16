@@ -19,7 +19,7 @@ use super::{
     },
     hooks::{self, HookApproval},
     manifest::{Manifest, ManifestEntry},
-    plan::Plan,
+    plan::{Plan, is_plain_relative},
     rows::{self, Class, HomeClass, HomeSpec, MixedFile, Placement},
     rulesync::{self, GenerateRequest, Runtime},
     secrets,
@@ -511,6 +511,15 @@ fn mixed(
             ));
         };
         require(request, row.feature, &file.rel)?;
+        let scoped;
+        let value = if request.client == Client::OpenCode2 && key == "instructions" {
+            scoped = opencode_instructions(request.home, value).ok_or_else(|| {
+                ProjectionError::new(Reason::UnexpectedOutput, format!("{}: {key}", file.rel))
+            })?;
+            &scoped
+        } else {
+            value
+        };
         let mut push = |key_path: Vec<String>, value: &Value| {
             drafts.push(Draft {
                 rel: file.rel.clone(),
@@ -552,6 +561,27 @@ fn mixed(
         }
     }
     Ok(())
+}
+
+/// Rulesync registers global rules under the OS home. Resolve those same rules
+/// against the account's config root before writing the instructions key.
+fn opencode_instructions(home: &HomeSpec, value: &Value) -> Option<Value> {
+    let paths = value
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            let rel = entry.as_str()?.strip_prefix("~/")?;
+            rel.strip_prefix(rows::OPENCODE_SCRATCH_RULES)?
+                .strip_prefix('/')?;
+            if !is_plain_relative(rel)
+                || rows::classify(Client::OpenCode2, rel) != Class::File(Feature::Rules)
+            {
+                return None;
+            }
+            Some(home.place(rel)?.listed.to_str()?.to_owned())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Value::from(paths))
 }
 
 fn place(

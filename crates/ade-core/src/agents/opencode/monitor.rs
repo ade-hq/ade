@@ -355,17 +355,17 @@ async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, bo
     } else {
         snapshot.state = Some(AdapterState::Unknown);
     }
-    if let Ok((records, complete)) = result {
+    if let Ok((records, mut complete)) = result {
         snapshot.confirmed |= !records.is_empty();
-        snapshot.incomplete |= !complete;
         for record in records {
-            if snapshot.records.len() >= MAX_RECORDS {
-                snapshot.incomplete = true;
+            if snapshot.records.len() >= MAX_RECORDS && !snapshot.records.contains_key(&record.id) {
+                complete = false;
                 break;
             }
             snapshot.steps.remove(&record.id);
             snapshot.records.insert(record.id.clone(), record);
         }
+        snapshot.incomplete = !complete || !snapshot.steps.is_empty();
     } else {
         snapshot.incomplete = true;
     }
@@ -609,7 +609,7 @@ mod tests {
                     let state = snapshot.lock().unwrap();
                     if state.state == Some(AdapterState::WaitingApproval) {
                         assert!(state.confirmed);
-                        assert!(state.incomplete);
+                        assert!(!state.incomplete);
                         assert_eq!(state.records.len(), 1);
                         assert_eq!(state.records["msg_complete"].tokens.output_tokens, 19);
                         break;

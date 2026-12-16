@@ -27,7 +27,7 @@ use crate::{
         manifest::{Manifest, ManifestStore},
         project::{Approvals, Engine, OwnerRoot, ProjectRequest},
         projector::{Pending, ProjectionState, StateName, StateStore as ProjectionStates},
-        rows::HomeSpec,
+        rows::{HomeSpec, projection_features},
         rulesync::Runtime,
         source::{RunnerGit, SourceRepo},
     },
@@ -457,7 +457,10 @@ impl Service {
         let features: Vec<_> = layer_source
             .features_for(context.spec.client)
             .into_iter()
-            .filter(|feature| *feature != Feature::Hooks)
+            .filter(|feature| {
+                *feature != Feature::Hooks
+                    && projection_features(context.spec.client).contains(feature)
+            })
             .collect();
         if features.is_empty() {
             return Err(invalid("/args/source", "rulesync_source_has_no_features"));

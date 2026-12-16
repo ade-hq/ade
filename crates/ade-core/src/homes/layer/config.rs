@@ -362,9 +362,9 @@ impl LayerSource {
             .effective(|keys| keys.targets.clone())
             .unwrap_or_default();
         if names.iter().any(|name| name == "*") {
-            return Client::ALL.to_vec();
+            return Client::REGISTERED.to_vec();
         }
-        Client::ALL
+        Client::REGISTERED
             .into_iter()
             .filter(|client| names.iter().any(|name| name == client.rulesync_target()))
             .collect()
@@ -774,7 +774,7 @@ mod tests {
                 ..keys(None, Some("/local"))
             }),
         });
-        assert_eq!(layered.targets(), Client::ALL.to_vec());
+        assert_eq!(layered.targets(), Client::REGISTERED.to_vec());
         // `inputRoots` still comes from the base; it wins over `inputRoot`.
         assert_eq!(layered.his_roots().roots, [PathBuf::from("/base")]);
         assert_eq!(layered.features_for(Client::Codex), Feature::ALL.to_vec());

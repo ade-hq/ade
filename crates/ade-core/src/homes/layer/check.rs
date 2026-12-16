@@ -31,7 +31,7 @@ use crate::homes::{
     guard::Guard,
     hashing::{FILE_LIMIT, Probe, probe_dir, probe_file},
     project::OwnerRoot,
-    rows::{HomeClass, HomeSpec},
+    rows::{HomeClass, HomeSpec, OPENCODE_SCRATCH_RULES, OPENCODE_SCRATCH_SKILLS},
     rulesync::{self, GenerateRequest, Runtime},
     snapshot,
     source::{CONFIG, RefusedItem},
@@ -116,21 +116,26 @@ pub struct CheckRequest<'a> {
 }
 
 /// Where a layer item lands, relative to the home a global run writes (section 2).
-fn scratch_path(client: Client, item: &LayerItem) -> Option<(String, bool)> {
+fn scratch_path(client: Client, item: &LayerItem) -> (String, bool) {
     let name = &item.name;
-    Some(match (item.kind, client) {
+    match (item.kind, client) {
         (ItemKind::Skill, Client::ClaudeCode) => (format!(".claude/skills/{name}"), false),
         (ItemKind::Skill, Client::Codex) => (format!(".agents/skills/{name}"), false),
         (ItemKind::Skill, Client::QwenCode) => (format!(".qwen/skills/{name}"), false),
         (ItemKind::Skill, Client::Antigravity) => {
             (format!(".gemini/antigravity-cli/skills/{name}"), false)
         }
+        (ItemKind::Skill, Client::OpenCode2) => {
+            (format!("{OPENCODE_SCRATCH_SKILLS}/{name}"), false)
+        }
         (ItemKind::Rule, Client::ClaudeCode) => (format!(".claude/rules/{name}.md"), false),
         (ItemKind::Rule, Client::Codex) => (".codex/AGENTS.md".to_owned(), true),
         (ItemKind::Rule, Client::QwenCode) => (format!(".qwen/rules/{name}.md"), false),
         (ItemKind::Rule, Client::Antigravity) => (format!(".gemini/config/rules/{name}.md"), false),
-        (_, Client::OpenCode2) => return None,
-    })
+        (ItemKind::Rule, Client::OpenCode2) => {
+            (format!("{OPENCODE_SCRATCH_RULES}/{name}.md"), false)
+        }
+    }
 }
 
 fn feature_of(item: &LayerItem) -> Feature {
@@ -368,9 +373,7 @@ impl Checker<'_> {
         project_scope: bool,
         scratch: &Path,
     ) -> Result<Option<ItemStatus>, ProjectionError> {
-        let Some((rel, folded)) = scratch_path(client, &item) else {
-            return Ok(None);
-        };
+        let (rel, folded) = scratch_path(client, &item);
         let Some((listed, base)) = live_path(client, request.user_home, &rel) else {
             return Ok(None);
         };
@@ -472,12 +475,12 @@ mod tests {
 
     #[test]
     fn every_expected_path_is_a_row_of_section_2() {
-        for client in Client::ALL {
+        for client in Client::REGISTERED {
             let rule = LayerItem {
                 kind: ItemKind::Rule,
                 name: "style".into(),
             };
-            let (rel, folded) = scratch_path(client, &rule).unwrap();
+            let (rel, folded) = scratch_path(client, &rule);
             assert_eq!(
                 classify(client, &rel),
                 Class::File(Feature::Rules),
@@ -488,7 +491,7 @@ mod tests {
                 kind: ItemKind::Skill,
                 name: "demo".into(),
             };
-            let (rel, folded) = scratch_path(client, &skill).unwrap();
+            let (rel, folded) = scratch_path(client, &skill);
             assert!(!folded);
             assert_eq!(
                 classify(client, &format!("{rel}/SKILL.md")),
@@ -507,5 +510,9 @@ mod tests {
         let (listed, base) = live_path(Client::ClaudeCode, home, ".claude/rules/a.md").unwrap();
         assert_eq!(listed, home.join(".claude/rules/a.md"));
         assert_eq!(base, home.join(".claude"));
+        let (listed, base) =
+            live_path(Client::OpenCode2, home, ".config/opencode/memories/a.md").unwrap();
+        assert_eq!(listed, home.join(".config/opencode/memories/a.md"));
+        assert_eq!(base, home.join(".config/opencode"));
     }
 }

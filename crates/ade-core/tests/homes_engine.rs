@@ -242,6 +242,69 @@ fn a_claude_created_home_gets_exactly_the_rows_of_2_1() {
 }
 
 #[test]
+fn opencode2_projects_skills_and_rules_into_the_accounts_config() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    put(&scratch, ".config/opencode/AGENTS.md", "Root rule\n");
+    put(&scratch, ".config/opencode/memories/style.md", "Style rule\n");
+    put(
+        &scratch,
+        ".config/opencode/skills/demo/SKILL.md",
+        "---\nname: demo\n---\nSkill body\n",
+    );
+    put(
+        &scratch,
+        ".config/opencode/opencode.jsonc",
+        r#"{"instructions":["~/.config/opencode/memories/style.md"]}"#,
+    );
+    let plan = plan_of(
+        &[
+            (".config/opencode/AGENTS.md", "rules"),
+            (".config/opencode/memories/style.md", "rules"),
+            (".config/opencode/skills/demo/SKILL.md", "skills"),
+            (".config/opencode/opencode.jsonc", "rules"),
+        ],
+        vec![json!({
+            "action": "write", "kind": "key", "feature": "rules",
+            "path": ".config/opencode/opencode.jsonc", "keyPath": ["instructions"]
+        })],
+    );
+    let home = machine.created(Client::OpenCode2);
+    let projection = run(
+        &machine,
+        Client::OpenCode2,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+    assert_eq!(
+        shown(&projection, &home.root),
+        set(&[
+            "/config/opencode/AGENTS.md",
+            "/config/opencode/memories/style.md",
+            "/config/opencode/skills/demo",
+            "/config/opencode/opencode.jsonc [instructions]",
+        ])
+    );
+    assert!(projection.targets.iter().all(|target| {
+        target.scope == Scope::CreatedHome && target.approval == Approval::CreatedHomeConsent
+    }));
+    let config = home.root.join("config/opencode");
+    let instructions = projection
+        .targets
+        .iter()
+        .find(|target| target.kind == TargetKind::Key)
+        .unwrap();
+    assert_eq!(
+        instructions.payload,
+        Payload::Key(json!([config.join("memories/style.md")]))
+    );
+    assert!(!machine.home().join(".config/opencode").exists());
+}
+
+#[test]
 fn a_whole_mcp_servers_key_in_the_plan_becomes_one_target_per_server() {
     let machine = Machine::new();
     let scratch = machine.root.join("scratch");

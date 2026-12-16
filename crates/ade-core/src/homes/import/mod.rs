@@ -242,18 +242,29 @@ pub fn has_rulesync_hint(
     let named = detection.sources.iter().any(|source| {
         source.targets.contains(&client)
             && (source.global != Some(false)
-                || source.output_roots_by_target.iter().any(|(target, root)| {
-                    target.is_none_or(|target| target == client)
-                        && plain_parent
-                            .as_deref()
-                            .is_some_and(|parent| resolve(root) == parent)
-                }))
+                || (client != Client::OpenCode2
+                    && source.output_roots_by_target.iter().any(|(target, root)| {
+                        target.is_none_or(|target| target == client)
+                            && plain_parent
+                                .as_deref()
+                                .is_some_and(|parent| resolve(root) == parent)
+                    })))
     });
     if !named {
         return false;
     }
+    let linked: &[&str] = if client == Client::OpenCode2 {
+        &[
+            "config/opencode",
+            "config/opencode/AGENTS.md",
+            "config/opencode/memories",
+            "config/opencode/skills",
+        ]
+    } else {
+        &LINKED
+    };
     resolved == plain
-        || LINKED.iter().any(|name| {
+        || linked.iter().any(|name| {
             let path = home.join(name);
             fs.metadata(&path)
                 .is_ok_and(|meta| meta.kind == EntryKind::Link)

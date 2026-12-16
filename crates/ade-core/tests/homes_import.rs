@@ -844,6 +844,73 @@ fn a_home_with_a_rulesync_hint_is_not_offered_and_one_without_is() {
 }
 
 #[test]
+fn opencode2_rulesync_detection_attributes_the_plain_and_linked_config_homes() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(&dir.path().canonicalize().unwrap(), "opencode").unwrap();
+    let user = paths.home().to_owned();
+    let fs = StdFs::new(paths);
+    put(
+        &user,
+        ".config/rulesync/rulesync.jsonc",
+        r#"{"targets":["opencode"],"features":["rules","skills"],"global":true}"#,
+    );
+    fs::create_dir_all(user.join(".config/rulesync/.rulesync")).unwrap();
+    let plain = user.join(".config/opencode");
+    put(&plain, "AGENTS.md", "Global rules\n");
+    put(&plain, "memories/style.md", "Global style\n");
+    put(&plain, "skills/demo/SKILL.md", "Global skill\n");
+    let account = user.join("account");
+    link_dir(&plain, &account.join("config/opencode"));
+    let independent = user.join("independent");
+    put(&independent, "config/opencode/AGENTS.md", "Independent rules\n");
+
+    let homes = [
+        (&plain, HomeClass::AdoptedPlain),
+        (&account, HomeClass::AdoptedOther),
+        (&independent, HomeClass::AdoptedOther),
+    ]
+    .map(|(root, class)| HomeSpec {
+        client: Client::OpenCode2,
+        class,
+        root: root.clone(),
+        user_home: user.clone(),
+    });
+    let detection = detect::detect(&DetectInput {
+        fs: &fs,
+        user_home: &user,
+        xdg_config_home: None,
+        extra_source_dirs: &[],
+        homes: &homes,
+        manifests: &[],
+    });
+    assert_eq!(detection.sources[0].targets, [Client::OpenCode2]);
+    for home in [&plain, &account] {
+        let report = detection.home(home).unwrap();
+        assert_eq!(report.targets.len(), 3);
+        assert!(report.targets.iter().all(|target| {
+            target
+                .evidence
+                .iter()
+                .any(|evidence| evidence.starts_with("Rulesync source "))
+        }));
+        assert!(has_rulesync_hint(
+            &fs,
+            &detection,
+            home,
+            Client::OpenCode2,
+            &user
+        ));
+    }
+    assert!(!has_rulesync_hint(
+        &fs,
+        &detection,
+        &independent,
+        Client::OpenCode2,
+        &user
+    ));
+}
+
+#[test]
 fn other_clients_and_collisions_are_refused_and_nothing_is_written() {
     if std::env::consts::OS != "linux" {
         return;
@@ -1511,6 +1578,38 @@ done"#;
     // The root file stays the root file: it is not among the generated rules.
     assert!(!stdout.contains("rules/claude-md.md"), "{stdout}");
     assert!(!plain.exists() && !profile.exists());
+
+    let opencode_home = world.paths.dirs().data.join("accounts/open_code2");
+    fs::create_dir_all(&opencode_home).unwrap();
+    let opencode_spec = HomeSpec {
+        client: Client::OpenCode2,
+        class: HomeClass::Created,
+        root: opencode_home.clone(),
+        user_home: user,
+    };
+    let opencode = engine
+        .project(&ProjectRequest {
+            client: Client::OpenCode2,
+            home: &opencode_spec,
+            ..request
+        })
+        .unwrap();
+    let config = opencode_home.join("config/opencode");
+    let rule = config.join("memories/shared.md");
+    assert!(
+        opencode
+            .projection
+            .targets
+            .iter()
+            .any(|target| target.listed == rule && matches!(target.payload, Payload::File { .. }))
+    );
+    assert!(opencode.projection.targets.iter().any(|target| {
+        target.listed == config.join("skills/linked") && matches!(target.payload, Payload::Dir(_))
+    }));
+    assert!(opencode.projection.targets.iter().any(|target| {
+        target.listed == config.join("opencode.jsonc")
+            && target.payload == Payload::Key(serde_json::json!([rule]))
+    }));
 }
 
 /// The words Rulesync prints for the same run, for a failure message (synthetic fixtures only).

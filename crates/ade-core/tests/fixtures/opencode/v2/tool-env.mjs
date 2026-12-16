@@ -27,6 +27,12 @@ writeFileSync(join(config, "gh", "config"), "fixture-user");
 writeFileSync(join(config, "git", "config"), "[user]\n  name = fixture-user\n");
 
 const client = { ...owner };
+const serverVariables = [
+  "OPENCODE_PASSWORD",
+  "OPENCODE_SERVER_PASSWORD",
+  "OPENCODE_SERVER_URL",
+];
+for (const name of serverVariables) client[name] = "fixture-server-value";
 for (const [name, value] of fixtures) {
   const scoped = join(root, "scoped", name);
   client[name] = scoped;
@@ -45,13 +51,20 @@ await plugin.setup({
   },
 });
 assert.ok(called);
-const shellEnv = pin === "2.4.1" ? { ...client, ...hookEnv } : hookEnv;
+for (const name of serverVariables) {
+  assert.equal(Object.hasOwn(hookEnv, name), false, `${pin}: ${name}`);
+  assert.equal(client[name], "fixture-server-value");
+}
 const fakeGh = join(root, "fake-gh.mjs");
 writeFileSync(
   fakeGh,
   `
+  import assert from "node:assert/strict";
   import { readFileSync } from "node:fs";
   import { join } from "node:path";
+  for (const name of ${JSON.stringify(serverVariables)}) {
+    assert.equal(Object.hasOwn(process.env, name), false);
+  }
   const config = process.env.XDG_CONFIG_HOME || join(process.env.HOME, ".config");
   process.stdout.write(readFileSync(join(config, "gh", "config"), "utf8"));
 `,
@@ -67,14 +80,14 @@ writeFileSync(
 `,
 );
 const identity = spawnSync(process.execPath, [nested, fakeGh], {
-  env: shellEnv,
+  env: hookEnv,
   encoding: "utf8",
   timeout: 5000,
 });
 assert.equal(identity.status, 0);
 assert.equal(identity.stdout, "fixture-user");
 const git = spawnSync("git", ["config", "--global", "user.name"], {
-  env: shellEnv,
+  env: hookEnv,
   encoding: "utf8",
   timeout: 5000,
 });
@@ -85,6 +98,6 @@ assert.equal(
   identity.stdout,
 );
 for (const [name, value] of fixtures) {
-  assert.equal(shellEnv[name], value);
+  assert.equal(hookEnv[name], value);
   assert.equal(process.env[name], client[name]);
 }

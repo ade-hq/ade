@@ -9,6 +9,19 @@ use super::{Client, Feature, Scope};
 /// The bookkeeping file Rulesync writes beside a hooks file with `preserveUnownedHooks`.
 pub const HOOKS_LOCK: &str = ".rulesync-hooks-lock.json";
 
+pub(super) const OPENCODE_SCRATCH: &str = ".config/opencode";
+pub(super) const OPENCODE_CONFIG: &str = "config/opencode";
+pub(super) const OPENCODE_SCRATCH_RULES: &str = ".config/opencode/memories";
+pub(super) const OPENCODE_SCRATCH_SKILLS: &str = ".config/opencode/skills";
+
+/// Features owned by the home projector. OpenCode's MCP settings are supplied at launch.
+pub(crate) fn projection_features(client: Client) -> &'static [Feature] {
+    match client {
+        Client::OpenCode2 => &[Feature::Rules, Feature::Skills],
+        _ => &Feature::ALL,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Json,
@@ -92,6 +105,16 @@ static ANTIGRAVITY_HOOKS: MixedFile = MixedFile {
         per_entry: false,
     }],
     dropped: &[],
+    unsupported: &[],
+};
+static OPENCODE_RULE_CONFIG: MixedFile = MixedFile {
+    format: Format::Json,
+    rows: &[KeyRow {
+        feature: Feature::Rules,
+        top: "instructions",
+        per_entry: false,
+    }],
+    dropped: &["$schema"],
     unsupported: &[],
 };
 
@@ -187,7 +210,16 @@ pub fn classify(client: Client, rel: &str) -> Class {
                 }
             }
         },
-        Client::OpenCode2 => Class::Unknown,
+        Client::OpenCode2 => match rel {
+            ".config/opencode/AGENTS.md" => Class::File(Feature::Rules),
+            ".config/opencode/opencode.json" | ".config/opencode/opencode.jsonc" => {
+                Class::Mixed(&OPENCODE_RULE_CONFIG)
+            }
+            _ if direct_child(OPENCODE_SCRATCH_RULES, rel, ".md").is_some() => {
+                Class::File(Feature::Rules)
+            }
+            _ => skill_member(OPENCODE_SCRATCH_SKILLS, rel).unwrap_or(Class::Unknown),
+        },
     }
 }
 
@@ -314,7 +346,16 @@ impl HomeSpec {
                     .starts_with(".gemini/config/")
                     .then(|| self.shared(scratch_rel, ".gemini/config"))
             }
-            Client::OpenCode2 => None,
+            Client::OpenCode2 => scratch_rel
+                .strip_prefix(OPENCODE_SCRATCH)?
+                .strip_prefix('/')
+                .map(|rest| {
+                    if plain {
+                        self.inside(rest)
+                    } else {
+                        self.inside(&format!("{OPENCODE_CONFIG}/{rest}"))
+                    }
+                }),
         }
     }
 }

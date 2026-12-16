@@ -16,7 +16,7 @@ use super::{
     guard::Guard,
     jsonc,
     manifest::Manifest,
-    rows::{HOOKS_LOCK, HomeClass, HomeSpec},
+    rows::{HOOKS_LOCK, HomeClass, HomeSpec, OPENCODE_SCRATCH_RULES, OPENCODE_SCRATCH_SKILLS},
 };
 
 /// The fixed line Rulesync writes into a root rules file with `preserveUnmanagedRuleContent`.
@@ -127,7 +127,14 @@ fn global_rows(client: Client, feature: Feature) -> &'static [(&'static str, Sha
             Shape::Key(&["mcpServers"]),
         )],
         (Client::Antigravity, Hooks) => &[(".gemini/config/hooks.json", Shape::Key(&["rulesync"]))],
-        (Client::OpenCode2, _) => &[],
+        (Client::OpenCode2, Rules) => &[
+            (".config/opencode/AGENTS.md", Shape::File),
+            (OPENCODE_SCRATCH_RULES, Shape::RulesDir),
+            (".config/opencode/opencode.json", Shape::Key(&["instructions"])),
+            (".config/opencode/opencode.jsonc", Shape::Key(&["instructions"])),
+        ],
+        (Client::OpenCode2, Skills) => &[(OPENCODE_SCRATCH_SKILLS, Shape::SkillsDir)],
+        (Client::OpenCode2, Mcp | Hooks) => &[],
     }
 }
 
@@ -183,12 +190,19 @@ fn project_rows(client: Client, feature: Feature) -> &'static [(&'static str, Sh
         (Client::Antigravity, Skills) => &[(".agents/skills", Shape::SkillsDir)],
         (Client::Antigravity, Mcp) => &[(".agents/mcp_config.json", Shape::Key(&["mcpServers"]))],
         (Client::Antigravity, Hooks) => &[(".agents/hooks.json", Shape::Key(&["rulesync"]))],
-        (Client::OpenCode2, _) => &[],
+        (Client::OpenCode2, Rules) => &[
+            ("AGENTS.md", Shape::File),
+            (".opencode/memories", Shape::RulesDir),
+            ("opencode.json", Shape::Key(&["instructions"])),
+            ("opencode.jsonc", Shape::Key(&["instructions"])),
+        ],
+        (Client::OpenCode2, Skills) => &[(".opencode/skills", Shape::SkillsDir)],
+        (Client::OpenCode2, Mcp | Hooks) => &[],
     }
 }
 
 fn client_of_target(name: &str) -> Option<Client> {
-    Client::ALL
+    Client::REGISTERED
         .into_iter()
         .find(|client| client.rulesync_target() == name)
 }
@@ -234,7 +248,7 @@ fn read_hint(fs: &dyn HomeFs, dir: &Path, base: &Path) -> Option<SourceHint> {
     let targets = strings(document.get("targets"));
     let wildcard = |list: &[String]| list.iter().any(|item| item == "*");
     let clients = if wildcard(&targets) {
-        Client::ALL.to_vec()
+        Client::REGISTERED.to_vec()
     } else {
         targets
             .iter()
@@ -459,7 +473,10 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
             Client::Codex => home.root.join("AGENTS.md"),
             Client::QwenCode => home.root.join("QWEN.md"),
             Client::Antigravity => home.user_home.join(".gemini/GEMINI.md"),
-            Client::OpenCode2 => home.root.join("config/opencode/AGENTS.md"),
+            Client::OpenCode2 => home
+                .place(".config/opencode/AGENTS.md")
+                .expect("OpenCode 2 has a root rules row")
+                .listed,
         };
         let base = match home.client {
             Client::Antigravity => &home.user_home,

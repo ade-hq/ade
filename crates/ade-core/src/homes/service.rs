@@ -10,7 +10,7 @@ use std::{
 use ade_platform::{Paths, Platform};
 
 use super::{
-    Client, Feature, ProjectionError, Reason, Roots, StdFs,
+    Client, ProjectionError, Reason, Roots, StdFs,
     activate::Seam,
     catalogue::CatalogueRecord,
     generate::{AdoptionGenerator, EngineGenerator, SkillImporter},
@@ -18,7 +18,7 @@ use super::{
     manifest::{Manifest, ManifestStore},
     project::{Approvals, Engine, Projection},
     projector::{Choice, Generate, Inputs, ProjectionState, Projector, Resolved, StateStore},
-    rows::{HomeClass, HomeSpec},
+    rows::{HomeClass, HomeSpec, projection_features},
     rulesync::{PINNED_VERSION, Runtime},
     running::{ClientHome, ProcessTable},
     source::{SourceGit, SourceRepo},
@@ -253,7 +253,7 @@ pub fn run(
             engine,
             account_id: &account.account_id,
             client: account.client,
-            features: &Feature::ALL,
+            features: projection_features(account.client),
             owner_trees: &[],
             home: &spec,
             approvals: &approvals,
