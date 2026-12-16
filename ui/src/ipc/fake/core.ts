@@ -53,11 +53,17 @@ type Stream = {
 
 type TerminalUpdate = { ev: number; terminal: Common_Terminal };
 
-/** In-page conformance fake. It exercises the same serialized frames as IPC. */
-export function fixtureCore(): Carrier {
+/**
+ * In-page conformance fake. It exercises the same serialized frames as IPC.
+ * With a `transcript`, the session starts empty and the transcript is written
+ * once the first view sets its size, as a full-screen program redraws on a
+ * resize (the rendering sample of ADE-280).
+ */
+export function fixtureCore(options: { transcript?: string } = {}): Carrier {
   let handlers: CarrierHandlers | undefined;
-  let output = utf8.encode(startup + live);
-  const firstCut = utf8.encode(startup).length;
+  let pending = options.transcript;
+  let output = utf8.encode(pending === undefined ? startup + live : "");
+  const firstCut = pending === undefined ? utf8.encode(startup).length : 0;
   let initial = true;
   let size = { cols: 32, rows: 14 };
   let streamId = 0;
@@ -257,6 +263,10 @@ export function fixtureCore(): Carrier {
         text += ch;
       }
     }
+    append(text);
+  }
+
+  function append(text: string) {
     const chunk = utf8.encode(text);
     const updated = new Uint8Array(output.length + chunk.length);
     updated.set(output);
@@ -385,6 +395,10 @@ export function fixtureCore(): Carrier {
           } else {
             size = { cols: args.cols, rows: args.rows };
             marks.push({ seq: output.length, ...size });
+            if (pending !== undefined) {
+              append(pending);
+              pending = undefined;
+            }
             for (const target of streams.values()) pump(target);
             updated();
             response(id, { size });
