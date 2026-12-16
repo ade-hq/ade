@@ -8,6 +8,7 @@ import type { strings } from "../strings";
 import { dropUsageParams } from "../usage/address";
 import {
   ChartIcon,
+  ChipIcon,
   CubeIcon,
   FolderIcon,
   GearIcon,
@@ -28,7 +29,8 @@ export const renamedSections = {
 
 /**
  * The rail's sections, as the chosen layout draws them (ADE-73, the v3
- * references): Projects, Agents, Overview, Limits, Resources, then Settings.
+ * references): Projects, Agents, Overview, Limits, Resources, Local Models,
+ * then Settings.
  */
 export const railRegistry = {
   version: 1,
@@ -70,9 +72,16 @@ export const railRegistry = {
       icon: ServerIcon,
     },
     {
+      id: "local-models",
+      titleKey: "localModels",
+      order: 5,
+      hideable: true,
+      icon: ChipIcon,
+    },
+    {
       id: "settings",
       titleKey: "settings",
-      order: 5,
+      order: 6,
       hideable: false,
       icon: GearIcon,
     },
@@ -141,8 +150,16 @@ export interface Sections {
 export function createSections(): Sections {
   const entries = readRegistry("rail", railRegistry);
   const readSection = (): Section => {
-    const raw = new URLSearchParams(location.search).get(sectionParam) ?? "";
-    const value = renamed[raw] ?? raw;
+    const params = new URLSearchParams(location.search);
+    const raw = params.get(sectionParam) ?? "";
+    let value = renamed[raw] ?? raw;
+    if (value === "resources" && params.get("view") === "local-models") {
+      value = "local-models";
+      const url = new URL(location.href);
+      url.searchParams.set(sectionParam, value);
+      dropUsageParams(url);
+      history.replaceState(history.state, "", url);
+    }
     return entries.find((entry) => entry.id === value)?.id ?? "projects";
   };
   const [section, setSection] = createSignal<Section>(readSection());

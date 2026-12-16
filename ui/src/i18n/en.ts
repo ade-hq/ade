@@ -2554,6 +2554,7 @@ export const en = {
       overview: "Overview",
       limits: "Limits",
       resources: "Resources",
+      localModels: "Local models",
       settings: "Settings",
     },
     sectionText: {
@@ -2992,6 +2993,7 @@ export const en = {
     },
   },
   localModels: {
+    engines: "Engines",
     runtimeName: "Ollama",
     demo: "Open adehq on Linux to check for Ollama on your computer.",
     offline: "Waiting for the adehq core.",
@@ -3088,7 +3090,6 @@ export const en = {
       spend: "Usage",
       models: "Models",
       load: "System load",
-      "local-models": "Local models",
     } satisfies Record<ResourcePart, string>,
     periodLabel: "Period",
     calendarMonth: "Month",

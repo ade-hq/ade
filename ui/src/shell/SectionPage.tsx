@@ -8,6 +8,7 @@ import { CurrentRestoreSummary } from "../core/RestoreSummary";
 import { useCore } from "../core/parts";
 import { strings } from "../strings";
 import { GlobalRoster } from "../team/GlobalRoster";
+import { LocalModelsPage } from "../usage/LocalModelsPage";
 import { UsagePage } from "../usage/UsagePages";
 import type { RailEntry } from "./section-list";
 import { SettingsPage } from "./Settings";
@@ -56,6 +57,9 @@ export function SectionPage(props: {
         {/* Their title shares its line with the scope and the read time. */}
         <Match when={usage()} keyed>
           {(id) => <UsagePage section={id} title={title()} />}
+        </Match>
+        <Match when={props.entry.id === "local-models"}>
+          <LocalModelsPage title={title()} />
         </Match>
         <Match when={!usage()}>
           <h2 id="section-title" tabindex="-1">

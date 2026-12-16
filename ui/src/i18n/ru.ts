@@ -2565,6 +2565,7 @@ export const ru: typeof en = {
       overview: "Обзор",
       limits: "Лимиты",
       resources: "Ресурсы",
+      localModels: "Локальные модели",
       settings: "Настройки",
     },
     sectionText: {
@@ -3003,6 +3004,7 @@ export const ru: typeof en = {
     },
   },
   localModels: {
+    engines: "Движки",
     runtimeName: "Ollama",
     demo: "Откройте adehq в Linux, чтобы проверить Ollama на своём компьютере.",
     offline: "Ждём подключения к ядру adehq.",
@@ -3099,7 +3101,6 @@ export const ru: typeof en = {
       spend: "Расход",
       models: "Модели",
       load: "Нагрузка",
-      "local-models": "Локальные модели",
     } satisfies Record<ResourcePart, string>,
     periodLabel: "Период",
     calendarMonth: "Месяц",

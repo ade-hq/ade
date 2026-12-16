@@ -2,7 +2,11 @@
    rows and the lines under them (docs/contracts/usage.md 6.7); from 60rem a
    table. A row opens in place. */
 
-.section-page:is([data-section="limits"], [data-section="resources"]) {
+.section-page:is(
+  [data-section="limits"],
+  [data-section="resources"],
+  [data-section="local-models"]
+) {
   max-inline-size: 84rem;
 }
 
@@ -106,7 +110,11 @@
 }
 
 @media (max-width: 43.99rem) {
-  .section-page:is([data-section="limits"], [data-section="resources"]) {
+  .section-page:is(
+    [data-section="limits"],
+    [data-section="resources"],
+    [data-section="local-models"]
+  ) {
     padding-block: var(--space-2) var(--space-4);
   }
 

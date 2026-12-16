@@ -5,12 +5,7 @@
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import type { ModelsArgs, SpendArgs } from "./usage-source";
 
-export const resourceParts = [
-  "spend",
-  "models",
-  "load",
-  "local-models",
-] as const;
+export const resourceParts = ["spend", "models", "load"] as const;
 export type ResourcePart = (typeof resourceParts)[number];
 export const periods = ["24h", "7d", "30d"] as const;
 export type Period = ModelsArgs["period"];

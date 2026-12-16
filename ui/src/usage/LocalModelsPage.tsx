@@ -16,8 +16,6 @@ import type {
   Local_models_problem as Problem,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import type { UsagePlace } from "./address";
-import { ResourceChoice } from "./parts";
 import "./local-models.css";
 
 const text = strings.localModels;
@@ -135,10 +133,7 @@ function JobCard(props: {
   );
 }
 
-export function LocalModelsPage(props: {
-  title: string;
-  onChange: (next: Partial<UsagePlace>) => void;
-}) {
+export function LocalModelsPage(props: { title: string }) {
   const core = useCore();
   const [view, setView] = createSignal<View>();
   const [pending, setPending] = createSignal(false);
@@ -250,19 +245,14 @@ export function LocalModelsPage(props: {
           {props.title}
         </h2>
       </div>
-      <div class="usage-controls">
-        <ResourceChoice
-          value="local-models"
-          onChange={(part) => props.onChange({ part })}
-        />
-      </div>
       <section
         class="card local-models-runtime"
         aria-labelledby="local-models-runtime"
       >
+        <h3 id="local-models-runtime">{text.engines}</h3>
         <div class="local-models-line">
           <div class="local-models-name">
-            <h3 id="local-models-runtime">{text.runtimeName}</h3>
+            <strong>{text.runtimeName}</strong>
             <p role="status" data-connected={connected() ? "" : undefined}>
               {runtimeStatus()}
               <Show when={view()?.version}>

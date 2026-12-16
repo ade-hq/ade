@@ -43,6 +43,7 @@ for (const width of [390, 1440]) {
         "Overview",
         "Limits",
         "Resources",
+        "Local models",
         "Projects",
       ]) {
         await openSection(page, name);

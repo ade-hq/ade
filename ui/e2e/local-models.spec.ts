@@ -244,6 +244,7 @@ function bridge(setup: FixtureBuild & { catalogue: typeof catalogue }) {
 async function capture(page: Page, info: TestInfo, name: string) {
   await page.evaluate(async () => {
     await document.fonts.ready;
+    document.querySelector(".shell")?.scrollTo(0, 0);
     window.scrollTo(0, 0);
   });
   const width = page.viewportSize()?.width;
@@ -262,21 +263,56 @@ async function capture(page: Page, info: TestInfo, name: string) {
   }
 }
 
+test("a Resources bookmark opens the new Local Models route", async ({
+  page,
+}) => {
+  await page.goto(
+    "/?section=resources&view=local-models&scope=demo-lotos&data=worst",
+  );
+  await expect(page).toHaveURL(/\/\?section=local-models&data=worst$/);
+  const heading = page.getByRole("heading", {
+    level: 2,
+    name: "Локальные модели",
+  });
+  await expect(heading).toBeVisible();
+  await page.reload();
+  await expect(heading).toBeVisible();
+});
+
 for (const viewport of sizes) {
-  test(`Local models at ${viewport.width}px`, async ({ page }, info) => {
+  test(`Local models in Russian at ${viewport.width}px`, async ({
+    page,
+  }, info) => {
     await page.setViewportSize(viewport);
     await addCoreBridge(page, bridge, { catalogue });
     await page.goto("/?section=resources");
-    await page
-      .getByRole("button", { name: "Локальные модели", exact: true })
-      .click();
+    const resources = page.locator('[data-section="resources"]');
+    await expect(
+      resources.getByRole("heading", { name: "Ресурсы" }),
+    ).toBeVisible();
+    await expect(
+      resources.getByRole("button", { name: "Локальные модели" }),
+    ).toHaveCount(0);
+    const rail = page.locator(".sections");
+    const drawer = page.locator("dialog.drawer");
+    if (viewport.width < 1200) await page.locator(".topbar-menu").click();
+    const link = (viewport.width < 1200 ? drawer : rail).getByRole("link", {
+      name: "Локальные модели",
+      exact: true,
+    });
+    await expect(link).toHaveAttribute("href", "/?section=local-models");
+    await link.click();
+    await expect(page).toHaveURL(/\/\?section=local-models$/);
+    if (viewport.width >= 1200)
+      await expect(link).toHaveAttribute("aria-current", "page");
     const pageBody = page.locator('[data-usage="local-models"]');
+    await expect(
+      pageBody.getByRole("heading", { level: 2, name: "Локальные модели" }),
+    ).toBeFocused();
     await expect(pageBody.getByText("Ollama не запущена")).toBeVisible();
-    if (viewport.width === 390) {
-      const parts = pageBody.getByRole("group", { name: "Что показать" });
-      await expect(parts).toHaveCSS("flex-wrap", "nowrap");
-      await expect(parts).toHaveCSS("overflow-x", "auto");
-    }
+    await expect(
+      pageBody.getByRole("group", { name: "Что показать" }),
+    ).toHaveCount(0);
     await expect(
       pageBody.getByRole("button", { name: "Скачать", exact: true }),
     ).toHaveCount(0);
@@ -310,7 +346,7 @@ for (const viewport of sizes) {
     await expect(row("qwen2.5-coder:7b").getByText("Впритык")).toBeVisible();
     await expect(row("qwen3:8b").getByText("Не хватит памяти")).toBeVisible();
     await expect(download("qwen3:8b")).toBeEnabled();
-    await capture(page, info, "connected");
+    await capture(page, info, "ru-connected");
     await row("qwen3:8b").evaluate((item) =>
       item.scrollIntoView({ block: "end" }),
     );
@@ -347,5 +383,39 @@ for (const viewport of sizes) {
     ).toBeVisible();
     await expect(pageBody.getByLabel("Папка моделей Ollama")).toBeVisible();
     await capture(page, info, "error");
+  });
+
+  test(`Local models in English at ${viewport.width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize(viewport);
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+    await addCoreBridge(page, bridge, { catalogue });
+    await page.goto("/?section=local-models");
+    const pageBody = page.locator('[data-section="local-models"]');
+    await expect(
+      pageBody.getByRole("heading", { level: 2, name: "Local models" }),
+    ).toBeVisible();
+    await expect(
+      pageBody.getByRole("region", { name: "Engines", exact: true }),
+    ).toBeVisible();
+    await expect(pageBody.getByText("Ollama isn’t running")).toBeVisible();
+    await pageBody.getByRole("button", { name: "Check again" }).click();
+    await pageBody
+      .getByRole("button", { name: "Connect", exact: true })
+      .click();
+    await expect(
+      pageBody.getByRole("region", { name: "Installed models" }),
+    ).toContainText("smollm2:135m");
+    await expect(
+      pageBody.getByRole("region", { name: "Model catalogue" }),
+    ).toBeVisible();
+    if (viewport.width >= 1200)
+      await expect(
+        page.locator(".sections").getByRole("link", { name: "Local models" }),
+      ).toHaveAttribute("aria-current", "page");
+    await capture(page, info, "en-connected");
   });
 }

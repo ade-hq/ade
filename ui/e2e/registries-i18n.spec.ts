@@ -221,12 +221,20 @@ test.describe("command navigation and saved registries", () => {
     await page.goto("/?project=demo-lotos&tab=ci");
     await expect(
       page.getByRole("navigation", { name: "Sections" }).getByRole("link"),
-    ).toHaveText(["Settings", "Agents", "Limits", "Resources", "Projects"]);
+    ).toHaveText([
+      "Settings",
+      "Agents",
+      "Limits",
+      "Resources",
+      "Local models",
+      "Projects",
+    ]);
 
     await page.keyboard.press("Control+K");
     await expect(page.getByRole("option")).toHaveText([
       "Agents",
       "Limits",
+      "Local models",
       "Settings",
       "Search projects",
       "Projects",
@@ -263,7 +271,14 @@ test.describe("command navigation and saved registries", () => {
     await page.goto("/?project=demo-lotos&tab=ci");
     await expect(
       page.getByRole("navigation", { name: "Sections" }).getByRole("link"),
-    ).toHaveText(["Settings", "Projects", "Agents", "Overview", "Limits"]);
+    ).toHaveText([
+      "Settings",
+      "Projects",
+      "Agents",
+      "Overview",
+      "Limits",
+      "Local models",
+    ]);
     const tabs = page.getByRole("tablist").getByRole("tab");
     await expect(tabs).toHaveText([
       "Tasks",
@@ -285,6 +300,13 @@ test.describe("command navigation and saved registries", () => {
       "Agents",
       "Overview",
       "Limits",
+      "Local models",
     ]);
+    await page.keyboard.press("Escape");
+    await page.getByRole("link", { name: "Local models", exact: true }).click();
+    await expect(page).toHaveURL(/[?&]section=local-models(?:&|$)/);
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Local models" }),
+    ).toBeFocused();
   });
 });

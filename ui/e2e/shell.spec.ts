@@ -1102,6 +1102,7 @@ test.describe("Frame keyboard at 1440px", () => {
       "Обзор",
       "Лимиты",
       "Ресурсы",
+      "Локальные модели",
       "Настройки",
     ];
     const positions = expected.map((name) => names.indexOf(name));
@@ -1243,11 +1244,12 @@ test.describe("Navigation at 1440px", () => {
       "Обзор",
       "Лимиты",
       "Ресурсы",
+      "Локальные модели",
       "Настройки",
     ];
     await expect(rail.getByRole("link")).toHaveText(names);
 
-    // ADE-73: as in the chosen layout, Настройки follows Ресурсы in one list.
+    // Settings follows the last feature section in the same list.
     const box = async (name: string) => {
       const found = await rail
         .getByRole("link", { name, exact: true })
@@ -1255,9 +1257,9 @@ test.describe("Navigation at 1440px", () => {
       if (!found) throw new Error(`no box for ${name}`);
       return found;
     };
-    const resources = await box("Ресурсы");
+    const models = await box("Локальные модели");
     const settings = await box("Настройки");
-    expect(settings.y - (resources.y + resources.height)).toBeLessThan(24);
+    expect(settings.y - (models.y + models.height)).toBeLessThan(24);
 
     // Each page without data yet says what will be there, once. ADE-182:
     // «Агенты» lists the roles of every project instead.
