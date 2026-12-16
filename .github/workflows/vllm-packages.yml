@@ -3,10 +3,6 @@ name: vLLM package qualification
 on:
   push:
     branches: ["full/**"]
-    paths:
-      - .github/workflows/vllm-packages.yml
-      - scripts/ci/vllm/**
-      - crates/ade-core/src/runtime_packages/vllm.rs
   workflow_dispatch:
 
 permissions:
@@ -17,9 +13,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Select vLLM package changes
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      package: ${{ steps.selection.outputs.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A full/ ref can point to a commit already pushed to the worker branch.
+      # Compare the actual head with main's merge base inside the run.
+      - name: Check vLLM package paths
+        id: selection
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'package=true' >> "$GITHUB_OUTPUT"
+          elif git diff --quiet origin/main...HEAD -- .github/workflows/vllm-packages.yml scripts/ci/vllm crates/ade-core/src/runtime_packages/vllm.rs crates/ade-core/src/runtime_packages/vllm; then
+            echo 'package=false' >> "$GITHUB_OUTPUT"
+          else
+            [[ $? == 1 ]]
+            echo 'package=true' >> "$GITHUB_OUTPUT"
+          fi
+
   rocm:
     name: vLLM ROCm wheelhouse and package
-    if: github.repository == 'ade-hq/ade'
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.package == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -56,7 +81,8 @@ jobs:
 
   cpu:
     name: vLLM upstream Linux CPU smoke
-    if: github.repository == 'ade-hq/ade'
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.package == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
