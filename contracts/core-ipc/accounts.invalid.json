@@ -47,6 +47,7 @@
           "roles": [],
           "projects": [],
           "account_options": [],
+          "not_imported": [],
           "auth": "example marker"
         }
       }

@@ -963,6 +963,7 @@ pub struct ImportPreview {
     pub roles: Vec<ImportRoleRow>,
     pub projects: Vec<ImportProject>,
     pub account_options: Vec<ImportAccountOption>,
+    pub not_imported: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1017,6 +1018,8 @@ pub struct ImportPinRow {
 pub struct ImportRoleRow {
     pub title: String,
     pub session_id: String,
+    /// Digest of the role's importable source metadata, independent of owner choices.
+    pub source_revision: String,
     pub project_id: Option<Uuid7>,
     pub key: String,
     pub seat: super::control::ControlSet,

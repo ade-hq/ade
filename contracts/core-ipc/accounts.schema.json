@@ -417,6 +417,7 @@
       "required": [
         "title",
         "session_id",
+        "source_revision",
         "project_id",
         "key",
         "seat",
@@ -432,6 +433,10 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "source_revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "project_id": {
           "anyOf": [
@@ -497,7 +502,8 @@
         "pins",
         "roles",
         "projects",
-        "account_options"
+        "account_options",
+        "not_imported"
       ],
       "properties": {
         "preview_id": {
@@ -542,6 +548,10 @@
             },
             "additionalProperties": false
           }
+        },
+        "not_imported": {
+          "type": "array",
+          "items": { "type": "string" }
         },
         "account_options": {
           "type": "array",

@@ -92,14 +92,17 @@ impl Store {
         use rusqlite::types::ValueRef;
         let mut digest = Sha256::new();
         for sql in [
-            "SELECT * FROM accounts ORDER BY id",
-            "SELECT * FROM projects ORDER BY id",
+            "SELECT id, client, label, kind, overage, home_path, home_canonical, home_file_id,
+                    is_default, limit_ceiling_percent, removed_at IS NOT NULL FROM accounts ORDER BY id",
+            "SELECT id, name, path, canonical_path, file_id, state FROM projects
+             WHERE removed_at IS NULL ORDER BY id",
             "SELECT * FROM project_account_settings ORDER BY project_id",
             "SELECT * FROM project_accounts ORDER BY project_id, position, account_id",
-            "SELECT * FROM roles ORDER BY id",
+            "SELECT id, project_id, key, client, model, effort, seat, session, state FROM roles
+             WHERE removed_at IS NULL ORDER BY id",
             "SELECT * FROM role_accounts ORDER BY role_id, client",
             "SELECT * FROM account_import_roles ORDER BY role_id",
-            "SELECT id, role_id, state, generation FROM terminals WHERE role_id IS NOT NULL ORDER BY id",
+            "SELECT role_id FROM terminals WHERE role_id IS NOT NULL ORDER BY role_id",
         ] {
             digest.update(sql.as_bytes());
             let mut statement = self.connection.prepare(sql)?;

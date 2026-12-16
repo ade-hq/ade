@@ -4,7 +4,8 @@ use std::{
 };
 
 use ade_platform::FileId;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
@@ -96,6 +97,7 @@ pub(super) fn build(
                 })
                 .collect(),
             account_options: vec![],
+            not_imported: inputs.not_imported.clone(),
         },
         paths: projects
             .iter()
@@ -714,6 +716,7 @@ impl Roles<'_, '_> {
                         .as_str()
                         .expect("validated session ID")
                         .into(),
+                    source_revision: role_source_revision(source),
                     project_id: project.map(|project| project.id.clone()),
                     seat: ControlSet::for_owner_key(&key),
                     key,
@@ -765,7 +768,11 @@ impl Roles<'_, '_> {
                     .map(str::to_owned);
                 }
             } else {
-                view.issue = Some("choose_role_project".into());
+                view.issue = Some(if source.get("project").is_some() {
+                    "source_project_unavailable".into()
+                } else {
+                    "choose_role_project".into()
+                });
             }
             plan.view.roles.push(view);
         }
@@ -922,6 +929,21 @@ impl Roles<'_, '_> {
         });
         Ok(None)
     }
+}
+
+fn role_source_revision(source: &Value) -> String {
+    let read_paths: Vec<_> = rows(source, "read")
+        .iter()
+        .map(|entry| entry.as_str().or_else(|| entry["path"].as_str()))
+        .collect();
+    let metadata = json!([
+        source["role"],
+        source["project"],
+        source["language"],
+        source["effort"],
+        read_paths,
+    ]);
+    crate::homes::hashing::hex(&Sha256::digest(metadata.to_string().as_bytes()))
 }
 
 fn seat_key(title: &str) -> (String, bool) {

@@ -5,6 +5,7 @@ import type { Accounts_import_preview_result } from "../src/ipc/wire.generated";
 type Setup = FixtureBuild & {
   locale: "en" | "ru";
   preview: Accounts_import_preview_result;
+  expiry?: "review" | "confirm";
 };
 
 function bridge(setup: Setup) {
@@ -13,6 +14,8 @@ function bridge(setup: Setup) {
   let nextCallback = 0;
   let index = 0;
   let selected = 0;
+  let expired = false;
+  let previews = 0;
   const calls: string[] = [];
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
   const ev = 1;
@@ -94,10 +97,12 @@ function bridge(setup: Setup) {
               id: number;
               op: string;
               args: {
+                previous_preview_id?: string;
                 choices?: {
                   holds_reviewed?: boolean;
+                  accounts?: { ceiling?: number }[];
                   pins?: { apply?: boolean; reduced?: boolean }[];
-                  roles?: { key?: string; account?: string }[];
+                  roles?: { skip?: boolean; key?: string; account?: string }[];
                 };
               };
             };
@@ -117,6 +122,22 @@ function bridge(setup: Setup) {
             const choices = frame.args.choices;
             const reply = (result: object) =>
               send({ t: "res", id: frame.id, ev, ok: true, result });
+            const expire = () => {
+              expired = true;
+              send({
+                t: "res",
+                id: frame.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "invalid_argument",
+                  message: "This preview expired",
+                  retryable: false,
+                  admitted: false,
+                  details: { reason: "preview_expired" },
+                },
+              });
+            };
             switch (frame.op) {
               case "core.status":
                 reply(status);
@@ -150,17 +171,63 @@ function bridge(setup: Setup) {
               case "worktree.list":
                 reply({ worktrees: [] });
                 break;
-              case "account.import.preview":
+              case "account.import.preview": {
+                if (
+                  setup.expiry === "review" &&
+                  frame.args.previous_preview_id &&
+                  !expired
+                ) {
+                  expire();
+                  break;
+                }
+                const updated = expired && setup.expiry === "confirm";
+                const base = setup.preview;
+                const selection = updated ? "source:1" : "source:0";
+                const role = choices?.roles?.[updated ? 1 : 0];
                 reply({
-                  ...setup.preview,
+                  ...base,
+                  preview_id: `01a254bc-f780-7000-8000-${String(++previews).padStart(12, "0")}`,
+                  accounts: updated
+                    ? [
+                        {
+                          ...base.accounts[0],
+                          source_id: "deferred",
+                          label: "Deferred",
+                          disposition: "deferred",
+                        },
+                        ...base.accounts,
+                      ]
+                    : base.accounts,
+                  account_options: base.account_options.map((option) => ({
+                    ...option,
+                    selection,
+                  })),
+                  roles: updated
+                    ? [
+                        { ...base.roles[1], source_revision: "c".repeat(64) },
+                        {
+                          ...base.roles[0],
+                          selected_account: role?.account ?? null,
+                        },
+                      ]
+                    : base.roles,
                   ready:
                     choices?.holds_reviewed === true &&
                     choices.pins?.[0]?.reduced === true &&
-                    choices.roles?.[0]?.key === "pm" &&
-                    choices.roles?.[0]?.account === "source:0",
+                    role?.key === "pm" &&
+                    role?.account === selection &&
+                    (!setup.expiry ||
+                      choices.accounts?.[updated ? 1 : 0]?.ceiling === 93) &&
+                    (base.roles.length === 1 ||
+                      choices.roles?.[updated ? 0 : 1]?.skip === true),
                 });
                 break;
+              }
               case "account.import.confirm":
+                if (setup.expiry === "confirm" && !expired) {
+                  expire();
+                  break;
+                }
                 reply({ accounts: 1, pins: 1, roles: 1 });
                 break;
               case "account.import.cancel":
@@ -190,6 +257,19 @@ function bridge(setup: Setup) {
 }
 
 const project = "01a254bc-f780-7000-8000-5eed00000001";
+const pmRole = {
+  title: "Fixture PM",
+  session_id: "fixture-full-vendor-session-candidate",
+  source_revision: "a".repeat(64),
+  key: "pm",
+  seat: "pm" as const,
+  disposition: "new",
+  issue: null,
+  project_id: project,
+  suggested_account: "source:0",
+  selected_account: "source:0",
+  effort_deferred: true,
+};
 const preview = {
   preview_id: "01a254bc-f780-7000-8000-5eed00000002",
   ready: false,
@@ -226,20 +306,7 @@ const preview = {
       share: 60,
     },
   ],
-  roles: [
-    {
-      title: "Fixture PM",
-      session_id: "fixture-full-vendor-session-candidate",
-      key: "pm",
-      seat: "pm",
-      disposition: "new",
-      issue: null,
-      project_id: project,
-      suggested_account: "source:0",
-      selected_account: "source:0",
-      effort_deferred: true,
-    },
-  ],
+  roles: [pmRole],
   projects: [{ id: project, name: "Fixture project" }],
   account_options: [
     {
@@ -249,6 +316,7 @@ const preview = {
       home: "/fixture/existing-accounts/codex-work",
     },
   ],
+  not_imported: ["accounts.json/limits"],
 } satisfies Accounts_import_preview_result;
 
 for (const locale of ["en", "ru"] as const) {
@@ -276,6 +344,10 @@ for (const locale of ["en", "ru"] as const) {
       await expect(
         dialog.getByText("work", { exact: false }).first(),
       ).toBeVisible();
+      await dialog
+        .getByText(ru ? "Не переносится" : "Not imported", { exact: true })
+        .click();
+      await expect(dialog.getByText("accounts.json/limits")).toBeVisible();
       const confirm = dialog.getByRole("button", {
         name: ru ? "Подтвердить импорт" : "Confirm import",
       });
@@ -327,4 +399,93 @@ for (const locale of ["en", "ru"] as const) {
       ).toContain("account.import.confirm");
     });
   }
+}
+
+for (const expiry of ["review", "confirm"] as const) {
+  test(`router choices survive expiry during ${expiry}`, async ({ page }) => {
+    const source =
+      expiry === "review"
+        ? preview
+        : {
+            ...preview,
+            roles: [
+              ...preview.roles,
+              {
+                ...pmRole,
+                title: "Changed role",
+                session_id: "fixture-second-session",
+                source_revision: "b".repeat(64),
+                key: "design",
+                seat: "worker" as const,
+              },
+            ],
+          };
+    await addCoreBridge(page, bridge, {
+      locale: "en",
+      preview: source,
+      expiry,
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    await page.getByRole("button", { name: "Import router settings" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+    await dialog.getByRole("button", { name: /compact\.json/ }).click();
+    await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+    const holds = dialog.getByRole("checkbox", { name: /active timed holds/ });
+    const reduced = dialog.getByRole("checkbox", {
+      name: "Apply this reduced list",
+    });
+    const pm = dialog.locator("article").filter({
+      has: dialog.getByRole("heading", { name: "Fixture PM", exact: true }),
+    });
+    const changed = dialog.locator("article").filter({
+      has: dialog.getByRole("heading", { name: "Changed role", exact: true }),
+    });
+    const review = dialog.getByRole("button", { name: "Review choices" });
+    const confirm = dialog.getByRole("button", { name: "Confirm import" });
+    if (expiry === "confirm") {
+      await changed.getByRole("checkbox", { name: "Skip this row" }).check();
+    }
+    await holds.check();
+    await reduced.check();
+    const account = dialog.locator("article").filter({
+      has: dialog.getByRole("heading", { name: /^work/ }),
+    });
+    const ceiling = account.getByRole("spinbutton", {
+      name: "Subscription ceiling (%)",
+    });
+    await ceiling.fill("93");
+    await pm.getByRole("button", { name: "Confirm this role key" }).click();
+    const roleAccount = pm.getByLabel("Role account", { exact: true });
+    await roleAccount.selectOption("source:0");
+    await review.click();
+    await expect(confirm).toBeEnabled();
+    if (expiry === "confirm") {
+      await confirm.click();
+    }
+    await expect(dialog.getByRole("status")).toContainText(
+      "Choices for unchanged rows were kept",
+    );
+    await expect(holds).toBeChecked();
+    await expect(reduced).toBeChecked();
+    await expect(ceiling).toHaveValue("93");
+    await expect(
+      pm.getByLabel("Role key (pm, lead or a worker slug)"),
+    ).toHaveValue("pm");
+    await expect(pm.getByText(/New or changed/)).toHaveCount(0);
+    if (expiry === "confirm") {
+      await expect(roleAccount).toHaveValue("source:1");
+      await expect(changed.getByText(/New or changed/)).toBeVisible();
+      const skip = changed.getByRole("checkbox", { name: "Skip this row" });
+      await expect(skip).not.toBeChecked();
+      await expect(confirm).toBeDisabled();
+      await skip.check();
+      await review.click();
+    } else {
+      await expect(roleAccount).toHaveValue("source:0");
+      await expect(dialog.getByText(/New or changed/)).toHaveCount(0);
+    }
+    await confirm.click();
+    await expect(dialog.getByRole("status")).toContainText("Saved");
+  });
 }

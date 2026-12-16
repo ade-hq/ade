@@ -1729,6 +1729,7 @@ export type Accounts_import_preview_result = {
     id: Common_Uuid7;
     name: string;
   }[];
+  not_imported: string[];
   account_options: {
     selection: string;
     label: string;
@@ -3569,6 +3570,7 @@ export type Accounts_import_pin_row = {
 export type Accounts_import_role_row = {
   title: string;
   session_id: string;
+  source_revision: string;
   project_id: Common_Uuid7 | null;
   key: string;
   seat: Common_ControlSet;

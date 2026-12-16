@@ -1,4 +1,8 @@
-use std::{collections::HashSet, io::Read, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    io::Read,
+    path::Path,
+};
 
 use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
@@ -13,6 +17,7 @@ enum Shape {
     String,
     Bool,
     Number,
+    SafeInteger,
     PositiveInteger,
     Null,
     False,
@@ -20,12 +25,14 @@ enum Shape {
     Object(&'static [Field]),
     Map(&'static Shape),
     Either(&'static Shape, &'static Shape),
+    NotImported(&'static Shape),
 }
 
 type Field = (&'static str, Shape, bool);
 
 use Shape::{
-    Array, Bool, Either, False, Map, Null, Number, Object, PositiveInteger, String as Text,
+    Array, Bool, Either, False, Map, NotImported, Null, Number, Object, PositiveInteger,
+    SafeInteger, String as Text,
 };
 
 macro_rules! fields {
@@ -39,65 +46,85 @@ const PAUSE: Shape = Either(&Text, &Null);
 const GRANT_RULE: Shape = fields!(prefer: STRINGS, exclude: STRINGS);
 const ACCOUNT: Shape = fields!(
     id ! true: Text, client ! true: Text,
-    configDir: Text, codexHome: Text, qwenHome: Text, plan: Text, priceUsd: Number,
-    reservePct: Number, share: Number, shareNote: Text, paused: PAUSE, owner: Text,
-    note: Text, googleAccount: Text, groups: STRINGS, keyFile: Text, baseUrl: Text,
-    usageUrl: Text, workersPerDay: PositiveInteger,
-    credits: fields!(finishOnly: Bool, perTaskMax: Number, startKinds: STRINGS, weeklyMax: Number, note: Text),
-    api: fields!(
+    configDir: Text, codexHome: Text, qwenHome: Text, plan: NotImported(&Text), priceUsd: NotImported(&Number),
+    reservePct: Number, share: NotImported(&Number), shareNote: NotImported(&Text),
+    paused: PAUSE, owner: NotImported(&Text), note: NotImported(&Text),
+    googleAccount: NotImported(&Text), groups: NotImported(&STRINGS), keyFile: NotImported(&Text),
+    baseUrl: NotImported(&Text), usageUrl: NotImported(&Text), workersPerDay: NotImported(&PositiveInteger),
+    newWorkerRoomPct: NotImported(&Number), weeklyUnits: NotImported(&Number), oneShot: NotImported(&Bool),
+    hours: NotImported(&fields!(from: Text, to: Text, utcOffset: Text)),
+    credits: NotImported(&fields!(finishOnly: Bool, perTaskMax: Number, startKinds: STRINGS, weeklyMax: Number, note: Text)),
+    api: NotImported(&fields!(
         budgetUsd: Number, cycleEnd: Text, grantExpiresAt: Text, grantOnly: Bool,
         reservePct: Number, taskCapUsd: Number, budgetNote: Text, consoleNote: Text,
         haltsResetNote: Text, note: Text, keyFile: Text, haltsResetAt: Text,
         refusalsResetAt: Text, paused: Either(&Either(&Text, &Null), &False),
-    ),
+        projectCaps: Map(&Number),
+    )),
 );
 const PIN: Shape = fields!(
     root: Text, name ! true: Text, accounts ! true: Array(&Text, true),
-    grantRouting: fields!(research: GRANT_RULE, helper: GRANT_RULE, review: GRANT_RULE),
-    overflow: Either(&Text, &Array(&fields!(account: Text, window: Text, maxPercent: Number), false)),
+    grantRouting: NotImported(&fields!(research: GRANT_RULE, helper: GRANT_RULE, review: GRANT_RULE)),
+    overflow: NotImported(&Either(&Text, &Array(&fields!(account: Text, window: Text, maxPercent: Number), false))),
     paused: PAUSE,
 );
 const ACCOUNTS: Shape = fields!(
     accounts ! true: Array(&ACCOUNT, true), projects: Array(&PIN, false),
-    claudeSwitchAtPct: Number, claudeReserve: Bool, claudeReserveStays: STRINGS,
-    alertCommand: STRINGS, alertRoutes: fields!(info: Text),
-    modelArm: fields!(control: Text, enabled: Bool, start: Text, variant: Text),
-    effortPair: fields!(
+    claudeSwitchAtPct: Number, claudeReserve: NotImported(&Bool), claudeReserveStays: NotImported(&STRINGS),
+    alertCommand: NotImported(&STRINGS), alertRoutes: NotImported(&fields!(info: Text)),
+    modelArm: NotImported(&fields!(control: Text, enabled: Bool, start: Text, variant: Text)),
+    effortPair: NotImported(&fields!(
         arms: STRINGS, budgetUsd: Number, client: Text, enabled: Bool,
         kind: Text, model: Text, ownerWord: Text, pairs: Number, start: Text,
-    ),
+    )),
+    codexBin: NotImported(&Text), wtClean: NotImported(&fields!(otherTeams: Bool)),
+    newWorkerRoomPct: NotImported(&Number),
+    randomLane: NotImported(&fields!(enabled: Bool, weights: Map(&Number))),
+    limits: NotImported(&fields!(
+        journalBytes: SafeInteger, journalRows: SafeInteger, archiveManifestBytes: SafeInteger,
+        etaSnapshotBytes: SafeInteger, limitsSummaryBytes: SafeInteger,
+        waitReportBytes: SafeInteger, waitReportLineChars: SafeInteger,
+        failoverScanBytes: SafeInteger, failoverLineBytes: SafeInteger,
+        failoverRanScanBytes: SafeInteger, failoverRanLineChars: SafeInteger,
+        failoverPrecloseBytes: SafeInteger, failoverStopTailBytes: SafeInteger,
+        citeReportBytes: SafeInteger, mergeGuardFlagBytes: SafeInteger,
+        taskFileBytes: SafeInteger, taskIssuesBytes: SafeInteger, ownerStateBytes: SafeInteger,
+        digestLineBytes: SafeInteger, unitMemory: Map(&Text),
+    )),
 );
 const COMPACT_PROJECT: Shape = fields!(
     root: Text,
-    rules: Array(&fields!(path ! true: Text, headings: STRINGS), false),
-    decisions: Either(&Text, &False),
-    idleWithRoom: fields!(
+    rules: NotImported(&Array(&fields!(path ! true: Text, headings: STRINGS), false)),
+    decisions: NotImported(&Either(&Text, &False)),
+    idleWithRoom: NotImported(&fields!(
         backlog: fields!(command: STRINGS, timeoutSec: Number),
         lead: fields!(role: Text),
         pm: fields!(role: Text),
-    ),
-    watchers: Array(&fields!(argv: STRINGS, name: Text, stoppedMin: Number), false),
+    )),
+    watchers: NotImported(&Array(&fields!(argv: STRINGS, name: Text, stoppedMin: Number), false)),
 );
 const SESSION: Shape = fields!(
     role ! true: Text, sessionId ! true: Text, project: Text,
-    read: Array(&Either(&Text, &fields!(path ! true: Text, note: Text)), false),
-    language: Text, effort: Text, minTokens: Number, autocompactWindow: Number,
+    read: Array(&Either(&Text, &fields!(path ! true: Text, note: NotImported(&Text))), false),
+    language: Text, effort: Text,
+    minTokens: NotImported(&Number), autocompactWindow: NotImported(&Number),
 );
 const COMPACT: Shape = fields!(
     sessions ! true: Array(&SESSION, false), projects: Array(&COMPACT_PROJECT, false),
-    minTokens: Number, cacheAgeFromMin: Number, cacheAgeToMin: Number,
-    duty: fields!(
+    minTokens: NotImported(&Number), cacheAgeFromMin: NotImported(&Number), cacheAgeToMin: NotImported(&Number),
+    duty: NotImported(&fields!(
         effort: Text, kind: Text, raiseStopped: Bool, waitBusyMin: Number,
         workspace: Text, rolesWorkspaces: Map(&Text), notes: STRINGS,
-    ),
-    hungChild: fields!(quietMin: Number, waitQuietMin: Number, waits: STRINGS),
-    fanoutGuard: fields!(mode: Text),
+    )),
+    hungChild: NotImported(&fields!(quietMin: Number, waitQuietMin: Number, waits: STRINGS)),
+    fanoutGuard: NotImported(&fields!(mode: Text)),
 );
 
 pub(super) struct Inputs {
     pub accounts: Value,
     pub compact: Value,
     pub digest: [[u8; 32]; 2],
+    pub not_imported: Vec<String>,
 }
 
 pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
@@ -119,11 +146,43 @@ pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
             }
         }
     }
+    let mut not_imported = BTreeSet::new();
+    collect_not_imported(ACCOUNTS, &accounts, "accounts.json", &mut not_imported);
+    collect_not_imported(COMPACT, &compact, "compact.json", &mut not_imported);
     Ok(Inputs {
         accounts,
         compact,
         digest: [accounts_hash, compact_hash],
+        not_imported: not_imported.into_iter().collect(),
     })
+}
+
+fn collect_not_imported(shape: Shape, value: &Value, path: &str, fields: &mut BTreeSet<String>) {
+    match shape {
+        NotImported(_) => {
+            fields.insert(path.to_owned());
+        }
+        Object(members) => {
+            for (name, shape, _) in members {
+                if let Some(member) = value.get(name) {
+                    collect_not_imported(*shape, member, &format!("{path}/{name}"), fields);
+                }
+            }
+        }
+        Array(item, _) => {
+            if let Some(items) = value.as_array() {
+                let path = format!("{path}[]");
+                for value in items {
+                    collect_not_imported(*item, value, &path, fields);
+                }
+            }
+        }
+        Either(left, right) => {
+            collect_not_imported(*left, value, path, fields);
+            collect_not_imported(*right, value, path, fields);
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn rows<'a>(value: &'a Value, array: &str) -> &'a [Value] {
@@ -196,6 +255,7 @@ impl Shape {
     fn select(self, accepts: impl Fn(Shape) -> bool + Copy) -> Option<Self> {
         match self {
             Either(a, b) => a.select(accepts).or_else(|| b.select(accepts)),
+            NotImported(shape) => shape.select(accepts),
             _ if accepts(self) => Some(self),
             _ => None,
         }
@@ -206,6 +266,7 @@ impl Shape {
             Text => "expected_string",
             Bool => "expected_boolean",
             Number => "expected_number",
+            SafeInteger => "expected_safe_integer",
             PositiveInteger => "expected_positive_integer",
             Null => "expected_null",
             False => "expected_false",
@@ -216,6 +277,7 @@ impl Shape {
             Either(&Either(&Text, &Null), &False) => "expected_string_null_or_false",
             Either(&Text, &Array(..)) => "expected_string_or_array",
             Either(_, _) => "expected_path_string_or_object",
+            NotImported(shape) => shape.expected(),
         }
     }
 }
@@ -253,7 +315,10 @@ impl<'de> Visitor<'de> for Node<'_> {
             return self.visit_u64(value as u64);
         }
         self.shape
-            .select(|shape| matches!(shape, Number))
+            .select(|shape| {
+                matches!(shape, Number)
+                    || matches!(shape, SafeInteger) && value >= -9_007_199_254_740_991
+            })
             .map(|_| Value::from(value))
             .ok_or_else(|| self.fail(self.shape.expected()))
     }
@@ -261,7 +326,9 @@ impl<'de> Visitor<'de> for Node<'_> {
     fn visit_u64<E: Error>(mut self, value: u64) -> Result<Value, E> {
         self.shape
             .select(|shape| {
-                matches!(shape, Number) || value > 0 && matches!(shape, PositiveInteger)
+                matches!(shape, Number)
+                    || value > 0 && matches!(shape, PositiveInteger)
+                    || value <= 9_007_199_254_740_991 && matches!(shape, SafeInteger)
             })
             .map(|_| Value::from(value))
             .ok_or_else(|| self.fail(self.shape.expected()))

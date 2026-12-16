@@ -20,6 +20,127 @@ type Preview = Result<"account.import.preview">;
 type Receipt = Result<"account.import.confirm">;
 type Problem = { reason: string; file?: string; field?: string };
 
+function matchRows<T>(
+  before: T[],
+  after: T[],
+  key: (row: T) => string,
+  same: (old: T, current: T) => boolean,
+) {
+  const indices = new Map<string, number>();
+  const present = new Set(after.map(key));
+  before.forEach((row, index) => {
+    const id = key(row);
+    indices.set(id, indices.has(id) ? -1 : index);
+  });
+  const counts = new Map<string, number>();
+  for (const row of after) {
+    const id = key(row);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return {
+    matches: after.map((row) => {
+      const id = key(row);
+      const index = indices.get(id) ?? -1;
+      const old = before[index];
+      return old !== undefined && counts.get(id) === 1 && same(old, row)
+        ? index
+        : -1;
+    }),
+    removed: before.filter((row) => !present.has(key(row))),
+  };
+}
+
+function restoreChoices(before: Preview, after: Preview, pending: Choices) {
+  const same = (old: object, current: object) =>
+    JSON.stringify(old) === JSON.stringify(current);
+  const accounts = matchRows(
+    before.accounts,
+    after.accounts,
+    (row) => row.source_id,
+    same,
+  );
+  const pins = matchRows(
+    before.pins,
+    after.pins,
+    (row) => JSON.stringify([row.name, row.project_id]),
+    same,
+  );
+  const roles = matchRows(
+    before.roles,
+    after.roles,
+    (row) => row.session_id,
+    (old, current) =>
+      old.source_revision === current.source_revision &&
+      old.project_id === current.project_id &&
+      old.issue === current.issue,
+  );
+  const accountIndices = new Map(
+    accounts.matches.flatMap((old, index) => (old < 0 ? [] : [[old, index]])),
+  );
+  const nativeAccounts = new Set(
+    after.account_options.map((row) => row.selection),
+  );
+  const changedAccounts = new Set(
+    after.accounts
+      .filter((_, index) => accounts.matches[index] === -1)
+      .map((row) => row.source_id)
+      .concat(accounts.removed.map((row) => row.source_id)),
+  );
+  const changedPins = pins.matches.map((old) => old < 0);
+  const changedRoles = roles.matches.map((old) => old < 0);
+
+  const choices: Choices = {
+    holds_reviewed: pending.holds_reviewed,
+    accounts: accounts.matches.map((old) => pending.accounts?.[old] ?? {}),
+    pins: after.pins.map((row, index) => {
+      const choice = pending.pins?.[pins.matches[index] ?? -1];
+      if (!choice) return {};
+      if (row.original.some((id) => changedAccounts.has(id))) {
+        changedPins[index] = true;
+        return { skip: choice.skip, share: choice.share };
+      }
+      return choice;
+    }),
+    roles: roles.matches.map((old, index) => {
+      const choice = pending.roles?.[old];
+      if (!choice) return {};
+      let selection = choice.account;
+      if (selection?.startsWith("source:")) {
+        const target = accountIndices.get(
+          Number(selection.slice("source:".length)),
+        );
+        selection = target === undefined ? null : `source:${target}`;
+      } else if (selection && !nativeAccounts.has(selection)) {
+        selection = null;
+      }
+      const project = choice.project_id;
+      const projectRemoved =
+        project != null && !after.projects.some((row) => row.id === project);
+      if ((choice.account && !selection) || projectRemoved) {
+        changedRoles[index] = true;
+      }
+      return {
+        ...choice,
+        account: selection,
+        project_id: projectRemoved ? null : project,
+      };
+    }),
+  };
+  return {
+    choices,
+    changes: {
+      accounts: accounts.matches.map((old) => old < 0),
+      pins: changedPins,
+      roles: changedRoles,
+      removed: [
+        ...accounts.removed.map((row) => row.label),
+        ...pins.removed.map((row) => row.name),
+        ...roles.removed.map((row) => row.title),
+      ],
+    },
+  };
+}
+
 function update<T extends object>(
   list: T[] | undefined,
   index: number,
@@ -73,6 +194,9 @@ export function AccountImport(props: { actions: AccountActions }) {
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
   const [dirty, setDirty] = createSignal(false);
+  const [changes, setChanges] =
+    createSignal<ReturnType<typeof restoreChoices>["changes"]>();
+  let baseline: Preview | undefined;
 
   function edit(next: Choices) {
     setChoices(next);
@@ -90,15 +214,21 @@ export function AccountImport(props: { actions: AccountActions }) {
   function cancelPreview() {
     const previous = preview();
     setPreview(undefined);
-    if (previous) {
-      void props.actions
-        .importCancel({ preview_id: previous.preview_id })
-        .catch(() => undefined);
-    }
+    if (previous) release(previous);
+  }
+  function release(previous: Preview) {
+    void props.actions
+      .importCancel({ preview_id: previous.preview_id })
+      .catch(() => undefined);
+  }
+  function resetChoices() {
+    baseline = undefined;
+    setChanges(undefined);
+    setChoices({});
   }
   function close() {
     cancelPreview();
-    setChoices({});
+    resetChoices();
     setPaths({ accounts: "", compact: "" });
     setReceipt(undefined);
     setFailure(undefined);
@@ -109,7 +239,7 @@ export function AccountImport(props: { actions: AccountActions }) {
       const path = await pickJsonFile(text.selectFile(`${name}.json`));
       if (path) {
         cancelPreview();
-        setChoices({});
+        resetChoices();
         setPaths({ ...paths(), [name]: path });
         setFailure(undefined);
       }
@@ -119,30 +249,59 @@ export function AccountImport(props: { actions: AccountActions }) {
       setBusy(false);
     }
   }
+  function requestPreview(previous?: Preview, decisions: Choices = choices()) {
+    const files = paths();
+    return props.actions.importPreview({
+      accounts_path: files.accounts,
+      compact_path: files.compact,
+      previous_preview_id: previous?.preview_id,
+      choices: decisions,
+    });
+  }
+  function showPreview(next: Preview) {
+    cancelPreview();
+    setPreview(next);
+    setDirty(false);
+  }
+  async function refreshPreview() {
+    const fresh = await requestPreview(undefined, {});
+    if (!baseline) {
+      baseline = fresh;
+      showPreview(fresh);
+      return;
+    }
+    const restored = restoreChoices(baseline, fresh, choices());
+    try {
+      const next = await requestPreview(fresh, restored.choices);
+      baseline = fresh;
+      setChoices(restored.choices);
+      setChanges(restored.changes);
+      showPreview(next);
+    } finally {
+      release(fresh);
+    }
+  }
   async function review() {
     setBusy(true);
     setFailure(undefined);
     try {
-      const files = paths();
-      const next = await props.actions.importPreview({
-        accounts_path: files.accounts,
-        compact_path: files.compact,
-        previous_preview_id: preview()?.preview_id,
-        choices: choices(),
-      });
-      cancelPreview();
-      setPreview(next);
-      setDirty(false);
+      const next = await requestPreview(preview());
+      baseline ??= next;
+      showPreview(next);
     } catch (cause) {
       setDirty(true);
       const error = problem(cause);
-      setFailure(error);
       if (
         error.reason === "source_changed" ||
         error.reason === "preview_expired"
       ) {
-        cancelPreview();
-        setChoices({});
+        try {
+          await refreshPreview();
+        } catch (refreshError) {
+          setFailure(problem(refreshError));
+        }
+      } else {
+        setFailure(error);
       }
     } finally {
       setBusy(false);
@@ -160,17 +319,19 @@ export function AccountImport(props: { actions: AccountActions }) {
       cancelPreview();
     } catch (cause) {
       const error = problem(cause);
-      setFailure(error);
       if (
         ["source_changed", "destination_changed", "preview_expired"].includes(
           error.reason,
         )
       ) {
         setDirty(true);
-        if (error.reason === "source_changed") {
-          cancelPreview();
-          setChoices({});
+        try {
+          await refreshPreview();
+        } catch (refreshError) {
+          setFailure(problem(refreshError));
         }
+      } else {
+        setFailure(error);
       }
     } finally {
       setBusy(false);
@@ -227,6 +388,43 @@ export function AccountImport(props: { actions: AccountActions }) {
                     <fieldset class="import-review" disabled={busy()}>
                       <p>{text.homePolicy}</p>
                       <p>{text.deferred}</p>
+                      <Show when={result().not_imported.length > 0}>
+                        <details>
+                          <summary>{text.notImported}</summary>
+                          <ul>
+                            <For each={result().not_imported}>
+                              {(field) => (
+                                <li>
+                                  <code>
+                                    <For each={field.split("/")}>
+                                      {(segment, index) => (
+                                        <>
+                                          <Show when={index() > 0}>
+                                            /<wbr />
+                                          </Show>
+                                          {segment}
+                                        </>
+                                      )}
+                                    </For>
+                                  </code>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </details>
+                      </Show>
+                      <Show when={changes()}>
+                        {(changed) => (
+                          <div role="status">
+                            <p>{text.refreshed}</p>
+                            <Show when={changed().removed.length > 0}>
+                              <p>
+                                {text.removed(changed().removed.join(", "))}
+                              </p>
+                            </Show>
+                          </div>
+                        )}
+                      </Show>
                       <label>
                         <input
                           type="checkbox"
@@ -258,6 +456,11 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   )}
                                 </Show>
                               </h4>
+                              <Show when={changes()?.accounts[index()]}>
+                                <p class="accounts-warning">
+                                  {text.rowChanged}
+                                </p>
+                              </Show>
                               <Show when={row.label !== row.source_id}>
                                 <code>{row.source_id}</code>
                               </Show>
@@ -490,6 +693,11 @@ export function AccountImport(props: { actions: AccountActions }) {
                           return (
                             <article class="import-row">
                               <h4>{row.name}</h4>
+                              <Show when={changes()?.pins[index()]}>
+                                <p class="accounts-warning">
+                                  {text.rowChanged}
+                                </p>
+                              </Show>
                               <span>{disposition(row.disposition)}</span>
                               <p>
                                 {text.sourceOrder} {row.original.join(" → ")}
@@ -578,6 +786,11 @@ export function AccountImport(props: { actions: AccountActions }) {
                           return (
                             <article class="import-row">
                               <h4>{row.title}</h4>
+                              <Show when={changes()?.roles[index()]}>
+                                <p class="accounts-warning">
+                                  {text.rowChanged}
+                                </p>
+                              </Show>
                               <span>
                                 {disposition(row.disposition)} ·{" "}
                                 {text.seats[row.seat]}
@@ -607,7 +820,12 @@ export function AccountImport(props: { actions: AccountActions }) {
                                 />
                                 {text.skip}
                               </label>
-                              <Show when={!picked()?.skip}>
+                              <Show
+                                when={
+                                  !picked()?.skip &&
+                                  row.issue !== "source_project_unavailable"
+                                }
+                              >
                                 <Show
                                   when={row.project_id && !picked()?.project_id}
                                   fallback={

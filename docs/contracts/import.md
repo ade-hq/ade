@@ -64,6 +64,9 @@ that path. See `crates/ade-core/src/wire/accounts.rs:216`, `crates/ade-core/src/
 | <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Array of strings for <code>alertCommand</code>. Object with string <code>info</code> for <code>alertRoutes</code>. | Drop the executable and delivery override. Use ADE notification settings separately. |
 | <code>modelArm</code> with <code>control</code>, <code>enabled</code>, <code>start</code>, <code>variant</code> | Object. String: <code>control</code>, <code>start</code>, <code>variant</code>. Boolean: <code>enabled</code>. | Drop the experiment. |
 | <code>effortPair</code> with <code>arms[]</code>, <code>budgetUsd</code>, <code>client</code>, <code>enabled</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>pairs</code>, <code>start</code> | Object. String: <code>client</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>start</code>. Number: <code>budgetUsd</code>, <code>pairs</code>. Boolean: <code>enabled</code>. Array of strings: <code>arms</code>. | Drop the experiment. |
+| <code>limits</code> | Object. Safe integers: <code>journalBytes</code>, <code>journalRows</code>, <code>archiveManifestBytes</code>, <code>etaSnapshotBytes</code>, <code>limitsSummaryBytes</code>, <code>waitReportBytes</code>, <code>waitReportLineChars</code>, <code>failoverScanBytes</code>, <code>failoverLineBytes</code>, <code>failoverRanScanBytes</code>, <code>failoverRanLineChars</code>, <code>failoverPrecloseBytes</code>, <code>failoverStopTailBytes</code>, <code>citeReportBytes</code>, <code>mergeGuardFlagBytes</code>, <code>taskFileBytes</code>, <code>taskIssuesBytes</code>, <code>ownerStateBytes</code>, <code>digestLineBytes</code>. <code>unitMemory</code> is a map of service names to size strings. | Drop router runtime bounds. These settings have no ADE target. |
+| <code>codexBin</code>, <code>wtClean</code>, <code>randomLane</code>, <code>newWorkerRoomPct</code> | String, object with boolean <code>otherTeams</code>, object with boolean <code>enabled</code> and a string-to-number <code>weights</code> map, number. | Drop the router's executable path, cleanup, randomized selection and headroom settings. |
+| <code>accounts[].newWorkerRoomPct</code>, <code>weeklyUnits</code>, <code>oneShot</code>, <code>hours</code>, <code>api.projectCaps</code> | Two numbers, boolean, object with strings <code>from</code>, <code>to</code> and <code>utcOffset</code>, string-to-number map. | Drop the per-account router headroom, quota units, launch override, schedule and API caps. |
 | <code>projects</code> | Array of objects | Optional array of pin rows. See the next section. |
 
 A live match on client plus canonical home reuses its UUID. A home claimed by another client, several
@@ -178,13 +181,18 @@ is running or bound to a different session.
    defaults and privileged team roles.
 2. **Preview.** Read both files, match existing records and build the plan in memory for the selected
    projects. Show each account, pin and standing role, including the full candidate session ID for its
-   owner, proposed changes, dependency conflicts and deferred policies. Existing settings are kept by
+   owner, proposed changes, dependency conflicts and deferred policies. List recognized inactive
+   fields present in the files under **Not imported**, using schema paths without values, indexes or
+   dynamic map keys. Existing settings are kept by
    default. Preview and cancellation make zero writes to the core store, journal, sources or homes.
    Realistic event: the owner opens the preview to see how many pins would change and cancels.
 3. **Source recheck.** Bind confirmation to the current owner's preview, its displayed decisions,
    and snapshots of both selected input files. Re-read the inputs at confirmation and require a new
    preview if either changed. Realistic event: the router rewrites one of its configs while the
-   preview is open.
+   preview is open. If a preview expires or either file changes, build a fresh preview before applying
+   choices again. Match account choices by source ID, role choices by session ID and pins by project
+   and name. Preserve choices for unchanged rows, remap references to reordered accounts, and show
+   new, changed and removed rows. A refreshed preview still requires a separate confirmation.
 4. **Destination recheck.** Revalidate the inspected ADE rows under the store write lock before
    applying the displayed plan. A changed row or new conflict requires a new preview.
    Realistic event: the owner edits the same account or project settings from a second window or
