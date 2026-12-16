@@ -1575,7 +1575,7 @@ export const ru: typeof en = {
         replaced: "агента заменили",
       } satisfies Record<ReplaceCause, string>,
       tookOver: (to: string, from: string) => `${to} продолжил за ${from}`,
-      dispatchAuthorRunning: "Назначение ждёт остановки текущего сеанса",
+      dispatchAuthorRunning: "Назначение ждёт остановки текущей сессии",
       dispatchApprovalPending: "Назначение ждёт подтверждения владельца",
       dispatchRefused: "Назначение отклонено",
       historyNone: "Передач пока не было.",

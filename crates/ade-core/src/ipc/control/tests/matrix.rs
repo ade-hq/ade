@@ -234,7 +234,6 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
     let own = Targets::seed(&db, project.clone(), child, &actor, true);
     let other = Targets::seed(&db, foreign, outsider.clone(), &outsider, false);
     let store = core.service.store_handle().unwrap();
-    let store = store.lock().unwrap();
     let rows = grants::tests::contract_rows();
     let samples = request_samples();
     for row in rows.keys() {
@@ -305,8 +304,11 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                 let request = serde_json::from_value::<Request>(message.clone())
                     .unwrap_or_else(|cause| panic!("{row} request: {cause}"));
                 let args = message["args"].as_object().unwrap();
-                let result = grants::coarse(&caller, &principal, op, &request, true)
-                    .and_then(|()| grants::scope(&store, &caller, &principal, op, &request, args));
+                let result =
+                    grants::coarse(&caller, &principal, op, &request, true).and_then(|()| {
+                        let store = store.lock().unwrap();
+                        grants::scope(&store, &caller, &principal, op, &request, args)
+                    });
                 if op == "terminal.send" {
                     assert_eq!(result.unwrap_err().code, ErrorCode::Unsupported);
                     for principal in [&owner, &phone] {
@@ -353,6 +355,7 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
                             || crate::wire::control::PHONE_OPS.contains(&op));
                     let result = grants::coarse(&Caller::Owner, principal, op, &request, true)
                         .and_then(|()| {
+                            let store = store.lock().unwrap();
                             grants::scope(&store, &Caller::Owner, principal, op, &request, args)
                         });
                     assert_eq!(
