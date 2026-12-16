@@ -862,7 +862,11 @@ fn opencode2_rulesync_detection_attributes_the_plain_and_linked_config_homes() {
     let account = user.join("account");
     link_dir(&plain, &account.join("config/opencode"));
     let independent = user.join("independent");
-    put(&independent, "config/opencode/AGENTS.md", "Independent rules\n");
+    put(
+        &independent,
+        "config/opencode/AGENTS.md",
+        "Independent rules\n",
+    );
 
     let homes = [
         (&plain, HomeClass::AdoptedPlain),

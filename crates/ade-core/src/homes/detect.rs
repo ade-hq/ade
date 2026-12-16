@@ -130,8 +130,14 @@ fn global_rows(client: Client, feature: Feature) -> &'static [(&'static str, Sha
         (Client::OpenCode2, Rules) => &[
             (".config/opencode/AGENTS.md", Shape::File),
             (OPENCODE_SCRATCH_RULES, Shape::RulesDir),
-            (".config/opencode/opencode.json", Shape::Key(&["instructions"])),
-            (".config/opencode/opencode.jsonc", Shape::Key(&["instructions"])),
+            (
+                ".config/opencode/opencode.json",
+                Shape::Key(&["instructions"]),
+            ),
+            (
+                ".config/opencode/opencode.jsonc",
+                Shape::Key(&["instructions"]),
+            ),
         ],
         (Client::OpenCode2, Skills) => &[(OPENCODE_SCRATCH_SKILLS, Shape::SkillsDir)],
         (Client::OpenCode2, Mcp | Hooks) => &[],
@@ -473,10 +479,11 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
             Client::Codex => home.root.join("AGENTS.md"),
             Client::QwenCode => home.root.join("QWEN.md"),
             Client::Antigravity => home.user_home.join(".gemini/GEMINI.md"),
-            Client::OpenCode2 => home
-                .place(".config/opencode/AGENTS.md")
-                .expect("OpenCode 2 has a root rules row")
-                .listed,
+            Client::OpenCode2 => {
+                home.place(".config/opencode/AGENTS.md")
+                    .expect("OpenCode 2 has a root rules row")
+                    .listed
+            }
         };
         let base = match home.client {
             Client::Antigravity => &home.user_home,

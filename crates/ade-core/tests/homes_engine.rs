@@ -246,7 +246,11 @@ fn opencode2_projects_skills_and_rules_into_the_accounts_config() {
     let machine = Machine::new();
     let scratch = machine.root.join("scratch");
     put(&scratch, ".config/opencode/AGENTS.md", "Root rule\n");
-    put(&scratch, ".config/opencode/memories/style.md", "Style rule\n");
+    put(
+        &scratch,
+        ".config/opencode/memories/style.md",
+        "Style rule\n",
+    );
     put(
         &scratch,
         ".config/opencode/skills/demo/SKILL.md",
@@ -1337,7 +1341,8 @@ fn a_rulesync_source_without_global_attributes_the_plain_homes_and_the_linked_pr
             Client::ClaudeCode,
             Client::Codex,
             Client::QwenCode,
-            Client::Antigravity
+            Client::Antigravity,
+            Client::OpenCode2,
         ]
     );
 
