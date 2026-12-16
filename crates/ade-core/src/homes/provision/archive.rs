@@ -279,3 +279,6 @@ fn write_links(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -21,22 +21,26 @@ use crate::wire::local_models::Action;
 
 const SLOT: &str = "ollama";
 const VERSION: &str = "0.40.22";
+// Space for filesystem allocation and package metadata above the measured tar stream.
+const INSTALL_MARGIN: u64 = 128 * 1024 * 1024;
 
 fn reviewed_pin() -> Option<PackagePin> {
     if host_os() != HostOs::Linux {
         return None;
     }
     let arch = std::env::consts::ARCH;
-    let (asset, sha256, download_bytes) = match arch {
+    let (asset, sha256, download_bytes, unpacked_bytes) = match arch {
         "x86_64" => (
             "amd64",
             "6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2",
             1_681_162_041,
+            2_714_685_440,
         ),
         "aarch64" => (
             "arm64",
             "4bb660af9bfc4314f88ee6645860b95c261be56a1c8eaf1614cc97330dbaad1a",
             1_739_627_593,
+            2_493_696_000,
         ),
         _ => return None,
     };
@@ -55,7 +59,7 @@ fn reviewed_pin() -> Option<PackagePin> {
             .try_into()
             .expect("SHA-256 length"),
         download_bytes,
-        unpacked_limit: 8 * 1024 * 1024 * 1024,
+        unpacked_limit: unpacked_bytes + INSTALL_MARGIN,
         executable: "bin/ollama".into(),
     })
 }
@@ -256,10 +260,12 @@ impl Managed {
         let paths = self.paths.clone();
         let home = self.home();
         let handle = runtime.clone();
+        let restore_active =
+            matches!(package, Some(StartPackage::Staged)) && snapshot.installed_version.is_some();
         runtime.spawn_blocking(move || {
             let mut supervisor = supervisor.lock().expect("managed Ollama supervisor");
             let mut stopped = false;
-            let result = supervisor.stop().and_then(|()| {
+            let mut result = supervisor.stop().and_then(|()| {
                 stopped = true;
                 package
                     .map(|which| {
@@ -267,8 +273,19 @@ impl Managed {
                     })
                     .transpose()
             });
+            let mut failure = result.as_ref().err().copied();
+            if restore_active && stopped && matches!(result, Err(Failure::Readiness)) {
+                result = handle
+                    .block_on(start(
+                        &mut supervisor,
+                        StartPackage::Active,
+                        paths.as_ref(),
+                        &home,
+                    ))
+                    .map(Some);
+                failure = result.as_ref().err().copied().or(failure);
+            }
             drop(supervisor);
-            let failure = result.as_ref().err().copied();
             let mut activity = activity.lock().expect("managed Ollama activity");
             let mut state = state.lock().expect("local models state");
             match result {

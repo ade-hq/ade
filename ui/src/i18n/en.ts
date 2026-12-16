@@ -3073,7 +3073,7 @@ export const en = {
         invalid_archive: "adehq couldn’t unpack the verified Ollama package.",
         package_missing: "The selected Ollama version is missing.",
         process: "Couldn’t start or stop managed Ollama.",
-        readiness: "Ollama didn’t report the expected version and inventory.",
+        readiness: "Ollama exited or failed its startup check.",
         recovery_required:
           "adehq couldn’t verify that its old Ollama process stopped. Restart the computer before trying again.",
       },

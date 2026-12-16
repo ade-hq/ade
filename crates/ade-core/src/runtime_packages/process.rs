@@ -19,6 +19,7 @@ use super::{
 
 const PROCESS: &str = "process.json";
 const READY_BOUND: Duration = Duration::from_secs(30);
+const READY_EXIT_CHECK: Duration = Duration::from_millis(50);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const RECOVERY_GRACE: Duration = Duration::from_secs(2);
 const RECOVERY_BACKOFF: Duration = Duration::from_millis(40);
@@ -249,9 +250,28 @@ impl Supervisor {
         };
         let tree = running.tree.record().map_err(|_| Failure::Process)?;
         running.slot.save(PROCESS, &Ownership::Recorded { tree })?;
-        tokio::time::timeout(READY_BOUND, async { ready(package.clone()).await })
-            .await
-            .map_err(|_| Failure::Readiness)??;
+        tokio::time::timeout(READY_BOUND, async {
+            let exited = async {
+                loop {
+                    if running
+                        .tree
+                        .try_wait()
+                        .map_err(|_| Failure::Process)?
+                        .is_some()
+                    {
+                        return Err(Failure::Readiness);
+                    }
+                    tokio::time::sleep(READY_EXIT_CHECK).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                result = exited => result,
+                result = ready(package.clone()) => result,
+            }
+        })
+        .await
+        .map_err(|_| Failure::Readiness)??;
         if running
             .tree
             .try_wait()

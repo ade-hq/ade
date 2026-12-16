@@ -7,46 +7,89 @@ use tokio::{
 
 use super::{super::Registry, *};
 
-const CHILD: &str = r#"#!/usr/bin/python3
-import json
-import os
-import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
+// The archive's launcher runs this Rust HTTP stand-in in the supervised child.
+#[test]
+#[ignore = "launched as the supervised Ollama fixture"]
+fn serve_fixture() {
+    let version = std::env::var("ADE_OLLAMA_FIXTURE_VERSION").expect("fixture version");
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(std::env::var("OLLAMA_NO_CLOUD").as_deref(), Ok("1"));
+    assert_eq!(
+        PathBuf::from(std::env::var_os("OLLAMA_MODELS").unwrap()),
+        home.join("models"),
+    );
+    assert!(Path::new("lib/ollama/libfixture.so").is_file());
 
-home = Path(os.environ["HOME"])
-assert sys.argv[1:] == ["serve"]
-assert os.environ["OLLAMA_NO_CLOUD"] == "1"
-assert Path(os.environ["OLLAMA_MODELS"]) == home / "models"
-assert Path("lib/ollama/libfixture.so").resolve().is_file()
+    let address: std::net::SocketAddrV4 = std::env::var("OLLAMA_HOST").unwrap().parse().unwrap();
+    assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
+    assert_ne!(address.port(), 11434);
+    let listener = std::net::TcpListener::bind(address).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let crash = home.join("crash");
+    while !crash.exists() {
+        match listener.accept() {
+            Ok((socket, _)) => fixture_response(socket, &version),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("Ollama fixture accept: {error}"),
+        }
+    }
+    std::process::exit(37);
+}
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == "/api/version":
-            data = {"version": "$VERSION"}
-        elif self.path == "/api/tags":
-            data = {"models": []}
-        else:
-            self.send_error(404)
-            return
-        payload = json.dumps(data).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+fn fixture_response(socket: std::net::TcpStream, version: &str) {
+    use std::io::{BufRead, Write};
 
-host, port = os.environ["OLLAMA_HOST"].split(":")
-assert host == "127.0.0.1" and port != "11434"
-with HTTPServer((host, int(port)), Handler) as server:
-    server.timeout = 0.05
-    while not (home / "crash").exists():
-        server.handle_request()
-sys.exit(37)
-"#;
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut socket = std::io::BufReader::new(socket);
+    let mut first = String::new();
+    if socket.read_line(&mut first).unwrap_or(0) == 0 {
+        return;
+    }
+    loop {
+        let mut line = String::new();
+        if socket.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let body = match first.split_ascii_whitespace().nth(1) {
+        Some("/api/version") => serde_json::json!({ "version": version }),
+        Some("/api/tags") => serde_json::json!({ "models": [] }),
+        _ => panic!("unexpected Ollama fixture request"),
+    }
+    .to_string();
+    write!(
+        socket.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+}
+
+fn child_script(version: &str) -> String {
+    if version == "exit-immediately" {
+        return "#!/bin/sh\nexit 37\n".into();
+    }
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe
+        .to_str()
+        .expect("UTF-8 test executable path")
+        .replace('\'', "'\\''");
+    let test = concat!(module_path!(), "::serve_fixture").trim_start_matches("ade_core::");
+    format!(
+        "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = serve ] || exit 2\nexport ADE_OLLAMA_FIXTURE_VERSION='{version}'\nexec '{exe}' --exact '{test}' --ignored --nocapture\n"
+    )
+}
 
 fn fixture_bundle(version: &str) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
-    let script = CHILD.replace("$VERSION", version);
+    let script = child_script(version);
     for (name, bytes, mode) in [
         ("bin/ollama", script.as_bytes(), 0o755),
         ("lib/ollama/libfixture.so.1", b"library".as_slice(), 0o644),
@@ -195,10 +238,24 @@ async fn install_start_stop_crash_recovery_and_version_checked_rollback() {
         package("2.0", "wrong", false).await,
     )
     .await;
+    command(&registry, &platform, Action::StartManaged);
+    wait_for(&registry, |view| {
+        matches!(view.process, ProcessState::Running { .. })
+    })
+    .await;
     command(&registry, &platform, Action::ActivateManaged);
     let failed = wait_for(&registry, |view| view.failure == Some(Failure::Readiness)).await;
     assert_eq!(failed.installed_version.as_deref(), Some("1.0"));
+    assert_eq!(failed.staged_version.as_deref(), Some("2.0"));
+    assert!(matches!(failed.process, ProcessState::Running { ref version } if version == "1.0"));
+    assert!(registry.view().using_managed);
+    assert_eq!(registry.view().version.as_deref(), Some("1.0"));
     assert!(!failed.can_rollback);
+    command(&registry, &platform, Action::StopManaged);
+    wait_for(&registry, |view| {
+        view.transition.is_none() && view.process == ProcessState::Stopped
+    })
+    .await;
 
     install(&mut registry, &platform, package("2.1", "2.1", false).await).await;
     command(&registry, &platform, Action::ActivateManaged);
@@ -219,6 +276,96 @@ async fn install_start_stop_crash_recovery_and_version_checked_rollback() {
         view.transition.is_none() && view.process == ProcessState::Stopped
     })
     .await;
+}
+
+#[tokio::test]
+async fn reports_a_child_exit_before_the_readiness_deadline() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let mut registry = Registry::new(&platform);
+    install(
+        &mut registry,
+        &platform,
+        package("1.0", "exit-immediately", false).await,
+    )
+    .await;
+    command(&registry, &platform, Action::StartManaged);
+    // wait_for has a shorter deadline than the normal readiness probe.
+    let failed = wait_for(&registry, |view| view.failure == Some(Failure::Readiness)).await;
+    assert!(matches!(
+        failed.process,
+        ProcessState::Failed {
+            failure: Failure::Readiness
+        }
+    ));
+    assert!(failed.installed_version.is_none());
+    assert!(!registry.view().using_managed);
+}
+
+#[tokio::test]
+#[ignore = "downloads the pinned upstream package on an approved disposable Linux machine"]
+async fn real_pinned_install_and_serve() {
+    assert_eq!(host_os(), HostOs::Linux);
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let registry = Registry::new(&platform);
+    let managed = registry.managed.as_ref().expect("reviewed host pin");
+    command(&registry, &platform, Action::InstallManaged);
+    tokio::time::timeout(Duration::from_secs(40 * 60), async {
+        loop {
+            let snapshot = managed.snapshot();
+            assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
+            let job = snapshot.install.expect("install started");
+            assert!(job.failure.is_none(), "{:?}", job.failure);
+            if job.phase == InstallPhase::Installed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .expect("real pinned install finished");
+    let elapsed = managed
+        .activity
+        .lock()
+        .expect("managed Ollama activity")
+        .install
+        .as_ref()
+        .and_then(InstallJob::extraction_elapsed)
+        .expect("extraction timing");
+    println!(
+        "ruzstd decode and tar extraction: {:.3} s",
+        elapsed.as_secs_f64()
+    );
+
+    command(&registry, &platform, Action::StartManaged);
+    tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            let snapshot = managed.snapshot();
+            assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
+            if matches!(snapshot.process, ProcessState::Running { .. }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("real Ollama started");
+    let api = registry.lock().managed_api.clone().expect("managed client");
+    let (version, models) = api.probe().await.expect("Ollama HTTP response");
+    assert_eq!(version, VERSION);
+    assert!(models.is_empty());
+    println!("/api/version returned {version}; /api/tags returned an empty inventory");
+
+    command(&registry, &platform, Action::StopManaged);
+    wait_for(&registry, |view| {
+        view.transition.is_none() && view.process == ProcessState::Stopped
+    })
+    .await;
+    assert!(!registry.view().using_managed);
 }
 
 #[tokio::test]

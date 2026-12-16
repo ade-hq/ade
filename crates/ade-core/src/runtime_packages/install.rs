@@ -39,9 +39,16 @@ pub struct InstallProgress {
 pub struct InstallJob {
     state: Arc<Mutex<InstallProgress>>,
     cancel: Arc<Notify>,
+    #[cfg(test)]
+    extraction_elapsed: Arc<Mutex<Option<Duration>>>,
 }
 
 impl InstallJob {
+    #[cfg(test)]
+    pub(crate) fn extraction_elapsed(&self) -> Option<Duration> {
+        *self.extraction_elapsed.lock().expect("extraction timing")
+    }
+
     pub fn progress(&self) -> InstallProgress {
         self.state.lock().expect("runtime install progress").clone()
     }
@@ -105,6 +112,8 @@ impl Store {
                 failure: None,
             })),
             cancel: Arc::new(Notify::new()),
+            #[cfg(test)]
+            extraction_elapsed: Arc::default(),
         };
         let worker = job.clone();
         let runtime = handle.clone();
@@ -195,11 +204,19 @@ fn install(
     drop(file);
 
     job.phase(InstallPhase::Extracting)?;
-    extract_bundle(
+    #[cfg(test)]
+    let extraction_started = std::time::Instant::now();
+    let extracted = extract_bundle(
         CancellableReader(File::open(&bundle)?, job),
         &unpacked,
         &pin,
-    )?;
+    );
+    #[cfg(test)]
+    {
+        *job.extraction_elapsed.lock().expect("extraction timing") =
+            Some(extraction_started.elapsed());
+    }
+    extracted?;
     fs::remove_file(bundle)?;
     executable(&unpacked, &pin.executable).map_err(|_| Failure::InvalidArchive)?;
     sync_tree(&unpacked, slot, job)?;
