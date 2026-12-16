@@ -1,0 +1,40 @@
+import type { ITheme } from "@xterm/xterm";
+import { themeToken } from "../shell/themes";
+
+/**
+ * xterm's colours from the theme's terminal tokens (shell/themes/dark.css).
+ * xterm draws on a canvas, so it takes the values, read when a terminal
+ * mounts; the 16 ANSI colours replace xterm's defaults (ADE-280).
+ */
+export function terminalTheme(): ITheme {
+  const token = (name: string) => themeToken(`--terminal-${name}`);
+  const background = token("background");
+  return {
+    background,
+    foreground: token("foreground"),
+    cursor: token("cursor"),
+    // The character under the block cursor takes the background's colour.
+    cursorAccent: background,
+    selectionBackground: token("selection"),
+    selectionInactiveBackground: token("selection-inactive"),
+    scrollbarSliderBackground: token("scrollbar"),
+    scrollbarSliderHoverBackground: token("scrollbar-hover"),
+    scrollbarSliderActiveBackground: token("scrollbar-active"),
+    black: token("black"),
+    red: token("red"),
+    green: token("green"),
+    yellow: token("yellow"),
+    blue: token("blue"),
+    magenta: token("magenta"),
+    cyan: token("cyan"),
+    white: token("white"),
+    brightBlack: token("bright-black"),
+    brightRed: token("bright-red"),
+    brightGreen: token("bright-green"),
+    brightYellow: token("bright-yellow"),
+    brightBlue: token("bright-blue"),
+    brightMagenta: token("bright-magenta"),
+    brightCyan: token("bright-cyan"),
+    brightWhite: token("bright-white"),
+  };
+}
