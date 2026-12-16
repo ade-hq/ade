@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 function coreBridge(setup: FixtureBuild) {
@@ -159,6 +159,21 @@ function coreBridge(setup: FixtureBuild) {
   });
 }
 
+async function showDesktopRail(page: Page, width: number) {
+  // Exercise the desktop layout at the width where ADE normally uses a drawer.
+  if (width === 1024) {
+    await page.addStyleTag({
+      content: `
+        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+        .sections { grid-row: 2; grid-column: 1; display: flex; }
+        .shell { grid-row: 2; grid-column: 2; }
+        .topbar-menu { display: none; }
+      `,
+    });
+  }
+  if (width > 390) await expect(page.locator(".sections")).toBeVisible();
+}
+
 for (const width of [390, 1024, 1200, 1440]) {
   test(`OpenCode 2 is listed with account setup held at ${width}px`, async ({
     page,
@@ -166,6 +181,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await addCoreBridge(page, coreBridge, {});
     await page.goto("/?section=settings&settings=accounts");
+    await showDesktopRail(page, width);
     const card = page.locator(
       'section.accounts-client[data-client="open_code2"]',
     );
@@ -189,16 +205,30 @@ for (const width of [390, 1024, 1200, 1440]) {
   }, info) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/?project=demo-lotos&tab=agents");
+    await showDesktopRail(page, width);
     await expect(
       page.getByRole("tab", { name: "Агенты", exact: true }),
     ).toBeVisible();
+    if (width > 390) {
+      await expect(page.locator(".rail .project-list")).toBeVisible();
+    }
     await shot(page, { path: info.outputPath(`opencode-agents-${width}.png`) });
     await page
       .getByRole("button", { name: "Добавить роль", exact: true })
       .click();
     const form = page.getByRole("form", { name: "Добавить роль", exact: true });
     await expect(form).toBeVisible();
-    await expect(form.getByText("OpenCode 2", { exact: true })).toHaveCount(0);
+    const client = form.getByRole("combobox", { name: "Клиент", exact: true });
+    await client.click();
+    const choices = form.getByRole("listbox", { name: "Клиент", exact: true });
+    await expect(
+      choices.getByRole("option", { name: "Claude", exact: true }),
+    ).toBeVisible();
+    await expect(
+      choices.getByRole("option", { name: "OpenCode 2", exact: true }),
+    ).toHaveCount(0);
+    await client.press("Escape");
+    await expect(choices).toBeHidden();
     await shot(page, {
       path: info.outputPath(`opencode-role-form-${width}.png`),
     });
