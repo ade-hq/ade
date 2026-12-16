@@ -34,6 +34,20 @@
   font-display: swap;
 }
 
+/* ADE-280: the symbols agent TUIs draw that JetBrains Mono lacks (braille
+   spinners, dingbats, technical and geometric symbols), one cell wide, cut
+   from Adwaita Mono 50.0 (OFL 1.1, fonts/ade-terminal-symbols-OFL.txt). One
+   regular face serves every weight, so bold symbols are not smeared. */
+@font-face {
+  font-family: "ADE Terminal Symbols";
+  src: url("/fonts/ade-terminal-symbols-regular.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range:
+    U+2190-21FF, U+2300-23FF, U+25A0-25FF, U+2600-27BF, U+2800-28FF,
+    U+2B00-2BFF, U+1FB00-1FBFF;
+}
+
 /* Colours come from the theme block (shell/themes/dark.css). */
 :root {
   --font-ui: Inter, system-ui, sans-serif;

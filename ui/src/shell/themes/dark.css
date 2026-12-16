@@ -47,7 +47,34 @@
   --terminal-background: #111114;
   --terminal-foreground: #f1f1f3;
   --terminal-cursor: #b9a6ff;
-  --terminal-selection: #3f3667;
+  /* xterm lays a translucent selection over the cells; an opaque one it
+     takes at 30 %, which left the old #3f3667 almost unseen (ADE-280). */
+  --terminal-selection: rgb(143 114 255 / 0.4);
+  --terminal-selection-inactive: rgb(143 114 255 / 0.22);
+  --terminal-scrollbar: rgb(255 255 255 / 0.14);
+  --terminal-scrollbar-hover: rgb(255 255 255 / 0.24);
+  --terminal-scrollbar-active: rgb(255 255 255 / 0.32);
+  /* The 16 ANSI colours (ADE-280), in place of xterm's Tango defaults, whose
+     red, blue and magenta reach about 3:1 here and bright black 2.6:1. Red,
+     green and yellow are the state colours; every colour but black keeps
+     4.5:1 on the terminal's background, and xterm lifts any darker text to
+     4.5:1 (dim text to half of it). */
+  --terminal-black: #2b2b33;
+  --terminal-red: #f47c76;
+  --terminal-green: #4ad37f;
+  --terminal-yellow: #f2b84b;
+  --terminal-blue: #6ca4ff;
+  --terminal-magenta: #c08cf5;
+  --terminal-cyan: #45c8d6;
+  --terminal-white: #c9c9d1;
+  --terminal-bright-black: #7e7e8a;
+  --terminal-bright-red: #ff9d97;
+  --terminal-bright-green: #7fe6a6;
+  --terminal-bright-yellow: #ffd47e;
+  --terminal-bright-blue: #9cc2ff;
+  --terminal-bright-magenta: #d8b8ff;
+  --terminal-bright-cyan: #7fe3ec;
+  --terminal-bright-white: #f8f8fa;
 
   /* QR codes: dark modules on a light field in every theme, the way phone
      cameras read them (the remote pairing panel) */

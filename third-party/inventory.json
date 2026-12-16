@@ -643,6 +643,22 @@
       ]
     },
     {
+      "id": "ade-terminal-symbols",
+      "name": "ADE Terminal Symbols (a subset of Adwaita Mono)",
+      "licence": "OFL-1.1",
+      "mention": "Adwaita Mono",
+      "prefix": "ui/public/fonts/ade-terminal-symbols-",
+      "notice": "ui/public/fonts/ade-terminal-symbols-OFL.txt",
+      "noticeContains": [
+        "SIL Open Font License",
+        "Renzhi Li",
+        "Adwaita Mono 50.0"
+      ],
+      "files": [
+        "ui/public/fonts/ade-terminal-symbols-regular.woff2"
+      ]
+    },
+    {
       "id": "openai-blossom",
       "name": "OpenAI Blossom mark",
       "licence": "vendor brand terms (no open licence)",
