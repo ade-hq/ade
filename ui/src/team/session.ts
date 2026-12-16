@@ -5,6 +5,7 @@
 // through its link, and the core's changes come back into the same store.
 import { createStore, onCleanup, snapshot } from "solid-js";
 import { modelName } from "../clients/model-name";
+import { appName } from "../i18n/app-name";
 import { strings } from "../strings";
 import type { RoleChoice } from "./roles";
 import { createSprints, type ProjectSprints } from "./sprints";
@@ -315,7 +316,7 @@ export function createTeamSession(
       id === "owner"
         ? text.owner
         : id === "core"
-          ? "adehq"
+          ? appName
           : (findAny(id)?.name ??
             (id ? team.names?.[id] : undefined) ??
             text.unknownAgent),
