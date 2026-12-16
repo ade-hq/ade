@@ -7,6 +7,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF Q4_K_M",
+    "engine": "llama.cpp",
     "context_tokens": 1048576,
     "profiles": [
       {
@@ -57,6 +58,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF Q4_K_M",
+    "engine": "llama.cpp",
     "context_tokens": 262144,
     "profiles": [
       {
@@ -88,6 +90,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "Strata SQ-20",
+    "engine": "Strata",
     "context_tokens": 1048576,
     "profiles": [
       {
@@ -177,6 +180,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF Q4_K_M",
+    "engine": "llama.cpp",
     "context_tokens": 262144,
     "profiles": [
       {
@@ -208,6 +212,7 @@
       "licence": "MIT"
     },
     "variant": "GGUF Q4_K_M",
+    "engine": "llama.cpp",
     "context_tokens": 262144,
     "profiles": [
       {
@@ -244,6 +249,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF Q4_0",
+    "engine": "llama.cpp",
     "context_tokens": 131072,
     "profiles": [
       {
@@ -283,6 +289,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF Q4_0",
+    "engine": "llama.cpp",
     "context_tokens": 262144,
     "profiles": [
       {
@@ -318,6 +325,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF Q4_0",
+    "engine": "llama.cpp",
     "context_tokens": 262144,
     "profiles": [
       {
@@ -349,6 +357,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF Q4_K_M",
+    "engine": "llama.cpp",
     "context_tokens": 393216,
     "profiles": [
       {
@@ -526,6 +535,7 @@
       "licence": "MIT"
     },
     "variant": "GGUF Q4_K_M",
+    "engine": "llama.cpp",
     "context_tokens": 202752,
     "profiles": [
       {
@@ -557,6 +567,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "GGUF UD-Q4_K_XL MTP",
+    "engine": "llama.cpp",
     "context_tokens": 262144,
     "profiles": [
       {

@@ -108,7 +108,6 @@ export function ManagedOllama(props: {
             }
           >
             <button
-              class="primary"
               type="button"
               disabled={props.disabled}
               onClick={() => props.act({ action: "install_managed" })}

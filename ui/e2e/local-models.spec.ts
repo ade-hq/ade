@@ -424,14 +424,20 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
       ? "Hardware compatibility unknown"
       : "Совместимость с этим компьютером неизвестна",
   );
+  const engine = english ? "Engine:" : "Движок:";
   await expect(
-    summaries.getByText(
-      english
-        ? "Downloads will be available with the llama.cpp engine"
-        : "Скачивание появится вместе с движком llama.cpp",
-      { exact: true },
-    ),
-  ).toHaveCount(3);
+    summaries.getByText(`${engine} llama.cpp`, { exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    summaries.last().getByText(`${engine} Strata`, { exact: true }),
+  ).toBeVisible();
+  const simpleEngines = page.locator(
+    '[aria-labelledby="reviewed-models"] + .local-models-engines',
+  );
+  await expect(simpleEngines.locator(":scope > summary")).toHaveText(
+    english ? "Simple engines" : "Простые движки",
+  );
+  await expect(simpleEngines).toHaveJSProperty("open", false);
   const detail = rows.first().locator(".local-models-review-detail");
   await expect(detail).toBeHidden();
   await first.click();
@@ -542,6 +548,10 @@ async function captureManaged(
   const install = engine.getByRole("button", {
     name: ru ? /^Установить Ollama/ : /^Install Ollama/,
   });
+  await expect(install).toBeHidden();
+  await page.locator(".local-models-engines > summary").click();
+  await expect(install).toBeVisible();
+  await expect(install).not.toHaveClass(/\bprimary\b/);
   await install.click();
   await expect(engine.getByRole("progressbar")).toHaveAttribute(
     "value",
@@ -718,8 +728,9 @@ for (const viewport of sizes) {
     await expect(
       pageBody.getByRole("heading", { level: 2, name: "Локальные модели" }),
     ).toBeFocused();
-    await expect(pageBody.getByText("Ollama не запущена")).toBeVisible();
     await checkCatalogue(page, info, false);
+    await pageBody.locator(".local-models-engines > summary").click();
+    await expect(pageBody.getByText("Ollama не запущена")).toBeVisible();
     await expect(
       pageBody.getByRole("group", { name: "Что показать" }),
     ).toHaveCount(0);
@@ -744,6 +755,8 @@ for (const viewport of sizes) {
     const modelList = pageBody.getByRole("region", {
       name: "Библиотека Ollama",
     });
+    await expect(modelList).toBeHidden();
+    await pageBody.locator(".local-models-library > summary").click();
     const row = (tag: string) =>
       modelList.getByRole("listitem").filter({
         has: page.getByRole("link", { name: tag, exact: true }),
@@ -816,11 +829,12 @@ for (const viewport of sizes) {
     await expect(
       pageBody.getByRole("heading", { level: 2, name: "Local models" }),
     ).toBeVisible();
+    await checkCatalogue(page, info, true);
+    await pageBody.locator(".local-models-engines > summary").click();
     await expect(
-      pageBody.getByRole("region", { name: "Engines", exact: true }),
+      pageBody.getByRole("region", { name: "Simple engines", exact: true }),
     ).toBeVisible();
     await expect(pageBody.getByText("Ollama isn’t running")).toBeVisible();
-    await checkCatalogue(page, info, true);
     await pageBody.getByRole("button", { name: "Check again" }).click();
     await pageBody
       .getByRole("button", { name: "Connect", exact: true })
@@ -828,9 +842,10 @@ for (const viewport of sizes) {
     await expect(
       pageBody.getByRole("region", { name: "Installed models" }),
     ).toContainText("smollm2:135m");
-    await expect(
-      pageBody.getByRole("region", { name: "Ollama library" }),
-    ).toBeVisible();
+    const library = pageBody.getByRole("region", { name: "Ollama library" });
+    await expect(library).toBeHidden();
+    await pageBody.locator(".local-models-library > summary").click();
+    await expect(library).toBeVisible();
     await capture(page, info, "en-connected", "Local models");
   });
   for (const language of ["ru", "en"] as const) {

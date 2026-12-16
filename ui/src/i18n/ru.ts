@@ -3075,7 +3075,7 @@ export const ru: typeof en = {
     },
   },
   localModels: {
-    engines: "Движки",
+    simpleEngines: "Простые движки",
     runtimeName: "Ollama",
     external: "Внешняя Ollama",
     managed: {
@@ -3148,7 +3148,7 @@ export const ru: typeof en = {
     installed: "Установленные модели",
     empty: "Локальных моделей пока нет. Выберите модель из каталога ниже.",
     catalogue: "Каталог моделей",
-    reviewedDownload: "Скачивание появится вместе с движком llama.cpp",
+    reviewedEngine: (engine: string) => `Движок: ${engine}`,
     reviewedFit: {
       unknown: "Совместимость с этим компьютером неизвестна",
       fits: "Подходит этому компьютеру",

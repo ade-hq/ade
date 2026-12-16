@@ -103,7 +103,11 @@ function ReviewedModelItem(props: {
               model().profiles.every((profile) => profile.kind === "gpu"),
             )}
           </span>
-          <span class="muted">{text.reviewedDownload}</span>
+          <Show when={model().engine}>
+            {(engine) => (
+              <span class="muted">{text.reviewedEngine(engine())}</span>
+            )}
+          </Show>
         </summary>
         <div class="local-models-review-detail">
           <p>
@@ -516,305 +520,328 @@ export function LocalModelsPage(props: { title: string }) {
           exclusions={view()?.licence_exclusions}
         />
       </Show>
-      <section
-        class="card local-models-runtime"
-        aria-labelledby="local-models-runtime"
-      >
-        <h3 id="local-models-runtime">{text.engines}</h3>
-        <Show when={managed()}>
-          {(engine) => (
-            <ManagedOllama
-              engine={engine()}
-              disabled={disabled()}
-              pending={pending()}
-              act={(action) => void act(action)}
-              size={size}
-            />
-          )}
-        </Show>
-        <Show when={!usingManaged()}>
-          <div class="local-models-line">
-            <div class="local-models-name">
-              <strong>{managed() ? text.external : text.runtimeName}</strong>
-              <p role="status" data-connected={connected() ? "" : undefined}>
-                {runtimeStatus()}
-                <Show when={view()?.version}>
-                  {(version) => <span class="muted"> · {version()}</span>}
-                </Show>
-              </p>
-            </div>
-            <div class="local-models-actions">
-              <Switch>
-                <Match when={connected()}>
-                  <button
-                    type="button"
-                    disabled={disabled()}
-                    onClick={() => void act({ action: "refresh" })}
-                  >
-                    {text.refresh}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disabled()}
-                    onClick={() => void act({ action: "disconnect" })}
-                  >
-                    {text.disconnect}
-                  </button>
-                </Match>
-                <Match when={view()?.state === "available"}>
-                  <button
-                    class="primary"
-                    type="button"
-                    disabled={disabled()}
-                    onClick={() => void act({ action: "connect" })}
-                  >
-                    {text.connect}
-                  </button>
-                </Match>
-                <Match
-                  when={
-                    core?.connection().state === "live" &&
-                    view()?.state !== "unsupported"
-                  }
-                >
-                  <button
-                    type="button"
-                    disabled={pending()}
-                    onClick={() => void act({ action: "refresh" })}
-                  >
-                    {text.refresh}
-                  </button>
-                </Match>
-              </Switch>
-            </div>
-          </div>
-          <Show when={!managed() && view()?.state === "unavailable"}>
-            <p class="muted">{text.install}</p>
-            <a
-              href="https://docs.ollama.com/linux"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {text.linuxGuide}
-            </a>
-          </Show>
-        </Show>
-        <Show when={view()?.problem}>
-          {(problem) => <p role="alert">{problemText(problem())}</p>}
-        </Show>
-        <Show when={actionFailure() ?? pollFailure()}>
-          {(problem) => <ErrorMessage error={problem().cause} />}
-        </Show>
-      </section>
-
-      <Show when={job()}>
-        {(current) => (
-          <JobCard
-            job={current()}
-            disabled={pending()}
-            canRetry={
-              connected() &&
-              current().kind === "pull" &&
-              (current().state === "failed" ||
-                current().state === "cancelled") &&
-              !installed(current().tag)
-            }
-            cancel={() => void act({ action: "cancel", job_id: current().id })}
-            retry={() => download(current().tag)}
-          />
-        )}
-      </Show>
-
-      <Show when={connected()}>
-        <section
-          class="card local-models-list"
-          aria-labelledby="local-models-installed"
-        >
-          <h3 id="local-models-installed">{text.installed}</h3>
-          <ul>
-            <For
-              each={view()?.models}
-              fallback={<li class="muted">{text.empty}</li>}
-            >
-              {(model) => (
-                <li>
-                  <div class="local-models-line">
-                    <div class="local-models-name">
-                      <code title={model.tag}>{model.tag}</code>
-                      <p class="muted">{size(model.bytes)}</p>
-                    </div>
-                    <div class="local-models-actions">
-                      <button
-                        type="button"
-                        disabled={disabled()}
-                        onClick={() => {
-                          select(model.tag);
-                          setConfirm(undefined);
-                        }}
-                      >
-                        {text.try}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={disabled()}
-                        onClick={() => setConfirm(model.tag)}
-                      >
-                        {text.delete}
-                      </button>
-                    </div>
-                  </div>
-                  <Show when={confirm() === model.tag}>
-                    <form
-                      class="local-models-confirm"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        setConfirm(undefined);
-                        void act({ action: "delete", tag: model.tag });
-                      }}
-                    >
-                      <p>{text.confirmDelete}</p>
-                      <div class="local-models-actions">
-                        <button
-                          type="button"
-                          onClick={() => setConfirm(undefined)}
-                        >
-                          {text.cancel}
-                        </button>
-                        <button type="submit" disabled={disabled()}>
-                          {text.delete}
-                        </button>
-                      </div>
-                    </form>
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
-          <Show when={tryModel()}>
-            {(tag) => (
-              <form
-                class="local-models-prompt"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (prompt().trim() && !disabled())
-                    void act({ action: "try", tag: tag(), prompt: prompt() });
-                }}
-              >
-                <label for="local-models-prompt">
-                  {text.prompt} · <code>{tag()}</code>
-                </label>
-                <textarea
-                  id="local-models-prompt"
-                  rows={3}
-                  maxlength={4096}
-                  value={prompt()}
-                  onInput={(event) => setPrompt(event.currentTarget.value)}
+      <details class="card local-models-engines">
+        <summary id="local-models-runtime">{text.simpleEngines}</summary>
+        <div class="local-models-engine-content">
+          <section aria-labelledby="local-models-runtime">
+            <Show when={managed()}>
+              {(engine) => (
+                <ManagedOllama
+                  engine={engine()}
+                  disabled={disabled()}
+                  pending={pending()}
+                  act={(action) => void act(action)}
+                  size={size}
                 />
-                <button
-                  class="primary"
-                  type="submit"
-                  disabled={disabled() || !prompt().trim()}
+              )}
+            </Show>
+            <Show when={!usingManaged()}>
+              <div class="local-models-line">
+                <div class="local-models-name">
+                  <strong>
+                    {managed() ? text.external : text.runtimeName}
+                  </strong>
+                  <p
+                    role="status"
+                    data-connected={connected() ? "" : undefined}
+                  >
+                    {runtimeStatus()}
+                    <Show when={view()?.version}>
+                      {(version) => <span class="muted"> · {version()}</span>}
+                    </Show>
+                  </p>
+                </div>
+                <div class="local-models-actions">
+                  <Switch>
+                    <Match when={connected()}>
+                      <button
+                        type="button"
+                        disabled={disabled()}
+                        onClick={() => void act({ action: "refresh" })}
+                      >
+                        {text.refresh}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled()}
+                        onClick={() => void act({ action: "disconnect" })}
+                      >
+                        {text.disconnect}
+                      </button>
+                    </Match>
+                    <Match when={view()?.state === "available"}>
+                      <button
+                        class="primary"
+                        type="button"
+                        disabled={disabled()}
+                        onClick={() => void act({ action: "connect" })}
+                      >
+                        {text.connect}
+                      </button>
+                    </Match>
+                    <Match
+                      when={
+                        core?.connection().state === "live" &&
+                        view()?.state !== "unsupported"
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={pending()}
+                        onClick={() => void act({ action: "refresh" })}
+                      >
+                        {text.refresh}
+                      </button>
+                    </Match>
+                  </Switch>
+                </div>
+              </div>
+              <Show when={!managed() && view()?.state === "unavailable"}>
+                <p class="muted">{text.install}</p>
+                <a
+                  href="https://docs.ollama.com/linux"
+                  target="_blank"
+                  rel="noopener noreferrer"
                 >
-                  {text.send}
-                </button>
-              </form>
+                  {text.linuxGuide}
+                </a>
+              </Show>
+            </Show>
+            <Show when={view()?.problem}>
+              {(problem) => <p role="alert">{problemText(problem())}</p>}
+            </Show>
+            <Show when={actionFailure() ?? pollFailure()}>
+              {(problem) => <ErrorMessage error={problem().cause} />}
+            </Show>
+          </section>
+
+          <Show when={job()}>
+            {(current) => (
+              <JobCard
+                job={current()}
+                disabled={pending()}
+                canRetry={
+                  connected() &&
+                  current().kind === "pull" &&
+                  (current().state === "failed" ||
+                    current().state === "cancelled") &&
+                  !installed(current().tag)
+                }
+                cancel={() =>
+                  void act({ action: "cancel", job_id: current().id })
+                }
+                retry={() => download(current().tag)}
+              />
             )}
           </Show>
-        </section>
-      </Show>
 
-      <Show when={view()?.catalogue.length}>
-        <section
-          class="card local-models-list"
-          aria-labelledby="local-models-catalogue"
-        >
-          <h3 id="local-models-catalogue">{text.ollamaCatalogue}</h3>
-          <p class="local-models-metadata muted">
-            <span>
-              {text.availableRam(memorySize(view()?.ram_available_bytes))}
-            </span>
-            <span>
-              {text.availableVram(memorySize(view()?.vram_available_bytes))}
-            </span>
-          </p>
-          <p class="muted">{text.memoryHint}</p>
-          <Show when={showStore()}>
-            <div class="local-models-store">
-              <label for="local-models-store">{text.store}</label>
-              <input
-                id="local-models-store"
-                type="text"
-                value={store()}
-                maxlength={4096}
-                autocomplete="off"
-                spellcheck={false}
-                aria-describedby="local-models-store-help"
-                onInput={(event) => setStore(event.currentTarget.value)}
-              />
-              <p id="local-models-store-help" class="muted">
-                {text.storeHint}
-              </p>
-            </div>
-          </Show>
-          <ul>
-            <For each={view()?.catalogue}>
-              {(model) => (
-                <li class="local-models-line">
-                  <div class="local-models-name">
-                    <a
-                      href={model.source}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <code title={model.tag}>{model.tag}</code>
-                    </a>
-                    <p class="local-models-metadata muted">
-                      <span>{model.publisher}</span>
-                      <span>{model.licence}</span>
-                      <span>{size(model.download_bytes)}</span>
-                      <span>
-                        {text.context}{" "}
-                        {model.context_tokens.toLocaleString(strings.locale)}
-                      </span>
-                    </p>
-                    <p class="muted">
-                      <Show when={model.tools_declared} fallback={text.toolsNo}>
-                        {model.tools_verified
-                          ? text.toolsVerified
-                          : text.toolsUnverified}
+          <Show when={connected()}>
+            <section
+              class="local-models-list"
+              aria-labelledby="local-models-installed"
+            >
+              <h3 id="local-models-installed">{text.installed}</h3>
+              <ul>
+                <For
+                  each={view()?.models}
+                  fallback={<li class="muted">{text.empty}</li>}
+                >
+                  {(model) => (
+                    <li>
+                      <div class="local-models-line">
+                        <div class="local-models-name">
+                          <code title={model.tag}>{model.tag}</code>
+                          <p class="muted">{size(model.bytes)}</p>
+                        </div>
+                        <div class="local-models-actions">
+                          <button
+                            type="button"
+                            disabled={disabled()}
+                            onClick={() => {
+                              select(model.tag);
+                              setConfirm(undefined);
+                            }}
+                          >
+                            {text.try}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={disabled()}
+                            onClick={() => setConfirm(model.tag)}
+                          >
+                            {text.delete}
+                          </button>
+                        </div>
+                      </div>
+                      <Show when={confirm() === model.tag}>
+                        <form
+                          class="local-models-confirm"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            setConfirm(undefined);
+                            void act({ action: "delete", tag: model.tag });
+                          }}
+                        >
+                          <p>{text.confirmDelete}</p>
+                          <div class="local-models-actions">
+                            <button
+                              type="button"
+                              onClick={() => setConfirm(undefined)}
+                            >
+                              {text.cancel}
+                            </button>
+                            <button type="submit" disabled={disabled()}>
+                              {text.delete}
+                            </button>
+                          </div>
+                        </form>
                       </Show>
-                    </p>
-                    <p class="local-models-metadata">
-                      <strong data-memory-fit={model.fit}>
-                        {text.fit[model.fit]}
-                      </strong>
-                      <span class="muted">
-                        {text.memoryNeed(memorySize(model.memory_bytes))}
-                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+              <Show when={tryModel()}>
+                {(tag) => (
+                  <form
+                    class="local-models-prompt"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (prompt().trim() && !disabled())
+                        void act({
+                          action: "try",
+                          tag: tag(),
+                          prompt: prompt(),
+                        });
+                    }}
+                  >
+                    <label for="local-models-prompt">
+                      {text.prompt} · <code>{tag()}</code>
+                    </label>
+                    <textarea
+                      id="local-models-prompt"
+                      rows={3}
+                      maxlength={4096}
+                      value={prompt()}
+                      onInput={(event) => setPrompt(event.currentTarget.value)}
+                    />
+                    <button
+                      class="primary"
+                      type="submit"
+                      disabled={disabled() || !prompt().trim()}
+                    >
+                      {text.send}
+                    </button>
+                  </form>
+                )}
+              </Show>
+            </section>
+          </Show>
+
+          <Show when={view()?.catalogue.length}>
+            <details class="local-models-library">
+              <summary id="local-models-catalogue">
+                {text.ollamaCatalogue}
+              </summary>
+              <section
+                class="local-models-list"
+                aria-labelledby="local-models-catalogue"
+              >
+                <p class="local-models-metadata muted">
+                  <span>
+                    {text.availableRam(memorySize(view()?.ram_available_bytes))}
+                  </span>
+                  <span>
+                    {text.availableVram(
+                      memorySize(view()?.vram_available_bytes),
+                    )}
+                  </span>
+                </p>
+                <p class="muted">{text.memoryHint}</p>
+                <Show when={showStore()}>
+                  <div class="local-models-store">
+                    <label for="local-models-store">{text.store}</label>
+                    <input
+                      id="local-models-store"
+                      type="text"
+                      value={store()}
+                      maxlength={4096}
+                      autocomplete="off"
+                      spellcheck={false}
+                      aria-describedby="local-models-store-help"
+                      onInput={(event) => setStore(event.currentTarget.value)}
+                    />
+                    <p id="local-models-store-help" class="muted">
+                      {text.storeHint}
                     </p>
                   </div>
-                  <Show
-                    when={!installed(model.tag)}
-                    fallback={
-                      <span class="muted">{text.catalogueInstalled}</span>
-                    }
-                  >
-                    <Show when={connected()}>
-                      <button
-                        type="button"
-                        disabled={disabled()}
-                        onClick={() => download(model.tag)}
-                      >
-                        {text.download}
-                      </button>
-                    </Show>
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
-      </Show>
+                </Show>
+                <ul>
+                  <For each={view()?.catalogue}>
+                    {(model) => (
+                      <li class="local-models-line">
+                        <div class="local-models-name">
+                          <a
+                            href={model.source}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <code title={model.tag}>{model.tag}</code>
+                          </a>
+                          <p class="local-models-metadata muted">
+                            <span>{model.publisher}</span>
+                            <span>{model.licence}</span>
+                            <span>{size(model.download_bytes)}</span>
+                            <span>
+                              {text.context}{" "}
+                              {model.context_tokens.toLocaleString(
+                                strings.locale,
+                              )}
+                            </span>
+                          </p>
+                          <p class="muted">
+                            <Show
+                              when={model.tools_declared}
+                              fallback={text.toolsNo}
+                            >
+                              {model.tools_verified
+                                ? text.toolsVerified
+                                : text.toolsUnverified}
+                            </Show>
+                          </p>
+                          <p class="local-models-metadata">
+                            <strong data-memory-fit={model.fit}>
+                              {text.fit[model.fit]}
+                            </strong>
+                            <span class="muted">
+                              {text.memoryNeed(memorySize(model.memory_bytes))}
+                            </span>
+                          </p>
+                        </div>
+                        <Show
+                          when={!installed(model.tag)}
+                          fallback={
+                            <span class="muted">{text.catalogueInstalled}</span>
+                          }
+                        >
+                          <Show when={connected()}>
+                            <button
+                              type="button"
+                              disabled={disabled()}
+                              onClick={() => download(model.tag)}
+                            >
+                              {text.download}
+                            </button>
+                          </Show>
+                        </Show>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </section>
+            </details>
+          </Show>
+        </div>
+      </details>
     </div>
   );
 }

@@ -66,6 +66,26 @@
   overflow-wrap: normal;
 }
 
+.local-models-engines {
+  display: block;
+}
+
+.local-models-engines > summary,
+.local-models-library > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.local-models-engine-content {
+  display: grid;
+  gap: var(--space-3);
+  margin-block-start: var(--space-3);
+}
+
+.local-models-library > section {
+  margin-block-start: var(--space-2);
+}
+
 .local-models-review summary,
 .local-models-exclusions summary {
   cursor: pointer;
