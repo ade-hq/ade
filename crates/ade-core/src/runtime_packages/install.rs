@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{runtime::Handle, sync::Notify};
 
-use crate::homes::provision::archive::{Links, Rule, extract_tgz_stream};
+use crate::homes::provision::archive::{Links, Rule, extract_tgz_stream, extract_zip};
 
 use super::{Failure, INVENTORY, Package, PackagePin, Slot, Store, host_os, relative, remove_dir};
 
@@ -242,7 +242,7 @@ fn install(
 }
 
 pub(super) fn extract_bundle(
-    archive: impl Read,
+    archive: impl Read + Seek,
     dest: &Path,
     pin: &PackagePin,
 ) -> Result<(), Failure> {
@@ -254,6 +254,18 @@ pub(super) fn extract_bundle(
         total_limit: pin.unpacked_limit,
         stream_limit: pin.unpacked_limit,
     };
+    if pin.url.path().ends_with(".zip") {
+        // The zip reader keeps the tar reader's rules (archive/zip.rs).
+        return extract_zip(
+            archive,
+            dest,
+            &Rule {
+                links: Links::WithinArchive,
+                ..rule
+            },
+        )
+        .map_err(|_| Failure::InvalidArchive);
+    }
     if pin.url.path().ends_with(".tar.zst") {
         let decoder = ruzstd::decoding::StreamingDecoder::new(archive)
             .map_err(|_| Failure::InvalidArchive)?;
@@ -359,13 +371,23 @@ pub(super) fn executable(folder: &Path, path: &Path) -> Result<std::path::PathBu
     }
     let file = folder.join(path);
     let metadata = fs::symlink_metadata(&file)?;
-    if !metadata.is_file() || ade_platform::permission_bits(&metadata) & 0o100 == 0 {
+    let bits = ade_platform::permission_bits(&metadata);
+    // Windows has no mode bits (`permission_bits` reads 0): any regular file runs there.
+    let owner_runs = bits & 0o100 != 0 || (bits == 0 && ade_platform::is_runnable_file(&file));
+    if !metadata.is_file() || !owner_runs {
         return Err(Failure::Storage);
     }
     Ok(file)
 }
 
 struct CancellableReader<'a>(File, &'a InstallJob);
+
+/// A zip is read from its end, so the reader seeks; the cancel check is on every read.
+impl Seek for CancellableReader<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.0.seek(position)
+    }
+}
 
 impl Read for CancellableReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {

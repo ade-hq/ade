@@ -2,7 +2,8 @@
 //!
 //! The reader never calls `unpack`: it takes the entries one by one, accepts only plain files and
 //! folders, refuses every path that leaves the destination, and creates each file new. A link is
-//! skipped, refused or resolved to a regular file within the archive as the caller allows.
+//! skipped, refused or resolved to a regular file within the archive as the caller allows. Zip
+//! archives keep the same rules (`zip.rs`).
 
 use std::{
     collections::HashMap,
@@ -279,6 +280,9 @@ fn write_links(
     }
     Ok(())
 }
+
+mod zip;
+pub(crate) use zip::extract_zip;
 
 #[cfg(test)]
 mod tests;

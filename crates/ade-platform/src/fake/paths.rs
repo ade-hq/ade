@@ -127,7 +127,7 @@ fn flush_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) fn canonical_path(path: &Path) -> Result<CanonicalPath, PlatformError> {
+pub(crate) fn canonical_path(path: &Path) -> Result<CanonicalPath, PlatformError> {
     let text = utf8(path)?;
     let text = portable::check_input(text, STYLE)
         .map_err(|reason| PlatformError::UnsupportedPath { reason })?;
