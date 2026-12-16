@@ -737,6 +737,13 @@ impl Manager {
                 return Err(failure);
             }
         };
+        // Test build only: the platform created a role's process and neither
+        // its result nor its tree is recorded yet (recovery.md, lost spawn
+        // result). The point names the generation it spawned.
+        #[cfg(feature = "test-loopback")]
+        if role.is_some() {
+            crate::projects::create::fault::point(&format!("role_spawned_{}", row.generation));
+        }
         generation.process = Some(child.tree.identity().clone());
         generation.tree = child.tree.record().ok();
         generation.unit_kind = match child.tree.containment() {
@@ -1191,18 +1198,7 @@ impl Manager {
                 }
             }
             captured = handovers::capture(service, &store, &row, &adapter)?;
-            if adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
-                || adapter.binding.limit.is_some()
-            {
-                limited = Some(
-                    adapter
-                        .binding
-                        .limit
-                        .as_ref()
-                        .and_then(|limit| limit.resets_at.as_deref())
-                        .and_then(crate::wire::accounts::parse_limit_timestamp),
-                );
-            }
+            limited = crate::store::held_limit(&adapter);
             adapter.end(at);
             store
                 .save_claude(&row.id, &adapter)

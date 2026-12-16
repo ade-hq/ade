@@ -37,7 +37,7 @@ pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestReco
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use recovery::{
-    Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite,
+    Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, held_limit,
 };
 pub use restoration::restore;
 pub(crate) use usage::{

@@ -507,6 +507,18 @@ impl Store {
                 let unreadable = state.binding.notes.contains(&AdapterNote::UsageUnreadable)
                     || state.transcript().is_err();
                 set_unreadable(&mut state, unreadable);
+                // recovery.md: a generation settled after a power loss or a core
+                // crash keeps the limit it held, as an orderly end records it,
+                // before the adapter's end clears it.
+                if let Some(resets_at) = super::recovery::held_limit(&state) {
+                    super::recovery::put_limit_mark(
+                        &self.connection,
+                        &terminal,
+                        generation,
+                        resets_at,
+                        at,
+                    )?;
+                }
                 state.end(at);
                 self.save_claude(&terminal, &state)?;
             }
