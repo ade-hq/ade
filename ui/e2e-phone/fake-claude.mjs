@@ -101,6 +101,18 @@ function runAde(line) {
 }
 lines.on("line", (line) => {
   if (runAde(line)) return;
+  if (line === "ade279-full-screen") {
+    process.stdout.write(
+      "ADE279 scrollback\r\n" +
+        "Past terminal output\r\n".repeat(100) +
+        "\x1b[?1049h\x1b[H\x1b[2JADE279 full-screen fixture\x1b[?25h",
+    );
+    return;
+  }
+  if (line === "ade279-exit") {
+    process.stdout.write("ADE279 final output\r\n", () => process.exit(37));
+    return;
+  }
   if (working) {
     report("Stop", { stop_hook_active: false });
     working = false;
