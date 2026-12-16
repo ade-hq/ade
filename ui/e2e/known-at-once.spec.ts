@@ -1218,10 +1218,9 @@ for (const width of [1024, 1440]) {
       expect(await fits()).toBe(true);
     } else if (!(await fits())) {
       // A row that scrolls says so with a fade at its end.
+      await expect(bar).toHaveAttribute("data-more-end", "");
       expect(
-        await bar.evaluate(
-          (element) => getComputedStyle(element).backgroundImage,
-        ),
+        await bar.evaluate((element) => getComputedStyle(element).maskImage),
       ).toContain("gradient");
     }
     await last.scrollIntoViewIfNeeded();

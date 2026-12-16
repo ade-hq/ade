@@ -18,14 +18,18 @@ for (const { width, height } of [
         );
         if (!status) return;
         const toolbar = status.closest(".terminal-toolbar");
-        const hint = toolbar?.parentElement?.querySelector(".terminal-empty");
-        document.documentElement.dataset.attachingHint =
-          hint?.textContent ?? "";
+        const hint = document
+          .querySelector(
+            '.terminal-screen[data-attachment="attaching"] .terminal-empty',
+          )
+          ?.textContent?.trim();
+        if (hint) document.documentElement.dataset.attachingHint = hint;
         if (toolbar?.querySelector("button"))
           document.documentElement.dataset.attachingWithButton = "true";
       });
       observer.observe(document, {
         childList: true,
+        characterData: true,
         subtree: true,
         attributes: true,
         attributeFilter: ["data-state"],
