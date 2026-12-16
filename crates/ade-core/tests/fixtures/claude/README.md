@@ -21,4 +21,15 @@ One session transcript written by the installed Claude Code 2.1.345 in headless 
 
 `managed-stream.jsonl` records the fields ADE consumes from Claude Code 2.1.345 stream JSON and from its hooks. The recorder used the official Linux x64 binary in a network namespace with only loopback, an isolated home and work directory, a fake model server, and a made-up key. It initialized a session, sent two complete messages with caller UUIDs, denied a Bash permission request, then resumed the same session and sent a third message. Each message produced a replay echo, a result carrying its UUID, a `Stop` hook, and an idle state event. The `SessionStart` hooks report `startup` and `resume` respectively. The fixture keeps the relevant JSON fields and groups hook records after stream frames. It omits paths and unrelated frame fields.
 
+The capture uses the managed launch's argument order and session-state setting. The variables below point to the unpacked Claude binary, the test session UUID, and the recorder's hook settings in the scratch directory.
+
+```sh
+CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 "$claude" --session-id "$session" \
+  --name "ADE recording" --model sonnet --settings "$settings" \
+  --print --input-format stream-json --output-format stream-json \
+  --verbose --replay-user-messages --permission-prompt-tool stdio
+```
+
+The resumed invocation uses `--resume` in place of `--session-id`. On the same isolated setup, Claude Code 2.1.345 emitted zero `session_state_changed` frames without a session-state opt-in. With the documented variable above, it emitted six on the new launch and two on resume, with three correlated results in each run. [Claude Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript#sdksessionstatechangedmessage)
+
 `managed-transcript.jsonl` keeps the corresponding user record type, message UUID, and session ID. The runtime tests replay the stream and hook records and use the transcript to reconcile a delivery that was interrupted before its receipt reached ADE.

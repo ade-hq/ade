@@ -251,6 +251,16 @@ impl LaunchPlan {
             self.spec.args.push((*flag).into());
             recorded.push(json!(flag));
         }
+        self.spec
+            .env
+            .set("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1");
+        let names: Vec<_> = self
+            .spec
+            .env
+            .names()
+            .map(|name| name.to_string_lossy())
+            .collect();
+        self.recorded["env_names"] = json!(names);
         self.generation
             .binding
             .notes
