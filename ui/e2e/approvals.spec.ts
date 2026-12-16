@@ -151,6 +151,34 @@ const tags: Record<string, string> = {
   cli_session: "сессия на неделю",
 };
 
+type ApprovalReason = keyof ReturnType<typeof eachReason>;
+
+// A single pass over all seven rows can exhaust the test budget on slow runners.
+const reasonGroups = {
+  "account and role approvals": [
+    "overage_account",
+    "api_account",
+    "standing_role",
+  ],
+  "worktree and command-line approvals": [
+    "external_worktree",
+    "ignored_files",
+    "cli_write",
+    "cli_session",
+  ],
+} satisfies Record<string, ApprovalReason[]>;
+
+const details: Partial<Record<ApprovalReason, readonly string[]>> = {
+  overage_account: [
+    "Claude, основной",
+    "payments/f-412-card-form",
+    "Задача F-412",
+  ],
+  api_account: ["по умолчанию клиента"],
+  ignored_files: ["target/"],
+  cli_session: ["night-lead"],
+};
+
 /** Nothing of an element is cut off on its line. */
 const whole = (element: Element) => element.scrollWidth <= element.clientWidth;
 
@@ -166,8 +194,7 @@ async function captureApproval(item: Locator, width: number, path: string) {
     );
   }
 
-  // WebKit's locator screenshot can stall waiting for animation frames.
-  // Sample the rendered bounds before capturing the same area of the page.
+  // Choose the page crop using consecutive measurements of the rendered row.
   let previous:
     { x: number; y: number; width: number; height: number } | undefined;
   await expect
@@ -210,61 +237,59 @@ async function captureApproval(item: Locator, width: number, path: string) {
 }
 
 for (const width of widths) {
-  test(`each approval reason reads in its row at ${width}px`, async ({
-    page,
-  }, info) => {
-    const reasons = eachReason();
-    await open(page, width, `/?project=${teamId}`, {
-      approvals: Object.values(reasons),
+  for (const [group, reasons] of Object.entries(reasonGroups)) {
+    test(`${group} explain each reason at ${width}px`, async ({
+      page,
+    }, info) => {
+      const approvals = eachReason();
+      await open(page, width, `/?project=${teamId}`, {
+        approvals: Object.values(approvals),
+      });
+      const card = waitingCard(page);
+      await expect(card.locator(".count").first()).toHaveText("7");
+      await card.getByRole("button", { name: "Показать все (7)" }).click();
+      await expect(card.locator(".approval-row")).toHaveCount(7);
+      for (const reason of reasons) {
+        const { id } = approvals[reason];
+        const item = approvalItem(card, id);
+        const row = approvalRow(card, id);
+        await expect(row).toHaveAttribute("aria-expanded", "false");
+        // Closed, the row names the reason short and the action whole.
+        await expect(item.locator(".approval-tags")).toHaveText(tags[reason]!);
+        expect(await row.locator(".approval-what").evaluate(whole)).toBe(true);
+        await row.click();
+        await expect(row).toHaveAttribute("aria-expanded", "true");
+        await expect(item.locator(".approval-facts")).toContainText(
+          why[reason]!,
+        );
+        await expect(
+          item.getByRole("button", { name: "Разрешить" }),
+        ).toBeVisible();
+        await expect(
+          item.getByRole("button", { name: "Отклонить" }),
+        ).toBeVisible();
+        // 5.4: a consent exists only for a subscription's overage.
+        const consent = item.getByRole("button", {
+          name: "Разрешать в этом проекте",
+        });
+        await expect(consent).toHaveCount(reason === "overage_account" ? 1 : 0);
+        if (reason === "overage_account") {
+          await expect(consent).toHaveAccessibleDescription(
+            /«Claude, основной» в этом проекте/,
+          );
+        }
+        for (const detail of details[reason] ?? []) {
+          await expect(item).toContainText(detail);
+        }
+        await captureApproval(
+          item,
+          width,
+          info.outputPath(`approval-${reason}-${String(width)}.png`),
+        );
+      }
+      await noSideScroll(page, width);
     });
-    const card = waitingCard(page);
-    await expect(card.locator(".count").first()).toHaveText("7");
-    await card.getByRole("button", { name: "Показать все (7)" }).click();
-    await expect(card.locator(".approval-row")).toHaveCount(7);
-    for (const [reason, approval] of Object.entries(reasons)) {
-      const item = approvalItem(card, approval.id);
-      const row = approvalRow(card, approval.id);
-      await expect(row).toHaveAttribute("aria-expanded", "false");
-      // Closed, the row names the reason short and the action whole.
-      await expect(item.locator(".approval-tags")).toHaveText(tags[reason]!);
-      expect(await row.locator(".approval-what").evaluate(whole)).toBe(true);
-      await row.click();
-      await expect(row).toHaveAttribute("aria-expanded", "true");
-      await expect(item.locator(".approval-facts")).toContainText(why[reason]!);
-      await expect(
-        item.getByRole("button", { name: "Разрешить" }),
-      ).toBeVisible();
-      await expect(
-        item.getByRole("button", { name: "Отклонить" }),
-      ).toBeVisible();
-      // 5.4: a consent exists only for a subscription's overage.
-      await expect(
-        item.getByRole("button", { name: "Разрешать в этом проекте" }),
-      ).toHaveCount(reason === "overage_account" ? 1 : 0);
-      await captureApproval(
-        item,
-        width,
-        info.outputPath(`approval-${reason}-${String(width)}.png`),
-      );
-    }
-    const overage = approvalItem(card, reasons.overage_account.id);
-    await expect(overage).toContainText("Claude, основной");
-    await expect(overage).toContainText("payments/f-412-card-form");
-    await expect(overage).toContainText("Задача F-412");
-    await expect(
-      overage.getByRole("button", { name: "Разрешать в этом проекте" }),
-    ).toHaveAccessibleDescription(/«Claude, основной» в этом проекте/);
-    await expect(approvalItem(card, reasons.api_account.id)).toContainText(
-      "по умолчанию клиента",
-    );
-    await expect(approvalItem(card, reasons.ignored_files.id)).toContainText(
-      "target/",
-    );
-    await expect(approvalItem(card, reasons.cli_session.id)).toContainText(
-      "night-lead",
-    );
-    await noSideScroll(page, width);
-  });
+  }
 
   test(`approve one, deny another and allow in the project at ${width}px`, async ({
     page,
