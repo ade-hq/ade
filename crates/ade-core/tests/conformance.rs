@@ -461,6 +461,19 @@ fn response(example: &Example) -> Value {
             round_trip::<session::NotificationStatusResponse>(example)
         }
         "projects.schema.json#/$defs/ci_response" => round_trip::<ProjectCiResponse>(example),
+        "projects.schema.json#/$defs/run_show_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
+        }
+        "projects.schema.json#/$defs/run_set_response"
+        | "projects.schema.json#/$defs/run_clear_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
+        "projects.schema.json#/$defs/run_start_response" => {
+            round_trip::<Success<terminals::TerminalResult>>(example)
+        }
+        "projects.schema.json#/$defs/run_stop_response" => {
+            round_trip::<Success<terminals::CloseResult>>(example)
+        }
         "projects.schema.json#/$defs/list_response" => {
             round_trip::<projects::ListResponse>(example)
         }
