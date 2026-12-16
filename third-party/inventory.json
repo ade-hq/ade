@@ -659,6 +659,24 @@
       ]
     },
     {
+      "id": "ade-terminal-icons",
+      "name": "ADE Terminal Icons (a subset of Symbols Nerd Font Mono)",
+      "licence": "MIT AND CC-BY-4.0 AND Unlicense",
+      "mention": "Symbols Nerd Font Mono",
+      "prefix": "ui/public/fonts/ade-terminal-icons-",
+      "notice": "ui/public/fonts/ade-terminal-icons-LICENSE.txt",
+      "noticeContains": [
+        "Symbols Nerd Font Mono 3.5.1",
+        "Ryan L McIntyre",
+        "Fonticons, Inc.",
+        "CC BY 4.0",
+        "Unlicense"
+      ],
+      "files": [
+        "ui/public/fonts/ade-terminal-icons-regular.woff2"
+      ]
+    },
+    {
       "id": "openai-blossom",
       "name": "OpenAI Blossom mark",
       "licence": "vendor brand terms (no open licence)",
