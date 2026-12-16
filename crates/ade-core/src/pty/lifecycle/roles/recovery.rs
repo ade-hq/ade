@@ -402,6 +402,8 @@ impl Manager {
             location,
             &project,
             LaunchOptions {
+                // The resume keeps the previous generation's mode.
+                managed: None,
                 account_id: Some(&account.account.id),
                 registered_role: true,
                 prompt: None,
