@@ -1,5 +1,6 @@
 //! Role operations own the tab identity. The terminal lifecycle owns its process.
 
+pub(crate) mod recovery;
 pub(crate) mod window_close;
 
 use std::sync::MutexGuard;
@@ -55,6 +56,8 @@ pub(super) struct RoleLaunch {
     pub(super) handover: Option<crate::store::HandoverRecord>,
     /// Keep the saved model and effort until the moved session is verified.
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
+    /// An unattended recovery attempt, admitted with the spawn (recovery.md, step 4).
+    pub(super) recovery: Option<recovery::Admission>,
 }
 
 impl RoleLaunch {
@@ -407,6 +410,7 @@ impl Manager {
                     started_by,
                     ..ControlRole::owner(set)
                 }),
+                recovery: None,
             });
             let row = match previous {
                 Some(row) => row,
@@ -589,6 +593,13 @@ impl Manager {
                 "agent.relaunch",
                 &args.role_id,
             )?;
+            crate::supervisor::duty::check_relaunch(
+                &store,
+                &receipt.request.principal,
+                &args.role_id,
+                args.recovery_revision,
+                args.session == AdapterSessionMode::Resume,
+            )?;
             let role = live_role(&store, &args.role_id)?;
             super::handovers::refuse(&store, &role.id)?;
             let row = role_terminal(&store, &role)?;
@@ -702,6 +713,14 @@ impl Manager {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
             check_waiting_resume(&store, resume.as_ref().map(|expected| (&launch, expected)))?;
+            // The authority and its revision again under the launch fence.
+            crate::supervisor::duty::check_relaunch(
+                &store,
+                &receipt.request.principal,
+                &args.role_id,
+                args.recovery_revision,
+                args.session == AdapterSessionMode::Resume,
+            )?;
             let terms = approval.terms(&store, &launch.role, &launch.row)?;
             let checked =
                 service
@@ -930,6 +949,17 @@ impl Manager {
             // A close wins over a move: it ends at its next step (accounts.md 5.4).
             session.cancel_move();
             super::handovers::interrupt(service, &mut store, &role)?;
+            // recovery.md: an explicit stop or removal cancels pending recovery.
+            if crate::supervisor::duty::cancel_on_stop(
+                service,
+                &mut store,
+                &role.id,
+                if stop.is_some() { "stopped" } else { "removed" },
+            )
+            .map_err(store_failure)?
+            {
+                service.recovery.ended();
+            }
             publish_receipt(service, &store, &receipt)?;
             receipt
         };
@@ -1128,6 +1158,7 @@ impl Manager {
             non_metered,
             mut handover,
             move_preferences,
+            recovery,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -1186,6 +1217,13 @@ impl Manager {
                     check_lease(&store, &role, &current, binding, false)?;
                 }
             }
+            // Recheck the episode, policy, authority and room where the spawn is
+            // committed; any other start supersedes a pending episode.
+            let recovery = match &recovery {
+                Some(admission) => Some(admission.admit(service, &store, &row)?),
+                None => crate::supervisor::duty::supersede(&store, &role.id, now())
+                    .map_err(store_failure)?,
+            };
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
@@ -1230,6 +1268,14 @@ impl Manager {
                         binding: account,
                     });
                 }
+            }
+            if let Some((episode, history)) = &recovery {
+                changes.push(Change::PutRecovery(crate::store::RecoveryWrite {
+                    policy: None,
+                    episode: Some(episode),
+                    history: std::slice::from_ref(history),
+                    mail: None,
+                }));
             }
             let since = store.task_max_event().map_err(store_failure)?;
             let task_change = if let Some(start) = &task_start {
@@ -1893,6 +1939,7 @@ pub(super) fn plan_role(
         non_metered: false,
         handover: None,
         move_preferences: None,
+        recovery: None,
     })
 }
 
@@ -2090,6 +2137,14 @@ pub(super) fn check_lease(
         .id
         .as_deref()
         .ok_or_else(|| not_resumable("pending"))?;
+    // recovery.md: an outside launcher owns this session; ADE launches none of
+    // it, whichever role row names it.
+    if store
+        .outside_recovery(binding.client, id)
+        .map_err(store_failure)?
+    {
+        return Err(not_resumable("outside_authority"));
+    }
     let Some(lease) = store
         .claude_lease(id, &role.id, binding.client)
         .map_err(store_failure)?

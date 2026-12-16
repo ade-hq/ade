@@ -995,6 +995,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 first_prompt_set: Some(wanted.prompt.is_some()),
                 handover: None,
                 control: None,
+                recovery: None,
             };
             let binding = account.map(|account_id| AccountBinding {
                 client: wanted.client,

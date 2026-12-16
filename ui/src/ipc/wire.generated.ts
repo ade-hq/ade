@@ -516,6 +516,16 @@ export type Wire = {
       result: Common_adapter_role_remove_result;
       idempotent: true;
     };
+    "role.recovery.set": {
+      args: Common_role_recovery_set_args;
+      result: Common_role_recovery_set_result;
+      idempotent: false;
+    };
+    "role.recovery.history": {
+      args: Common_role_recovery_history_args;
+      result: Common_role_recovery_history_result;
+      idempotent: false;
+    };
     "agent.handover_pack": {
       args: Common_adapter_handover_pack_args;
       result: Common_adapter_handover_pack_result;
@@ -1525,6 +1535,7 @@ export type Common_adapter_relaunch_args = {
   wait_ms?: number;
   grace_ms?: number;
   handover?: Common_AdapterHandoverRequest;
+  recovery_revision?: number;
 };
 
 export type Common_adapter_relaunch_result = {
@@ -1641,6 +1652,31 @@ export type Common_adapter_role_remove_args = {
 
 export type Common_adapter_role_remove_result = {
   role_id: Common_Uuid7;
+};
+
+export type Common_role_recovery_set_args = {
+  role_id: Common_Uuid7;
+  on_reboot: boolean;
+  on_reset: boolean;
+  on_crash: boolean;
+  pm_role_id?: Common_Uuid7;
+  authority: Common_RecoveryAuthority;
+  expect_revision: number;
+};
+
+export type Common_role_recovery_set_result = {
+  role: Common_AdapterRole;
+};
+
+export type Common_role_recovery_history_args = {
+  role_id: Common_Uuid7;
+  after?: number;
+  limit?: number;
+};
+
+export type Common_role_recovery_history_result = {
+  entries: Common_RecoveryHistoryEntry[];
+  more: boolean;
 };
 
 export type Common_adapter_handover_pack_args =
@@ -3219,6 +3255,7 @@ export type Common_AdapterRole = {
   standing?: Common_ProjectCreateStanding;
   first_prompt_set?: boolean;
   handover?: Common_AdapterHandover;
+  recovery?: Common_RoleRecovery;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";
@@ -3343,6 +3380,34 @@ export type Common_DialogueItem =
       at?: Common_Timestamp;
       text: string;
     };
+
+export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
+
+export type Common_RecoveryHistoryEntry = {
+  seq: number;
+  episode_id: Common_Uuid7 | null;
+  at: Common_Timestamp;
+  kind:
+    | "opened"
+    | "waiting"
+    | "attempt"
+    | "proof"
+    | "recovered"
+    | "failed"
+    | "cancelled"
+    | "pm_notice"
+    | "owner_notice"
+    | "authority"
+    | "policy";
+  source: "core" | "owner" | "duty";
+  cause: Common_RecoveryCause | null;
+  from_generation: number | null;
+  to_generation: number | null;
+  account_id: Common_Uuid7 | null;
+  reason: string | null;
+  due_at: Common_Timestamp | null;
+  op_id: Common_Uuid7 | null;
+};
 
 export type Common_AdapterHandoverPackPreviewArgs = {
   role_id: Common_Uuid7;
@@ -4902,6 +4967,27 @@ export type Common_ControlRole = {
   launch: Common_ControlLaunch | null;
 };
 
+export type Common_RoleRecovery = {
+  on_reboot: boolean;
+  on_reset: boolean;
+  on_crash: boolean;
+  pm_role_id: Common_Uuid7 | null;
+  authority: Common_RecoveryAuthority;
+  revision: number;
+  state: "idle" | "waiting" | "starting" | "verifying" | "watching";
+  cause: Common_RecoveryCause | null;
+  attempts: number;
+  waiting: string | null;
+  next_check_at: Common_Timestamp | null;
+  deadline_at: Common_Timestamp | null;
+  last: {
+    outcome: "recovered" | "failed" | "cancelled";
+    cause: Common_RecoveryCause;
+    reason: string | null;
+    at: Common_Timestamp;
+  } | null;
+};
+
 export type Common_AdapterHandoverKind = "other_client" | "fresh_session";
 
 export type Common_AdapterHandoverPhase =
@@ -4995,6 +5081,8 @@ export type Common_AdapterVendorSessionId = string;
 
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
+
+export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
 export type Common_AdapterHandoverTarget = {
   client?: Common_AccountClient;
@@ -5698,7 +5786,9 @@ export type Common_TaskNotice = {
     | "ci_final"
     | "reassigned"
     | "closed"
-    | "mail_failed";
+    | "mail_failed"
+    | "recovered"
+    | "recovery_failed";
   n: number | null;
   assignment_id: Common_Uuid7 | null;
   receipt_id: Common_Uuid7 | null;

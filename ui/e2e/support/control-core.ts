@@ -12,6 +12,7 @@ import type {
   Common_ControlConsent,
   Common_ControlSession,
   Common_Project,
+  Common_RoleRecovery,
   Common_Terminal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
@@ -520,6 +521,8 @@ export type ControlSetup = {
   loseDecideReply?: boolean;
   /** Accounts whose spending past the plan changed after the requests came. */
   overage?: Partial<Record<string, Common_Account["overage"]>>;
+  /** recovery.md: the roles whose owner saved a recovery policy, by role id. */
+  recovery?: Partial<Record<string, Common_RoleRecovery>>;
 };
 
 type BridgeSetup = FixtureBuild &
@@ -585,6 +588,7 @@ function controlBridge(setup: BridgeSetup) {
   const roles = setup.roles.map((item) => ({
     ...item,
     ...(setup.available ? {} : { control: undefined }),
+    ...(setup.recovery?.[item.id] ? { recovery: setup.recovery[item.id] } : {}),
   }));
   const projects = setup.projects.map((item) => ({ ...item }));
   const encoder = new TextEncoder();
@@ -632,6 +636,7 @@ function controlBridge(setup: BridgeSetup) {
     if (
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
+      op === "role.recovery.set" ||
       op === "project.set_agent_mode"
     )
       requests.push({ op, args });
@@ -722,6 +727,33 @@ function controlBridge(setup: BridgeSetup) {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found?.control) return refuse(id, "not_found");
         found.control = { ...found.control, set: args.set as never };
+        publish("role.updated", { role: found });
+        return reply(id, { role: found });
+      }
+      case "role.recovery.set": {
+        const found = roles.find((item) => item.id === args.role_id);
+        if (!found) return refuse(id, "not_found");
+        const before = found.recovery;
+        if ((before?.revision ?? 0) !== args.expect_revision)
+          return refuse(id, "conflict", { reason: "stale_revision" });
+        const authority = args.authority as Common_RoleRecovery["authority"];
+        found.recovery = {
+          on_reboot: Boolean(args.on_reboot),
+          on_reset: Boolean(args.on_reset),
+          on_crash: Boolean(args.on_crash),
+          pm_role_id: (args.pm_role_id as string | undefined) ?? null,
+          authority,
+          revision:
+            (before?.revision ?? 0) +
+            (authority === (before?.authority ?? "none") ? 0 : 1),
+          state: before?.state ?? "idle",
+          cause: before?.cause ?? null,
+          attempts: before?.attempts ?? 0,
+          waiting: before?.waiting ?? null,
+          next_check_at: before?.next_check_at ?? null,
+          deadline_at: before?.deadline_at ?? null,
+          last: before?.last ?? null,
+        };
         publish("role.updated", { role: found });
         return reply(id, { role: found });
       }

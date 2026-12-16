@@ -1,0 +1,535 @@
+//! Unattended role recovery (recovery.md, ADE-274) through the real supervisor
+//! and dispatcher with the fake platform: the default-off policy beside an
+//! unchanged manual relaunch, recovery after a reboot, an orderly restart and
+//! a limit, the attempt budget with its one PM notice and one owner
+//! notification, and the single recovery authority.
+
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+use ade_platform::{Stage, TraceEvent, TraceSink};
+
+use super::*;
+
+/// Recovery steps on a one-second tick, and a give-up takes six of them.
+const RECOVERY_BOUND: Duration = Duration::from_secs(30);
+
+/// The recovery stages the core traced, in order.
+#[derive(Default)]
+struct Traces(Mutex<Vec<&'static str>>);
+
+impl TraceSink for Traces {
+    fn event(&self, event: &TraceEvent) {
+        let Stage::Core(stage) = &event.stage else {
+            return;
+        };
+        let stage: &'static str = stage;
+        if stage.starts_with("recovery.") || stage == "notifications.recovery_failed" {
+            self.0.lock().unwrap().push(stage);
+        }
+    }
+}
+
+impl Traces {
+    fn count(&self, stage: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|seen| **seen == stage)
+            .count()
+    }
+}
+
+/// A fixture whose recovery confirms, watches and retries in test time.
+fn recovering(containment: FakeContainment) -> (Fixture, Arc<Traces>) {
+    let traces = Arc::new(Traces::default());
+    let sink = traces.clone();
+    let fixture = Fixture::with_config(containment, None, move |config| {
+        config.trace_sinks.push(sink);
+        // The fake platform keeps the core's configuration under ade/config.
+        let dir = config.root.join("ade/config");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            "recovery_confirm_ms = 5000\nrecovery_watch_ms = 300\nrecovery_retry_ms = 10\n",
+        )
+        .unwrap();
+    });
+    (fixture, traces)
+}
+
+fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let bound = Instant::now() + RECOVERY_BOUND;
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < bound, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl Fixture {
+    /// The fixture's account as a subscription the owner confirmed has no
+    /// overage, the only kind an unattended launch may use.
+    fn plan_account(&mut self) -> Value {
+        let account = self.account();
+        ok(self.read(
+            "account.update",
+            json!({"account_id":account,"overage":"none"}),
+        ));
+        account
+    }
+
+    fn recovery_policy(&mut self, role: &Value, args: Value) -> Value {
+        let mut args = args;
+        args["role_id"] = role.clone();
+        self.read("role.recovery.set", args)
+    }
+
+    fn role_view(&mut self, role: &Value) -> Value {
+        let project = self.project.clone();
+        ok(self.read("role.list", json!({"project_id":project})))["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["id"] == *role)
+            .unwrap()
+            .clone()
+    }
+
+    fn recovery_history(&mut self, role: &Value) -> Vec<Value> {
+        ok(self.read("role.recovery.history", json!({"role_id":role})))["entries"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn history_kinds(&mut self, role: &Value) -> Vec<String> {
+        self.recovery_history(role)
+            .iter()
+            .map(|entry| entry["kind"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A current reading with room, as the account's reader would store it.
+    fn room(&self, account: &Value) {
+        self.plant_reading(account, "room", 10, 5 * 60 * 60);
+    }
+
+    fn plant_reading(&self, account: &Value, verdict: &str, used: u32, resets_in: i64) {
+        let read_at = chrono::Utc::now();
+        let resets_at = read_at + chrono::TimeDelta::seconds(resets_in);
+        let reading = json!({
+            "source":"claude_statusline","read_at":read_at.to_rfc3339(),"verdict":verdict,
+            "windows":[{"name":"five_hour","used_percent":used,"resets_at":resets_at.to_rfc3339(),
+                        "window_minutes":null,"reached":verdict == "full"}],
+        });
+        self.db()
+            .execute(
+                "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+                params![account.as_str().unwrap(), reading.to_string(), read_at.timestamp_millis()],
+            )
+            .unwrap();
+    }
+
+    /// A Claude Code hook from the role's tab.
+    fn hook(&mut self, result: &Value, event: &str, payload: Value) {
+        let terminal = &result["terminal"];
+        self.core.write(
+            &mut *self.connection,
+            &json!({"t":"ntf","op":"adapter.report","args":{
+                "terminal_id":terminal["id"],"generation":terminal["generation"],
+                "source":"claude_hook","event":event,"payload_bytes":payload.to_string().len(),
+                "payload":payload,"truncated":false,
+            }}),
+        );
+    }
+
+    fn count(&self, query: &str) -> i64 {
+        self.db().query_row(query, [], |row| row.get(0)).unwrap()
+    }
+
+    /// The role tab once it reached `generation`.
+    fn tab_at(&mut self, generation: u64) -> Value {
+        poll(&format!("generation {generation}"), || {
+            self.listed()
+                .into_iter()
+                .find(|tab| tab.get("agent").is_some() && tab["generation"] == generation)
+        })
+    }
+
+    /// Stop the core in order and start the next one on the same boot.
+    fn restart(&mut self) {
+        self.core.stop(&mut *self.connection);
+        let platform = self.machine.another_instance();
+        (self.core, self.connection) = connect(platform, &self.machine, &self.bin);
+    }
+
+    /// The fixture's `claude`, whose processes end with `code` once `crash`
+    /// is set, and whose resumes end at once with code 1 while `bad_resume`
+    /// is set.
+    fn crashing_claude(&self, crash: Arc<AtomicBool>, bad_resume: Arc<AtomicBool>) {
+        let status_home = self.account_home.clone();
+        self.machine.register_program(
+            self.bin.join("claude"),
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                    return;
+                }
+                if args == ["auth", "status"] {
+                    let status = json!({"configDirectory":status_home,"authMethod":"claude.ai"});
+                    process.write_out(status.to_string().as_bytes()).unwrap();
+                    return;
+                }
+                process.write_out(b"ADE role fixture\n").unwrap();
+                if bad_resume.load(Ordering::Acquire) && args.iter().any(|arg| arg == "--resume") {
+                    process.exit(1);
+                    return;
+                }
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(60) {
+                    if crash.swap(false, Ordering::AcqRel) {
+                        process.exit(1);
+                        return;
+                    }
+                    if !matches!(process.sleep(Duration::from_millis(20)), Ok(None)) {
+                        return;
+                    }
+                }
+            }),
+        );
+    }
+}
+
+fn reasons(history: &[Value], kind: &str) -> Vec<Value> {
+    history
+        .iter()
+        .filter(|entry| entry["kind"] == kind)
+        .map(|entry| entry["reason"].clone())
+        .collect()
+}
+
+#[test]
+fn recovery_is_off_by_default_and_manual_relaunch_is_unchanged() {
+    let (mut fixture, traces) = recovering(FakeContainment::Session);
+    let account = fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    assert!(fixture.role_view(&role).get("recovery").is_none());
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
+    assert!(fixture.recovery_history(&role).is_empty());
+
+    fixture.room(&account);
+    fixture.recover(&first, true, || {});
+    // Start-up reconciles before Ready: a role without a policy has no episode.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
+    let tab = fixture.listed().remove(0);
+    assert_eq!(tab["state"], "lost");
+    assert_eq!(tab["generation"], 1);
+    assert_eq!(traces.count("recovery.opened"), 0);
+
+    let resumed = ok(fixture.relaunch(&first, "resume", json!({})));
+    fixture.assert_identity(&first, &resumed);
+    assert_eq!(
+        resumed["terminal"]["agent"]["session"]["id"],
+        first["terminal"]["agent"]["session"]["id"]
+    );
+    fixture.verify(&resumed, "resume");
+    assert!(fixture.role_view(&role).get("recovery").is_none());
+}
+
+#[test]
+fn a_reboot_resumes_the_same_session_in_the_same_tab() {
+    let (mut fixture, traces) = recovering(FakeContainment::Session);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    let saved = ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":false,"on_crash":false,"authority":"ade","expect_revision":0}),
+    ));
+    let recovery = &saved["role"]["recovery"];
+    assert_eq!(recovery["authority"], "ade");
+    assert_eq!(recovery["revision"], 1);
+    assert_eq!(recovery["state"], "idle");
+
+    fixture.room(&account);
+    fixture.recover(&first, true, || {});
+    let tab = fixture.tab_at(2);
+    fixture.assert_identity(&first, &json!({"terminal":tab}));
+    assert_eq!(
+        tab["agent"]["session"]["id"],
+        first["terminal"]["agent"]["session"]["id"]
+    );
+    assert_eq!(fixture.role_view(&role)["recovery"]["cause"], "reboot");
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    let view = poll("recovered", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["last"]["outcome"] == "recovered").then_some(view)
+    });
+    assert_eq!(view["recovery"]["state"], "idle");
+    assert_eq!(view["recovery"]["last"]["cause"], "reboot");
+    assert_eq!(
+        fixture.history_kinds(&role),
+        [
+            "authority",
+            "policy",
+            "opened",
+            "attempt",
+            "proof",
+            "recovered",
+            "pm_notice"
+        ]
+    );
+    let history = fixture.recovery_history(&role);
+    // A project without a PM still recovers; the history names the missing recipient.
+    assert_eq!(reasons(&history, "pm_notice"), [json!("no_recipient")]);
+    let attempt = history
+        .iter()
+        .find(|entry| entry["kind"] == "attempt")
+        .unwrap();
+    assert_eq!(attempt["from_generation"], 1);
+    assert_eq!(attempt["to_generation"], 2);
+    assert_eq!(attempt["account_id"], account);
+    assert!(
+        !history.iter().any(|entry| entry.to_string().contains(
+            first["terminal"]["agent"]["session"]["id"]
+                .as_str()
+                .unwrap()
+        )),
+        "the history carries no vendor session id"
+    );
+    assert_eq!(traces.count("notifications.recovery_failed"), 0);
+}
+
+#[test]
+fn an_orderly_restart_on_the_same_boot_recovers_from_the_drain_intent() {
+    let (mut fixture, _) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":false,"on_crash":false,"authority":"ade","expect_revision":0}),
+    ));
+    fixture.room(&account);
+    fixture.restart();
+    // The next start consumed the intent once.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_drains"), 0);
+    let tab = fixture.tab_at(2);
+    fixture.assert_identity(&first, &json!({"terminal":tab}));
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    poll("recovered", || {
+        (fixture.role_view(&role)["recovery"]["last"]["outcome"] == "recovered").then_some(())
+    });
+
+    // The owner's explicit stop is not a qualifying end and cancels nothing to come.
+    let stopped = ok(fixture.write("agent.stop", json!({"role_id":role,"expect_generation":2})));
+    assert_eq!(stopped["terminal"]["state"], "exited");
+    fixture.restart();
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM recovery_episodes WHERE closed_at IS NULL"),
+        0
+    );
+    assert_eq!(fixture.listed()[0]["generation"], 2);
+}
+
+#[test]
+fn an_upgrade_at_the_limit_waits_for_room_and_reset_recovery_owns_it() {
+    let (mut fixture, _) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":false,"on_reset":true,"on_crash":false,"authority":"ade","expect_revision":0}),
+    ));
+    let session = first["terminal"]["agent"]["session"]["id"].clone();
+    fixture.hook(
+        &first,
+        "StopFailure",
+        json!({"hook_event_name":"StopFailure","error":"rate_limit","session_id":session}),
+    );
+    poll("at_limit", || {
+        (fixture.listed()[0]["agent"]["state"] == "at_limit").then_some(())
+    });
+    // The window is full and resets in a few seconds. An orderly restart (an
+    // upgrade) drains the role while it sits at its limit: the limit decides,
+    // so reset recovery owns the end although reboot recovery is off.
+    fixture.plant_reading(&account, "full", 100, 6);
+    fixture.restart();
+    let waiting = poll("a wait for the reset", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["state"] == "waiting" && view["recovery"]["waiting"] == "limit")
+            .then_some(view)
+    });
+    assert_eq!(waiting["recovery"]["cause"], "reset");
+    assert!(
+        waiting["recovery"]["next_check_at"].is_string(),
+        "{waiting}"
+    );
+    assert_eq!(fixture.listed()[0]["generation"], 1, "launched before room");
+
+    // The reader's next reading shows room: the scheduled check launches.
+    fixture.room(&account);
+    let tab = fixture.tab_at(2);
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    let view = poll("recovered", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["last"]["outcome"] == "recovered").then_some(view)
+    });
+    assert_eq!(view["recovery"]["last"]["cause"], "reset");
+    let history = fixture.recovery_history(&role);
+    assert_eq!(reasons(&history, "waiting"), [json!("limit")]);
+}
+
+#[test]
+fn a_crash_gives_up_after_three_attempts_with_one_pm_notice_and_one_owner_notice() {
+    let (mut fixture, traces) = recovering(FakeContainment::Cgroup);
+    let crash = Arc::new(AtomicBool::new(false));
+    let bad_resume = Arc::new(AtomicBool::new(true));
+    fixture.crashing_claude(crash.clone(), bad_resume.clone());
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    // The PM of a single-agent project is the role itself: it reads the notice on resume.
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":false,"on_reset":false,"on_crash":true,"pm_role_id":role,
+               "authority":"ade","expect_revision":0}),
+    ));
+    fixture.room(&account);
+    crash.store(true, Ordering::Release);
+
+    let view = poll("the give-up", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["last"]["outcome"] == "failed").then_some(view)
+    });
+    assert_eq!(view["recovery"]["last"]["cause"], "crash");
+    assert_eq!(view["recovery"]["last"]["reason"], "attempts");
+    assert_eq!(view["recovery"]["attempts"], 0);
+    // Three admitted launches after the crashed generation 1.
+    assert_eq!(fixture.listed()[0]["generation"], 4);
+    let history = fixture.recovery_history(&role);
+    assert_eq!(reasons(&history, "attempt").len(), 3);
+    assert_eq!(reasons(&history, "failed"), [json!("attempts")]);
+    assert_eq!(reasons(&history, "owner_notice"), [json!("attempts")]);
+    let notice = history
+        .iter()
+        .find(|entry| entry["kind"] == "pm_notice")
+        .unwrap();
+    assert!(notice["reason"].is_null(), "{notice}");
+
+    let db = fixture.db();
+    let (to, task, body, text): (String, Option<String>, String, String) = db
+        .query_row(
+            "SELECT to_role_id, task_id, notice, text FROM messages WHERE kind = 'notice'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(to, role.as_str().unwrap());
+    assert!(task.is_none());
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["event"], "recovery_failed");
+    assert!(body["n"].is_null() && body["assignment_id"].is_null() && body["receipt_id"].is_null());
+    assert!(text.contains("crash"), "{text}");
+    let mail: String = db
+        .query_row("SELECT id FROM messages WHERE kind = 'notice'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(notice["op_id"], mail);
+    poll("the owner notification", || {
+        (traces.count("notifications.recovery_failed") == 1).then_some(())
+    });
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM recovery_episodes WHERE notified_at IS NOT NULL"),
+        1
+    );
+
+    // The budget and the notices survive a restart: no second episode for the
+    // attempts' own ends, no second notice.
+    fixture.restart();
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 1);
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM messages WHERE kind = 'notice'"),
+        1
+    );
+    assert_eq!(traces.count("notifications.recovery_failed"), 1);
+    assert_eq!(traces.count("recovery.opened"), 1);
+
+    // The owner can still resume the role by hand.
+    bad_resume.store(false, Ordering::Release);
+    let tab = fixture.listed().remove(0);
+    let last = json!({"role":{"id":role},"terminal":tab});
+    let resumed = ok(fixture.relaunch(&last, "resume", json!({})));
+    assert_eq!(resumed["terminal"]["generation"], 5);
+}
+
+#[test]
+fn one_recovery_authority_fences_the_session() {
+    let (mut fixture, _) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    let stopped = ok(fixture.write("agent.stop", target(&first)));
+
+    // The owner gives the stopped session to a launcher outside ADE.
+    let saved = ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"outside","expect_revision":0}),
+    ));
+    assert_eq!(saved["role"]["recovery"]["authority"], "outside");
+    assert_eq!(saved["role"]["recovery"]["revision"], 1);
+    assert_eq!(
+        failed(
+            fixture.relaunch(&stopped, "resume", json!({})),
+            "not_resumable",
+            false
+        ),
+        json!({"reason":"outside_authority"})
+    );
+    // A stale writer's save is refused.
+    let stale = fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":0}),
+    );
+    assert_eq!(failed(stale, "conflict", false)["reason"], "stale_revision");
+    // Only an integrated duty names an authority revision.
+    let duty_only = fixture.relaunch(&stopped, "resume", json!({"recovery_revision":1}));
+    assert_eq!(
+        failed(duty_only, "permission_denied", false)["reason"],
+        "recovery_duty_only"
+    );
+    // An orderly restart opens no episode while the outside launcher owns the role.
+    fixture.room(&account);
+    fixture.restart();
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
+
+    // Taken back, ADE's own resume works again under the new revision.
+    let back = ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":1}),
+    ));
+    assert_eq!(back["role"]["recovery"]["revision"], 2);
+    let resumed = ok(fixture.relaunch(&stopped, "resume", json!({})));
+    fixture.assert_identity(&first, &resumed);
+    let history = fixture.recovery_history(&role);
+    assert_eq!(
+        reasons(&history, "authority"),
+        [json!("none_to_outside"), json!("outside_to_ade")]
+    );
+}
