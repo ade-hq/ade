@@ -120,6 +120,7 @@ fn reviewed_fit_checks_each_card_and_accepts_an_alternative() {
     use ade_platform::GpuMemory;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+    const MIB: u64 = 1024 * 1024;
     const RX_TOTAL: u64 = 25_753_026_560;
     const RX_FREE: u64 = 25_556_414_464;
     const RX_DESKTOP_FREE: u64 = 22_979_166_208;
@@ -142,6 +143,8 @@ fn reviewed_fit_checks_each_card_and_accepts_an_alternative() {
         ),
         (vec![(48 * GIB, 43 * GIB)], Tight),
         (vec![(48 * GIB, 48 * GIB)], Fits),
+        (vec![(46_068 * MIB, 45_466 * MIB)], Tight),
+        (vec![(44 * GIB, 44 * GIB)], Insufficient),
     ] {
         registry.lock().memory = InferenceMemory {
             ram_available_bytes: Some(128 * GIB),
@@ -165,6 +168,15 @@ fn reviewed_fit_checks_each_card_and_accepts_an_alternative() {
     assert_eq!(
         snapshot.reviewed_fit["Qwen4-35B-A3B"].placements,
         [Insufficient, Insufficient]
+    );
+
+    registry.lock().memory.gpus = vec![GpuMemory {
+        total_bytes: 32_607 * MIB,
+        available_bytes: 32_000 * MIB,
+    }];
+    assert_eq!(
+        registry.view().reviewed_fit["Qwen-AgentWorld-35B-A3B"].fit,
+        Fits
     );
 }
 
