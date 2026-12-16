@@ -143,8 +143,11 @@ def rocm_metawheel(python, work, wheelhouse):
 
 def metadata(wheel):
     with zipfile.ZipFile(wheel) as archive:
-        member, = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
-        info = email.message_from_bytes(archive.read(member))
+        members = [name for name in archive.namelist()
+                   if name.count("/") == 1 and name.endswith(".dist-info/METADATA")]
+        if len(members) != 1:
+            raise ValueError(f"Expected one top-level distribution METADATA in {wheel.name}")
+        info = email.message_from_bytes(archive.read(members[0]))
         notices = [
             name for name in archive.namelist()
             if not name.endswith("/") and (

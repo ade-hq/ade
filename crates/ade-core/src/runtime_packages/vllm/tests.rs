@@ -33,7 +33,7 @@ fn only_linux_x86_64_selects_the_rocm_bundle() {
         );
     }
 
-    let supported = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let supported = std::env::consts::OS == "linux" && std::env::consts::ARCH == "x86_64";
     assert_eq!(RocmProfile::current().is_ok(), supported);
 }
 

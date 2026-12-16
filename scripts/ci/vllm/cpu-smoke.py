@@ -1,5 +1,6 @@
 """Exercise one generation on upstream's separate CPU build without model downloads."""
 
+from importlib.metadata import version
 import json
 from pathlib import Path
 import sys
@@ -8,14 +9,16 @@ from tempfile import TemporaryDirectory
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from vllm import LLM, SamplingParams, TokensPrompt, __version__
+from vllm import LLM, SamplingParams, TokensPrompt
 from vllm.platforms import current_platform
 
 
 def main(output):
-    if (__version__ != "0.34.0+cpu" or not current_platform.is_cpu()
-            or torch.version.cuda or torch.version.hip):
-        raise RuntimeError("Expected the native vLLM and Torch CPU builds")
+    vllm_version = version("vllm")
+    if vllm_version != "0.34.0+cpu":
+        raise RuntimeError(f"Expected vLLM 0.34.0+cpu, got {vllm_version}")
+    if not current_platform.is_cpu() or torch.version.cuda or torch.version.hip:
+        raise RuntimeError(f"Expected CPU execution with CPU-only Torch, got {torch.__version__}")
     torch.manual_seed(271)
     with TemporaryDirectory() as directory:
         LlamaForCausalLM(LlamaConfig(
@@ -31,7 +34,7 @@ def main(output):
         if len(results) != 1 or len(results[0].outputs[0].token_ids) != 1:
             raise RuntimeError("CPU smoke did not generate one token")
     Path(output).write_text(json.dumps({
-        "vllm": __version__, "torch": torch.__version__, "generated_tokens": 1,
+        "vllm": vllm_version, "torch": torch.__version__, "generated_tokens": 1,
     }) + "\n", encoding="utf-8")
 
 
