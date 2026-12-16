@@ -367,6 +367,9 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/dialogue_configure_codex_response" => {
             round_trip::<Success<agents::CodexDialogueSetup>>(example)
         }
+        "agents.schema.json#/$defs/dialogue_turn_response" => {
+            round_trip::<Success<agents::DialogueTurnResult>>(example)
+        }
         "agents.schema.json#/$defs/handover_pack_response" => {
             round_trip::<agents::HandoverPackResponse>(example)
         }
