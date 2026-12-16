@@ -14,9 +14,22 @@ One operation at a time owns the Ollama connection. While a job runs, the page r
 
 The optional `reviewed_catalogue` snapshot field contains the built-in shortlist reviewed on 2026-12-16. It is available independently of the Ollama connection. The list follows the reviewed order, led by Qwen4-35B-A3B, Qwen3.8-27B and Inkling-2-Mini. Every row records an immutable publisher model revision and one or more weight packages. Each package records its own repository, revision, SPDX licence and SHA-256 and byte count for every included file. The publisher pin identifies the model card inspected. A package revision identifies the exact files, and a quantizer may not disclose the base checkpoint commit used to produce them. The default allowlist covers Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC and 0BSD and applies to the publisher and every package, including optional files. Apriel's MIT weights retain Apache-2.0 notices inherited from Gemma.
 
-The page sums the required weight files for the selected variant and shows optional files separately. The text GGUF profiles for Qwen, Gemma, Devstral and GLM-4.7 omit optional projector and draft files. Inkling SQ-20 includes its vision shard and lists the optional DFlash 2 package separately. Apriel uses the publisher's BF16 preview while a smaller quant awaits qualification. The catalogue links to pinned repository trees for inspection. Its entries grant no new pull or launch actions. [Inkling package and sidecars](https://github.com/Niko1221/Strata/blob/v0.2.32/docs/MODELS.md#inkling-2-mini), [Apriel preview](https://huggingface.co/ServiceNow-AI/Apriel-Agent-26B-A4B-Preview/tree/67bf5311e40a1c3c31e097158cc3f7d358aee9af).
+The page sums the required weight files for the selected variant in GiB and shows optional files separately. The text GGUF profiles for Qwen, Gemma, Devstral and GLM-4.7 omit optional projector and draft files. The Ornith GGUF profile includes its BF16 vision projector as a required file. Inkling SQ-20 includes its vision shard and lists the optional DFlash 2 package separately. Apriel uses the publisher's BF16 preview while a smaller quant awaits qualification. The catalogue links to pinned repository trees for inspection. Its entries grant no new pull or launch actions. [Strata's included model files](https://github.com/Niko1221/Strata/blob/v0.2.32/docs/MODELS.md), [Apriel preview](https://huggingface.co/ServiceNow-AI/Apriel-Agent-26B-A4B-Preview/tree/67bf5311e40a1c3c31e097158cc3f7d358aee9af).
 
 Each profile is a hardware class estimate for one request at 4,096 tokens. Published maximum context appears separately. A split profile states the memory needed on each GPU and gives an illustrative allocation for each card. A larger single GPU, CPU RAM, unified memory or server RAM can have its own profile. These figures account for pinned weight size and working headroom. They are planning figures pending qualification of the engine, KV cache and placement on each backend.
+
+### Licence exclusions
+
+The optional `licence_exclusions` snapshot field powers the catalogue's collapsed “Not included by licence” section. It records the model name and each source whose licence falls outside the default allowlist, including the licence, repository and revision. A candidate with a disallowed publisher or package licence appears in this section with links for inspection.
+
+| Model | Publisher licence at the reviewed revision |
+| --- | --- |
+| Tencent Hy4-flash | [Tencent Hy License 1.0](https://huggingface.co/tencent/Hy4-flash/blob/1e3e4005da28b6ef7f53c1298b09c8e00bfc659e/LICENSE) |
+| MiniMax-M3.1-Flash | [MiniMax Community License](https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/blob/ce7f4df87d2e05262f5775f373dac4772f134041/LICENSE) |
+| Qwen3.8-Flash-Next | [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/LICENSE) |
+| Qwen3.8-2.4T-A95B | [Qwen3.8-Max License](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/blob/4f885e51d6bbfee5866446d56d3f96f336c39723/LICENSE) |
+| Kimi K3.1 Pro | [Kimi K3.1-Pro License](https://huggingface.co/moonshotai/Kimi-K3.1-Pro/blob/80aff651e9b2d2f5b9f70f92a0a7a77054418e16/LICENSE) |
+| Mistral Large 4 NVFP4 | [Mistral Ecosystem Open-Weight License](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4/blob/b8897f6fc5e86fadd6ebd0bddf08fe99591790db/LICENSE) |
 
 ### Ollama library
 

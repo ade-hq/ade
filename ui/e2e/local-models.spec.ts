@@ -31,6 +31,16 @@ const reviewedCatalogue = JSON.parse(
   ),
 ) as NonNullable<View["reviewed_catalogue"]>;
 
+const licenceExclusions = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/src/local_models/licence-exclusions.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as NonNullable<View["licence_exclusions"]>;
+
 const sizes = [
   { width: 390, height: 844 },
   { width: 1024, height: 900 },
@@ -42,6 +52,7 @@ function bridge(
   setup: FixtureBuild & {
     catalogue: typeof catalogue;
     reviewedCatalogue: typeof reviewedCatalogue;
+    licenceExclusions: typeof licenceExclusions;
   },
 ) {
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -95,6 +106,7 @@ function bridge(
             : "fits",
     })),
     reviewed_catalogue: setup.reviewedCatalogue,
+    licence_exclusions: setup.licenceExclusions,
     job: null,
     problem: null,
   };
@@ -309,7 +321,14 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
     ? "Needs 2 GPUs with 24 GiB each"
     : "Нужны 2 видеокарты по 24 ГиБ";
   const catalogue = page.getByRole("region", { name, exact: true });
-  const rows = catalogue.getByRole("listitem");
+  const rows = catalogue.locator("#reviewed-model-list").getByRole("listitem");
+  const excluded = catalogue.locator(".local-models-exclusions");
+  const exclusionSummary = excluded.locator("summary");
+  await expect(exclusionSummary).toHaveText(
+    english ? "Not included by licence" : "Не включены из-за лицензии",
+  );
+  await expect(exclusionSummary).toBeVisible();
+  await expect(excluded.locator("ul")).toBeHidden();
   await expect(rows).toHaveCount(3);
   const summaries = rows.locator("summary");
   await expect(summaries.locator("strong")).toHaveText([
@@ -322,9 +341,13 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   const detail = rows.first().locator(".local-models-review-detail");
   await expect(detail).toBeHidden();
   await first.click();
-  await expect(
-    detail.getByText("GPU 1 60%, GPU 2 40%", { exact: true }),
-  ).toBeVisible();
+  const split = detail
+    .locator(".local-models-nowrap")
+    .filter({ hasText: /^GPU / });
+  await expect(split).toHaveText(["GPU 1 60%", "GPU 2 40%"]);
+  await expect(split.first()).toBeVisible();
+  await expect(split.last()).toBeVisible();
+  await expect(detail).toContainText("GPU 1 60%, GPU 2 40%");
   await expect(
     detail.getByRole("link", {
       name: english ? "Pinned weight files" : "Закреплённые файлы весов",
@@ -338,6 +361,35 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   await capture(page, info, english ? "en-fit-detail" : "ru-fit-detail", rail);
   await first.click();
   if (page.viewportSize()?.width === 390) {
+    await exclusionSummary.click();
+    await expect(excluded.getByRole("listitem").locator("strong")).toHaveText([
+      "Tencent Hy4-flash",
+      "MiniMax-M3.1-Flash",
+      "Qwen3.8-Flash-Next",
+      "Qwen3.8-2.4T-A95B",
+      "Kimi K3.1 Pro",
+      "Mistral Large 4 NVFP4",
+    ]);
+    for (const { sources } of licenceExclusions) {
+      for (const source of sources) {
+        const link = excluded.getByRole("link", {
+          name: source.licence,
+          exact: true,
+        });
+        await expect(link).toBeVisible();
+        await expect(link).toHaveAttribute(
+          "href",
+          `https://huggingface.co/${source.repository}/tree/${source.revision}`,
+        );
+      }
+    }
+    await expect(excluded.getByRole("button")).toHaveCount(0);
+    await capture(
+      page,
+      info,
+      english ? "en-licence-exclusions" : "ru-licence-exclusions",
+    );
+    await exclusionSummary.click();
     const all = catalogue.getByRole("button", {
       name: english ? "Show all 16 models" : "Показать все модели (16)",
     });
@@ -403,7 +455,11 @@ for (const viewport of sizes) {
     await page.setViewportSize(viewport);
     await page.goto("/?section=resources");
     await checkResources(page, info, false);
-    await addCoreBridge(page, bridge, { catalogue, reviewedCatalogue });
+    await addCoreBridge(page, bridge, {
+      catalogue,
+      reviewedCatalogue,
+      licenceExclusions,
+    });
     await page.goto("/?section=resources");
     const resources = page.locator('[data-section="resources"]');
     await expect(
@@ -521,7 +577,11 @@ for (const viewport of sizes) {
     });
     await page.goto("/?section=resources");
     await checkResources(page, info, true);
-    await addCoreBridge(page, bridge, { catalogue, reviewedCatalogue });
+    await addCoreBridge(page, bridge, {
+      catalogue,
+      reviewedCatalogue,
+      licenceExclusions,
+    });
     await page.goto("/?section=local-models");
     const pageBody = page.locator('[data-section="local-models"]');
     await expect(

@@ -3051,6 +3051,7 @@ export const en = {
     catalogue: "Model catalogue",
     catalogueMore: (count: number) => `Show all ${count} models`,
     catalogueFewer: "Show fewer models",
+    catalogueExcluded: "Not included by licence",
     ollamaCatalogue: "Ollama library",
     variantSize: (size: string) => `${size} of weights`,
     maxContext: (tokens: string) => `Model context up to ${tokens} tokens`,

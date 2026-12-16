@@ -139,7 +139,8 @@ impl Registry {
             ram_available_bytes,
             vram_available_bytes,
             catalogue,
-            reviewed_catalogue: reviewed::CATALOGUE.clone(),
+            reviewed_catalogue: reviewed::CATALOGUE.models.clone(),
+            licence_exclusions: reviewed::CATALOGUE.exclusions.clone(),
             job: state.job.clone(),
             problem: state.problem.clone(),
         }

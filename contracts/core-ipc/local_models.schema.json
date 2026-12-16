@@ -218,6 +218,13 @@
           },
           "minItems": 1
         },
+        "licence_exclusions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/licence_exclusion"
+          },
+          "minItems": 1
+        },
         "job": {
           "anyOf": [
             {
@@ -578,6 +585,27 @@
         "context_tokens",
         "profiles",
         "packages"
+      ],
+      "additionalProperties": false
+    },
+    "licence_exclusion": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogue_source"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "name",
+        "sources"
       ],
       "additionalProperties": false
     },

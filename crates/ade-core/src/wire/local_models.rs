@@ -116,6 +116,12 @@ pub struct ReviewedModel {
     pub packages: Vec<CataloguePackage>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LicenceExclusion {
+    pub name: String,
+    pub sources: Vec<CatalogueSource>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryFit {
@@ -183,6 +189,8 @@ pub struct View {
     pub catalogue: Vec<CatalogueModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviewed_catalogue: Vec<ReviewedModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub licence_exclusions: Vec<LicenceExclusion>,
     pub job: Option<Job>,
     pub problem: Option<Problem>,
 }

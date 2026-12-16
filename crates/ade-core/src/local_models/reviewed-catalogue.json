@@ -181,7 +181,7 @@
     "profiles": [
       {
         "kind": "gpu",
-        "vram_gib": 24,
+        "vram_gib": 32,
         "cards": 1
       }
     ],

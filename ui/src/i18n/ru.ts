@@ -3062,6 +3062,7 @@ export const ru: typeof en = {
     catalogue: "Каталог моделей",
     catalogueMore: (count: number) => `Показать все модели (${count})`,
     catalogueFewer: "Свернуть каталог",
+    catalogueExcluded: "Не включены из-за лицензии",
     ollamaCatalogue: "Библиотека Ollama",
     variantSize: (size: string) => `${size} весов`,
     maxContext: (tokens: string) => `Контекст модели до ${tokens} токенов`,

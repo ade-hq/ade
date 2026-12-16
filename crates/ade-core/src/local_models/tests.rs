@@ -123,7 +123,8 @@ fn reviewed_catalogue_keeps_shortlist_order_and_complete_weight_pins() {
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
     }
 
-    let models = Registry::default().view().reviewed_catalogue;
+    let view = Registry::default().view();
+    let models = view.reviewed_catalogue;
     let source_count = serde_json::from_str::<Vec<serde_json::Value>>(reviewed::SOURCE)
         .unwrap()
         .len();
@@ -186,6 +187,29 @@ fn reviewed_catalogue_keeps_shortlist_order_and_complete_weight_pins() {
     );
     assert_eq!(models[2].packages[0].files.len(), 2);
     assert!(models[2].packages[1].optional);
+    assert_eq!(
+        view.licence_exclusions
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Tencent Hy4-flash",
+            "MiniMax-M3.1-Flash",
+            "Qwen3.8-Flash-Next",
+            "Qwen3.8-2.4T-A95B",
+            "Kimi K3.1 Pro",
+            "Mistral Large 4 NVFP4",
+        ]
+    );
+    for entry in &view.licence_exclusions {
+        assert!(!names.contains(&entry.name));
+        assert!(!entry.sources.is_empty());
+        for source in &entry.sources {
+            assert!(!source.repository.is_empty());
+            assert!(hex(&source.revision, 40));
+            assert!(!source.licence.is_empty());
+        }
+    }
     assert!(
         Work::from_action(&Action::Pull {
             tag: models[0].name.clone(),
@@ -197,15 +221,35 @@ fn reviewed_catalogue_keeps_shortlist_order_and_complete_weight_pins() {
 
 #[test]
 fn permissive_policy_checks_publishers_and_every_pack_including_sidecars() {
-    let mut model = reviewed::CATALOGUE[2].clone();
-    assert!(reviewed::is_permissive(&model));
+    let allowed = &reviewed::CATALOGUE.models[2];
     for licence in ["", "AGPL-3.0-only", "CC-BY-NC-4.0", "other"] {
-        model.model.licence = licence.into();
-        assert!(!reviewed::is_permissive(&model), "{licence}");
+        let mut publisher = allowed.clone();
+        publisher.name = "Restricted publisher".into();
+        publisher.model.licence = licence.into();
+
+        let mut sidecar = allowed.clone();
+        sidecar.name = "Restricted sidecar".into();
+        assert!(sidecar.packages[1].optional);
+        sidecar.packages[1].source.licence = licence.into();
+
+        let catalogue = reviewed::Catalogue::from_candidates(
+            vec![publisher.clone(), allowed.clone(), sidecar.clone()],
+            Vec::new(),
+        );
+        assert_eq!(catalogue.models.len(), 1);
+        assert_eq!(catalogue.models[0].name, allowed.name);
+        assert_eq!(catalogue.exclusions.len(), 2);
+        for (entry, (name, source)) in catalogue.exclusions.iter().zip([
+            (publisher.name, publisher.model),
+            (sidecar.name, sidecar.packages[1].source.clone()),
+        ]) {
+            assert_eq!(entry.name, name);
+            assert_eq!(entry.sources.len(), 1);
+            assert_eq!(entry.sources[0].repository, source.repository);
+            assert_eq!(entry.sources[0].revision, source.revision);
+            assert_eq!(entry.sources[0].licence, licence);
+        }
     }
-    model.model.licence = "Apache-2.0".into();
-    model.packages[1].source.licence = "other".into();
-    assert!(!reviewed::is_permissive(&model));
 }
 
 #[tokio::test]

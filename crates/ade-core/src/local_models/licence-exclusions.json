@@ -1,0 +1,62 @@
+[
+  {
+    "name": "Tencent Hy4-flash",
+    "sources": [
+      {
+        "repository": "tencent/Hy4-flash",
+        "revision": "1e3e4005da28b6ef7f53c1298b09c8e00bfc659e",
+        "licence": "Tencent Hy License 1.0"
+      }
+    ]
+  },
+  {
+    "name": "MiniMax-M3.1-Flash",
+    "sources": [
+      {
+        "repository": "MiniMaxAI/MiniMax-M3.1-Flash",
+        "revision": "ce7f4df87d2e05262f5775f373dac4772f134041",
+        "licence": "MiniMax Community License"
+      }
+    ]
+  },
+  {
+    "name": "Qwen3.8-Flash-Next",
+    "sources": [
+      {
+        "repository": "Qwen/Qwen3.8-Flash-Next",
+        "revision": "812d96e10a0dd82b69d749e68693698cf6c36daa",
+        "licence": "Qwen Community License 1.0"
+      }
+    ]
+  },
+  {
+    "name": "Qwen3.8-2.4T-A95B",
+    "sources": [
+      {
+        "repository": "Qwen/Qwen3.8-2.4T-A95B",
+        "revision": "4f885e51d6bbfee5866446d56d3f96f336c39723",
+        "licence": "Qwen3.8-Max License"
+      }
+    ]
+  },
+  {
+    "name": "Kimi K3.1 Pro",
+    "sources": [
+      {
+        "repository": "moonshotai/Kimi-K3.1-Pro",
+        "revision": "80aff651e9b2d2f5b9f70f92a0a7a77054418e16",
+        "licence": "Kimi K3.1-Pro License"
+      }
+    ]
+  },
+  {
+    "name": "Mistral Large 4 NVFP4",
+    "sources": [
+      {
+        "repository": "mistralai/Mistral-Large-4-1T-A52B-NVFP4",
+        "revision": "b8897f6fc5e86fadd6ebd0bddf08fe99591790db",
+        "licence": "Mistral Ecosystem Open-Weight License"
+      }
+    ]
+  }
+]

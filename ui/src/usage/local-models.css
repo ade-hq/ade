@@ -66,9 +66,22 @@
   overflow-wrap: normal;
 }
 
-.local-models-review summary {
+.local-models-review summary,
+.local-models-exclusions summary {
   cursor: pointer;
   overflow-wrap: normal;
+}
+
+.local-models-exclusions {
+  margin-block-start: var(--space-2);
+}
+
+.local-models-exclusions summary {
+  padding-block: var(--space-2);
+}
+
+.local-models-nowrap {
+  white-space: nowrap;
 }
 
 .local-models-review summary > span {

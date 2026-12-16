@@ -14,6 +14,7 @@ import type { Args, Result } from "../ipc/wire";
 import type {
   Local_models_fit_profile as FitProfile,
   Local_models_job as Job,
+  Local_models_licence_exclusion as LicenceExclusion,
   Local_models_problem as Problem,
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
@@ -78,7 +79,7 @@ function ReviewedModelItem(props: { model: ReviewedModel }) {
           <span class="local-models-metadata muted">
             <span>{model().variant}</span>
             <span>{model().model.licence}</span>
-            <span>{text.variantSize(size(requiredSize()))}</span>
+            <span>{text.variantSize(memorySize(requiredSize()))}</span>
           </span>
           <Show when={primaryFit()}>
             {(fit) => <span>{fitLabel(fit())}</span>}
@@ -102,7 +103,18 @@ function ReviewedModelItem(props: { model: ReviewedModel }) {
                     {(split) => (
                       <>
                         {" · "}
-                        <span class="muted">{textSplit(split())}</span>
+                        <span class="muted">
+                          <For each={split()}>
+                            {(percent, index) => (
+                              <>
+                                {index() > 0 && ", "}
+                                <span class="local-models-nowrap">
+                                  {text.gpuSplit(index() + 1, percent)}
+                                </span>
+                              </>
+                            )}
+                          </For>
+                        </span>
                       </>
                     )}
                   </Show>
@@ -128,10 +140,11 @@ function ReviewedModelItem(props: { model: ReviewedModel }) {
                   rel="noopener noreferrer"
                 >
                   {pack.optional
-                    ? text.optionalFiles(size(packageSize(pack)))
+                    ? text.optionalFiles(memorySize(packageSize(pack)))
                     : text.pinnedFiles}
                 </a>
-                <span class="muted"> · {pack.licence}</span>
+                {" · "}
+                <span class="muted local-models-nowrap">{pack.licence}</span>
               </p>
             )}
           </For>
@@ -141,13 +154,10 @@ function ReviewedModelItem(props: { model: ReviewedModel }) {
   );
 }
 
-function textSplit(split: number[]): string {
-  return split
-    .map((percent, index) => text.gpuSplit(index + 1, percent))
-    .join(", ");
-}
-
-function ReviewedCatalogue(props: { models: ReviewedModel[] }) {
+function ReviewedCatalogue(props: {
+  models: ReviewedModel[];
+  exclusions?: LicenceExclusion[];
+}) {
   const [expanded, setExpanded] = createSignal(false);
   const featured = 3;
   const shown = () =>
@@ -155,12 +165,14 @@ function ReviewedCatalogue(props: { models: ReviewedModel[] }) {
   return (
     <section class="card local-models-list" aria-labelledby="reviewed-models">
       <h3 id="reviewed-models">{text.catalogue}</h3>
-      <p class="muted">{text.fitEstimate}</p>
-      <ul id="reviewed-model-list">
-        <For each={shown()}>
-          {(model) => <ReviewedModelItem model={model} />}
-        </For>
-      </ul>
+      <Show when={props.models.length}>
+        <p class="muted">{text.fitEstimate}</p>
+        <ul id="reviewed-model-list">
+          <For each={shown()}>
+            {(model) => <ReviewedModelItem model={model} />}
+          </For>
+        </ul>
+      </Show>
       <Show when={props.models.length > featured}>
         <button
           type="button"
@@ -172,6 +184,33 @@ function ReviewedCatalogue(props: { models: ReviewedModel[] }) {
             ? text.catalogueFewer
             : text.catalogueMore(props.models.length)}
         </button>
+      </Show>
+      <Show when={props.exclusions?.length}>
+        <details class="local-models-exclusions">
+          <summary>{text.catalogueExcluded}</summary>
+          <ul>
+            <For each={props.exclusions}>
+              {(model) => (
+                <li>
+                  <strong>{model.name}</strong>
+                  <For each={model.sources}>
+                    {(source) => (
+                      <p>
+                        <a
+                          href={`https://huggingface.co/${source.repository}/tree/${source.revision}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {source.licence}
+                        </a>
+                      </p>
+                    )}
+                  </For>
+                </li>
+              )}
+            </For>
+          </ul>
+        </details>
       </Show>
     </section>
   );
@@ -304,8 +343,14 @@ export function LocalModelsPage(props: { title: string }) {
 
   function updateView(next: View) {
     setView((current) =>
-      current?.reviewed_catalogue
-        ? { ...next, reviewed_catalogue: current.reviewed_catalogue }
+      current?.reviewed_catalogue || current?.licence_exclusions
+        ? {
+            ...next,
+            reviewed_catalogue:
+              current.reviewed_catalogue ?? next.reviewed_catalogue,
+            licence_exclusions:
+              current.licence_exclusions ?? next.licence_exclusions,
+          }
         : next,
     );
   }
@@ -389,8 +434,16 @@ export function LocalModelsPage(props: { title: string }) {
           {props.title}
         </h2>
       </div>
-      <Show when={view()?.reviewed_catalogue}>
-        {(models) => <ReviewedCatalogue models={models()} />}
+      <Show
+        when={
+          view()?.reviewed_catalogue?.length ||
+          view()?.licence_exclusions?.length
+        }
+      >
+        <ReviewedCatalogue
+          models={view()?.reviewed_catalogue ?? []}
+          exclusions={view()?.licence_exclusions}
+        />
       </Show>
       <section
         class="card local-models-runtime"

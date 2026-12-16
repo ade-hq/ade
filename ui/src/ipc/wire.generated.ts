@@ -1939,6 +1939,7 @@ export type Local_models_view = {
   models: Local_models_installed_model[];
   catalogue: Local_models_catalogue_model[];
   reviewed_catalogue?: Local_models_reviewed_model[];
+  licence_exclusions?: Local_models_licence_exclusion[];
   job: Local_models_job | null;
   problem: Local_models_problem | null;
   ram_available_bytes: number | null;
@@ -3625,6 +3626,11 @@ export type Local_models_reviewed_model = {
   context_tokens: number;
   profiles: Local_models_fit_profile[];
   packages: Local_models_catalogue_package[];
+};
+
+export type Local_models_licence_exclusion = {
+  name: string;
+  sources: Local_models_catalogue_source[];
 };
 
 export type Local_models_job = {
