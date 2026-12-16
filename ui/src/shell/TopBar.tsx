@@ -25,6 +25,7 @@ import {
   VoiceIcon,
 } from "./icons";
 import { useNotice } from "./notice";
+import { showPlaceholderControls } from "./placeholder-controls";
 import {
   WindowControls,
   doubleClickHeader,
@@ -47,6 +48,7 @@ export function TopBar(props: {
 }) {
   const notice = useNotice();
   const core = useCore();
+  const hasNotices = () => (core?.restoreSummary().length ?? 0) > 0;
   const noticesTitle = createUniqueId();
   let notices: HTMLDialogElement | undefined;
   const ownFrame = desktopWindow()?.ownFrame === true;
@@ -153,26 +155,28 @@ export function TopBar(props: {
         >
           <CommandPaletteIcon />
         </button>
-        <button
-          type="button"
-          class="icon-button"
-          aria-label={text.voice}
-          onClick={() => notice.say(text.later.voice)}
-        >
-          <VoiceIcon />
-        </button>
-        <button
-          type="button"
-          class="icon-button topbar-bell"
-          aria-label={text.notificationsNew}
-          onClick={() => {
-            if (core?.restoreSummary().length) notices?.showModal();
-            else notice.say(text.later.notifications);
-          }}
-        >
-          <BellIcon />
-          <span class="topbar-dot" aria-hidden="true" />
-        </button>
+        <Show when={showPlaceholderControls}>
+          <button
+            type="button"
+            class="icon-button"
+            aria-label={text.voice}
+            onClick={() => notice.say(text.later.voice)}
+          >
+            <VoiceIcon />
+          </button>
+        </Show>
+        <Show when={hasNotices()}>
+          <button
+            type="button"
+            class="icon-button topbar-bell"
+            aria-label={text.notificationsNew}
+            aria-haspopup="dialog"
+            onClick={() => notices?.showModal()}
+          >
+            <BellIcon />
+            <span class="topbar-dot" aria-hidden="true" />
+          </button>
+        </Show>
       </div>
       <dialog
         class="core-dialog restore-notices"

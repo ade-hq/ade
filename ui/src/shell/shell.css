@@ -655,15 +655,13 @@ article.project-page > .back {
   }
 }
 
-/* The title and the actions share the first row; the subtitle has the whole
-   second row, under the actions too, so it gets all the free width. */
 .project-head {
   --project-icon-size: 3.5rem;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
+  grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas:
-    "icon title run ide more"
-    "icon kind kind kind kind";
+    "icon title"
+    "icon kind";
   align-items: center;
   gap: 0 var(--space-4);
   /* A faint aura from the avatar's corner. */
@@ -672,6 +670,13 @@ article.project-page > .back {
     var(--aura-faint),
     transparent 70%
   );
+}
+
+.project-head[data-placeholder-controls] {
+  grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
+  grid-template-areas:
+    "icon title run ide more"
+    "icon kind kind kind kind";
 }
 
 .project-head .project-icon {
@@ -849,7 +854,7 @@ article.project-page > .back {
 /* A narrower pane: the actions move under the title and its line, as the
    title would otherwise get only a sliver beside them. */
 @container (max-width: 50rem) {
-  .project-head {
+  .project-head[data-placeholder-controls] {
     grid-template-columns: var(--project-icon-size) auto auto auto minmax(
         0,
         1fr
@@ -887,8 +892,8 @@ article.project-page > .back {
     position: sticky;
     z-index: 21;
     inset-block-start: 0;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "title run";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "title";
     border-block-end: 1px solid var(--glass-edge);
   }
 
@@ -896,9 +901,20 @@ article.project-page > .back {
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas:
       "icon badge"
+      "icon kind";
+    margin-block-start: calc(-1 * var(--space-2));
+  }
+
+  .project-head[data-placeholder-controls] .project-head-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title run";
+  }
+
+  .project-head[data-placeholder-controls] .project-head-extra {
+    grid-template-areas:
+      "icon badge"
       "icon kind"
       "actions actions";
-    margin-block-start: calc(-1 * var(--space-2));
   }
 
   .project-head .project-icon.large {

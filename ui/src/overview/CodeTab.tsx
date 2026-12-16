@@ -1,8 +1,9 @@
-// «Код»: where the project's code is and what is beside it. A file view comes
-// later; until then the tab says so and offers the IDE.
+// «Код»: where the project's code is and what is beside it.
+import { Show } from "solid-js";
 import { linkedWorktreeCount, type Project } from "../data/projects-source";
 import { OpenIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
+import { showPlaceholderControls } from "../shell/placeholder-controls";
 import { strings } from "../strings";
 import { TabPanel } from "./TabPanel";
 
@@ -31,16 +32,18 @@ export function CodeTab(props: { project: Project }) {
         </div>
       </dl>
       <p class="muted">{text.later}</p>
-      <div class="tab-actions">
-        <button
-          type="button"
-          class="ov-button"
-          onClick={() => notice.say(strings.shell.later.ide)}
-        >
-          <OpenIcon />
-          {strings.shell.header.openIde}
-        </button>
-      </div>
+      <Show when={showPlaceholderControls}>
+        <div class="tab-actions">
+          <button
+            type="button"
+            class="ov-button"
+            onClick={() => notice.say(strings.shell.later.ide)}
+          >
+            <OpenIcon />
+            {strings.shell.header.openIde}
+          </button>
+        </div>
+      </Show>
     </TabPanel>
   );
 }

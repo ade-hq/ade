@@ -1,11 +1,12 @@
 // The app's sections: a rail on a wide window, a drawer from the menu button
 // on narrower ones. Both hold the same links, the system state and the owner.
-import { For, createEffect, useContext } from "solid-js";
+import { For, Show, createEffect, useContext } from "solid-js";
 import { CoreSystemState } from "../core/CoreStatus";
 import { ProjectsSourceContext } from "../data/projects-source";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
 import { useNotice } from "./notice";
+import { showPlaceholderControls } from "./placeholder-controls";
 import type { RailEntry, Section } from "./section-list";
 
 const text = strings.shell;
@@ -68,20 +69,22 @@ function SystemFooter() {
         <span class="state-dot" aria-hidden="true" />
         {text.system}
       </p>
-      <button
-        type="button"
-        class="user-row"
-        onClick={() => notice.say(text.later.profile)}
-      >
-        <span class="user-avatar" aria-hidden="true">
-          {text.user.slice(0, 1)}
-        </span>
-        <span class="user-text">
-          <span class="user-name">{text.user}</span>
-          <span class="user-hint">{text.userHint}</span>
-        </span>
-        <ChevronDown />
-      </button>
+      <Show when={showPlaceholderControls}>
+        <button
+          type="button"
+          class="user-row"
+          onClick={() => notice.say(text.later.profile)}
+        >
+          <span class="user-avatar" aria-hidden="true">
+            {text.user.slice(0, 1)}
+          </span>
+          <span class="user-text">
+            <span class="user-name">{text.user}</span>
+            <span class="user-hint">{text.userHint}</span>
+          </span>
+          <ChevronDown />
+        </button>
+      </Show>
     </div>
   );
 }

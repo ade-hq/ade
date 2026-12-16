@@ -1095,8 +1095,6 @@ test.describe("Frame keyboard at 1440px", () => {
     const names = reached.map((entry) => entry.name);
     const expected = [
       "input:search",
-      "Голосовой ввод",
-      "Уведомления: есть новые",
       "Проекты",
       "Агенты",
       "Обзор",
@@ -1108,7 +1106,13 @@ test.describe("Frame keyboard at 1440px", () => {
     const positions = expected.map((name) => names.indexOf(name));
     expect(positions, `Tab order ${names.join(" | ")}`).not.toContain(-1);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
-    expect(names.some((name) => name.includes("Владелец"))).toBe(true);
+    await expect(
+      page.getByRole("button", { name: "Голосовой ввод" }),
+    ).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Уведомления: есть новые" }),
+    ).toBeHidden();
+    await expect(page.locator(".user-row")).toBeHidden();
     expect(
       reached.filter((entry) => !entry.ring).map((entry) => entry.name),
       "controls without a focus ring",

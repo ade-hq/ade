@@ -1,5 +1,5 @@
 // The project page's header: icon, name with its state, where it lives, and
-// the project's actions. The actions do nothing yet and say so when pressed.
+// its default branch.
 import { Show, onSettled } from "solid-js";
 import {
   isActiveProject,
@@ -11,6 +11,7 @@ import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
 import { MoreIcon, OpenIcon, PlayIcon } from "./icons";
 import { useNotice } from "./notice";
+import { showPlaceholderControls } from "./placeholder-controls";
 import { measureSticky } from "./sticky";
 
 const text = strings.shell;
@@ -49,7 +50,10 @@ export function ProjectHeader(props: { project: Project }) {
     if (head) measureSticky(head, "--project-head-block-size");
   });
   return (
-    <div class="project-head">
+    <div
+      class="project-head"
+      data-placeholder-controls={showPlaceholderControls ? "" : undefined}
+    >
       <div class="project-head-main" ref={(element) => (head = element)}>
         <div class="project-head-title">
           <h2
@@ -61,14 +65,16 @@ export function ProjectHeader(props: { project: Project }) {
           </h2>
           <StateBadge project={props.project} />
         </div>
-        <button
-          type="button"
-          class="ov-button project-head-run"
-          onClick={() => notice.say(text.later.run)}
-        >
-          <PlayIcon />
-          {text.header.run}
-        </button>
+        <Show when={showPlaceholderControls}>
+          <button
+            type="button"
+            class="ov-button project-head-run"
+            onClick={() => notice.say(text.later.run)}
+          >
+            <PlayIcon />
+            {text.header.run}
+          </button>
+        </Show>
       </div>
       <div class="project-head-extra">
         <ProjectIcon name={props.project.name} large />
@@ -90,24 +96,26 @@ export function ProjectHeader(props: { project: Project }) {
             {branch()}
           </span>
         </p>
-        <div class="project-head-actions">
-          <button
-            type="button"
-            class="ov-button project-head-ide"
-            onClick={() => notice.say(text.later.ide)}
-          >
-            <OpenIcon />
-            {text.header.openIde}
-          </button>
-          <button
-            type="button"
-            class="icon-button project-head-more"
-            aria-label={text.header.more}
-            onClick={() => notice.say(text.later.more)}
-          >
-            <MoreIcon />
-          </button>
-        </div>
+        <Show when={showPlaceholderControls}>
+          <div class="project-head-actions">
+            <button
+              type="button"
+              class="ov-button project-head-ide"
+              onClick={() => notice.say(text.later.ide)}
+            >
+              <OpenIcon />
+              {text.header.openIde}
+            </button>
+            <button
+              type="button"
+              class="icon-button project-head-more"
+              aria-label={text.header.more}
+              onClick={() => notice.say(text.later.more)}
+            >
+              <MoreIcon />
+            </button>
+          </div>
+        </Show>
       </div>
     </div>
   );
