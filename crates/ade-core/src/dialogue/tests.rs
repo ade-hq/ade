@@ -574,7 +574,7 @@ fn scoped_codex_approval_survives_a_hooks_file_rewrite() {
     let flags = codex_hooks::session_flags(data);
     let definitions = codex_hooks::ade_document(data);
     assert_eq!(flags.len(), 4);
-    for (args, (event, _, _)) in flags.chunks_exact(2).zip(codex_hooks::EVENTS) {
+    for (args, (event, _, _)) in flags.as_chunks::<2>().0.iter().zip(codex_hooks::EVENTS) {
         assert_eq!(args[0], "-c");
         let parsed: toml::Table = toml::from_str(&args[1]).unwrap();
         assert_eq!(
