@@ -964,7 +964,19 @@ test("a keyboard move reveals the card past the column cut and keeps its opener"
   await expect(
     source.getByRole("button", { name: "To do", exact: true }),
   ).toBeFocused();
+
+  // A throttled frame must not delay the reveal after the core accepts the move.
+  const resumeFrames = await page.evaluateHandle(() => {
+    const requestFrame = window.requestAnimationFrame;
+    window.requestAnimationFrame = () => 0;
+    return () => {
+      window.requestAnimationFrame = requestFrame;
+    };
+  });
   await page.keyboard.press("Enter");
+  await expect(
+    page.locator(".built-in-board").getByText("Task moved.", { exact: true }),
+  ).toHaveCount(1);
 
   const moved = toDo.locator('[data-board-card="PAY-1"]');
   const opener = moved.getByRole("button", { name: /^PAY-1 / });
@@ -974,6 +986,7 @@ test("a keyboard move reveals the card past the column cut and keeps its opener"
     "PAY-1",
   );
   await expect(moved.getByRole("button", { name: "Move PAY-1" })).toBeFocused();
+  await resumeFrames.evaluate((resume) => resume());
   await page.keyboard.press("Shift+Tab");
   await expect(opener).toBeFocused();
   await page.keyboard.press("Enter");
