@@ -756,9 +756,22 @@ try {
 } finally {
   db.close();
 }
+const { tasks: openTasks } = await owner("task.list", {
+  project_id,
+  state: "open",
+});
+const fullTeam = (await roles()).map((entry) => ({
+  terminal: entry.terminal_id,
+  heldKeys: openTasks
+    .filter((task) => task.holder?.holder.role_id === entry.id)
+    .map((task) => task.key),
+}));
+if (!fullTeam.some((entry) => entry.heldKeys.length > 0))
+  throw new Error("The full Team fixture has no held tasks");
 await mkdir(join(output, "lan"), { recursive: true });
 await save(join(output, "lan", "display-pass-ready"), {
   sandbox: project.name,
+  fullTeam,
   key,
   title,
   question,

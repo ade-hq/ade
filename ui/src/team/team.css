@@ -2218,6 +2218,10 @@ textarea.role-input {
     align-items: center;
   }
 
+  .roster-item > :is(.roster-task, .roster-launch) {
+    grid-column: 1 / -1;
+  }
+
   .roster-columns {
     margin-inline-end: calc(var(--touch-target) + var(--space-2));
   }

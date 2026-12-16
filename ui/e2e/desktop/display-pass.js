@@ -187,7 +187,42 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       );
     }
   }
-  await capture("full-team", ".roster-table[data-live]");
+  const fullTeamSelector = ".roster-table[data-live]";
+  const fullTeam = await requireView(fullTeamSelector);
+  const rows = await until("the full Team roster and its held tasks", () => {
+    const items = all(".roster-item", fullTeam).filter(shown);
+    if (items.length !== fixture.fullTeam.length) return null;
+    return fixture.fullTeam.every(({ terminal, heldKeys }) => {
+      const row = items.find((item) =>
+        item.querySelector(`[data-opener="roster:${terminal}"]`),
+      );
+      if (!row) return false;
+      const key = row.querySelector(".roster-task .roster-task-key");
+      return heldKeys.length
+        ? shown(key) && heldKeys.includes(text(key))
+        : !key;
+    })
+      ? items
+      : null;
+  });
+  await document.fonts.ready;
+  for (const row of rows) {
+    const taskLine = row.querySelector(".roster-task");
+    if (taskLine) {
+      const style = getComputedStyle(taskLine);
+      const lineHeight =
+        parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+      if (
+        taskLine.clientHeight >
+        4 * lineHeight + parseFloat(style.paddingBottom)
+      )
+        throw new Error(`full-team task exceeds four lines: ${text(taskLine)}`);
+    }
+    // A phone card has additional lines for the account, model and state.
+    if (row.getBoundingClientRect().height > 192)
+      throw new Error(`full-team role row is too tall: ${text(row)}`);
+  }
+  await capture("full-team", fullTeamSelector);
   await projectPanel(labels.overview);
   await until("the PM's question", () =>
     all(".ov-question").find(
