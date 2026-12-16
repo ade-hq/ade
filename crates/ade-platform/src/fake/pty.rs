@@ -195,9 +195,13 @@ impl PtySystem for FakePty {
             std::thread::sleep(delay);
         }
         // The reader's gate opens as the last step, after the trace events and the return value
-        // (1.4, decision 24): the child's output waits until `spawn` returns.
+        // (1.4, decision 24): the child's output waits until `spawn` returns. It opens without a
+        // wake. A wake here readies the reader while this thread is still inside `spawn`, and
+        // Windows boosts a thread released from a wait, so the reader can preempt this thread and
+        // call the sink before the caller's next statement (seen on hosted Windows). The reader
+        // finds the open gate at its own next look, within the world's 50 ms poll, or at the next
+        // change of the world.
         term(&mut inst.world.lock(), unit).spawn_returned = true;
-        inst.world.notify();
         Ok(child)
     }
 }
