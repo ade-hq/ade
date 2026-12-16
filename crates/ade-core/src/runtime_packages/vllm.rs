@@ -8,8 +8,8 @@ use super::{Failure, PackagePin};
 #[cfg(test)]
 mod tests;
 
-pub const PROFILE: &str = "vllm-rocm101-linux-x86_64";
-pub const VERSION: &str = "0.35.0+rocm101";
+pub const PROFILE: &str = "vllm-rocm100-linux-x86_64";
+pub const VERSION: &str = "0.34.0+rocm100";
 pub const ENTRYPOINT: &str = "bin/ade-vllm";
 pub const MIN_GLIBC: (u16, u16) = (2, 35);
 

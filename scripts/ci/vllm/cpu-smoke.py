@@ -8,12 +8,13 @@ from tempfile import TemporaryDirectory
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from vllm import LLM, SamplingParams, TokensPrompt
+from vllm import LLM, SamplingParams, TokensPrompt, __version__
 from vllm.platforms import current_platform
 
 
 def main(output):
-    if not current_platform.is_cpu() or torch.version.cuda or torch.version.hip:
+    if (__version__ != "0.34.0+cpu" or not current_platform.is_cpu()
+            or torch.version.cuda or torch.version.hip):
         raise RuntimeError("Expected the native vLLM and Torch CPU builds")
     torch.manual_seed(271)
     with TemporaryDirectory() as directory:
@@ -29,7 +30,9 @@ def main(output):
         )
         if len(results) != 1 or len(results[0].outputs[0].token_ids) != 1:
             raise RuntimeError("CPU smoke did not generate one token")
-    Path(output).write_text(json.dumps({"torch": torch.__version__, "generated_tokens": 1}) + "\n")
+    Path(output).write_text(json.dumps({
+        "vllm": __version__, "torch": torch.__version__, "generated_tokens": 1,
+    }) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

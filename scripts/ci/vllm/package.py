@@ -15,46 +15,55 @@ from urllib.parse import quote, unquote, urlsplit
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-PROFILE = "vllm-rocm101-linux-x86_64"
-VERSION = "0.35.0+rocm101"
-WHEEL_INDEX = "https://wheels.vllm.ai/rocm/4cc0dd4cb95e7cbe783e2532778520cfda95b914/rocm101"
+PROFILE = "vllm-rocm100-linux-x86_64"
+VERSION = "0.34.0+rocm100"
+WHEEL_INDEX = "https://wheels.vllm.ai/rocm/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/rocm100"
 AMD_INDEX = "https://stable.repo.amd.com/rocm/whl-next"
 PYTHON = {
-    "filename": "cpython-3.14.11+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
-    "sha256": "af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19",
+    "filename": "cpython-3.12.16+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+    "sha256": "482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad",
 }
 PYTHON["url"] = (
     "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/"
     + quote(PYTHON["filename"])
 )
 ROCM = {
-    "filename": "rocm-10.1.0.tar.gz",
-    "url": f"{AMD_INDEX}/rocm/rocm-10.1.0.tar.gz",
-    "sha256": "e6616e62ebd1324031681e6e59349d46ee4f143a8d8f4f901a91c35c993041fc",
+    "filename": "rocm-10.0.0.tar.gz",
+    "url": f"{AMD_INDEX}/rocm/rocm-10.0.0.tar.gz",
+    "sha256": "65b5982249612a310135f5e061b9f28909e8ad718a1ddb3f1abba92298b7216b",
 }
 SETUPTOOLS = {
+    "name": "setuptools",
+    "version": "79.0.1",
+    "backend": "setuptools.build_meta",
     "filename": "setuptools-79.0.1-py3-none-any.whl",
     "url": "https://files.pythonhosted.org/packages/0d/6d/b4752b044bf94cb802d88a888dc7d288baaf77d7910b7dedda74b5ceea0c/setuptools-79.0.1-py3-none-any.whl",
     "sha256": "e147c0549f27767ba362f9da434eab9c5dc0045d5304feb602a0af001089fc51",
 }
+LOCK_INPUTS = {"python": PYTHON, "rocm_metapackage_sdist": ROCM, "rocm_build_backend": SETUPTOOLS}
+SELECTION_REASON = (
+    "vLLM 0.35.0 ROCm publishes a CPython 3.14 wheel whose exact Quark pin requires Python <3.14. "
+    "The official 0.34.0 ROCm 10.0 wheel targets CPython 3.12, which satisfies that Quark pin."
+)
 ROCM_PACKAGES = {
     "vllm": VERSION,
-    "torch": "2.13.0+rocm10.1.0",
-    "torchvision": "0.28.0+rocm10.1.0",
-    "torchaudio": "2.11.0.3+rocm10.1.0",
-    "triton": "3.8.0+git669b31ac.rocm10.1.0",
-    "amd-aiter": "0.1.30.post2",
-    "amdsmi": "27.1.0+7da43026",
-    "flash-attn": "2.8.4",
-    "rocm": "10.1.0",
-    "rocm-sdk-core": "10.1.0",
-    "rocm-sdk-libraries": "10.1.0",
+    "torch": "2.13.0+rocm10.0.0",
+    "torchvision": "0.28.0+rocm10.0.0",
+    "torchaudio": "2.11.0+rocm10.0.0",
+    "triton": "3.8.0+git669b31ac",
+    "amd-aiter": "0.1.28.post1",
+    "amd-quark": "0.12.post1",
+    "amdsmi": "27.0.0+6b0e43f3",
+    "flash-attn": "2.8.3",
+    "rocm": "10.0.0",
+    "rocm-sdk-core": "10.0.0",
+    "rocm-sdk-libraries": "10.0.0",
 }
 CPU = {
-    "filename": "vllm-0.35.0+cpu-cp38-abi3-manylinux_2_39_x86_64.whl",
-    "sha256": "e4f71bdf01b433772c7b10f7bc4134e47ffba5f0ebe6a5eb6e9b39a3f5e0cc56",
+    "filename": "vllm-0.34.0+cpu-cp38-abi3-manylinux_2_39_x86_64.whl",
+    "sha256": "47fc0adfbbb00168d5a755b08a4b5fbde7e180c91c0a065221e7a253b8bbb5ff",
 }
-CPU["url"] = "https://github.com/vllm-project/vllm/releases/download/v0.35.0/" + quote(CPU["filename"])
+CPU["url"] = "https://github.com/vllm-project/vllm/releases/download/v0.34.0/" + quote(CPU["filename"])
 ORIGINS = {
     "files.pythonhosted.org", "github.com", "wheels.vllm.ai",
     "stable.repo.amd.com", "raw.githubusercontent.com",
@@ -116,7 +125,7 @@ def bootstrap(work, runtime):
     with tarfile.open(source) as archive:
         archive.extractall(runtime, filter="data")
     source.unlink()
-    python = runtime / "python/bin/python3.14"
+    python = runtime / "python/bin/python3.12"
     builder = work / "builder"
     run(python, "-I", "-m", "venv", builder)
     return builder / "bin/python"
@@ -129,7 +138,7 @@ def rocm_metawheel(python, work, wheelhouse):
     build_env = dict(os.environ, SOURCE_DATE_EPOCH="1700000000", ROCM_SDK_TARGET_FAMILY="gfx1100")
     pip(python, "wheel", "--no-index", "--no-build-isolation", "--no-deps",
         "--wheel-dir", wheelhouse, source, env=build_env)
-    return wheelhouse / "rocm-10.1.0-py3-none-any.whl"
+    return wheelhouse / "rocm-10.0.0-py3-none-any.whl"
 
 
 def metadata(wheel):
@@ -165,8 +174,8 @@ def validate_stack(entries):
             raise ValueError(f"Expected {name}=={version} in the ROCm wheelhouse")
     for arch in ("gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101",
                  "gfx1200", "gfx1201", "gfx1150", "gfx1151"):
-        if versions.get(f"rocm-sdk-device-{arch}") != "10.1.0":
-            raise ValueError(f"Missing ROCm 10.1.0 device wheel for {arch}")
+        if versions.get(f"rocm-sdk-device-{arch}") != "10.0.0":
+            raise ValueError(f"Missing ROCm 10.0.0 device wheel for {arch}")
     if any(name.startswith(("nvidia-", "cuda-")) for name in versions):
         raise ValueError("Unexpected CUDA distribution in the ROCm wheelhouse")
 
@@ -175,14 +184,14 @@ def discover(python, work, wheelhouse, output, rocm_wheel):
     # Prefer the tagged upstream wheels for native vLLM dependencies even when
     # PyPI contains another wheel with the same public version.
     pinned = [
-        ("vllm", "vllm-0.35.0%2Brocm101-cp314-cp314-manylinux_2_34_x86_64.whl"),
-        ("torch", "torch-2.13.0%2Brocm10.1.0-cp314-cp314-manylinux_2_34_x86_64.whl"),
-        ("triton", "triton-3.8.0%2Bgit669b31ac.rocm10.1.0-cp314-cp314-manylinux_2_27_x86_64.whl"),
-        ("amd-aiter", "amd_aiter-0.1.30.post2-cp314-cp314-manylinux_2_34_x86_64.whl"),
-        ("amdsmi", "amdsmi-27.1.0%2B7da43026-py3-none-any.whl"),
-        ("flash-attn", "flash_attn-2.8.4-cp314-cp314-manylinux_2_34_x86_64.whl"),
+        ("vllm", "vllm-0.34.0%2Brocm100-cp312-cp312-manylinux_2_34_x86_64.whl"),
+        ("torch", "torch-2.13.0%2Brocm10.0.0-cp312-cp312-manylinux_2_34_x86_64.whl"),
+        ("triton", "triton-3.8.0%2Bgit669b31ac-cp312-cp312-manylinux_2_35_x86_64.whl"),
+        ("amd-aiter", "amd_aiter-0.1.28.post1-cp312-cp312-manylinux_2_34_x86_64.whl"),
+        ("amdsmi", "amdsmi-27.0.0%2B6b0e43f3-py3-none-any.whl"),
+        ("flash-attn", "flash_attn-2.8.3-cp312-cp312-manylinux_2_34_x86_64.whl"),
     ]
-    wheel_base = WHEEL_INDEX.removesuffix("/rocm101") + "/rocm101-wheels"
+    wheel_base = WHEEL_INDEX.removesuffix("/rocm100") + "/rocm100-wheels"
     report = work / "resolution.json"
     pip(python, "install", "--dry-run", "--ignore-installed", "--report", report,
         "--no-cache-dir", "--only-binary=:all:", "--index-url", "https://pypi.org/simple",
@@ -207,6 +216,7 @@ def discover(python, work, wheelhouse, output, rocm_wheel):
     validate_stack(entries)
     dump(output / "candidate-wheel-lock.json", {
         "schema_version": 1, "profile": PROFILE,
+        "selection_reason": SELECTION_REASON, "inputs": LOCK_INPUTS,
         "wheels": sorted(entries, key=lambda entry: entry["name"]),
     })
 
@@ -218,6 +228,8 @@ def setuptools_requirement():
 def wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, lock):
     if (lock["schema_version"], lock["profile"]) != (1, PROFILE):
         raise ValueError("Unknown vLLM wheel lock format or profile")
+    if lock["inputs"] != LOCK_INPUTS or lock["selection_reason"] != SELECTION_REASON:
+        raise ValueError("The reviewed lock must match the pinned packaging inputs")
     entries = lock["wheels"]
     validate_stack(entries)
     requirements = work / "requirements.txt"
@@ -239,7 +251,7 @@ def wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, lock):
         f"{entry['name']}{'[libraries]' if entry['name'] == 'rocm' else ''}"
         f"=={entry['version']} --hash=sha256:{entry['sha256']}\n" for entry in entries
     ), encoding="utf-8")
-    site = runtime / "python/lib/python3.14/site-packages"
+    site = runtime / "python/lib/python3.12/site-packages"
     pip(python, "install", "--no-index", "--only-binary=:all:", "--require-hashes",
         "--find-links", wheelhouse, "--target", site, "--no-compile", "-r", requirements)
     # pip-generated console scripts have the builder's absolute shebang.
@@ -264,11 +276,11 @@ def write_notices(runtime, site, entries):
     if not python_notices:
         raise ValueError("Standalone Python licence notices missing")
     inventory = [{
-        "name": "cpython", "version": "3.14.11+20261215",
+        "name": "cpython", "version": "3.12.16+20261215",
         "license": "Python-2.0", "notice_paths": sorted(python_notices),
     }]
     components = [{
-        "type": "application", "name": "CPython", "version": "3.14.11+20261215",
+        "type": "application", "name": "CPython", "version": "3.12.16+20261215",
         "hashes": [{"alg": "SHA-256", "content": PYTHON["sha256"]}],
         "licenses": [{"expression": "Python-2.0"}],
     }]
@@ -389,8 +401,7 @@ def main():
     lock = json.loads((HERE / "wheel-lock.json").read_text(encoding="utf-8"))
     site = wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, lock)
     write_notices(runtime, site, lock["wheels"])
-    dump(runtime / "notices/sources.json", {"python": PYTHON, "rocm": ROCM, "setuptools": SETUPTOOLS,
-                                           "wheel_lock": lock})
+    dump(runtime / "notices/sources.json", lock)
     shutil.rmtree(wheelhouse)
     shutil.rmtree(python.parent.parent)
     assemble_archive(runtime, output)
