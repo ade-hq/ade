@@ -246,7 +246,20 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       )
         throw new Error(`${selector} must be sticky with an opaque background`);
     }
-    await requireView(".project-head-extra .state-badge");
+    await requireView(".project-head-extra > .state-badge");
+    const status = await requireView(".project-head-kind");
+    await document.fonts.ready;
+    const branch = status.lastElementChild;
+    if (
+      !text(branch).endsWith("main") ||
+      status.scrollWidth > status.clientWidth + 1 ||
+      status.scrollHeight > status.clientHeight + 1 ||
+      branch.getBoundingClientRect().bottom >
+        status.getBoundingClientRect().bottom + 1
+    )
+      throw new Error(
+        "the phone project status and main branch must fit without an ellipsis",
+      );
   }
   if (width >= 1024 && !visible("#projects"))
     throw new Error("the project list is closed at desktop width");

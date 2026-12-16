@@ -72,12 +72,12 @@ export function ProjectHeader(props: { project: Project }) {
       </div>
       <div class="project-head-extra">
         <ProjectIcon name={props.project.name} large />
+        <StateBadge project={props.project} />
         <p class="project-head-kind" title={subtitle()}>
           {/* Read with the line, as the tooltip shows it. */}
           <span class="visually-hidden" translate="no">
             {props.project.path} ·{" "}
           </span>
-          <StateBadge project={props.project} />{" "}
           {/* The space after each separator counts only on a phone, where
               the line is plain text and may break there. */}
           <span class="project-head-part">
