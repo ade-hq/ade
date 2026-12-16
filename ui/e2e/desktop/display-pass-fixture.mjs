@@ -287,6 +287,65 @@ const { task } = await owner("task.create", {
 });
 const key = task.key;
 const run = (role, ...words) => command(role, words);
+async function dispatchReturnedRole(task, recipient, purpose) {
+  const role = team[recipient];
+  const previous = (await terminals()).find(
+    (tab) => tab.id === role.terminal_id,
+  );
+  const result = await run(
+    "lead",
+    "task",
+    "dispatch",
+    task.key,
+    "--to",
+    recipient,
+    "--for",
+    purpose,
+  );
+  const queued = result.queued_dispatch;
+  if (!previous || queued?.state !== "queued" || result.assignment_id)
+    throw new Error(
+      `${task.key} queued dispatch has an unexpected generation or assignment`,
+    );
+
+  if (["starting", "running"].includes(previous.state)) {
+    try {
+      await owner("agent.stop", {
+        role_id: role.id,
+        expect_generation: previous.generation,
+        stop_now: true,
+      });
+    } catch (error) {
+      // The new generation may already be admitted after a natural turn end.
+      if (error.message !== "agent.stop refused: generation_mismatch")
+        throw error;
+    }
+  }
+  await until(`${task.key} assignment to resumed ${recipient}`, async () => {
+    const detail = await owner("task.get", { task: { task_id: task.id } });
+    const entry = detail.task.queued_dispatches.find(
+      (dispatch) => dispatch.op_id === queued.op_id,
+    );
+    if (entry && !["queued", "admitted"].includes(entry.state))
+      throw new Error(
+        `${task.key} dispatch settled as ${entry.state}: ${JSON.stringify(entry.error)}`,
+      );
+    if (
+      entry?.state !== "admitted" ||
+      detail.task.holder?.holder.role_id !== role.id ||
+      detail.task.holder?.assignment_id !== entry.assignment_id
+    )
+      return false;
+    return (await terminals()).some(
+      (tab) =>
+        tab.id === previous.id &&
+        tab.generation === previous.generation + 1 &&
+        tab.state === "running" &&
+        tab.agent?.session_mode === "resume" &&
+        tab.agent.session.verification === "verified",
+    );
+  });
+}
 if (task.holder?.holder.role_id !== team.pm.id)
   throw new Error("Owner task creation did not assign planning to the PM");
 await run("pm", "task", "dispatch", key, "--to", "lead", "--for", "lead");
@@ -366,16 +425,6 @@ async function handIn(message) {
 }
 async function approveReview(head) {
   await run(
-    "lead",
-    "task",
-    "dispatch",
-    key,
-    "--to",
-    "reviewer",
-    "--for",
-    "review",
-  );
-  await run(
     "reviewer",
     "review",
     "submit",
@@ -390,10 +439,20 @@ async function approveReview(head) {
   );
 }
 const first = await handIn("Implement reset");
+await run(
+  "lead",
+  "task",
+  "dispatch",
+  key,
+  "--to",
+  "reviewer",
+  "--for",
+  "review",
+);
 await approveReview(first);
 // Redispatch the same task, then hand in a different head so the first
 // approval becomes stale and remains visible in the review history.
-await run("lead", "task", "dispatch", key, "--to", "worker-1", "--for", "work");
+await dispatchReturnedRole(task, "worker-1", "work");
 const head = await handIn("Keep focus after reset");
 const freshCheck = await owner("merge.check", {
   project_id,
@@ -405,6 +464,7 @@ if (
   )?.state !== "fail"
 )
   throw new Error("The previous approval still covers the changed reset file");
+await dispatchReturnedRole(task, "reviewer", "review");
 await approveReview(head);
 
 async function gate(checks) {
@@ -715,16 +775,7 @@ const pending = await until("pending session approval", () =>
   ),
 );
 await run("pm", "task", "dispatch", worst.key, "--to", "lead", "--for", "lead");
-await run(
-  "lead",
-  "task",
-  "dispatch",
-  worst.key,
-  "--to",
-  "worker-1",
-  "--for",
-  "work",
-);
+await dispatchReturnedRole(worst, "worker-1", "work");
 await command("worker-1", ["crash"]);
 const crashed = await until("the crashed worker", async () => {
   const entry = await role("worker-1");

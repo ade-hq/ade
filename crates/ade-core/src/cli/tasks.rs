@@ -375,11 +375,17 @@ impl Command {
                     items(&task, "assignments")
                         .find(|item| item["state"] == "open" && item["parent_id"] == own["id"])
                 });
-                input["assignment_id"] = child
-                    .map_or(&task["holder"]["assignment_id"], |item| &item["id"])
-                    .clone();
-                if input["assignment_id"].is_null() {
-                    return Err(Failure::not_found("The task has no open assignment"));
+                if let Some(child) = child {
+                    input["assignment_id"] = child["id"].clone();
+                } else if let Some(queued) =
+                    items(&task, "queued_dispatches").find(|entry| entry["state"] == "queued")
+                {
+                    input["queued_dispatch_id"] = queued["op_id"].clone();
+                } else {
+                    input["assignment_id"] = task["holder"]["assignment_id"].clone();
+                    if input["assignment_id"].is_null() {
+                        return Err(Failure::not_found("The task has no open assignment"));
+                    }
                 }
             } else if self.op == "task.recall" {
                 if !items(&task, "queued_dispatches")

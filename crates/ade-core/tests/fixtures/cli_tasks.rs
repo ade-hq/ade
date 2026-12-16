@@ -856,7 +856,7 @@ fn task_and_mail_commands_use_the_real_journal() {
         ],
         "ALPHA-1",
     );
-    tab(
+    let queued = tab_json(
         &root,
         "lead",
         &[
@@ -864,6 +864,8 @@ fn task_and_mail_commands_use_the_real_journal() {
         ],
         0,
     );
+    assert_eq!(queued["queued_dispatch"]["state"], "queued");
+    assert!(queued.get("assignment_id").is_none());
     let plain = tab(
         &root,
         "lead",
@@ -871,7 +873,7 @@ fn task_and_mail_commands_use_the_real_journal() {
         0,
     );
     assert!(plain["stdout"].as_str().unwrap().contains("ALPHA-1"));
-    tab(
+    let redispatched = tab_json(
         &root,
         "lead",
         &[
@@ -879,6 +881,7 @@ fn task_and_mail_commands_use_the_real_journal() {
         ],
         0,
     );
+    assert_eq!(redispatched["queued_dispatch"]["state"], "queued");
     let recalled = tab_json(
         &root,
         "lead",
@@ -890,6 +893,11 @@ fn task_and_mail_commands_use_the_real_journal() {
             "An updated brief is needed",
         ],
         0,
+    );
+    assert_eq!(recalled["queued_dispatch"]["state"], "withdrawn");
+    assert_eq!(
+        recalled["queued_dispatch"]["op_id"],
+        redispatched["queued_dispatch"]["op_id"]
     );
     assert_eq!(recalled["task"]["holder"]["purpose"], "lead");
     assert_eq!(
@@ -907,8 +915,8 @@ fn report_review_and_commit_merge_commands() {
     let core = start_core(&root, None);
     let mut owner = core.owner();
     let (repo, project, account, brief) = prepare(&root, &mut owner);
-    start_owner(&mut owner, &project, &account, "pm", "pm");
-    start_owner(&mut owner, &project, &account, "worker", "worker");
+    let pm = start_owner(&mut owner, &project, &account, "pm", "pm");
+    let worker = start_owner(&mut owner, &project, &account, "worker", "worker");
     let source = brief.to_str().unwrap();
     let findings = root.temp.path().join("findings.json");
     fs::write(&findings, "not JSON").unwrap();
@@ -1016,13 +1024,78 @@ fn report_review_and_commit_merge_commands() {
             .unwrap()
             .contains("not_independent")
     );
-    tab_json(
+    owner.call(
+        "control.overage.set",
+        json!({"project_id":project,"account_id":account,"allowed":false}),
+        None,
+    );
+    let retry = tab_json(
         &root,
         "pm",
         &[
             "task", "dispatch", "ALPHA-1", "--to", "worker", "--for", "work",
         ],
         0,
+    );
+    let dispatch = &retry["queued_dispatch"];
+    assert_eq!(dispatch["state"], "queued");
+    assert_eq!(dispatch["attempt"], 2);
+    assert!(retry.get("assignment_id").is_none());
+    owner.call(
+        "agent.stop",
+        json!({
+            "role_id":worker["role"]["id"],
+            "expect_generation":worker["terminal"]["generation"],
+            "stop_now":true
+        }),
+        Some(Uuid::now_v7()),
+    );
+    let card = pending(&mut owner, &project);
+    assert_eq!(card["op"], "task.dispatch");
+    assert_eq!(card["requester"]["role_id"], pm["role"]["id"]);
+    decision(&mut owner, &card["id"], "approve");
+    let next_generation = worker["terminal"]["generation"].as_u64().unwrap() + 1;
+    poll(|| {
+        let detail = owner.call(
+            "task.get",
+            json!({"task":{"task_id":retry["task"]["id"]}}),
+            None,
+        );
+        let settled = detail["task"]["queued_dispatches"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["op_id"] == dispatch["op_id"])?;
+        assert!(
+            matches!(settled["state"].as_str(), Some("queued" | "admitted")),
+            "{settled}"
+        );
+        if settled["state"] != "admitted" {
+            return None;
+        }
+        assert_eq!(
+            detail["task"]["holder"]["holder"]["role_id"],
+            worker["role"]["id"]
+        );
+        assert_eq!(
+            detail["task"]["holder"]["assignment_id"],
+            settled["assignment_id"]
+        );
+        let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
+        tabs["terminals"]
+            .as_array()?
+            .iter()
+            .find(|tab| {
+                tab["id"] == worker["terminal"]["id"]
+                    && tab["generation"] == next_generation
+                    && tab["state"] == "running"
+                    && tab["agent"]["session"]["verification"] == "verified"
+            })
+            .map(|tab| assert_eq!(tab["agent"]["session_mode"], "resume"))
+    });
+    owner.call(
+        "control.overage.set",
+        json!({"project_id":project,"account_id":account,"allowed":true}),
+        None,
     );
     let fix = root.temp.path().join("fixed.md");
     fs::write(&fix, "Updated report\n").unwrap();
