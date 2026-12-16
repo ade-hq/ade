@@ -144,6 +144,7 @@
       "licence": "MIT"
     },
     "variant": "BF16 Safetensors",
+    "engine": "vLLM",
     "context_tokens": 262144,
     "profiles": [
       {
@@ -389,6 +390,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "MXFP4 Safetensors",
+    "engine": "vLLM",
     "context_tokens": 131072,
     "profiles": [
       {
@@ -434,6 +436,7 @@
       "licence": "Apache-2.0"
     },
     "variant": "MXFP4 Safetensors",
+    "engine": "vLLM",
     "context_tokens": 131072,
     "profiles": [
       {

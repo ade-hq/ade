@@ -17,6 +17,14 @@ export function installing(install: Install | null | undefined): boolean {
   );
 }
 
+export function managedFailure(engine: Managed | null | undefined) {
+  return (
+    engine?.install?.failure ??
+    engine?.failure ??
+    (engine?.process.state === "failed" ? engine.process.failure : null)
+  );
+}
+
 function failureText(failure: Failure, size: (bytes: number) => string) {
   return failure.code === "disk_shortage"
     ? text.diskShortage(size(failure.required), size(failure.available))
@@ -36,14 +44,6 @@ export function ManagedOllama(props: {
   const staged = () => props.engine.staged_version;
   const stagedFailed = () => props.engine.staged_failed === true;
   const installed = () => props.engine.installed_version;
-  const failure = () => {
-    const process = props.engine.process;
-    return (
-      install()?.failure ??
-      props.engine.failure ??
-      (process.state === "failed" ? process.failure : null)
-    );
-  };
   const status = () => {
     const transition = props.engine.transition;
     if (transition) return text[transition];
@@ -94,7 +94,7 @@ export function ManagedOllama(props: {
               </p>
             )}
           </Show>
-          <Show when={failure()}>
+          <Show when={managedFailure(props.engine)}>
             {(current) => <p role="alert">{alert(current())}</p>}
           </Show>
         </div>
