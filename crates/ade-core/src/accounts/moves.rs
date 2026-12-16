@@ -16,8 +16,8 @@ use crate::{
     supervisor::{Service, now},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitReading, AccountOverage, HomeLocation,
-            HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
+            AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
+            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
             parse_limit_timestamp,
         },
         common::ErrorCode,
@@ -329,6 +329,90 @@ impl Service {
             }
         }
         self.move_verdict(row.account.limits.clone())
+    }
+
+    /// Recovery's verdict (recovery.md, account eligibility): only a current
+    /// reading that shows room authorizes an unattended launch. Qwen Code has
+    /// no reading that shows room, so its missing reading stays unknown, a
+    /// quota error is full until its reset, and a past reset proves nothing.
+    pub(crate) fn recovery_verdict(&self, row: &AccountRecord) -> LimitVerdict {
+        if row.account.client == AccountClient::QwenCode {
+            return match &row.account.limits {
+                Some(reading) if reading.source == LimitSource::QwenQuotaError => {
+                    let pending = reading.windows.iter().any(|window| {
+                        window
+                            .resets_at
+                            .as_deref()
+                            .and_then(parse_limit_timestamp)
+                            .is_some_and(|reset| reset > now())
+                    });
+                    if pending {
+                        LimitVerdict::Full
+                    } else {
+                        LimitVerdict::Unknown
+                    }
+                }
+                _ => LimitVerdict::Unknown,
+            };
+        }
+        self.move_verdict(row.account.limits.clone())
+    }
+
+    /// The billing route and the sign-in an unattended launch on the saved
+    /// account would use, by the checks a move applies to its target
+    /// (accounts.md 5.3): a usable home, a subscription without overage, a
+    /// verified billing route, and the sign-in the client reports now. `Err`
+    /// carries whether the trouble may pass by itself and the reason code.
+    pub(crate) fn recovery_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        let view = self.account_view(row.clone());
+        if view.home.state != HomeState::Ok {
+            return Err((false, "home"));
+        }
+        if matches!(
+            view.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        ) {
+            return Err((false, "sign_in"));
+        }
+        if !non_metered(row) {
+            return Err((false, "metered"));
+        }
+        if !self.move_billing_verified(row, cwd, billing) {
+            return Err((false, "billing_route"));
+        }
+        let live = match row.account.client {
+            AccountClient::ClaudeCode => Some((self.live_claude_sign_in(row, cwd), "claude.ai")),
+            AccountClient::Codex => Some((
+                super::codex::sign_in_at(
+                    &self.platform,
+                    row,
+                    cwd,
+                    self.accounts.vendor_timeout,
+                    now(),
+                )
+                .unwrap_or_else(|| AccountSignIn {
+                    state: SignInState::Unknown,
+                    ..view.sign_in.clone()
+                }),
+                "chatgpt",
+            )),
+            _ => None,
+        };
+        if let Some((live, method)) = live {
+            match live.state {
+                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+                // No answer from the client: ask again at the next check.
+                SignInState::Unknown => return Err((true, "sign_in_check")),
+                SignInState::SignedIn => return Err((false, "billing_route")),
+                _ => return Err((false, "sign_in")),
+            }
+        }
+        Ok(())
     }
 
     /// The verdict of a stored reading with the move's freshness limit.

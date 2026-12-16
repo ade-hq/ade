@@ -572,6 +572,7 @@ struct Config {
     recovery_confirm_ms: i64,
     recovery_watch_ms: i64,
     recovery_retry_ms: i64,
+    recovery_tick_ms: i64,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -600,6 +601,7 @@ const CONFIG_KEYS: &[&str] = &[
     "recovery_confirm_ms",
     "recovery_watch_ms",
     "recovery_retry_ms",
+    "recovery_tick_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -756,6 +758,7 @@ impl Config {
             recovery_confirm_ms: number("recovery_confirm_ms", 60_000, 1, i64::MAX)?,
             recovery_watch_ms: number("recovery_watch_ms", 600_000, 1, i64::MAX)?,
             recovery_retry_ms: number("recovery_retry_ms", 10_000, 1, i64::MAX)?,
+            recovery_tick_ms: number("recovery_tick_ms", 1_000, 10, 86_400_000)?,
             handover_build: Duration::from_millis(
                 number("handover_build_ms", 30_000, 1, 900_000)? as u64
             ),
@@ -937,6 +940,7 @@ pub(crate) fn run_service(
     service.recovery.confirm_ms = config.recovery_confirm_ms;
     service.recovery.watch_ms = config.recovery_watch_ms;
     service.recovery.retry_ms = config.recovery_retry_ms;
+    service.recovery.tick_ms = config.recovery_tick_ms;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {
@@ -1030,7 +1034,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let mut mail_tick = tokio::time::interval(Duration::from_millis(500));
     mail_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // recovery.md: the native writer's due episodes.
-    let mut recovery_tick = tokio::time::interval(Duration::from_secs(1));
+    let recovery_period = Duration::from_millis(service.recovery.tick_ms.unsigned_abs());
+    let mut recovery_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + recovery_period,
+        recovery_period,
+    );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = loop {
         tokio::select! {

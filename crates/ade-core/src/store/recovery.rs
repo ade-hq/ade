@@ -37,6 +37,8 @@ pub struct RecoveryPolicy {
     pub pm_role_id: Option<String>,
     pub authority: RecoveryAuthority,
     pub revision: u64,
+    /// The assigned duty role while the authority is `duty`.
+    pub duty_role_id: Option<String>,
     pub outside: Option<(AccountClient, String)>,
     pub updated_at: Millis,
 }
@@ -52,6 +54,7 @@ impl RecoveryPolicy {
             pm_role_id: None,
             authority: RecoveryAuthority::None,
             revision: 0,
+            duty_role_id: None,
             outside: None,
             updated_at: at,
         }
@@ -65,10 +68,25 @@ impl RecoveryPolicy {
         }
     }
 
-    /// ADE itself runs this role's recovery.
-    pub fn native(&self) -> bool {
-        self.authority == RecoveryAuthority::Ade
+    /// Who may ask for this role's recovery: ADE's own writer, the assigned
+    /// integrated duty, or nobody. Episodes open only under one of the first two.
+    pub fn writer(&self) -> Option<RecoverySource> {
+        match self.authority {
+            RecoveryAuthority::Ade => Some(RecoverySource::Core),
+            RecoveryAuthority::Duty => Some(RecoverySource::Duty),
+            RecoveryAuthority::None | RecoveryAuthority::Outside => None,
+        }
     }
+}
+
+/// What a generation's own end recorded for recovery (recovery.md, qualifying stops).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryMark {
+    /// An explicit stop, removal or reap admitted for this generation.
+    pub stop: Option<String>,
+    /// The adapter held a verified limit when the generation ended.
+    pub at_limit: bool,
+    pub resets_at: Option<Millis>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +130,7 @@ pub struct Episode {
     pub wait_due_at: Option<Millis>,
     pub wait_started_at: Option<Millis>,
     pub probe: u32,
+    pub checked_at: Option<Millis>,
     pub due_at: Option<Millis>,
     pub deadline_at: Millis,
     pub op_id: Option<String>,
@@ -272,19 +291,64 @@ impl Store {
         )
     }
 
-    /// Crash episodes with an admitted launch opened since `since`.
-    pub(crate) fn crash_episodes_since(
+    /// Crash episodes other than `except` with a launch admitted since `since`:
+    /// the rolling budget counts admissions when they happen, not when the
+    /// episode opened (recovery.md, attempts).
+    pub(crate) fn crash_admissions_since(
         &self,
         role: &str,
         since: Millis,
+        except: Option<&str>,
     ) -> Result<u32, StoreError> {
         let count: i64 = self.connection.query_row(
-            "SELECT count(*) FROM recovery_episodes
-             WHERE role_id = ?1 AND cause = 'crash' AND attempts > 0 AND opened_at >= ?2",
-            params![role, since],
+            "SELECT count(DISTINCT h.episode_id) FROM recovery_history h
+             JOIN recovery_episodes e ON e.id = h.episode_id
+             WHERE h.role_id = ?1 AND h.kind = 'attempt' AND h.at >= ?2 AND e.cause = 'crash'
+               AND (?3 IS NULL OR e.id <> ?3)",
+            params![role, since, except],
             |row| row.get(0),
         )?;
         u32::try_from(count).map_err(|_| StoreError::InvalidData("crash episode count"))
+    }
+
+    /// An explicit stop, removal or reap admitted for this generation: no end
+    /// of it qualifies, whatever came first.
+    pub(crate) fn mark_stop(
+        &self,
+        terminal: &str,
+        generation: u64,
+        reason: &str,
+        at: Millis,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO recovery_marks (terminal_id, generation, stop_reason, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (terminal_id, generation) DO UPDATE
+             SET stop_reason = COALESCE(recovery_marks.stop_reason, excluded.stop_reason)",
+            params![terminal, sqlite_integer(generation)?, reason, at],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn recovery_mark(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<RecoveryMark, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT stop_reason, at_limit, resets_at FROM recovery_marks
+             WHERE terminal_id = ?1 AND generation = ?2",
+            params![terminal, sqlite_integer(generation)?],
+            |row| {
+                Ok(RecoveryMark {
+                    stop: row.get(0)?,
+                    at_limit: row.get(1)?,
+                    resets_at: row.get(2)?,
+                })
+            },
+        )?
+        .unwrap_or_default())
     }
 
     /// Failed episodes whose owner notification was allocated and not yet delivered.
@@ -380,6 +444,7 @@ impl Store {
             pm_role_id: policy.pm_role_id,
             authority: policy.authority,
             revision: policy.revision,
+            duty_role_id: policy.duty_role_id,
             state: match open.as_ref().map(|episode| episode.state) {
                 Some(EpisodeState::Waiting) => RecoveryState::Waiting,
                 Some(EpisodeState::Starting) => RecoveryState::Starting,
@@ -401,6 +466,25 @@ impl Store {
             last,
         }))
     }
+}
+
+/// The adapter held a verified limit when this generation ended; written in
+/// the generation's end transaction, before the adapter's end clears it.
+pub(super) fn put_limit_mark(
+    connection: &Connection,
+    terminal: &str,
+    generation: u64,
+    resets_at: Option<Millis>,
+    at: Millis,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO recovery_marks (terminal_id, generation, at_limit, resets_at, recorded_at)
+         VALUES (?1, ?2, 1, ?3, ?4)
+         ON CONFLICT (terminal_id, generation) DO UPDATE
+         SET at_limit = 1, resets_at = excluded.resets_at",
+        params![terminal, sqlite_integer(generation)?, resets_at, at],
+    )?;
+    Ok(())
 }
 
 pub(super) fn put(connection: &Connection, write: &RecoveryWrite<'_>) -> Result<(), StoreError> {
@@ -426,14 +510,14 @@ fn put_policy(connection: &Connection, policy: &RecoveryPolicy) -> Result<(), St
     };
     connection.execute(
         "INSERT INTO role_recovery (role_id, on_reboot, on_reset, on_crash, armed_at, pm_role_id,
-             authority, revision, outside_client, outside_session, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             authority, revision, outside_client, outside_session, updated_at, duty_role_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (role_id) DO UPDATE SET on_reboot = excluded.on_reboot,
              on_reset = excluded.on_reset, on_crash = excluded.on_crash,
              armed_at = excluded.armed_at, pm_role_id = excluded.pm_role_id,
              authority = excluded.authority, revision = excluded.revision,
              outside_client = excluded.outside_client, outside_session = excluded.outside_session,
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at, duty_role_id = excluded.duty_role_id",
         params![
             policy.role_id,
             policy.on_reboot,
@@ -446,6 +530,7 @@ fn put_policy(connection: &Connection, policy: &RecoveryPolicy) -> Result<(), St
             client,
             session,
             policy.updated_at,
+            policy.duty_role_id,
         ],
     )?;
     Ok(())
@@ -462,9 +547,9 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
              current_generation, cause, state, revision, attempts, session_client, session_id,
              account_id, wait_reason, wait_due_at, wait_started_at, probe, due_at, deadline_at,
              op_id, target_generation, confirmed_at, reason, mail_id, notice_id, notified_at,
-             opened_at, closed_at)
+             opened_at, closed_at, checked_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
          ON CONFLICT (id) DO UPDATE SET current_generation = excluded.current_generation,
              state = excluded.state, attempts = excluded.attempts,
              session_client = excluded.session_client, session_id = excluded.session_id,
@@ -474,7 +559,8 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
              target_generation = excluded.target_generation,
              confirmed_at = excluded.confirmed_at, reason = excluded.reason,
              mail_id = excluded.mail_id, notice_id = excluded.notice_id,
-             notified_at = excluded.notified_at, closed_at = excluded.closed_at",
+             notified_at = excluded.notified_at, closed_at = excluded.closed_at,
+             checked_at = excluded.checked_at",
         params![
             episode.id,
             episode.project_id,
@@ -504,6 +590,7 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
             episode.notified_at,
             episode.opened_at,
             episode.closed_at,
+            episode.checked_at,
         ],
     )?;
     Ok(())
@@ -577,6 +664,7 @@ fn policy(row: &Row<'_>) -> Result<RecoveryPolicy, StoreError> {
         pm_role_id: row.get("pm_role_id")?,
         authority: from_text(row, "authority")?,
         revision: unsigned(row.get("revision")?)?,
+        duty_role_id: row.get("duty_role_id")?,
         outside: client.zip(session),
         updated_at: row.get("updated_at")?,
     })
@@ -605,6 +693,7 @@ fn episode(row: &Row<'_>) -> Result<Episode, StoreError> {
         wait_due_at: row.get("wait_due_at")?,
         wait_started_at: row.get("wait_started_at")?,
         probe: row.get("probe")?,
+        checked_at: row.get("checked_at")?,
         due_at: row.get("due_at")?,
         deadline_at: row.get("deadline_at")?,
         op_id: row.get("op_id")?,

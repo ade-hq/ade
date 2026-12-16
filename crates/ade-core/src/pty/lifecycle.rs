@@ -1154,6 +1154,9 @@ impl Manager {
         }
         let at = now();
         let mut captured = None;
+        // recovery.md: the generation's own verified limit decides reset
+        // recovery; the adapter's end below clears it.
+        let mut limited = None;
         if let Some(mut adapter) = store
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
@@ -1188,6 +1191,18 @@ impl Manager {
                 }
             }
             captured = handovers::capture(service, &store, &row, &adapter)?;
+            if adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
+                || adapter.binding.limit.is_some()
+            {
+                limited = Some(
+                    adapter
+                        .binding
+                        .limit
+                        .as_ref()
+                        .and_then(|limit| limit.resets_at.as_deref())
+                        .and_then(crate::wire::accounts::parse_limit_timestamp),
+                );
+            }
             adapter.end(at);
             store
                 .save_claude(&row.id, &adapter)
@@ -1214,6 +1229,14 @@ impl Manager {
         ];
         if let Some(handover) = &captured {
             changes.push(Change::PutHandover(handover));
+        }
+        if let Some(resets_at) = limited {
+            changes.push(Change::RecoveryLimit {
+                terminal: &row.id,
+                generation: process.generation,
+                resets_at,
+                at,
+            });
         }
         let result = if let Some((receipt, progress)) = stop_receipt {
             let view = self.view_with_generation(service, &store, row.clone(), &generation)?;

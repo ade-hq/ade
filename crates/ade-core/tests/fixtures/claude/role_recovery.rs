@@ -1,8 +1,10 @@
 //! Unattended role recovery (recovery.md, ADE-274) through the real supervisor
 //! and dispatcher with the fake platform: the default-off policy beside an
-//! unchanged manual relaunch, recovery after a reboot, an orderly restart and
-//! a limit, the attempt budget with its one PM notice and one owner
-//! notification, and the single recovery authority.
+//! unchanged manual relaunch and after a migration, recovery after a reboot,
+//! an orderly restart and a limit, the attempt budget with its one PM notice
+//! and one owner notification, the single recovery authority, a stop that
+//! comes before the writer looks, possible survivors and a core crash during
+//! an admitted attempt.
 
 use std::sync::{
     Mutex,
@@ -45,6 +47,12 @@ impl Traces {
 
 /// A fixture whose recovery confirms, watches and retries in test time.
 fn recovering(containment: FakeContainment) -> (Fixture, Arc<Traces>) {
+    recovering_with(containment, "")
+}
+
+/// `recovering` with more lines of the core's configuration.
+fn recovering_with(containment: FakeContainment, extra: &str) -> (Fixture, Arc<Traces>) {
+    let extra = extra.to_owned();
     let traces = Arc::new(Traces::default());
     let sink = traces.clone();
     let fixture = Fixture::with_config(containment, None, move |config| {
@@ -54,7 +62,9 @@ fn recovering(containment: FakeContainment) -> (Fixture, Arc<Traces>) {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("config.toml"),
-            "recovery_confirm_ms = 5000\nrecovery_watch_ms = 300\nrecovery_retry_ms = 10\n",
+            format!(
+                "recovery_confirm_ms = 5000\nrecovery_watch_ms = 300\nrecovery_retry_ms = 10\n{extra}"
+            ),
         )
         .unwrap();
     });
@@ -519,10 +529,21 @@ fn one_recovery_authority_fences_the_session() {
     fixture.restart();
     assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
 
+    // Taking it back needs the owner's word that the outside launcher is off
+    // and drained.
+    let undrained = fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":1}),
+    );
+    assert_eq!(
+        failed(undrained, "conflict", false)["reason"],
+        "outside_not_drained"
+    );
     // Taken back, ADE's own resume works again under the new revision.
     let back = ok(fixture.recovery_policy(
         &role,
-        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":1}),
+        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":1,
+               "outside_drained":true}),
     ));
     assert_eq!(back["role"]["recovery"]["revision"], 2);
     let resumed = ok(fixture.relaunch(&stopped, "resume", json!({})));
@@ -530,6 +551,163 @@ fn one_recovery_authority_fences_the_session() {
     let history = fixture.recovery_history(&role);
     assert_eq!(
         reasons(&history, "authority"),
-        [json!("none_to_outside"), json!("outside_to_ade")]
+        [
+            json!("none_to_outside"),
+            json!("outside_drained"),
+            json!("outside_to_ade")
+        ]
     );
+}
+
+#[test]
+fn an_older_store_migrates_with_every_role_off() {
+    let (mut fixture, traces) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    fixture.room(&account);
+    // The store as the release before recovery left it: schema 19, no recovery tables.
+    fixture.core.stop(&mut *fixture.connection);
+    fixture
+        .db()
+        .execute_batch(
+            "DROP TABLE recovery_history; DROP TABLE recovery_episodes; DROP TABLE recovery_marks;
+             DROP TABLE recovery_drains; DROP TABLE role_recovery; PRAGMA user_version = 19;",
+        )
+        .unwrap();
+    let platform = fixture.machine.another_instance();
+    (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
+    assert_eq!(fixture.count("PRAGMA user_version"), 20);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
+    assert!(fixture.role_view(&role).get("recovery").is_none());
+
+    // Every switch reads as off: an orderly restart opens nothing.
+    fixture.restart();
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
+    assert_eq!(traces.count("recovery.opened"), 0);
+    let tab = fixture.listed().remove(0);
+    assert_eq!(tab["generation"], 1);
+    // The owner's resume is unchanged.
+    let resumed = ok(fixture.relaunch(
+        &json!({"role":{"id":role},"terminal":tab}),
+        "resume",
+        json!({}),
+    ));
+    fixture.assert_identity(&first, &resumed);
+    fixture.verify(&resumed, "resume");
+    assert!(fixture.recovery_history(&role).is_empty());
+}
+
+#[test]
+fn a_stop_before_the_writer_looks_suppresses_the_crash() {
+    // The writer's tick never comes in this test: only the next start scans.
+    let (mut fixture, traces) =
+        recovering_with(FakeContainment::Cgroup, "recovery_tick_ms = 86400000\n");
+    let crash = Arc::new(AtomicBool::new(false));
+    fixture.crashing_claude(crash.clone(), Arc::new(AtomicBool::new(false)));
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":0}),
+    ));
+    fixture.room(&account);
+    crash.store(true, Ordering::Release);
+    poll("the crash", || {
+        (fixture.count("SELECT COUNT(*) FROM generations WHERE ended_at IS NOT NULL") == 1)
+            .then_some(())
+    });
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
+
+    // The owner's stop finds the process gone and still holds.
+    ok(fixture.write("agent.stop", target(&first)));
+    assert_eq!(
+        fixture.count(
+            "SELECT COUNT(*) FROM recovery_marks WHERE generation = 1 AND stop_reason = 'stopped'"
+        ),
+        1
+    );
+    fixture.restart();
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 0);
+    assert_eq!(traces.count("recovery.opened"), 0);
+    assert_eq!(fixture.listed()[0]["generation"], 1);
+}
+
+#[test]
+fn possible_survivors_stop_recovery_and_the_outside_launcher() {
+    let (mut fixture, _) = recovering(FakeContainment::Session);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":false,"on_reset":false,"on_crash":true,"authority":"ade","expect_revision":0}),
+    ));
+    fixture.room(&account);
+    // An abrupt core exit on the same boot leaves no drain intent, and a
+    // session per tab cannot prove the old tree gone.
+    let db = fixture.db();
+    fixture.recover(&first, false, || {
+        db.execute("DELETE FROM recovery_drains", []).unwrap();
+    });
+    let view = poll("the give-up", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["last"]["outcome"] == "failed").then_some(view)
+    });
+    assert_eq!(view["recovery"]["last"]["cause"], "crash");
+    assert_eq!(view["recovery"]["last"]["reason"], "possible_survivors");
+    assert_eq!(fixture.listed()[0]["generation"], 1);
+    let history = fixture.recovery_history(&role);
+    assert!(reasons(&history, "attempt").is_empty());
+
+    // An outside launcher cannot take a session an ADE generation may still hold.
+    let rollback = fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":false,"on_reset":false,"on_crash":true,"authority":"outside","expect_revision":1}),
+    );
+    assert_eq!(
+        failed(rollback, "conflict", false)["reason"],
+        "session_held"
+    );
+    assert_eq!(fixture.role_view(&role)["recovery"]["authority"], "ade");
+}
+
+#[test]
+fn a_core_crash_during_an_admitted_attempt_counts_it_and_tries_again() {
+    let (mut fixture, _) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":false,"on_crash":false,"authority":"ade","expect_revision":0}),
+    ));
+    fixture.room(&account);
+    fixture.recover(&first, true, || {});
+    // The attempt is admitted and spawned; the core dies before its proof.
+    let attempted = fixture.tab_at(2);
+    let db = fixture.db();
+    fixture.recover(&json!({"terminal":attempted}), false, || {
+        db.execute("DELETE FROM recovery_drains", []).unwrap();
+    });
+    let tab = fixture.tab_at(3);
+    fixture.assert_identity(&first, &json!({"terminal":tab}));
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    let view = poll("recovered", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["last"]["outcome"] == "recovered").then_some(view)
+    });
+    assert_eq!(view["recovery"]["last"]["cause"], "reboot");
+    let history = fixture.recovery_history(&role);
+    assert_eq!(reasons(&history, "attempt").len(), 2);
+    assert_eq!(
+        reasons(&history, "proof"),
+        [json!("core_restart"), json!("verified")]
+    );
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM recovery_episodes"), 1);
 }

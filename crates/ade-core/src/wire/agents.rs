@@ -262,6 +262,9 @@ pub struct RoleRecovery {
     pub pm_role_id: Option<Uuid7>,
     pub authority: RecoveryAuthority,
     pub revision: u64,
+    /// The duty role whose `agent.relaunch` may ask for recovery while the
+    /// authority is `duty`.
+    pub duty_role_id: Option<Uuid7>,
     pub state: RecoveryState,
     /// The open episode's cause.
     pub cause: Option<RecoveryCause>,
@@ -294,6 +297,14 @@ pub struct RecoverySetArgs {
     pub authority: RecoveryAuthority,
     /// The revision `role.list` showed: a change since refuses the save.
     pub expect_revision: u64,
+    /// With the authority `duty`: the duty role that may ask; omitted, the
+    /// project's one duty role.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duty_role_id: Option<Uuid7>,
+    /// Taking the session back from an outside launcher: the owner turned
+    /// that launcher and its crash watch off and no launch of it is pending.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_drained: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
