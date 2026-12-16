@@ -1256,6 +1256,7 @@ type OutputFixture = {
 const outputLabels = {
   en: {
     actions: "Output actions",
+    close: "Close",
     dialogue: "Dialogue",
     open: "Open in browser",
     onPhone: "Open on phone",
@@ -1268,6 +1269,7 @@ const outputLabels = {
   },
   ru: {
     actions: "Действия с выводом",
+    close: "Закрыть",
     dialogue: "Диалог",
     open: "Открыть в браузере",
     onPhone: "Открыть на телефоне",
@@ -1402,6 +1404,7 @@ for (const locale of ["ru", "en"] as const) {
         guide.getByText("destination.example", { exact: true }),
       ).toBeVisible();
       await actions.scrollIntoViewIfNeeded();
+      if (phone) await guide.scrollIntoViewIfNeeded();
       await shot(page, info, `ade-245-${locale}-${width}-terminal`);
 
       const copyLink = guide.getByRole("button", {
@@ -1512,6 +1515,10 @@ for (const locale of ["ru", "en"] as const) {
         await page
           .locator(".role-views")
           .getByRole("button", { name: labels.dialogue, exact: true })
+          .click();
+      } else {
+        await actions
+          .getByRole("button", { name: labels.close, exact: true })
           .click();
       }
       const dialogue = page.locator(".role-view-dialogue");

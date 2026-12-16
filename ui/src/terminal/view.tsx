@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ILinkHandler } from "@xterm/xterm";
 import {
   Show,
   createEffect,
@@ -116,6 +116,7 @@ export function TerminalView(props: {
     setActionsOpen(false);
     setActions([]);
     actionsButton?.focus();
+    mounted()?.scheduleFit();
   }
 
   function currentAction(item: OutputAction) {
@@ -127,6 +128,15 @@ export function TerminalView(props: {
     if (!current) refreshActions();
     return current;
   }
+
+  const agentLinkHandler: ILinkHandler = {
+    allowNonHttpProtocols: true,
+    activate(event) {
+      event.preventDefault();
+      showActions();
+      actionsButton?.focus();
+    },
+  };
 
   function mountTerminal() {
     const terminal = new Terminal({
@@ -148,16 +158,7 @@ export function TerminalView(props: {
         selectionBackground: themeToken("--terminal-selection"),
       },
       screenReaderMode: screenReaderMode(),
-      ...(agentOutput() && {
-        linkHandler: {
-          allowNonHttpProtocols: true,
-          activate(event: MouseEvent) {
-            event.preventDefault();
-            showActions();
-            actionsButton?.focus();
-          },
-        },
-      }),
+      linkHandler: agentOutput() ? agentLinkHandler : undefined,
     });
     suppressTerminalReplies(terminal.parser);
     const fit = new FitAddon();
@@ -247,7 +248,7 @@ export function TerminalView(props: {
       const previous = terminal.options.fontSize;
       terminal.options.fontSize = fontSize;
       const base = fit.proposeDimensions();
-      if (!owner() && !ended()) {
+      if (actionsOpen() || (!owner() && !ended())) {
         let available = base;
         for (
           let font = fontSize;
@@ -278,6 +279,7 @@ export function TerminalView(props: {
         const wanted = layout();
         if (
           disposed ||
+          actionsOpen() ||
           (status() !== "attached" && !ended()) ||
           !wanted ||
           !attachment
@@ -326,6 +328,7 @@ export function TerminalView(props: {
     function claim() {
       if (
         disposed ||
+        actionsOpen() ||
         props.ended ||
         status() !== "attached" ||
         !attachment ||
@@ -427,9 +430,18 @@ export function TerminalView(props: {
   }
 
   createEffect(
+    () => [mounted()?.terminal, agentOutput()] as const,
+    ([terminal, enabled]) => {
+      if (terminal) {
+        terminal.options.linkHandler = enabled ? agentLinkHandler : undefined;
+      }
+    },
+  );
+  createEffect(
     () => [mounted(), props.terminalId, props.generation] as const,
     ([emulator, id]) => {
       if (!emulator) return;
+      setActionsOpen(false);
       setActions([]);
       const { terminal, scheduleFit } = emulator;
       const display = {
@@ -601,7 +613,10 @@ export function TerminalView(props: {
       <p id={keyboardHelp} class="terminal-shortcuts visually-hidden">
         {strings.terminal.keyboardExit} {strings.terminal.keyboardShell}
       </p>
-      <div class="terminal-display">
+      <div
+        class="terminal-display"
+        data-actions={actionsOpen() ? "open" : undefined}
+      >
         <div
           class="terminal-screen"
           data-renderer={renderer()}

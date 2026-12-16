@@ -60,7 +60,6 @@
 }
 
 .terminal-display {
-  position: relative;
   display: grid;
   align-items: start;
   gap: var(--space-2);
@@ -79,13 +78,8 @@
 }
 
 @media (min-width: 44rem) {
-  .terminal-output {
-    position: absolute;
-    z-index: 2;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    inline-size: min(100%, max(15rem, 46%));
-    box-shadow: var(--shadow-popover);
+  .terminal-display[data-actions="open"] {
+    grid-template-columns: minmax(0, 1fr) minmax(min(15rem, 48%), 42%);
   }
 }
 
@@ -126,7 +120,8 @@
 }
 
 /* A view that does not own the size draws the PTY's columns as they are. */
-.terminal-screen[data-size-owner="false"] .terminal-mount {
+.terminal-screen[data-size-owner="false"] .terminal-mount,
+.terminal-display[data-actions="open"] .terminal-mount {
   background: var(--terminal-background);
   overflow: auto;
 }
