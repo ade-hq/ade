@@ -649,6 +649,7 @@ article.project-page > .back {
 /* The title and the actions share the first row; the subtitle has the whole
    second row, under the actions too, so it gets all the free width. */
 .project-head {
+  --project-icon-size: 3.5rem;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
   grid-template-areas:
@@ -671,8 +672,8 @@ article.project-page > .back {
 /* As tall as the title and its line beside it: «Обзор» still fits a
    1440x900 window without scrolling. */
 .project-head .project-icon.large {
-  inline-size: 3.5rem;
-  block-size: 3.5rem;
+  inline-size: var(--project-icon-size);
+  block-size: var(--project-icon-size);
   background:
     radial-gradient(circle at 30% 25%, var(--aura-violet), transparent 72%),
     var(--surface-raised);
@@ -803,6 +804,10 @@ article.project-page > .back {
   color: var(--danger);
 }
 
+.project-head-kind > .state-badge {
+  display: none;
+}
+
 /* ADE-10c's tab bar (team/ProjectTabs.tsx) in this frame's look: one row
    of chips that scrolls sideways when the pane is narrow. */
 .project-tabs > .project-tab {
@@ -836,11 +841,14 @@ article.project-page > .back {
    title would otherwise get only a sliver beside them. */
 @container (max-width: 50rem) {
   .project-head {
-    grid-template-columns: auto auto auto minmax(0, 1fr);
+    grid-template-columns: var(--project-icon-size) auto auto auto minmax(
+        0,
+        1fr
+      );
     grid-template-areas:
-      "icon title title title"
-      "icon kind kind kind"
-      "run ide more .";
+      "icon title title title title"
+      "icon kind kind kind kind"
+      "run run ide more .";
   }
 
   .project-head :is(.project-head-run, .project-head-ide, .project-head-more) {
@@ -850,6 +858,7 @@ article.project-page > .back {
 
 @media (width < 64rem) {
   .project-head {
+    --project-icon-size: 2.5rem;
     display: contents;
   }
 
@@ -883,8 +892,6 @@ article.project-page > .back {
   }
 
   .project-head .project-icon.large {
-    inline-size: 2.5rem;
-    block-size: 2.5rem;
     font-size: var(--text-lg);
   }
 
@@ -909,6 +916,12 @@ article.project-page > .back {
   .project-head-part {
     display: inline;
     white-space: normal;
+  }
+
+  .project-head-kind > .state-badge {
+    display: inline-flex;
+    margin-inline-end: var(--space-2);
+    white-space: nowrap;
   }
 
   /* A no-break space before each separator, so it stays with the part

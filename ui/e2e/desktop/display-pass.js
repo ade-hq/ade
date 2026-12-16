@@ -246,11 +246,24 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       )
         throw new Error(`${selector} must be sticky with an opaque background`);
     }
+    await requireView(".project-head-extra .state-badge");
   }
   if (width >= 1024 && !visible("#projects"))
     throw new Error("the project list is closed at desktop width");
   if (width >= 1200 && !visible(".workspace > .sections"))
     throw new Error("the sections rail is closed at wide desktop width");
+  if (width === 1024 || width === 1200) {
+    const head = await requireView(".project-head");
+    const avatar = head.querySelector(".project-icon");
+    const title = head.querySelector("#project-title");
+    const gap =
+      title.getBoundingClientRect().left - avatar.getBoundingClientRect().right;
+    const columnGap = parseFloat(getComputedStyle(head).columnGap);
+    if (Math.abs(gap - columnGap) > 1)
+      throw new Error(
+        "the project title must start one grid gap after the avatar",
+      );
+  }
 
   await projectPanel(labels.team);
   if (width === 1440) {
@@ -295,20 +308,32 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     const title = chip.closest(".agent-row").querySelector(".agent-row-name");
     return visibleLabel === labels.pm && text(title) === labels.pm;
   });
+  const tableLayout = shown(fullTeam.querySelector(".roster-columns"));
   for (const row of rows) {
     const identity = row.querySelector(".agent-row-name");
-    const taskKey = row.querySelector(".roster-task-key");
+    const task = row.querySelector(".roster-task");
+    if (!task) continue;
+    const taskKey = task.querySelector(".roster-task-key");
     if (
-      taskKey &&
       Math.abs(
         taskKey.getBoundingClientRect().left -
           identity.getBoundingClientRect().left,
       ) > 1
     )
       throw new Error("the held task must align with its role name");
+    if (!tableLayout) {
+      const style = getComputedStyle(row);
+      if (
+        parseFloat(style.borderBlockEndWidth) <= 0 ||
+        !style.backgroundColor.startsWith("rgb(") ||
+        task.getBoundingClientRect().bottom >=
+          row.getBoundingClientRect().bottom
+      )
+        throw new Error("the held task must appear inside its role card");
+    }
   }
   // The table header appears at the same container width as the ⋯ column.
-  if (shown(fullTeam.querySelector(".roster-columns"))) {
+  if (tableLayout) {
     await document.fonts.ready;
     for (const row of rows) {
       const state = row.querySelector(".agent-row-state .agent-state");
@@ -377,16 +402,19 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   (await requireText('[role="option"]', allTasks)).click();
   await openTaskRow(fixture.worst.key, fixture.worst.title);
   const title = await requireView(".task-detail h3[data-view-title]");
+  await document.fonts.ready;
+  await settleLayout();
   const style = getComputedStyle(title);
   if (
     text(title) !== fixture.worst.title ||
     title.getBoundingClientRect().right > width + 1 ||
-    style.overflowWrap !== "normal" ||
-    style.textOverflow !== "ellipsis" ||
-    style.overflowX !== "hidden"
+    style.overflowWrap !== "anywhere" ||
+    style.overflowX !== "visible" ||
+    title.scrollWidth > title.clientWidth + 1 ||
+    title.scrollHeight > title.clientHeight + 1
   )
     throw new Error(
-      "task headings must truncate long words without splitting them",
+      "the task detail must show the full title within its heading",
     );
   const holder = await requireText(
     ".task-detail .team-facts dt",

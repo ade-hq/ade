@@ -77,6 +77,7 @@ export function ProjectHeader(props: { project: Project }) {
           <span class="visually-hidden" translate="no">
             {props.project.path} ·{" "}
           </span>
+          <StateBadge project={props.project} />{" "}
           {/* The space after each separator counts only on a phone, where
               the line is plain text and may break there. */}
           <span class="project-head-part">
