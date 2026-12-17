@@ -518,6 +518,64 @@ for (const locale of ["ru", "en"] as const) {
   }
 }
 
+// ADE-266 review B11 (lead 13:4x): «Запустить» while the copy is being fetched
+// sends one terminal launch at once; the managed launch that then loses the
+// generation shows nothing.
+test("Start while the copy is fetched sends one terminal launch", async ({
+  page,
+}) => {
+  await open(page, 1200, "en");
+  await expect(
+    page.getByRole("textbox", { name: "Message to agent" }),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    (window as unknown as { ADE_MANAGED_EXIT: () => void }).ADE_MANAGED_EXIT(),
+  );
+  const role = page.locator(".role-tab-header");
+  const start = role.getByRole("button", { name: "Start", exact: true });
+  const relaunches = () =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+          }
+        ).ADE_MANAGED_RELAUNCHES,
+    );
+  await start.click();
+  await expect(
+    role
+      .getByRole("status")
+      .filter({ hasText: "Preparing Claude Code for Dialogue" }),
+  ).toBeVisible();
+  await expect.poll(relaunches).toHaveLength(1);
+  const [managed] = await relaunches();
+  expect(managed?.managed).toBeUndefined();
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect.poll(relaunches).toHaveLength(2);
+  expect(await relaunches()).toEqual([managed, { ...managed, managed: false }]);
+  await expect(role.locator(".role-tab-state")).toHaveAttribute(
+    "data-state",
+    "running",
+  );
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        ADE_MANAGED_REFUSE: (why: "package_unavailable") => void;
+      }
+    ).ADE_MANAGED_REFUSE("package_unavailable"),
+  );
+  // The fixture answers synchronously, so a shown refusal would be on screen.
+  await expect(
+    page.locator(".project-terminals").getByRole("alert"),
+  ).toHaveCount(0);
+  const terminalLaunches = (await relaunches()).filter(
+    (args) => args.managed === false,
+  );
+  expect(terminalLaunches).toHaveLength(1);
+});
+
 test("a draft survives mail, a permission decision and a lost send reply", async ({
   page,
 }) => {

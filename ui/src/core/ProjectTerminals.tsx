@@ -216,20 +216,13 @@ export function createProjectTerminals(
     const refusal = managedRefusal();
     if (action.running()) {
       if (launch.op === "agent.start") return { state: "preparing" } as const;
-      // Review B11 (lead 12:1x): while the copy is being fetched, the role's
-      // «Запустить» starts it in the terminal at once. The core fetches the
-      // package before it takes the role, so the managed relaunch still in
-      // flight then fails on its generation, unseen. A new role has no
-      // «Запустить», and a second start could make a second role.
+      // Review B11 (lead 12:1x, 13:4x): while the copy is being fetched, the
+      // role's «Запустить» starts it in the terminal at once. A new role has
+      // no «Запустить», and a second start could make a second role.
       const relaunch = launch;
       return {
         state: "preparing",
-        run: () => {
-          action.abandon();
-          mutateRole(relaunch.op, { ...relaunch.args, managed: false }, () =>
-            setRoleView("terminal"),
-          );
-        },
+        run: () => startInTerminalNow(relaunch),
       } as const;
     }
     if (!refusal) return;
@@ -269,6 +262,39 @@ export function createProjectTerminals(
         }
       },
     } as const;
+  }
+
+  // Review B11 (lead 13:4x): the terminal launch goes out at once, beside the
+  // managed launch still fetching its copy. The core lets one of them take
+  // the generation (roles.rs, agent.relaunch checks it under the role lock).
+  // The managed run is abandoned, so whatever it answers shows nothing and its
+  // fetch finishes in the background for next time. If it took the generation
+  // first, the role runs with the Dialogue and this launch's refusal is
+  // dropped too. Called while the managed run is busy, so it does not go
+  // through mutateRole's guard.
+  function startInTerminalNow(
+    launch: Extract<ManagedLaunch, { op: "agent.relaunch" }>,
+  ) {
+    const connected = client();
+    if (!connected) return;
+    action.abandon();
+    setManagedLaunch(undefined);
+    setAttemptedAgent(undefined);
+    setActivity("changingRole");
+    const args: Args<"agent.relaunch"> = { ...launch.args, managed: false };
+    void action.run(async (track) => {
+      const operation = prepareOperation("agent.relaunch", args);
+      track(operation.opId);
+      try {
+        const result = await operation.attempt(connected);
+        if ("terminal" in result) setChosen(result.terminal.id);
+        setRoleView("terminal");
+      } catch (cause) {
+        if (cause instanceof CoreError && cause.code === "generation_mismatch")
+          return;
+        throw cause;
+      }
+    });
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
