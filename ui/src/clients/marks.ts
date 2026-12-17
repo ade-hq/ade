@@ -65,9 +65,10 @@ export function markSource(
   failed: ReadonlySet<string> = new Set(),
   theme: ThemeId = "dark",
 ): MarkSource {
-  const src = [local[client], vendorMarks[theme][client]].find(
-    (url) => url !== undefined && !failed.has(url),
-  );
+  const src = [
+    local[client],
+    vendorMarks[theme === "light" ? "dark" : theme][client],
+  ].find((url) => url !== undefined && !failed.has(url));
   if (src) return { kind: "image", src };
   return { kind: "neutral", letter: neutralLetters[client] };
 }

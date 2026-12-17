@@ -13,7 +13,7 @@
   --surface-raised: #eef0f5;
   --border: #d6d9e3;
   --text: #161a28;
-  --text-muted: #4b5266;
+  --text-muted: #9aa0b0;
 
   /* Accent: ADE's violet, its gradient ending warm for the selected chip and
      the primary button, as in dark. */
@@ -58,7 +58,7 @@
   --terminal-black: #161a28;
   --terminal-red: #b42318;
   --terminal-green: #1a7a35;
-  --terminal-yellow: #8a6100;
+  --terminal-yellow: #e0c040;
   --terminal-blue: #2457c5;
   --terminal-magenta: #9c2fae;
   --terminal-cyan: #0f7385;

@@ -30,7 +30,7 @@ export type ThemeChoice = (typeof themeChoices)[number];
 export const themeKey = "ade.ui.theme.v1";
 
 export function isThemeChoice(value: unknown): value is ThemeChoice {
-  return themeChoices.some((choice) => choice === value);
+  return value === "auto" || themeChoices.some((choice) => choice === value);
 }
 
 /**
@@ -41,8 +41,8 @@ export function resolveTheme(
   choice: ThemeChoice,
   system: ThemeId | null,
 ): ThemeId {
-  if (choice !== "system") return choice;
-  return system ?? defaultTheme;
+  if (choice !== "system") return system ?? choice;
+  return system === "light" ? defaultTheme : "light";
 }
 
 const schemeQueries: readonly [ThemeId, string][] = [

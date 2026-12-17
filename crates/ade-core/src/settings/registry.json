@@ -34,7 +34,7 @@
     "section": "general",
     "scope": "app",
     "kind": "choice",
-    "default": "system",
+    "default": "dark",
     "allowed": [
       "system",
       "dark",
