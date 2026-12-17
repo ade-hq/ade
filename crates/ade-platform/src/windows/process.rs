@@ -247,8 +247,9 @@ impl Tree {
     /// waited out, so only a live member makes the unit Live. A console program that ADE gives no
     /// console of its own (a piped child, started with `CREATE_NO_WINDOW`) gets a console host,
     /// which Windows starts in the same job and which ends a moment after its last client. Live
-    /// console hosts alone are waited for in the same way: they count, and make the unit Live,
-    /// only if they still live at the bound.
+    /// console hosts alone are waited for in the same way. After the root exits, a member whose
+    /// image cannot be queried can also be in teardown. Poll within the same bound and count
+    /// every member that is still live if the job has not emptied by then.
     pub(super) fn unit(&self) -> UnitState {
         let deadline = Instant::now() + MEMBERS_BOUND;
         loop {
@@ -267,24 +268,31 @@ impl Tree {
                 };
             };
             let mut live = 0;
-            let mut hosts = 0;
+            let mut other_live = false;
             let mut unreadable = false;
+            let root_exited = self.status().is_some();
             for pid in pids {
                 match open_member(self.job.raw(), pid) {
                     Ok(Some(process)) => {
-                        live += 1;
-                        if is_console_host(raw(&process)) {
-                            hosts += 1;
+                        let host = matches_console_host_image(raw(&process));
+                        if signaled(raw(&process)) {
+                            continue;
                         }
+                        live += 1;
+                        other_live |= match host {
+                            Some(is_host) => !is_host,
+                            None => !root_exited,
+                        };
                     }
                     Ok(None) => {}
                     Err(_) => unreadable = true,
                 }
             }
-            if live > hosts {
+            if other_live {
                 return UnitState::Live { members: live };
             }
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 if live != 0 {
                     return UnitState::Live { members: live };
                 }
@@ -296,7 +304,7 @@ impl Tree {
                     },
                 };
             }
-            thread::sleep(POLL);
+            thread::sleep(POLL.min(remaining));
         }
     }
 
@@ -708,14 +716,17 @@ fn open_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
     Ok(Some(process))
 }
 
-/// Whether `process` runs `<system directory>\conhost.exe`, the console host Windows starts for
-/// a console program that has no console to share. False when the path cannot be read, so such a
-/// process counts as any other member.
+#[cfg(test)]
 fn is_console_host(process: HANDLE) -> bool {
+    matches_console_host_image(process) == Some(true)
+}
+
+/// Whether `process` runs `<system directory>\conhost.exe`. An unavailable image is inconclusive.
+fn matches_console_host_image(process: HANDLE) -> Option<bool> {
     static HOST: OnceLock<Option<Vec<u16>>> = OnceLock::new();
-    let Some(host) = HOST.get_or_init(|| spawn::system_file("conhost.exe").ok()) else {
-        return false;
-    };
+    let host = HOST
+        .get_or_init(|| spawn::system_file("conhost.exe").ok())
+        .as_ref()?;
     let mut image = vec![0u16; 1024];
     let mut len = image.len() as u32;
     // SAFETY: a process handle with limited query access; the buffer holds `len` units.
@@ -723,18 +734,20 @@ fn is_console_host(process: HANDLE) -> bool {
         QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, image.as_mut_ptr(), &mut len)
     } == 0
     {
-        return false;
+        return None;
     }
     // SAFETY: both slices are valid for the lengths passed; ordinal, case-insensitive, as file
     // names compare.
     unsafe {
-        CompareStringOrdinal(
-            image.as_ptr(),
-            len as i32,
-            host.as_ptr(),
-            host.len() as i32,
-            1,
-        ) == CSTR_EQUAL
+        Some(
+            CompareStringOrdinal(
+                image.as_ptr(),
+                len as i32,
+                host.as_ptr(),
+                host.len() as i32,
+                1,
+            ) == CSTR_EQUAL,
+        )
     }
 }
 
