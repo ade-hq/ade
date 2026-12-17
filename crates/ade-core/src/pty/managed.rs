@@ -438,6 +438,18 @@ mod tests {
             assert!(refused.details.get("reason").is_none());
         }
         check_launch_client(AccountClient::ClaudeCode, false).unwrap();
+        let refused =
+            crate::claude::managed_package::check_launch_version(Some("0.0.0 (Claude Code)"))
+                .unwrap_err();
+        assert_eq!(
+            refused.details,
+            json!({
+                "what": "managed_dialogue",
+                "reason": "client_version",
+                "installed_version": "0.0.0",
+                "supported_version": include_str!("../../runtime/claude-managed-version.txt").trim(),
+            })
+        );
 
         let mut plan = claude_plan(&row, home);
         plan.settings = None;
