@@ -588,13 +588,14 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TABLE recovery_history; DROP TABLE recovery_episodes; DROP TABLE recovery_marks;
+            "DROP TABLE account_import_receipts; DROP TABLE account_import_roles;
+             DROP TABLE recovery_history; DROP TABLE recovery_episodes; DROP TABLE recovery_marks;
              DROP TABLE recovery_drains; DROP TABLE role_recovery; PRAGMA user_version = 19;",
         )
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 20);
+    assert_eq!(fixture.count("PRAGMA user_version"), 21);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 
