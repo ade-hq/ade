@@ -3126,7 +3126,7 @@ for (const language of ["ru", "en"] as const) {
             await expect(page.locator(".workspace > .sections")).toBeVisible();
           }
           const header = page.getByRole("region", {
-            name: ru ? "Агент" : "Agent",
+            name: terminal.title,
             exact: true,
           });
           await header
