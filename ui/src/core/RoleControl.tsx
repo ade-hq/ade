@@ -44,6 +44,10 @@ export function RoleControlLine(props: {
   id?: string;
 }) {
   const actions = useControlActions();
+  const contextUsage = () => {
+    const percent = props.control.compaction?.context_used_percent;
+    return percent === undefined ? undefined : text.contextUsed(percent);
+  };
   const started = () => {
     const by = props.control.started_by;
     if (by.kind === "owner") return text.startedBy.owner;
@@ -64,6 +68,7 @@ export function RoleControlLine(props: {
       <Show when={props.control.keep}>
         {(keep) => <span>{text.keep(keep().until)}</span>}
       </Show>
+      <Show when={contextUsage()}>{(label) => <span>{label()}</span>}</Show>
     </span>
   );
 }

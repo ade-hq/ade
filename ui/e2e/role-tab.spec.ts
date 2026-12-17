@@ -4,6 +4,7 @@ import type {
   Common_Account,
   Common_AccountProjectSettings,
   Common_AccountProjectShare,
+  Common_AdapterRole,
   Common_dialogue_read_result,
   Common_Project,
   Common_Terminal,
@@ -97,6 +98,7 @@ const terminal: Common_Terminal = {
 function coreBridge({
   project,
   terminal,
+  roles = [],
   epoch,
   at,
   accounts,
@@ -119,6 +121,7 @@ function coreBridge({
 }: FixtureBuild & {
   project: Common_Project;
   terminal: Common_Terminal;
+  roles?: Common_AdapterRole[];
   epoch: string;
   at: string;
   accounts?: Common_Account[];
@@ -284,7 +287,12 @@ function coreBridge({
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts", "account_model_catalog"],
+                features: [
+                  "agents",
+                  "accounts",
+                  "account_model_catalog",
+                  ...(roles.length ? ["control"] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -293,7 +301,11 @@ function coreBridge({
             if (frame.t !== "req") return null;
             switch (frame.op) {
               case "core.status":
-                reply(frame.id, { ...status, limits });
+                reply(frame.id, {
+                  ...status,
+                  limits,
+                  ...(roles.length ? { control: { available: true } } : {}),
+                });
                 break;
               case "events.subscribe":
                 reply(frame.id, {
@@ -381,7 +393,13 @@ function coreBridge({
                 reply(frame.id, {});
                 break;
               case "role.list":
-                reply(frame.id, { roles: [] });
+                reply(frame.id, { roles });
+                break;
+              case "control.approval.list":
+                reply(frame.id, { approvals: [] });
+                break;
+              case "control.session.list":
+                reply(frame.id, { sessions: [] });
                 break;
               case "worktree.list":
                 reply(frame.id, { worktrees: [] });
@@ -695,6 +713,47 @@ const subscription: Common_Account = {
   created_at: at,
   updated_at: at,
 };
+
+test("the role header shows the reported context usage", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addCoreBridge(page, coreBridge, {
+    project,
+    terminal,
+    epoch,
+    at,
+    roles: [
+      {
+        id: roleId,
+        project_id: projectId,
+        key: "agent",
+        title: terminal.title,
+        client: "claude_code",
+        model: null,
+        effort: null,
+        worktree_id: null,
+        terminal_id: terminalId,
+        session: null,
+        history: [],
+        state: "ended",
+        created_at: at,
+        updated_at: at,
+        removed_at: null,
+        control: {
+          set: "agent",
+          started_by: { kind: "owner" },
+          keep: null,
+          launch: null,
+          compaction: { context_used_percent: 37 },
+        },
+      },
+    ],
+  });
+  await page.goto(
+    `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+  );
+  const facts = page.locator(".terminal-head .role-control");
+  await expect(facts.getByText("Контекст 37%", { exact: true })).toBeVisible();
+});
 
 for (const width of [390, 1024, 1200, 1440]) {
   for (const locale of ["ru", "en"] as const) {
