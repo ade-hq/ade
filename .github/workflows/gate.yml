@@ -429,7 +429,7 @@ jobs:
           retention-days: 7
 
   desktop-core:
-    name: Desktop real-core e2e
+    name: Desktop real-core e2e (${{ matrix.suite }})
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -437,6 +437,14 @@ jobs:
       needs.plan.outputs.job == 'desktop-core')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: scenarios
+            artifact: ade-desktop-core
+          - suite: display
+            artifact: ade-desktop-core-display
     env: *desktop-env
     steps:
       - *checkout
@@ -446,15 +454,19 @@ jobs:
       - *install
       - *restore-cargo
       - *build-web
-      - *pull-playwright
+      - name: Pull pinned Playwright image
+        if: matrix.suite == 'scenarios'
+        run: bash scripts/browser-e2e.sh --pull-image
       - name: Run desktop real-core e2e
         timeout-minutes: 11
-        run: bun run e2e:core
+        env:
+          DESKTOP_E2E_SUITE: ${{ matrix.suite }}
+        run: bun run e2e:core "$DESKTOP_E2E_SUITE"
       - name: Upload real-core logs and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-desktop-core
+          name: ${{ matrix.artifact }}
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
