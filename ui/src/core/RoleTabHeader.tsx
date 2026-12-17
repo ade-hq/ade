@@ -524,7 +524,6 @@ export function RoleTabHeader(props: {
     lead: ReturnType<typeof lead>;
     busyReason?: string;
     resumeReason?: string;
-    moveReason?: string;
     stopReason?: string;
   }>();
   const menuOpen = () => menu() !== undefined;
@@ -598,7 +597,6 @@ export function RoleTabHeader(props: {
             lead: lead(),
             busyReason: busyReason(),
             resumeReason: resumeReason(),
-            moveReason: moveReason(),
             stopReason: stopReason(),
           },
     );
@@ -630,7 +628,8 @@ export function RoleTabHeader(props: {
     setMenu(undefined);
     run();
   };
-  // ADE-183: Resume and New session stay under «⋯» as the two ways to start.
+  // ADE-183: Resume and «Перезапустить с новой сессией» stay under «⋯» as
+  // the two ways to start.
   const resumeAction = () => (
     <RoleAction
       label={text.resume}
@@ -976,13 +975,22 @@ export function RoleTabHeader(props: {
               run={closeThen(() => toggleOptions("replace"))}
               expanded={replacing()}
             />
+            {/* ADE-281 (PM point b): one way to change the account, at any
+                time: the session moves where the client allows, else the
+                handover form opens at its account. */}
             <Show when={!props.sandbox}>
               <RoleAction
-                label={text.moveAction}
-                reason={moveReason()}
-                openingReason={menu()?.moveReason}
-                run={closeThen(() => toggleOptions("move"))}
-                expanded={moving()}
+                label={strings.actions.labels.roleAccount}
+                reason={busyReason()}
+                openingReason={menu()?.busyReason}
+                hint={(() => {
+                  const why = moveReason();
+                  return why && !busyReason()
+                    ? text.moveFallback(why)
+                    : undefined;
+                })()}
+                run={changeAccount}
+                expanded={panel() === accountPanel()}
               />
             </Show>
             <Show when={shownLead() !== "stop"}>{stopAction("menu")}</Show>
@@ -1311,10 +1319,18 @@ export function RoleAction(props: {
   icon?: JSX.Element;
   /** An element on the page that also describes the action. */
   describedBy?: string;
+  /** Said under an action that can run, and read as its description. */
+  hint?: string;
 }) {
   const reason = createUniqueId();
+  const hint = createUniqueId();
+  const hinted = () => !props.reason && Boolean(props.hint);
   const description = () =>
-    [props.reason ? reason : undefined, props.describedBy]
+    [
+      props.reason ? reason : undefined,
+      hinted() ? hint : undefined,
+      props.describedBy,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   return (
@@ -1345,6 +1361,11 @@ export function RoleAction(props: {
           data-opening-reason={props.openingReason}
         >
           <span id={reason}>{props.reason}</span>
+        </small>
+      </Show>
+      <Show when={hinted()}>
+        <small>
+          <span id={hint}>{props.hint}</span>
         </small>
       </Show>
     </div>

@@ -921,7 +921,7 @@
       );
       if (reported() === "ended") {
         await more();
-        await press("Новая сессия", header());
+        await press("Перезапустить с новой сессией", header());
         await until(
           "the new session",
           () => reported() === "waiting_input",
@@ -1035,8 +1035,12 @@
       },
     );
     await separately(
-      `«Новая сессия» asks first while the agent works at ${width}px`,
-      () => asksFirst("Новая сессия", "Да, новая сессия"),
+      `«Перезапустить с новой сессией» asks first while the agent works at ${width}px`,
+      () =>
+        asksFirst(
+          "Перезапустить с новой сессией",
+          "Да, перезапустить с новой сессией",
+        ),
     );
     await separately(
       `«Продолжить» asks first while the agent works at ${width}px`,

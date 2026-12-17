@@ -827,7 +827,7 @@ export const en = {
     role: {
       title: "Agent",
       resume: "Resume",
-      newSession: "New session",
+      newSession: "Restart with a new session",
       start: "Start",
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
@@ -882,7 +882,10 @@ export const en = {
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
-      moveNotAtLimit: "Available when the session has stopped at its limit.",
+      moveNotAtLimit:
+        "The session can move only once it has stopped at its limit.",
+      moveFallback: (reason: string) =>
+        `${reason} The account changes by replacing the agent with a handover.`,
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",

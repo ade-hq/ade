@@ -692,6 +692,12 @@ select {
   color: var(--text-muted);
 }
 
+/* The first-run card or the creation rows above it keep their distance
+   (PM note on the empty projects page at 390). */
+:is(.first-run, .creation-rows) + .empty-list {
+  margin-block-start: var(--space-4);
+}
+
 /* Project page */
 
 /* The page takes the whole pane: no empty columns beside it (ADE-73). */

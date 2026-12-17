@@ -247,7 +247,7 @@ async function workingAgent(
   if ((await state.getAttribute("data-state")) === "ended") {
     await openMore(agent);
     await roleHeader(agent)
-      .getByRole("button", { name: "Новая сессия" })
+      .getByRole("button", { name: "Перезапустить с новой сессией" })
       .click();
     await expect(state).toHaveAttribute("data-state", "waiting_input", {
       timeout: 20_000,
@@ -308,22 +308,28 @@ test("«Остановить» asks first while the agent works", async ({
   await expect(roleState(agent)).toHaveText("Остановлен", { timeout: 20_000 });
   // A stopped agent starts again at once, in the same tab, without a question.
   await openMore(agent);
-  await header.getByRole("button", { name: "Новая сессия" }).click();
+  await header
+    .getByRole("button", { name: "Перезапустить с новой сессией" })
+    .click();
   await expect(question(agent)).toHaveCount(0);
   await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
   await shots(page, agent, info, "single-agent-waiting");
 });
 
-test("«Новая сессия» asks first while the agent works", async ({
+test("«Перезапустить с новой сессией» asks first while the agent works", async ({
   page,
   request,
 }) => {
   const agent = await workingAgent(page, request);
-  const fresh = roleHeader(agent).getByRole("button", { name: "Новая сессия" });
+  const fresh = roleHeader(agent).getByRole("button", {
+    name: "Перезапустить с новой сессией",
+  });
   await openMore(agent);
   await fresh.click();
   await expect(
-    question(agent).getByRole("button", { name: "Да, новая сессия" }),
+    question(agent).getByRole("button", {
+      name: "Да, перезапустить с новой сессией",
+    }),
   ).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(question(agent)).toHaveCount(0);
@@ -333,7 +339,7 @@ test("«Новая сессия» asks first while the agent works", async ({
   await openMore(agent);
   await fresh.click();
   await question(agent)
-    .getByRole("button", { name: "Да, новая сессия" })
+    .getByRole("button", { name: "Да, перезапустить с новой сессией" })
     .click();
   await expect
     .poll(async () => (await agentState(request)).generation, {
@@ -378,9 +384,11 @@ test("a question asked before a restart from another connection sends nothing", 
   const agent = await workingAgent(page, request);
   const header = roleHeader(agent);
   await openMore(agent);
-  await header.getByRole("button", { name: "Новая сессия" }).click();
+  await header
+    .getByRole("button", { name: "Перезапустить с новой сессией" })
+    .click();
   const yes = question(agent).getByRole("button", {
-    name: "Да, новая сессия",
+    name: "Да, перезапустить с новой сессией",
   });
   await expect(yes).toBeFocused();
 
