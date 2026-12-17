@@ -79,13 +79,19 @@ pub(super) fn fetch(service: &Service, key: Key) -> FetchResult {
     })
 }
 
-async fn list(key: Key) -> FetchResult {
+fn client() -> reqwest::ClientBuilder {
+    #[expect(
+        deprecated,
+        reason = "use the ring provider already in ADE's cross-platform build"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let http = Client::builder()
+    Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .build()
-        .map_err(|_| Why::SourceFailed)?;
+}
+
+async fn list(key: Key) -> FetchResult {
+    let http = client().build().map_err(|_| Why::SourceFailed)?;
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     let mut cursor: Option<String> = None;
@@ -190,6 +196,9 @@ fn transport(error: reqwest::Error) -> Why {
     if error.is_timeout() {
         return Why::Timeout;
     }
+    if error.is_connect() && error.is_dns() {
+        return Why::Offline;
+    }
     let mut cause = error.source();
     while let Some(current) = cause {
         if current.downcast_ref::<io::Error>().is_some_and(|error| {
@@ -209,9 +218,39 @@ fn transport(error: reqwest::Error) -> Why {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use reqwest::dns::{Name, Resolve, Resolving};
     use serde_json::json;
 
     use super::*;
+
+    struct FailedDns;
+
+    impl Resolve for FailedDns {
+        fn resolve(&self, _: Name) -> Resolving {
+            Box::pin(async {
+                let error: Box<dyn Error + Send + Sync> =
+                    Box::new(io::Error::other("fixture DNS lookup failed"));
+                Err(error)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_failure_during_connect_is_offline() {
+        let error = client()
+            .no_proxy()
+            .dns_resolver(Arc::new(FailedDns))
+            .build()
+            .unwrap()
+            .get("https://catalogue.invalid/v1/models")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_dns() && error.is_connect());
+        assert_eq!(transport(error), Why::Offline);
+    }
 
     #[test]
     fn model_page_keeps_vendor_labels_and_follows_the_cursor_past_deprecated_rows() {

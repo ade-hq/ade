@@ -423,9 +423,11 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     )
             })
             .chain(usage_ops)
-            .chain(account_ops.iter().filter(|op| {
-                account_model_catalog || **op != crate::wire::accounts::MODEL_CATALOG_REFRESH
-            }))
+            .chain(account_ops)
+            .chain(
+                (account_model_catalog && principal.kind == PrincipalKind::Phone)
+                    .then_some(&crate::wire::accounts::MODEL_CATALOG_REFRESH),
+            )
             .chain(agent_ops)
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| task_phone_op(op)))

@@ -4,8 +4,8 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::SystemTime,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, SystemTime},
 };
 
 use ade_platform::{Environment, FileId, Paths};
@@ -37,7 +37,10 @@ impl Identity {
 }
 
 #[derive(Default)]
-pub(super) struct Cache(Mutex<HashMap<Key, Entry>>);
+pub(super) struct Cache {
+    entries: Mutex<HashMap<Key, Entry>>,
+    completed: Condvar,
+}
 
 #[derive(Default)]
 struct Entry {
@@ -54,7 +57,7 @@ impl Cache {
         program: &Path,
     ) -> Option<String> {
         let identity = Identity::read(paths, program)?;
-        let entries = self.0.lock().expect("version cache poisoned");
+        let entries = self.entries.lock().expect("version cache poisoned");
         let entry = entries.get(&(client.program(), program.to_owned()))?;
         (entry.observed.as_ref() == Some(&identity))
             .then(|| entry.version.clone())
@@ -62,7 +65,7 @@ impl Cache {
     }
 
     fn reserve(&self, key: &Key, identity: &Identity, force: bool) -> (Option<String>, bool) {
-        let mut entries = self.0.lock().expect("version cache poisoned");
+        let mut entries = self.entries.lock().expect("version cache poisoned");
         let entry = entries.entry(key.clone()).or_default();
         let probe = entry.pending.as_ref() != Some(identity)
             && (force || entry.observed.as_ref() != Some(identity));
@@ -79,12 +82,13 @@ impl Cache {
         result: Option<String>,
         publish: impl FnOnce(String),
     ) {
-        let mut entries = self.0.lock().expect("version cache poisoned");
+        let mut entries = self.entries.lock().expect("version cache poisoned");
         let entry = entries.get_mut(key).expect("version probe was reserved");
         if entry.pending.as_ref() != Some(&identity) {
             return;
         }
         entry.pending = None;
+        self.completed.notify_all();
         let Some(version) = result else {
             entry.observed = None;
             return;
@@ -94,6 +98,17 @@ impl Cache {
             entry.version = Some(version.clone());
             publish(version);
         }
+    }
+
+    fn wait(&self, key: &Key, identity: &Identity, timeout: Duration) {
+        let entries = self.entries.lock().expect("version cache poisoned");
+        drop(
+            self.completed
+                .wait_timeout_while(entries, timeout, |entries| {
+                    entries.get(key).and_then(|entry| entry.pending.as_ref()) == Some(identity)
+                })
+                .expect("version cache poisoned"),
+        );
     }
 }
 
@@ -111,33 +126,80 @@ pub(super) fn read(
         let service = service.clone();
         let env = env.clone();
         tokio::task::spawn_blocking(move || {
-            let paths = service.platform.paths.as_ref();
-            let program = &key.1;
-            let result = service.active_requests.try_read().ok().and_then(|_active| {
-                let version = detection::version(
-                    &service.platform,
+            if let Ok(_active) = service.active_requests.try_read() {
+                probe_version(
+                    &service,
+                    client,
+                    &key,
+                    identity,
                     &env,
-                    program,
                     service.accounts.vendor_timeout,
-                )?;
-                (Identity::read(paths, program).as_ref() == Some(&identity)).then_some(version)
-            });
-            service
-                .accounts
-                .versions
-                .complete(&key, identity, result, |version| {
-                    service.hub.publish(
-                        SubscriptionData::AccountClientVersionUpdated {
-                            client,
-                            program: program.to_string_lossy().into_owned(),
-                            version: Some(version),
-                        },
-                        None,
-                    );
-                });
+                );
+            } else {
+                service
+                    .accounts
+                    .versions
+                    .complete(&key, identity, None, |_| {});
+            }
         });
     }
     cached
+}
+
+/// Called by a blocking catalogue request which already holds the active-request guard.
+pub(super) fn verified(
+    service: &Service,
+    client: AccountClient,
+    env: &Environment,
+    budget: Duration,
+) -> Option<String> {
+    let key = (
+        client.program(),
+        detection::program(&service.platform, client, env)?,
+    );
+    let paths = service.platform.paths.as_ref();
+    let cache = &service.accounts.versions;
+    if let Some(version) = cache.observed(paths, client, &key.1) {
+        return Some(version);
+    }
+    let identity = Identity::read(paths, &key.1)?;
+    let (_, probe) = cache.reserve(&key, &identity, false);
+    if probe {
+        let timeout = budget
+            .saturating_sub(super::probe::STOP_GRACE)
+            .min(service.accounts.vendor_timeout);
+        probe_version(service, client, &key, identity, env, timeout);
+    } else {
+        cache.wait(&key, &identity, budget);
+    }
+    cache.observed(paths, client, &key.1)
+}
+
+fn probe_version(
+    service: &Service,
+    client: AccountClient,
+    key: &Key,
+    identity: Identity,
+    env: &Environment,
+    timeout: Duration,
+) {
+    let program = &key.1;
+    let result = detection::version(&service.platform, env, program, timeout).filter(|_| {
+        Identity::read(service.platform.paths.as_ref(), program).as_ref() == Some(&identity)
+    });
+    service
+        .accounts
+        .versions
+        .complete(key, identity, result, |version| {
+            service.hub.publish(
+                SubscriptionData::AccountClientVersionUpdated {
+                    client,
+                    program: program.to_string_lossy().into_owned(),
+                    version: Some(version),
+                },
+                None,
+            );
+        });
 }
 
 #[cfg(test)]

@@ -200,6 +200,9 @@ pub(in crate::ipc) fn coarse(
             || (control
                 && principal.kind == crate::wire::common::PrincipalKind::Phone
                 && crate::wire::control::PHONE_OPS.contains(&op))
+            // Dispatch only decodes this request when the connection negotiated account_model_catalog.
+            || (principal.kind == crate::wire::common::PrincipalKind::Phone
+                && matches!(request, Request::AccountModelOptionsRefresh(_)))
         {
             return Ok(());
         }
