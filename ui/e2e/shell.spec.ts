@@ -1123,8 +1123,12 @@ test.describe("Frame keyboard at 1440px", () => {
     const commands = page.getByRole("combobox", { name: "Поиск и команды" });
     await expect(commands).toBeFocused();
     await commands.fill("гран");
-    const found = page.getByRole("group", { name: "Проекты", exact: true });
-    await expect(found.getByRole("option")).toHaveText(["Гранит"]);
+    const found = page
+      .getByRole("group", { name: "Проекты", exact: true })
+      .getByRole("option");
+    // One result, named by the project; its chip and detail describe it.
+    await expect(found).toHaveCount(1);
+    await expect(found).toHaveAccessibleName("Гранит");
     await page.keyboard.press("Escape");
     await expect(commands).toBeHidden();
 

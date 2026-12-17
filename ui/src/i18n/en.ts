@@ -4821,6 +4821,7 @@ export const en = {
       stillRunning: "The terminal is still running.",
       notReady: "The project's folder is not available.",
       noRecent: "Nothing recent yet.",
+      checkingClient: "Checking that the client is installed.",
     },
     labels: {
       settingsPage: (page: string) => `Settings › ${page}`,
