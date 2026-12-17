@@ -166,7 +166,8 @@ pub(crate) fn window_class(window: &AccountLimitWindow) -> UsageWindowClass {
     }
 }
 
-fn percent(window: &AccountLimitWindow) -> Option<f64> {
+/// The used percent, at least 100 for a reached window.
+pub(crate) fn percent(window: &AccountLimitWindow) -> Option<f64> {
     let used = window.used_percent.as_ref().and_then(Number::as_f64);
     if window.reached {
         Some(used.map_or(100.0, |used| used.max(100.0)))

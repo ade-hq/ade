@@ -3,7 +3,8 @@ use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Change, Millis, Store, StoreError, account_plan,
+    Change, Millis, Store, StoreError,
+    account_plan::{self, AccountPlanMode, AccountPlanSource, EffectiveAccountPlan},
     entities::{
         apply_changes, enum_text, from_json, from_text, optional_json, read_many, read_one, to_json,
     },
@@ -395,6 +396,63 @@ impl Store {
         replace_project_accounts(&tx, settings)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The project's own plan, or the owner's default when the project saved no accounts. An empty
+    /// plan stays empty: it never means every account.
+    pub fn effective_account_plan(
+        &self,
+        project: &str,
+    ) -> Result<EffectiveAccountPlan, StoreError> {
+        let saved = self.project_account_plan_in_snapshot(project)?;
+        if saved.mode == AccountPlanMode::Legacy && saved.plan.allowed.is_empty() {
+            let default = self.default_account_plan()?;
+            if let Some(plan) = default.plan {
+                return Ok(EffectiveAccountPlan {
+                    source: AccountPlanSource::Default,
+                    revision: default.revision,
+                    plan,
+                });
+            }
+        }
+        Ok(EffectiveAccountPlan {
+            source: match saved.mode {
+                AccountPlanMode::Managed => AccountPlanSource::Project,
+                AccountPlanMode::Legacy => AccountPlanSource::Legacy,
+            },
+            revision: saved.revision,
+            plan: saved.adoption_draft(),
+        })
+    }
+
+    /// Whether ADE has ever registered the account, removed ones included.
+    pub(crate) fn knows_account(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// New sessions on an account since `since`, oldest first, each with whether its admission is
+    /// still pending. A pending one counts whatever its age. A resumed session and a spawn that
+    /// failed are no new session.
+    pub(crate) fn account_session_starts(
+        &self,
+        id: &str,
+        since: Millis,
+    ) -> Result<Vec<(Millis, bool)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT started_at, state = 'spawning' AS pending FROM generations
+             WHERE json_extract(launch, '$.account_id') = ?1
+               AND (state = 'spawning' OR started_at > ?2)
+               AND COALESCE(json_extract(launch, '$.adapter.binding.session_mode'), 'new') = 'new'
+               AND COALESCE(end_reason, '') <> 'spawn_failed'
+             ORDER BY started_at, terminal_id, n",
+            params![id, since],
+            |row| Ok((row.get("started_at")?, row.get("pending")?)),
+        )
     }
 
     pub(crate) fn has_managed_account_plan(&self, project: &str) -> Result<bool, StoreError> {

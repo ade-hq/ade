@@ -17,7 +17,7 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const SAMPLE_INTERVAL: i64 = 5 * MINUTE;
 const MIN_SPAN: i64 = 30 * MINUTE;
-const MAX_GAP: i64 = 2 * HOUR;
+pub(crate) const MAX_GAP: i64 = 2 * HOUR;
 // Claude's usage reply can shift the same reset by several hundred ms.
 const RESET_TOLERANCE_MS: u64 = 2_000;
 pub(crate) const HISTORY_SPAN: i64 = 24 * HOUR;
@@ -80,6 +80,33 @@ fn boundary(
             .zip(new_percent)
             .is_some_and(|(old, new)| new < old))
     .then_some(Boundary::Discontinuity)
+}
+
+/// The measured use of a window since its current cycle began, oldest first and ending with
+/// `reading`. Empty without a known reset, because nothing else tells one cycle from the next.
+pub(crate) fn cycle(
+    history: &[AccountLimitReading],
+    reading: &AccountLimitReading,
+    window: &AccountLimitWindow,
+) -> Vec<(i64, f64)> {
+    let (Some(at), Some(reset), Some(used)) =
+        (observed_at(reading), reset_at(window), percent(window))
+    else {
+        return Vec::new();
+    };
+    let mut samples: Vec<_> = history
+        .iter()
+        .filter(|sample| sample.source == reading.source)
+        .filter_map(|sample| {
+            let time = observed_at(sample).filter(|time| *time < at)?;
+            let older = sample.windows.iter().find(|old| old.name == window.name)?;
+            (reset_at(older)?.abs_diff(reset) <= RESET_TOLERANCE_MS)
+                .then_some((time, percent(older)?))
+        })
+        .collect();
+    samples.sort_by_key(|(time, _)| *time);
+    samples.push((at, used));
+    samples
 }
 
 /// The current reading remains in its original slot. Keep snapshots of earlier

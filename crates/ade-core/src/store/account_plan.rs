@@ -72,6 +72,25 @@ impl ProjectAccountPlan {
     }
 }
 
+/// Where a project's effective plan comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountPlanSource {
+    /// The plan saved for the project.
+    Project,
+    /// The owner's default, for a project that saved nothing.
+    Default,
+    /// The ordered list and share the project had before managed plans.
+    Legacy,
+}
+
+/// The accounts a routed start may use, in order (pick.md, step 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveAccountPlan {
+    pub source: AccountPlanSource,
+    pub revision: i64,
+    pub plan: AccountPlan,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultAccountPlan {
     pub revision: i64,

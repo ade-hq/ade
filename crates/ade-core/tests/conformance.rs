@@ -803,7 +803,7 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 16);
+    assert_eq!(schemas.len(), 17);
     assert_eq!(examples.len(), 28);
 
     let mut open_registry = SchemaRegistry::new(&schemas);

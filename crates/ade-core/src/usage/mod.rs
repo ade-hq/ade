@@ -23,7 +23,7 @@ use crate::{
 
 pub(crate) mod events;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 pub(crate) mod forecast;
 mod limits;
 mod outcomes;
