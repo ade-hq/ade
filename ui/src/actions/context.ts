@@ -109,6 +109,8 @@ export interface PaletteEffects {
     roleId: string,
     view?: "terminal" | "dialogue",
   ): void;
+  /** Starts a role that never started, from its project's roster. */
+  startRole(projectId: string, roleId: string): void;
   /** Brings the role's header on screen and runs the action there. */
   roleAction(projectId: string, roleId: string, id: RoleActionId): void;
   newProject(): void;

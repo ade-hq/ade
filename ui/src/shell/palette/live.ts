@@ -13,6 +13,7 @@ import {
 import { readRecent, remember, writeRecent } from "../../actions/recent";
 import type {
   ActionId,
+  ActionState,
   Platform,
   RoleActionId,
   Surface,
@@ -36,7 +37,17 @@ import { agentStateText } from "../../team/parts";
 import { projectTabRegistry } from "../../team/ProjectTabs";
 import type { TeamSource } from "../../team/team-source";
 import type { Agent } from "../../team/team-source";
-import { terminalAgent } from "../../terminal/agents";
+import {
+  agentClients,
+  agents,
+  terminalAgent,
+  type AgentProgram,
+} from "../../terminal/agents";
+import {
+  readStarts,
+  startHint,
+  type StartEntry,
+} from "../../accounts/StartAccounts";
 import { readRegistry } from "../../registry";
 import type { WizardNav } from "../../wizard/wizard-nav";
 import { settingsHref, type Sections } from "../section-list";
@@ -119,8 +130,43 @@ export function createPaletteContext(deps: {
   >(new Map());
   const [recent, setRecent] = createSignal(readRecent());
 
+  // Review B2: a project whose «Терминалы» are not on screen reads what a
+  // new tab of each client gets, as the tab's start list does, once per
+  // opening of the palette; a client that is not installed is not offered.
+  const [starts, setStarts] = createSignal<
+    ReadonlyMap<string, readonly StartEntry[] | "reading">
+  >(new Map());
+  const readLaunch = (projectId: string) => {
+    const accounts = core?.accounts();
+    if (!accounts || starts().has(projectId)) return;
+    setStarts((known) => new Map(known).set(projectId, "reading"));
+    void readStarts(accounts, projectId, agentClients).then((entries) =>
+      setStarts((known) => new Map(known).set(projectId, entries)),
+    );
+  };
+  const launchState = (
+    projectId: string,
+    program: AgentProgram,
+  ): ActionState => {
+    // A mounted tab that is not shown has not read its start list.
+    const host = terminalsHosts.get(projectId);
+    if (host?.visible()) return host.launchState(program);
+    if (!core?.accounts()) return { kind: "ready" };
+    const known = starts().get(projectId);
+    if (known === undefined) queueMicrotask(() => readLaunch(projectId));
+    if (known === undefined || known === "reading")
+      return { kind: "busy", reason: strings.actions.reasons.checkingClient };
+    const client = agents[program].client;
+    const start = known.find((entry) => entry.client === client)?.start;
+    if (!start) return { kind: "ready" };
+    return start.kind === "notInstalled"
+      ? { kind: "unavailable", reason: startHint(client, start) }
+      : { kind: "ready", detail: startHint(client, start) };
+  };
+
   /** Reads the projects again, and the demo's teams; the palette asks on open. */
   const refresh = () => {
+    setStarts(new Map());
     source.listProjects().then(
       (list) => {
         setProjects(list);
@@ -417,9 +463,11 @@ export function createPaletteContext(deps: {
     get notices() {
       return core ? core.restoreSummary().length : null;
     },
-    busy: (projectId) => terminalsHosts.get(projectId)?.busy() ?? false,
-    launch: (projectId, program) =>
-      terminalsHosts.get(projectId)?.launchState(program) ?? { kind: "ready" },
+    // The project page's controls, which its roster and terminals share.
+    busy: (projectId) =>
+      (projectHosts.get(projectId) ?? terminalsHosts.get(projectId))?.busy() ??
+      false,
+    launch: launchState,
     roleHeader: (roleId, id) => roleHosts.get(roleId)?.state(id),
     roleSet: (roleId) => {
       const control = source.control?.();
@@ -471,6 +519,10 @@ export function createPaletteContext(deps: {
         projectHosts.whenShown(projectId, (host) => host.openRole(roleId));
       },
       roleAction,
+      startRole(projectId, roleId) {
+        openProject(projectId);
+        projectHosts.whenShown(projectId, (host) => host.startRole(roleId));
+      },
       newProject: () => deps.newProject()?.run(),
       sandbox() {
         sections.open("projects");
