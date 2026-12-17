@@ -134,6 +134,7 @@ export function createPaletteContext(deps: {
   // Review B2: a project whose «Терминалы» are not on screen reads what a
   // new tab of each client gets, as the tab's start list does, once per
   // opening of the palette; a client that is not installed is not offered.
+  // A read of this opening comes before the answer the tab kept.
   const [starts, setStarts] = createSignal<
     ReadonlyMap<string, readonly StartEntry[] | "reading">
   >(new Map());
@@ -155,8 +156,15 @@ export function createPaletteContext(deps: {
     const accounts = core?.accounts();
     if (!accounts) return { kind: "ready" };
     // The tab's answer from an earlier visit counts while the accounts hold.
-    const known = keptStartsOf(accounts, projectId) ?? starts().get(projectId);
-    if (known === undefined) queueMicrotask(() => readLaunch(projectId));
+    // A client it found missing may have been installed outside the app
+    // since (review B5), so that answer shows at once and is asked again.
+    const fresh = starts().get(projectId);
+    const kept = keptStartsOf(accounts, projectId);
+    const missing = kept?.some((entry) => entry.start.kind === "notInstalled");
+    if (fresh === undefined && (!kept || missing))
+      queueMicrotask(() => readLaunch(projectId));
+    const known =
+      fresh !== undefined && fresh !== "reading" ? fresh : (kept ?? fresh);
     if (known === undefined || known === "reading")
       return { kind: "busy", reason: strings.actions.reasons.checkingClient };
     const client = agents[program].client;
