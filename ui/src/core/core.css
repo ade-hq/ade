@@ -311,41 +311,59 @@
   gap: var(--space-1);
 }
 
-.terminal-panel > .terminals-bar {
+/* ADE-266: one line above the screen: the terminal tabs, the selected
+   agent's header and, at the end, «Новый терминал» with its launcher. On a
+   phone they stack, the new-terminal controls first. */
+.terminal-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+.terminal-head[data-role] {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.terminal-head > .terminals-bar {
   justify-content: flex-end;
 }
 
-/* ADE-266: with a terminal open, «Новый терминал» and its launcher close the
-   line that holds the tabs (the role's header or the tabs' own row); that
-   line keeps their room free. */
 @media (min-width: 44rem) {
-  .terminal-panel {
-    --terminals-bar-size: calc(2 * var(--touch-target) + var(--space-1));
+  .terminal-head {
+    grid-template-columns: fit-content(60%) minmax(0, 1fr) auto;
+    align-items: start;
   }
 
-  .terminal-panel > .terminals-bar {
-    position: absolute;
-    z-index: 2;
-    inset-block-start: 0;
-    inset-inline-end: 0;
+  .terminal-head > .terminal-tabs-row {
+    grid-row: 1;
+    grid-column: 1;
   }
 
-  .terminal-panel:has(> .role-tab-header) > .terminals-bar {
-    inset-block-start: calc(var(--space-2) + 1px);
-    inset-inline-end: calc(var(--space-3) + 1px);
+  .terminal-head:not([data-role]) > .terminal-tabs-row {
+    grid-column: 1 / 3;
   }
 
-  .terminal-panel:has(> .terminals-bar) > .terminal-tabs-row,
-  .terminal-panel:has(> .terminals-bar) > .role-tab-header > .role-tab-row {
-    padding-inline-end: calc(var(--terminals-bar-size) + var(--space-2));
+  .terminal-head > .role-tab-header {
+    grid-row: 1;
+    grid-column: 2;
   }
 
-  .terminal-panel > .terminals-bar > .terminal-new {
+  .terminal-head > .terminals-bar {
+    grid-row: 1;
+    grid-column: 3;
+    flex-wrap: nowrap;
+  }
+
+  .terminal-head > .terminals-bar > .terminal-new {
     justify-content: center;
     padding: 0;
   }
 
-  .terminal-panel > .terminals-bar .terminal-new-label {
+  .terminal-head > .terminals-bar .terminal-new-label {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
@@ -468,7 +486,6 @@
 }
 
 .terminal-panel {
-  position: relative;
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
@@ -511,7 +528,7 @@
     > .role-view-terminal
     > .terminal-display {
     flex: 1 1 0;
-    grid-template-rows: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     min-block-size: 0;
   }
 
@@ -838,20 +855,20 @@
   font: inherit;
 }
 
-/* ADE-266: on «Терминалы» the agent's header is one line: the terminal tabs,
-   the client and its state, the facts that fit, then the actions. What does
-   not fit wraps: many tabs take their own line, facts go under the state.
-   The token count and the set are in «⋯». */
+/* ADE-266: on «Терминалы» the agent's header shares the tabs' line (the
+   card is .terminal-head): the client and its state, the facts that fit,
+   then the actions. Facts that do not fit wrap under the state; the token
+   count and the set are in «⋯». */
 .role-tab-header[data-folded] {
-  padding: var(--space-2) var(--space-3);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
 }
 
 .role-tab-header[data-folded] > .role-tab-row {
   align-items: center;
-}
-
-.role-tab-header[data-folded] .terminal-tabs {
-  flex: 0 1 auto;
+  min-block-size: var(--touch-target);
 }
 
 .role-tab-header[data-folded] .role-tab-who {

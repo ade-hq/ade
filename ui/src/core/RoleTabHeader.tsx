@@ -138,14 +138,14 @@ export function RoleTabHeader(props: {
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
   /**
-   * ADE-266: the project's terminal tabs, drawn at the start of the header's
-   * line. The selected tab then names the agent, and the line holds only its
-   * client, state and facts; the rest of the facts are in «⋯».
+   * ADE-266: the header shares one line with the project's terminal tabs.
+   * The selected tab names the agent, and the line holds only its client,
+   * state and facts; the rest of the facts are in «⋯».
    */
-  tabs?: () => JSX.Element;
+  folded?: boolean;
 }) {
   const heading = createUniqueId();
-  const folded = () => props.tabs !== undefined;
+  const folded = () => props.folded === true;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
@@ -788,7 +788,6 @@ export function RoleTabHeader(props: {
         {versionNote()}
       </Show>
       <div class="role-tab-row">
-        {props.tabs?.()}
         <Show when={props.single}>
           <span class="role-tab-tile" aria-hidden="true">
             <ClientMark client={agent().client} />

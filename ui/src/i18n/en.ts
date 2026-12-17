@@ -1114,9 +1114,9 @@ export const en = {
         changed: "Codex setup changed. Check it again.",
         failed: "Codex setup could not be updated.",
         recheck: "Check again",
-        firstPrompt:
-          "The Codex session links after your first message in the terminal.",
-        firstPromptWhy: `Codex tells ${appName} about its session through hooks, and they run only with the first message. Until then the Dialogue stays empty and the agent is waiting for the first message. If the Dialogue does not appear after your message, check again.`,
+        firstPrompt: `${appName} does not see the session yet. Send Codex its first message in the terminal.`,
+        firstPromptMissed: `The message went in, but ${appName} still does not see the session.`,
+        firstPromptWhy: `The Codex session links after your first message in the terminal. Codex tells ${appName} about its session through hooks, which run only with the first message, so the Dialogue stays empty until then.`,
       },
       reasons: {
         session_pending:

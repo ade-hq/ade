@@ -54,6 +54,11 @@ export function DialoguePane(props: {
   /** Changes when the core's state was installed afresh. */
   reread: () => unknown;
   managed?: boolean;
+  /**
+   * ADE-266: set while a running Codex role waits for its first message,
+   * with when this window last sent it Enter.
+   */
+  firstMessage?: () => FirstMessage | undefined;
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
@@ -163,6 +168,7 @@ export function DialoguePane(props: {
                 <CodexSetup
                   setup={setup()}
                   stopped={props.stopped}
+                  firstMessage={props.firstMessage?.()}
                   retry={dialogue.retry}
                   configure={dialogue.configureCodex}
                 />
@@ -238,9 +244,15 @@ export function DialoguePane(props: {
   );
 }
 
+export type FirstMessage = { sentAt?: number };
+
+/** How long a sent first message may go without a linked session. */
+const LINK_WAIT_MS = 10_000;
+
 function CodexSetup(props: {
   setup: Common_CodexDialogueSetup;
   stopped: boolean;
+  firstMessage?: FirstMessage;
   retry: () => void;
   configure: (
     change: Common_dialogue_configure_codex_args["change"],
@@ -286,12 +298,37 @@ function CodexSetup(props: {
   // ADE-266, after ADE-265: with the hooks approved and nothing else to fix,
   // the running role only needs its first message to link the session.
   const firstPrompt = () =>
-    !props.stopped && !hooksLine() && !setup().launch_shape;
+    !props.stopped &&
+    props.firstMessage !== undefined &&
+    !hooksLine() &&
+    !setup().launch_shape;
+  // A check is worth offering only once a message went in and the session
+  // still has no link a while later.
+  const [late, setLate] = createSignal(false);
+  createEffect(
+    () => (firstPrompt() ? props.firstMessage?.sentAt : undefined),
+    (sentAt) => {
+      setLate(false);
+      if (sentAt === undefined) return;
+      const timer = setTimeout(
+        () => setLate(true),
+        Math.max(0, sentAt + LINK_WAIT_MS - Date.now()),
+      );
+      return () => clearTimeout(timer);
+    },
+  );
+  const missed = () => firstPrompt() && late();
   /** The one line the notice shows: what to do now. */
   const line = () =>
     hooksLine() ??
     launchLine() ??
-    (props.stopped ? copy.stopped : copy.firstPrompt);
+    (props.stopped
+      ? copy.stopped
+      : firstPrompt()
+        ? missed()
+          ? copy.firstPromptMissed
+          : copy.firstPrompt
+        : text.reasons.session_pending);
   /** Everything else, behind «Подробнее». */
   const more = () =>
     [
@@ -354,11 +391,13 @@ function CodexSetup(props: {
               )}
             </Show>
           </Show>
-          <Show when={firstPrompt()}>{recheck()}</Show>
         </div>
       </div>
       <Show when={failure()}>
         {(kind) => <p role="alert">{copy[kind()]}</p>}
+      </Show>
+      <Show when={missed()}>
+        <div class="dialogue-setup-actions">{recheck()}</div>
       </Show>
       <Show when={!firstPrompt()}>
         <div class="dialogue-setup-actions">

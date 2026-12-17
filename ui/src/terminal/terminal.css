@@ -15,22 +15,17 @@
   font-size: var(--text-xl);
 }
 
-/* ADE-266: the connection and the output actions float over the screen's top
-   corner, so no row sits between the agent's header and its screen. */
+/* ADE-266: the connection and the output actions are a short row at the
+   screen's end edge, beside the dialogue's own head where it shows, so
+   nothing covers the terminal's text. */
 .terminal-toolbar {
-  position: absolute;
-  z-index: 3;
-  inset-block-start: var(--space-2);
-  inset-inline-end: var(--space-2);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
   gap: var(--space-1);
-  max-inline-size: calc(100% - 2 * var(--space-2));
-  padding: 0.1875rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-raised) 94%, transparent);
-  box-shadow: var(--shadow-popover);
+  min-inline-size: 0;
 }
 
 /* ADE-73: the connection as one chip; while the view is attached it says
@@ -106,25 +101,27 @@
 }
 
 /* ADE-266: the screen keeps its size and its columns while output actions
-   are open; they are a drawer over its end edge under the floating bar, and
-   a sheet over its lower part on a phone. */
+   are open; they are a drawer over its end edge, opened on demand, and a
+   sheet over its lower part on a phone. */
 .terminal-display {
-  --terminal-tools: 3.25rem;
+  --terminal-tools: var(--touch-target);
   position: relative;
   display: grid;
+  row-gap: var(--space-1);
   min-inline-size: 0;
 }
 
 @media (pointer: fine) {
   .terminal-display {
-    --terminal-tools: 2.5rem;
+    --terminal-tools: 2rem;
   }
 }
 
 .terminal-output {
   position: absolute;
   z-index: 2;
-  inset-block: calc(2 * var(--space-2) + var(--terminal-tools)) var(--space-2);
+  inset-block: calc(var(--terminal-tools) + var(--space-1) + var(--space-2))
+    var(--space-2);
   inset-inline-end: var(--space-2);
   inline-size: min(24rem, calc(100% - 2 * var(--space-2)));
   min-inline-size: 0;
@@ -142,7 +139,9 @@
     inset-block-start: auto;
     inset-inline: var(--space-2);
     inline-size: auto;
-    max-block-size: calc(100% - 3 * var(--space-2) - var(--terminal-tools));
+    max-block-size: calc(
+      100% - 2 * var(--space-2) - var(--space-1) - var(--terminal-tools)
+    );
   }
 }
 
@@ -163,7 +162,7 @@
   position: absolute;
   z-index: 1;
   inset-block-start: var(--space-3);
-  inset-inline: var(--space-6) 9rem;
+  inset-inline: var(--space-6) var(--space-3);
   margin: 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
