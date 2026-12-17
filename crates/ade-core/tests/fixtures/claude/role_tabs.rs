@@ -449,10 +449,13 @@ fn a_slow_managed_claude_registry_does_not_block_stopping_another_role() {
             })
         },
     );
-    ok(fixture.read(
-        "project.set_agent_mode",
-        json!({"project_id":fixture.project,"mode":"team"}),
-    ));
+    fixture
+        .db()
+        .execute(
+            "UPDATE projects SET agent_mode = 'team' WHERE id = ?1",
+            params![fixture.project],
+        )
+        .unwrap();
     fixture.account();
     let running = fixture.start();
     let mut starting = fixture.core.connect();
