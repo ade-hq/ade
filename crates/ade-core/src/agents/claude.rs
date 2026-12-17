@@ -111,6 +111,9 @@ pub struct Generation {
     /// Codex took ADE's hooks from its session flags at launch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) codex_scoped_hooks: bool,
+    /// This generation also carries the launch-scoped UserPromptSubmit hook.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) codex_prompt_context_hook: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) client_version: Option<String>,
     pub(crate) previous: Option<AdapterSession>,
@@ -183,6 +186,7 @@ impl Generation {
             effects: Vec::new(),
             home,
             codex_scoped_hooks: false,
+            codex_prompt_context_hook: false,
             client_version: None,
             previous: None,
             usage_ends: BTreeMap::new(),

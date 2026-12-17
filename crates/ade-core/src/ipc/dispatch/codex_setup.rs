@@ -31,16 +31,13 @@ impl Service {
             )
         };
         let mut setup = if generation.codex_scoped_hooks {
-            let mut scoped =
-                codex_hooks::scoped_dialogue_setup(&fs, &generation.home, launch_shape);
-            // Codex also loads the kept file. Its still-approved definitions
-            // can report while the owner has not reviewed the new source.
-            if scoped.state == CodexHookSetupState::ApprovalNeeded
-                && file_setup().state == CodexHookSetupState::ApprovalRecorded
-            {
-                scoped.state = CodexHookSetupState::ApprovalRecorded;
-            }
-            scoped
+            codex_hooks::scoped_role_setup(
+                &fs,
+                &generation.home,
+                launch_shape,
+                generation.codex_prompt_context_hook,
+                || file_setup().state == CodexHookSetupState::ApprovalRecorded,
+            )
         } else {
             file_setup()
         };

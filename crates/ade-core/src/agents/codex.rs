@@ -228,6 +228,7 @@ impl LaunchPlan {
             recorded.splice(0..0, flags.into_iter().map(Into::into));
         }
         self.generation.codex_scoped_hooks = true;
+        self.generation.codex_prompt_context_hook = true;
     }
 }
 

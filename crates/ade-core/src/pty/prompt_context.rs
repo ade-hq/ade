@@ -49,7 +49,7 @@ impl Manager {
         match binding.client {
             AccountClient::ClaudeCode => {}
             AccountClient::Codex
-                if adapter.codex_scoped_hooks
+                if adapter.codex_prompt_context_hook
                     && codex_process::admit(process.codex_native.get().copied(), peer_parent)
                         == Admission::Admitted => {}
             _ => return None,
