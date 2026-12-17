@@ -16,11 +16,19 @@
 #
 # ADE_E2E_BREAK=<patch> applies one deliberate break to the source tree for this run and reverts
 # it afterwards, to show a check going red.
+# Hosted CI runs the scenarios and display pass in separate jobs. With no argument, the runner
+# keeps its combined entry point and includes the display pass on GitHub Actions.
 set -euo pipefail
 
 # ADE-86: refuses on the owner's workstation; see scripts/local-test-guard.sh.
 bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURCE[0]}" || exit $?
 export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
+
+suite=${1:-all}
+if (($# > 1)) || [[ $suite != all && $suite != scenarios && $suite != display ]]; then
+  echo "Usage: $0 [all|scenarios|display]" >&2
+  exit 2
+fi
 
 repo=$PWD
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
@@ -44,17 +52,19 @@ fi
 
 # The e2e feature must refuse a build without debug assertions, as ade-core's test-loopback does:
 # checking ade-desktop alone without them stands in for a release build.
-if cargo check --locked -p ade-desktop --features e2e --target-dir "$target" \
-  --config 'profile.dev.package.ade-desktop.debug-assertions=false' \
-  --message-format short >"$out/release-guard.log" 2>&1; then
-  echo "FAIL: the e2e feature compiled without debug assertions" >&2
-  exit 1
+if [[ $suite != display ]]; then
+  if cargo check --locked -p ade-desktop --features e2e --target-dir "$target" \
+    --config 'profile.dev.package.ade-desktop.debug-assertions=false' \
+    --message-format short >"$out/release-guard.log" 2>&1; then
+    echo "FAIL: the e2e feature compiled without debug assertions" >&2
+    exit 1
+  fi
+  if ! grep -q 'the e2e feature cannot be enabled in a release build' "$out/release-guard.log"; then
+    cat "$out/release-guard.log" >&2
+    exit 1
+  fi
+  echo "pass: the e2e feature refuses a release build"
 fi
-if ! grep -q 'the e2e feature cannot be enabled in a release build' "$out/release-guard.log"; then
-  cat "$out/release-guard.log" >&2
-  exit 1
-fi
-echo "pass: the e2e feature refuses a release build"
 
 # The dev profile: ade-core refuses test-loopback in a release build. The window still embeds
 # ui/dist, since ade-desktop always enables Tauri's custom-protocol feature.
@@ -204,6 +214,8 @@ unset DBUS_SESSION_BUS_ADDRESS GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN
 export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$work/cache" \
   XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime"
 install -d -m 0700 "$XDG_RUNTIME_DIR"
+user_runtime="/run/user/$(id -u)"
+scratch_runtime=$XDG_RUNTIME_DIR
 
 # Keep the agent fixture on the scratch core's PATH without using a real account.
 # ADE-65: it answers the version and sign-in probes, and a role launch (its session flag) hands
@@ -258,27 +270,6 @@ cat >"$home/bin/xdg-open" <<'EOF'
 printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log"
 EOF
 chmod +x "$home/bin/claude" "$home/bin/codex" "$home/bin/xdg-open"
-
-# ADE-114: each creation waits after its registration until `$pause/after_register.go` exists
-# (ADE_TEST_CREATE_FAULT of the test-loopback build). The file is there except while the
-# refused-start run below needs the wait.
-pause="$work/create-pause"
-mkdir -p "$pause"
-: >"$pause/after_register.go"
-ADE_TEST_CREATE_FAULT="after_register=pause:$pause" \
-  "$core" --service --test-loopback "$root/port.json" --test-origin http://127.0.0.1 \
-  --test-root "$root" --test-instance "$suffix" >"$out/core-stdout.log" 2>&1 &
-core_pid=$!
-for ((i = 0; i < 300; i++)); do
-  [[ ! -s $root/port.json ]] || break
-  if ! kill -0 "$core_pid" 2>/dev/null; then
-    echo "The test core exited before it served" >&2
-    cat "$out/core-stdout.log" >&2
-    exit 1
-  fi
-  sleep 0.1
-done
-[[ -s $root/port.json ]] || { echo "The test core did not serve within 30 s" >&2; exit 1; }
 
 export ADE_E2E_ROOT="$root" ADE_E2E_INSTANCE="$suffix" ADE_E2E_OUT="$out" \
   ADE_E2E_SCRIPT="$repo/ui/e2e/desktop/real-core.js"
@@ -388,6 +379,35 @@ start_weston() {
   done
   return 1
 }
+
+if [[ $suite == display || ( $suite == all && ${GITHUB_ACTIONS:-} == true ) ]]; then
+  source "$repo/ui/e2e/desktop/display-pass.sh"
+fi
+if [[ $suite == display ]]; then
+  display_pass || status=1
+  exit "$status"
+fi
+
+# ADE-114: each creation waits after its registration until `$pause/after_register.go` exists
+# (ADE_TEST_CREATE_FAULT of the test-loopback build). The file is there except while the
+# refused-start run below needs the wait.
+pause="$work/create-pause"
+mkdir -p "$pause"
+: >"$pause/after_register.go"
+ADE_TEST_CREATE_FAULT="after_register=pause:$pause" \
+  "$core" --service --test-loopback "$root/port.json" --test-origin http://127.0.0.1 \
+  --test-root "$root" --test-instance "$suffix" >"$out/core-stdout.log" 2>&1 &
+core_pid=$!
+for ((i = 0; i < 300; i++)); do
+  [[ ! -s $root/port.json ]] || break
+  if ! kill -0 "$core_pid" 2>/dev/null; then
+    echo "The test core exited before it served" >&2
+    cat "$out/core-stdout.log" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+[[ -s $root/port.json ]] || { echo "The test core did not serve within 30 s" >&2; exit 1; }
 
 # The LAN run: the window's part is real-core.js with ADE_E2E_LAN, the browser's ui/e2e-lan. They
 # meet through notes in $out/lan, and each bounds its own waits.
@@ -747,8 +767,6 @@ tasks_state="$work/tasks-state.json"
 tasks_driver="$work/tasks-driver.mjs"
 tasks_instance="${suffix}t"
 tasks_scope="ade-e2e-tasks-$$"
-user_runtime="/run/user/$(id -u)"
-scratch_runtime=$XDG_RUNTIME_DIR
 mkdir -p "$out/tasks" "$out/lan" "$tasks_projects"
 install -d -m 0700 "$tasks_root" "$tasks_root/config"
 git init -q -b main "$tasks_projects/alpha"
@@ -1340,8 +1358,7 @@ if ((status == 0)) && ! start_at_login; then
   echo "FAIL: start at login fixture did not complete" >&2
   status=1
 fi
-if [[ ${GITHUB_ACTIONS:-} == true ]] && ((status == 0)); then
-  source "$repo/ui/e2e/desktop/display-pass.sh"
+if [[ $suite == all && ${GITHUB_ACTIONS:-} == true ]] && ((status == 0)); then
   display_pass || status=1
 fi
 exit "$status"
