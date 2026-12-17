@@ -1293,7 +1293,8 @@ export const en = {
   projectRun: {
     start: "Run",
     stop: "Stop",
-    unbound: "An agent hasn’t bound a command yet",
+    unbound: "No command has been chosen for this button yet",
+    unboundSingle: "Tell the agent in the terminal which command to run",
     askAgent: "Ask an agent",
     bindRequest:
       "Please set up the Run button for this project. Check the command and working directory, then bind the command with ade project run set.",
@@ -1327,6 +1328,7 @@ export const en = {
     startFailed: "Could not start",
     exitCode: (code: number) => `exit code ${code}`,
     startAgent: "Start agent",
+    dismissResult: "Dismiss run status",
   },
   projectTabs: {
     label: "Project tabs",

@@ -51,6 +51,11 @@
   margin-inline-start: var(--space-2);
 }
 
+.run-tooltip-guidance {
+  margin-block-start: var(--space-1);
+  color: var(--text-muted);
+}
+
 .run-tooltip > [role="status"]:not(:empty) {
   display: block;
   color: var(--text-muted);
@@ -78,17 +83,22 @@
   }
 }
 
+.notice-region.run-notice {
+  justify-content: flex-end;
+}
+
 .run-summary {
-  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-3);
-  align-items: baseline;
-  justify-content: flex-end;
-  padding-block: var(--space-2);
+  align-items: center;
   color: var(--text-muted);
-  font-size: var(--text-sm);
   min-inline-size: 0;
+  pointer-events: auto;
+}
+
+.run-summary > .icon-button {
+  margin-inline-start: auto;
 }
 
 .run-summary strong[data-failed="true"] {
@@ -175,16 +185,5 @@
   .project-head-main:has(> .run-control) {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "title run";
-  }
-
-  .run-summary {
-    grid-area: run-summary;
-    justify-content: flex-start;
-  }
-
-  .project-head-main:has(> .run-summary) {
-    grid-template-areas:
-      "title run"
-      "run-summary run-summary";
   }
 }

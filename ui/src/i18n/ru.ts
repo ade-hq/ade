@@ -1277,7 +1277,8 @@ export const ru: typeof en = {
   projectRun: {
     start: "Запустить",
     stop: "Остановить",
-    unbound: "Агент ещё ничего не привязал",
+    unbound: "Команду для этой кнопки ещё не выбрали",
+    unboundSingle: "Напишите агенту в терминале, какую команду запускать",
     askAgent: "Попросить агента",
     bindRequest:
       "Настрой, пожалуйста, кнопку «Запустить» для этого проекта. Проверь команду и рабочую папку, затем привяжи команду через ade project run set.",
@@ -1311,6 +1312,7 @@ export const ru: typeof en = {
     startFailed: "Не удалось запустить",
     exitCode: (code: number) => `код выхода ${code}`,
     startAgent: "Запустить агента",
+    dismissResult: "Скрыть результат запуска",
   },
   projectTabs: {
     label: "Разделы проекта",
