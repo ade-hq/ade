@@ -920,8 +920,14 @@
         20_000,
       );
       if (reported() === "ended") {
+        await until("Start is available", () => {
+          const start = button("Запустить", header());
+          return start && !start.disabled;
+        });
         await more();
-        await press("Новая сессия", header());
+        if (button("Новая сессия", header()))
+          await press("Новая сессия", header());
+        else await press("Запустить", header());
         await until(
           "the new session",
           () => reported() === "waiting_input",
@@ -1001,7 +1007,9 @@
       `a second role is refused with its reason at ${width}px`,
       async () => {
         await more();
-        const second = button("Добавить агента", header());
+        if (button("Добавить агента", header()))
+          throw new Error("the single-agent menu offered to add another agent");
+        const second = button("Собрать команду", header());
         const reason = document.getElementById(
           second?.getAttribute("aria-describedby") ?? "",
         );
@@ -1039,8 +1047,12 @@
       () => asksFirst("Новая сессия", "Да, новая сессия"),
     );
     await separately(
-      `«Продолжить» asks first while the agent works at ${width}px`,
-      () => asksFirst("Продолжить", "Да, продолжить"),
+      `restarting the current session asks first while the agent works at ${width}px`,
+      () =>
+        asksFirst(
+          "Перезапустить ту же сессию",
+          "Да, перезапустить ту же сессию",
+        ),
     );
   }
 

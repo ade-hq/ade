@@ -902,9 +902,20 @@ for (const client of ["claude", "codex"] as const) {
       "The recorded request was refused by the fake server",
     );
     await expect(dialogue.getByText("API_ERROR ask something")).toBeVisible();
-    // The session has ended: the dialogue has the whole width, not a column.
-    const box = await dialogue.boundingBox();
-    expect(box?.width ?? 0).toBeGreaterThan(800);
+    const frame = page.locator(".project-terminals .role-view");
+    const stopped = frame.locator(".role-view-terminal .stopped-role");
+    await expect(stopped).toBeVisible();
+    const terminalBox = (await frame
+      .locator(".role-view-terminal")
+      .boundingBox())!;
+    const dialogueBox = (await dialogue.boundingBox())!;
+    const frameBox = (await frame.boundingBox())!;
+    expect(dialogueBox.x).toBeGreaterThan(terminalBox.x + terminalBox.width);
+    expect(dialogueBox.y).toBeCloseTo(terminalBox.y, 0);
+    expect(dialogueBox.x + dialogueBox.width).toBeCloseTo(
+      frameBox.x + frameBox.width,
+      0,
+    );
     // The window and its core are one build: no mismatch banner on this screen.
     await expect(page.getByText("осталось от другой сборки")).toHaveCount(0);
     // An unknown account or usage is a dash, not a sentence.
