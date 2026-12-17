@@ -48,6 +48,29 @@ const sizes = [
   { width: 1440, height: 900 },
 ] as const;
 
+function llamaFixture(): NonNullable<View["llama"]> {
+  return {
+    runtime: {
+      pin_version: "b13361",
+      download_bytes: 28_895_798,
+      installed_version: null,
+      staged_version: null,
+      can_install: true,
+      can_rollback: false,
+      process: { state: "stopped" },
+      transition: null,
+      install: null,
+      failure: null,
+    },
+    models: reviewedCatalogue
+      .filter(({ engine }) => engine === "llama.cpp")
+      .map(({ name }) => ({ name, installed: false })),
+    loaded_model: null,
+    download: null,
+    disk_available_bytes: 200 * 1024 ** 3,
+  };
+}
+
 function bridge(
   setup: FixtureBuild & {
     catalogue: typeof catalogue;
@@ -170,17 +193,26 @@ function bridge(
       case "cancel_install":
         if (runtime.install) runtime.install.phase = "cancelled";
         break;
-      case "download":
+      case "download": {
+        const needsEngine =
+          !runtime.installed_version && !runtime.staged_version;
+        const weights = setup.reviewedCatalogue
+          .find(({ name }) => name === command.model)!
+          .packages.filter(({ optional }) => !optional)
+          .flatMap(({ files }) => files)
+          .reduce((bytes, file) => bytes + file.bytes, 0);
         llama.download = {
           name: command.model,
+          ...(needsEngine && { installing_engine: true }),
           progress: {
             phase: "downloading",
-            downloaded_bytes: 510_000_000,
-            total_bytes: 32_897_838_496,
+            downloaded_bytes: needsEngine ? 12_500_000 : 510_000_000,
+            total_bytes: weights + (needsEngine ? runtime.download_bytes : 0),
             failure: null,
           },
         };
         break;
+      }
       case "cancel_download":
         if (llama.download) llama.download.progress.phase = "cancelled";
         break;
@@ -309,6 +341,21 @@ function bridge(
       runtime.install.downloaded_bytes = runtime.download_bytes;
       runtime.staged_version = runtime.pin_version;
       runtime.can_install = false;
+    });
+    window.addEventListener("ade-fixture-model-engine-error", () => {
+      const download = llama.download;
+      if (!download?.installing_engine) return;
+      download.progress.phase = "failed";
+      download.progress.failure = { code: "digest_mismatch" };
+    });
+    window.addEventListener("ade-fixture-model-engine-ready", () => {
+      const download = llama.download;
+      if (!download?.installing_engine) return;
+      delete download.installing_engine;
+      llama.runtime.staged_version = llama.runtime.pin_version;
+      llama.runtime.can_install = false;
+      download.progress.downloaded_bytes =
+        llama.runtime.download_bytes + 510_000_000;
     });
     window.addEventListener("ade-fixture-llama-download-ready", () => {
       const download = llama.download;
@@ -1032,6 +1079,96 @@ for (const viewport of sizes) {
 
 for (const viewport of sizes) {
   for (const language of ["ru", "en"] as const) {
+    test(`Model row installs its engine in ${language} at ${viewport.width}px`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const rail = ru ? "Локальные модели" : "Local models";
+      const model = "Qwen3.8-27B";
+      await page.setViewportSize(viewport);
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await addCoreBridge(page, bridge, {
+        catalogue,
+        reviewedCatalogue,
+        licenceExclusions,
+        llama: llamaFixture(),
+      });
+      await page.goto("/?section=local-models");
+      const row = page
+        .locator("#reviewed-model-list > li")
+        .filter({ hasText: model });
+      const engines = page.locator(".local-models-engines");
+      const download = row.getByRole("button", {
+        name: ru
+          ? "Скачать · 18,1 ГиБ + движок 28,9 МБ"
+          : "Download · 18.1 GiB + 28.9 MB engine",
+        exact: true,
+      });
+      await expect(download).toBeEnabled();
+      expect(
+        await download.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+      await expect(engines).toHaveJSProperty("open", false);
+      const captureRow = (state: string) =>
+        capture(
+          page,
+          info,
+          `${language}-model-engine-${state}`,
+          rail,
+          row,
+          viewport.width !== 390,
+        );
+      await captureRow("missing");
+
+      await download.click();
+      const progress = row.getByRole("progressbar");
+      await expect(row.getByRole("status")).toHaveText(
+        ru ? "Установка движка…" : "Installing engine…",
+      );
+      await expect(page.getByRole("progressbar")).toHaveCount(1);
+      await expect(progress).toHaveAttribute("max", "19432574774");
+      await expect(progress).toHaveAttribute("value", "12500000");
+      await captureRow("progress");
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-model-engine-error")),
+      );
+      await expect(row.getByRole("alert")).toContainText(
+        ru ? "Контрольная сумма не совпала" : "failed the checksum check",
+      );
+      const retry = row.getByRole("button", {
+        name: ru ? "Повторить установку" : "Retry installation",
+        exact: true,
+      });
+      await expect(retry).toBeEnabled();
+      await captureRow("failure");
+
+      await retry.click();
+      await expect(row.getByRole("alert")).toHaveCount(0);
+      await expect(progress).toHaveAttribute("value", "12500000");
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-model-engine-ready")),
+      );
+      await expect(progress).toHaveAttribute("max", "19432574774");
+      await expect(progress).toHaveAttribute("value", "538895798");
+      await expect(row.getByRole("status")).toHaveText(
+        ru ? "Скачивание весов…" : "Downloading weights…",
+      );
+      await expect(engines).toHaveJSProperty("open", false);
+      await captureRow("retry");
+
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-llama-download-ready")),
+      );
+      await expect(
+        row.getByRole("button", {
+          name: ru ? "Запустить модель" : "Run model",
+          exact: true,
+        }),
+      ).toBeEnabled();
+    });
+
     test(`Managed llama-server in ${language} at ${viewport.width}px`, async ({
       page,
     }, info) => {
@@ -1046,26 +1183,7 @@ for (const viewport of sizes) {
         catalogue,
         reviewedCatalogue,
         licenceExclusions,
-        llama: {
-          runtime: {
-            pin_version: "b13361",
-            download_bytes: 28_895_798,
-            installed_version: null,
-            staged_version: null,
-            can_install: true,
-            can_rollback: false,
-            process: { state: "stopped" },
-            transition: null,
-            install: null,
-            failure: null,
-          },
-          models: reviewedCatalogue
-            .filter(({ engine }) => engine === "llama.cpp")
-            .map(({ name }) => ({ name, installed: false })),
-          loaded_model: null,
-          download: null,
-          disk_available_bytes: 200 * 1024 ** 3,
-        },
+        llama: llamaFixture(),
         reviewedHardware: {
           vram_available_bytes: 25_556_414_464,
           gpu_memory: [

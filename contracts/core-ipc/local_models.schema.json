@@ -1568,6 +1568,9 @@
                   "minLength": 1,
                   "maxLength": 256
                 },
+                "installing_engine": {
+                  "type": "boolean"
+                },
                 "progress": {
                   "$ref": "#/$defs/managed_install"
                 }

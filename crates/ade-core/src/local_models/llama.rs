@@ -15,8 +15,8 @@ use tokio::runtime::Handle;
 
 use crate::{
     runtime_packages::{
-        Failure, InstallJob, InstallProgress, ModelFile, ModelPin, PackagePin, ProcessState,
-        StartPackage, Store, Supervisor,
+        Failure, InstallJob, InstallPhase, InstallProgress, ModelFile, ModelPin, PackagePin,
+        ProcessState, StartPackage, Store, Supervisor,
     },
     wire::{
         common::{Error, ErrorCode},
@@ -137,14 +137,112 @@ struct ModelView {
 #[derive(Deserialize, Serialize)]
 struct DownloadView {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installing_engine: Option<bool>,
     progress: InstallProgress,
+}
+
+struct Download {
+    profile: &'static Profile,
+    engine_bytes: u64,
+    stage: DownloadStage,
+}
+
+enum DownloadStage {
+    Engine {
+        job: InstallJob,
+        cancelled: bool,
+    },
+    Weights(InstallJob),
+    Finished {
+        engine: bool,
+        progress: InstallProgress,
+    },
+}
+
+impl Download {
+    fn weights(store: &Store, runtime: &Handle, profile: &'static Profile) -> DownloadStage {
+        match store.install_model(runtime, &profile.pin) {
+            Ok(job) => DownloadStage::Weights(job),
+            Err(failure) => DownloadStage::failed(false, failure),
+        }
+    }
+
+    fn running(&self) -> bool {
+        match &self.stage {
+            DownloadStage::Engine { .. } => true,
+            DownloadStage::Weights(job) => job.running(),
+            DownloadStage::Finished { .. } => false,
+        }
+    }
+
+    fn cancel(&mut self) {
+        match &mut self.stage {
+            DownloadStage::Engine { job, cancelled } => {
+                // When engine publication has started, cancel the pending weights transfer.
+                *cancelled |= job.cancel()
+                    || matches!(
+                        job.progress().phase,
+                        InstallPhase::Publishing | InstallPhase::Installed
+                    );
+            }
+            DownloadStage::Weights(job) => {
+                job.cancel();
+            }
+            DownloadStage::Finished { .. } => {}
+        }
+    }
+
+    fn snapshot(&self) -> DownloadView {
+        let (engine, mut progress) = match &self.stage {
+            DownloadStage::Engine { job, cancelled } => {
+                let mut progress = job.progress();
+                if *cancelled || progress.phase == InstallPhase::Cancelled {
+                    progress.phase = InstallPhase::Cancelling;
+                } else if matches!(
+                    progress.phase,
+                    InstallPhase::Installed | InstallPhase::Failed
+                ) {
+                    // The continuation still owns the operation until it updates the stage.
+                    progress.phase = InstallPhase::Publishing;
+                }
+                progress.failure = None;
+                (true, progress)
+            }
+            DownloadStage::Weights(job) => (false, job.progress()),
+            DownloadStage::Finished { engine, progress } => (*engine, progress.clone()),
+        };
+        progress.total_bytes = self.profile.pin.bytes().saturating_add(self.engine_bytes);
+        if !engine {
+            progress.downloaded_bytes = progress.downloaded_bytes.saturating_add(self.engine_bytes);
+        }
+        DownloadView {
+            name: self.profile.name.clone(),
+            installing_engine: engine.then_some(true),
+            progress,
+        }
+    }
+}
+
+impl DownloadStage {
+    fn failed(engine: bool, failure: Failure) -> Self {
+        Self::Finished {
+            engine,
+            progress: InstallProgress {
+                phase: InstallPhase::Failed,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                failure: Some(failure),
+            },
+        }
+    }
 }
 
 #[derive(Default)]
 struct Activity {
     transition: Option<Transition>,
     install: Option<InstallJob>,
-    download: Option<(&'static Profile, InstallJob)>,
+    download: Option<Download>,
     loaded: Option<Loaded>,
     rejected: Option<String>,
     failure: Option<Failure>,
@@ -180,6 +278,33 @@ impl Llama {
 
     pub(super) fn snapshot(&self) -> LlamaView {
         let activity = self.activity.lock().expect("llama-server activity");
+        let runtime = self.runtime_view(&activity);
+        let running = activity
+            .loaded
+            .as_ref()
+            .filter(|_| matches!(runtime.process, ProcessState::Running { .. }))
+            .and_then(|loaded| loaded.running.clone());
+        LlamaView {
+            runtime,
+            models: self
+                .profiles
+                .iter()
+                .map(|profile| ModelView {
+                    name: profile.name.clone(),
+                    installed: self.store.installed_model(&profile.pin).is_some(),
+                })
+                .collect(),
+            loaded_model: activity
+                .loaded
+                .as_ref()
+                .map(|loaded| loaded.profile.name.clone()),
+            running,
+            disk_available_bytes: self.store.model_disk_available(),
+            download: activity.download.as_ref().map(Download::snapshot),
+        }
+    }
+
+    fn runtime_view(&self, activity: &Activity) -> ManagedView {
         let inventory = self.store.inventory(LLAMA_SLOT);
         let failure = activity
             .failure
@@ -199,50 +324,22 @@ impl Llama {
                 .expect("llama-server supervisor")
                 .status()
         };
-        let running = activity
-            .loaded
-            .as_ref()
-            .filter(|_| matches!(process, ProcessState::Running { .. }))
-            .and_then(|loaded| loaded.running.clone());
-        LlamaView {
-            runtime: ManagedView {
-                pin_version: self.pin.version.clone(),
-                download_bytes: self.pin.download_bytes,
-                installed_version: inventory.active.map(|package| package.version),
-                staged_version: inventory
-                    .staged
-                    .map(|package| package.version)
-                    .filter(|version| Some(version) != activity.rejected.as_ref()),
-                staged_failed: activity.rejected.is_some(),
-                storage_path: None,
-                can_install: can_install || activity.rejected.is_some(),
-                can_rollback: inventory.previous.is_some(),
-                process,
-                transition: activity.transition,
-                install: activity.install.as_ref().map(InstallJob::progress),
-                failure,
-            },
-            models: self
-                .profiles
-                .iter()
-                .map(|profile| ModelView {
-                    name: profile.name.clone(),
-                    installed: self.store.installed_model(&profile.pin).is_some(),
-                })
-                .collect(),
-            loaded_model: activity
-                .loaded
-                .as_ref()
-                .map(|loaded| loaded.profile.name.clone()),
-            running,
-            disk_available_bytes: self.store.model_disk_available(),
-            download: activity
-                .download
-                .as_ref()
-                .map(|(profile, job)| DownloadView {
-                    name: profile.name.clone(),
-                    progress: job.progress(),
-                }),
+        ManagedView {
+            pin_version: self.pin.version.clone(),
+            download_bytes: self.pin.download_bytes,
+            installed_version: inventory.active.map(|package| package.version),
+            staged_version: inventory
+                .staged
+                .map(|package| package.version)
+                .filter(|version| Some(version) != activity.rejected.as_ref()),
+            staged_failed: activity.rejected.is_some(),
+            storage_path: None,
+            can_install: can_install || activity.rejected.is_some(),
+            can_rollback: inventory.previous.is_some(),
+            process,
+            transition: activity.transition,
+            install: activity.install.as_ref().map(InstallJob::progress),
+            failure,
         }
     }
 
@@ -252,38 +349,41 @@ impl Llama {
         command: &LlamaCommand,
     ) -> Result<(), Error<ErrorCode>> {
         use LlamaCommand as C;
-        if matches!(command, C::CancelInstall | C::CancelDownload) {
-            let activity = self.activity.lock().expect("llama-server activity");
-            let job = match command {
-                C::CancelInstall => activity.install.as_ref(),
-                _ => activity.download.as_ref().map(|(_, job)| job),
-            };
-            if let Some(job) = job {
-                job.cancel();
+        let mut activity = self.activity.lock().expect("llama-server activity");
+        match command {
+            C::CancelInstall => {
+                if let Some(job) = &activity.install {
+                    job.cancel();
+                }
+                return Ok(());
             }
-            return Ok(());
+            C::CancelDownload => {
+                if let Some(download) = &mut activity.download {
+                    download.cancel();
+                }
+                return Ok(());
+            }
+            _ => {}
         }
 
-        let view = self.snapshot().runtime;
-        let mut activity = self.activity.lock().expect("llama-server activity");
         if activity.transition.is_some()
             || activity.install.as_ref().is_some_and(InstallJob::running)
-            || activity
-                .download
-                .as_ref()
-                .is_some_and(|(_, job)| job.running())
+            || activity.download.as_ref().is_some_and(Download::running)
         {
             return Err(busy());
         }
+        let view = self.runtime_view(&activity);
         activity.failure = None;
         if let C::Download { model } = command {
             let profile = self.profile(model)?;
             activity.download = None;
             if self.store.installed_model(&profile.pin).is_none() {
-                match self.store.install_model(runtime, &profile.pin) {
-                    Ok(job) => activity.download = Some((profile, job)),
-                    Err(failure) => activity.failure = Some(failure),
+                let needs_engine =
+                    view.installed_version.is_none() && view.staged_version.is_none();
+                if needs_engine {
+                    activity.install = None;
                 }
+                activity.download = Some(self.download(runtime, profile, needs_engine));
             }
             return Ok(());
         }
@@ -421,6 +521,64 @@ impl Llama {
             .iter()
             .find(|profile| profile.name == name)
             .ok_or_else(|| invalid("Select a reviewed GGUF model", "/args/command/model"))
+    }
+
+    fn download(
+        &self,
+        runtime: &Handle,
+        profile: &'static Profile,
+        needs_engine: bool,
+    ) -> Download {
+        if !needs_engine {
+            return Download {
+                profile,
+                engine_bytes: 0,
+                stage: Download::weights(&self.store, runtime, profile),
+            };
+        }
+
+        let stage = match self.store.install_linked_archive(runtime, self.pin.clone()) {
+            Ok(job) => {
+                let install = job.clone();
+                let activity = self.activity.clone();
+                let store = self.store.clone();
+                let handle = runtime.clone();
+                runtime.spawn(async move {
+                    let mut progress = install.wait().await;
+                    let mut activity = activity.lock().expect("llama-server activity");
+                    let download = activity.download.as_mut().expect("active model download");
+                    let DownloadStage::Engine { cancelled, .. } = download.stage else {
+                        unreachable!("engine install owns the model download until completion");
+                    };
+                    let ready = progress.phase == InstallPhase::Installed;
+                    download.stage = if ready && !cancelled {
+                        Download::weights(&store, &handle, profile)
+                    } else {
+                        if cancelled {
+                            progress.phase = InstallPhase::Cancelled;
+                            progress.failure = None;
+                        }
+                        DownloadStage::Finished {
+                            engine: true,
+                            progress,
+                        }
+                    };
+                    if ready {
+                        activity.rejected = None;
+                    }
+                });
+                DownloadStage::Engine {
+                    job,
+                    cancelled: false,
+                }
+            }
+            Err(failure) => DownloadStage::failed(true, failure),
+        };
+        Download {
+            profile,
+            engine_bytes: self.pin.download_bytes,
+            stage,
+        }
     }
 }
 

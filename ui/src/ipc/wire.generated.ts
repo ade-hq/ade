@@ -3974,6 +3974,7 @@ export type Local_models_llama = {
   loaded_model: string | null;
   download: {
     name: string;
+    installing_engine?: boolean;
     progress: Local_models_managed_install;
   } | null;
 };

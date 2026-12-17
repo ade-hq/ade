@@ -3133,6 +3133,7 @@ export const ru: typeof en = {
       crashed: "llama-server неожиданно завершил работу",
       failed: "Операция с движком завершилась ошибкой",
       install: (size: string) => `Установить llama-server · ${size}`,
+      engineSize: (size: string) => ` + движок ${size}`,
       retryInstall: "Повторить установку",
       installToRun: "Установите llama-server для запуска",
       start: "Запустить модель",
@@ -3142,6 +3143,7 @@ export const ru: typeof en = {
       localAddress: "Локальный адрес",
       placementUnknown: "Размещение неизвестно",
       freeDisk: (size: string) => `Свободно на диске для моделей · ${size}`,
+      installingEngine: "Установка движка…",
       downloadingModel: "Скачивание весов…",
       unavailable: "Скачивание для llama-server недоступно на этом компьютере",
       transitions: {
@@ -3167,8 +3169,7 @@ export const ru: typeof en = {
         download:
           "Не удалось скачать файлы. Проверьте соединение и повторите попытку.",
         cancelled: "Скачивание отменено.",
-        digest_mismatch:
-          "Контрольная сумма не совпала. Попробуйте скачать файлы заново.",
+        digest_mismatch: "Контрольная сумма не совпала.",
         invalid_archive: "adehq не удалось распаковать проверенный пакет.",
         package_missing: "Выбранная версия движка или веса модели отсутствуют.",
         process: "Не удалось запустить или остановить llama-server.",

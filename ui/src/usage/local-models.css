@@ -190,6 +190,10 @@
   margin-block-start: var(--space-2);
 }
 
+.local-models-llama-actions [role="alert"] {
+  overflow-wrap: normal;
+}
+
 .local-models-job[data-job="failed"] {
   border-inline-start: 3px solid var(--danger);
 }
