@@ -629,6 +629,8 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.sign_in` | write | account | `op_id` | 1.8 |
 | `account.read_limits` | write (stores the reading) | account | by value | 4.3 |
 | `account.resolve` | read | project or none | none needed | 3.1 |
+| `account.model_options` | read | project or none | none needed | core-ipc 14.3 |
+| `account.model_options_refresh` | write (stores the catalogue) | account | by value | core-ipc 14.3, proposed with `account_model_catalog` |
 | `account.project.get` | read | project | none needed | 3.4 |
 | `account.project.set` | write | project | by value | 3.4 |
 | `account.move` | write | terminal | `op_id` | 5.1, 5.4 |
