@@ -925,8 +925,8 @@
           return start && !start.disabled;
         });
         await more();
-        if (button("Новая сессия", header()))
-          await press("Новая сессия", header());
+        if (button("Перезапустить с новой сессией", header()))
+          await press("Перезапустить с новой сессией", header());
         else await press("Запустить", header());
         await until(
           "the new session",
@@ -1043,8 +1043,12 @@
       },
     );
     await separately(
-      `«Новая сессия» asks first while the agent works at ${width}px`,
-      () => asksFirst("Новая сессия", "Да, новая сессия"),
+      `«Перезапустить с новой сессией» asks first while the agent works at ${width}px`,
+      () =>
+        asksFirst(
+          "Перезапустить с новой сессией",
+          "Да, перезапустить с новой сессией",
+        ),
     );
     await separately(
       `restarting the current session asks first while the agent works at ${width}px`,

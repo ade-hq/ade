@@ -551,9 +551,9 @@ export function RoleTabHeader(props: {
   // Why the session cannot be moved yet (accounts.md 5.2): a move needs the
   // session idle at the limit. Claude Code may wait for the limit to reset;
   // Qwen Code does not, and the core checks that nothing reached it since.
-  const moveReason = () => {
-    const busy = busyReason();
-    if (busy) return busy;
+  const moveReason = () => busyReason() ?? moveBlock();
+  /** Why the session cannot move, apart from an operation it waits for. */
+  const moveBlock = () => {
     const client = agent().client;
     if (
       client !== "claude_code" &&
@@ -676,11 +676,21 @@ export function RoleTabHeader(props: {
   const accountPanel = (): "move" | "replace" =>
     moveReason() ? "replace" : "move";
   const replaceAccountId = createUniqueId();
+  /**
+   * Why «Сменить аккаунт…» replaces the agent instead of moving the session
+   * (review B14): the row's live description, so it is current whenever
+   * the row can run.
+   */
+  const accountHint = () => {
+    if (busyReason()) return undefined;
+    const why = moveBlock();
+    return why ? text.moveFallback(why) : undefined;
+  };
   const [menu, setMenu] = createSignal<{
     resume: boolean;
     newSession: boolean;
     replace: boolean;
-    move: boolean;
+    account: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
   const canRestart = () =>
@@ -766,7 +776,7 @@ export function RoleTabHeader(props: {
       newSession:
         available && (running || startsResume()) && !managedFallback(),
       replace: available,
-      move: !props.sandbox && !moveReason(),
+      account: !props.sandbox && available,
     });
   };
   const toggleMenu = () => {
@@ -1327,7 +1337,9 @@ export function RoleTabHeader(props: {
             </Show>
             <Show
               when={
-                menu()?.replace || menu()?.move || (!props.sandbox && control())
+                menu()?.replace ||
+                menu()?.account ||
+                (!props.sandbox && control())
               }
             >
               <div class="role-menu-group">
@@ -1339,12 +1351,22 @@ export function RoleTabHeader(props: {
                     run={closeThen(() => toggleOptions("replace"))}
                   />
                 </Show>
-                <Show when={menu()?.move}>
+                {/* ADE-281 (PM point b): one way to change the account, at
+                    any time: the session moves where the client allows,
+                    else the handover form opens at its account. */}
+                <Show when={menu()?.account}>
                   <RoleAction
-                    label={text.moveAction}
+                    label={strings.actions.labels.roleAccount}
                     icon={<SwapIcon />}
-                    unavailable={Boolean(moveReason())}
-                    run={closeThen(() => toggleOptions("move"))}
+                    unavailable={Boolean(busyReason())}
+                    hint={accountHint()}
+                    run={closeThen(() => {
+                      const kind = accountPanel();
+                      toggleOptions(
+                        kind,
+                        kind === "replace" ? replaceAccountId : undefined,
+                      );
+                    })}
                   />
                 </Show>
                 <Show when={!props.sandbox && control()}>
@@ -1698,12 +1720,20 @@ export function RoleAction(props: {
   icon?: JSX.Element;
   /** An element on the page that also describes the action. */
   describedBy?: string;
+  /** What running it will do, as its tooltip and description. */
+  hint?: string;
 }) {
   const reason = createUniqueId();
+  const hint = createUniqueId();
+  const hinted = () => !props.reason && Boolean(props.hint);
   const accessibleLabel = () =>
     props.shortLabel || (props.compact && props.icon) ? props.label : undefined;
   const description = () =>
-    [props.reason ? reason : undefined, props.describedBy]
+    [
+      props.reason ? reason : undefined,
+      hinted() ? hint : undefined,
+      props.describedBy,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   return (
@@ -1715,7 +1745,13 @@ export function RoleAction(props: {
         type="button"
         ref={(element) => props.buttonRef?.(element)}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
-        title={props.compact ? (props.reason ?? accessibleLabel()) : undefined}
+        title={
+          props.compact
+            ? (props.reason ?? accessibleLabel())
+            : hinted()
+              ? props.hint
+              : undefined
+        }
         aria-label={accessibleLabel()}
         disabled={Boolean(props.reason) || props.unavailable}
         aria-describedby={description()}
@@ -1734,6 +1770,11 @@ export function RoleAction(props: {
       <Show when={props.reason}>
         <small id={reason} class="visually-hidden">
           {props.reason}
+        </small>
+      </Show>
+      <Show when={hinted()}>
+        <small id={hint} class="visually-hidden">
+          {props.hint}
         </small>
       </Show>
     </div>

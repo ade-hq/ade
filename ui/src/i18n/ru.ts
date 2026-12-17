@@ -985,7 +985,7 @@ export const ru: typeof en = {
       title: "Агент",
       resume: "Продолжить",
       restartSession: "Перезапустить ту же сессию",
-      newSession: "Новая сессия",
+      newSession: "Перезапустить с новой сессией",
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
@@ -1041,7 +1041,10 @@ export const ru: typeof en = {
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
       moveApply: "Перенести",
       moveClient: "Antigravity поддерживает один аккаунт.",
-      moveNotAtLimit: "Доступно, когда сессия остановилась на лимите.",
+      moveNotAtLimit:
+        "Сессию можно перенести, только когда она остановилась на лимите.",
+      moveFallback: (reason: string) =>
+        `${reason} Аккаунт сменится заменой агента с передачей контекста.`,
       moveWaiting:
         "Сессия сама продолжит работу после сброса лимита. Чтобы перенести её, отмените ожидание клавишей Esc в терминале: продолжение тогда не сработает.",
       moveNoTarget: "Нет другого аккаунта без доплаты за превышение лимита.",

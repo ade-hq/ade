@@ -1531,7 +1531,7 @@ for (const width of [390, 1440]) {
       0,
     );
     await expect(
-      menu.getByRole("button", { name: "Новая сессия" }),
+      menu.getByRole("button", { name: "Перезапустить с новой сессией" }),
     ).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Завершить терминал" }),
@@ -1645,7 +1645,7 @@ test.describe("role menu during a state change", () => {
   const scenarios = [
     {
       name: "asks before a new session while Resume becomes available",
-      action: "Новая сессия",
+      action: "Перезапустить с новой сессией",
       before: working,
       after: resumable,
       outcome: "confirm",
@@ -1659,7 +1659,7 @@ test.describe("role menu during a state change", () => {
     },
     {
       name: "starts a new session without asking when the agent exits",
-      action: "Новая сессия",
+      action: "Перезапустить с новой сессией",
       before: resumable,
       after: terminal,
       outcome: "relaunch",
@@ -1757,7 +1757,9 @@ test.describe("role menu during a state change", () => {
 
         if (scenario.outcome === "confirm") {
           await expect(
-            confirm.getByRole("button", { name: "Да, новая сессия" }),
+            confirm.getByRole("button", {
+              name: "Да, перезапустить с новой сессией",
+            }),
           ).toBeFocused();
         } else {
           await expect(confirm).toHaveCount(0);
@@ -1880,7 +1882,7 @@ test.describe("starting a stopped role", () => {
         menu.getByRole("button", { name: "Перезапустить ту же сессию" }),
       ).toHaveCount(0);
       await expect(
-        menu.getByRole("button", { name: "Новая сессия" }),
+        menu.getByRole("button", { name: "Перезапустить с новой сессией" }),
       ).toBeEnabled();
       await more.click();
       await expect(menu).toBeHidden();
@@ -2424,7 +2426,7 @@ test.describe("account move", () => {
         .getByRole("region", { name: "Агент", exact: true });
       for (const [action, name] of [
         ["Заменить агента…", "Заменить агента"],
-        ["Перенести на другой аккаунт", "Перенести на другой аккаунт"],
+        ["Сменить аккаунт…", "Перенести на другой аккаунт"],
       ]) {
         await header.getByRole("button", { name: "Ещё действия" }).click();
         await header.getByRole("button", { name: action, exact: true }).click();
@@ -2456,7 +2458,7 @@ test.describe("account move", () => {
       const menu = header.getByRole("group", { name: "Ещё действия" });
       for (const [action, name] of [
         ["Заменить агента…", "Заменить агента"],
-        ["Перенести на другой аккаунт", "Перенести на другой аккаунт"],
+        ["Сменить аккаунт…", "Перенести на другой аккаунт"],
       ]) {
         const form = header.getByRole("form", { name, exact: true });
         const dismiss = [
@@ -2538,9 +2540,7 @@ test.describe("account move", () => {
       const header = page.getByRole("region", { name: "Агент", exact: true });
       // ADE-73: the header shows one action; the move is under «⋯».
       const more = header.getByRole("button", { name: "Ещё действия" });
-      const move = header.getByRole("button", {
-        name: "Перенести на другой аккаунт",
-      });
+      const move = header.getByRole("button", { name: "Сменить аккаунт…" });
       await more.click();
       await expect(move).toBeVisible();
       const headerHeight = await header.evaluate(
@@ -2671,9 +2671,12 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      await expect(
-        header.getByRole("button", { name: "Перенести на другой аккаунт" }),
-      ).toHaveCount(0);
+      // ADE-281: the account still changes, by the handover; the item says why.
+      const change = header.getByRole("button", { name: "Сменить аккаунт…" });
+      await expect(change).toBeEnabled();
+      await expect(change).toHaveAccessibleDescription(
+        "Сессия сама продолжит работу после сброса лимита. Чтобы перенести её, отмените ожидание клавишей Esc в терминале: продолжение тогда не сработает. Аккаунт сменится заменой агента с передачей контекста.",
+      );
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(`role-tab-move-waiting-${width}.png`),
@@ -2703,10 +2706,12 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      const move = header.getByRole("button", {
-        name: "Перенести на другой аккаунт",
-      });
-      await expect(move).toHaveCount(0);
+      const move = header.getByRole("button", { name: "Сменить аккаунт…" });
+      // ADE-281: the account still changes, by the handover; the item says why.
+      await expect(move).toBeEnabled();
+      await expect(move).toHaveAccessibleDescription(
+        "Файл сессии недоступен. Аккаунт сменится заменой агента с передачей контекста.",
+      );
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(`role-tab-move-no-file-${width}.png`),
@@ -2733,9 +2738,7 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      await header
-        .getByRole("button", { name: "Перенести на другой аккаунт" })
-        .click();
+      await header.getByRole("button", { name: "Сменить аккаунт…" }).click();
       await header
         .getByRole("button", { name: "Перенести", exact: true })
         .click();
@@ -2826,9 +2829,7 @@ test.describe("account move", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await header.getByRole("button", { name: "Ещё действия" }).click();
-      const action = header.getByRole("button", {
-        name: "Перенести на другой аккаунт",
-      });
+      const action = header.getByRole("button", { name: "Сменить аккаунт…" });
       // No confirmed idle and no wait to cancel: the action is open.
       await expect(action).toBeEnabled();
       await action.click();
@@ -2919,9 +2920,7 @@ test.describe("account move", () => {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await header.getByRole("button", { name: "Ещё действия" }).click();
-    await header
-      .getByRole("button", { name: "Перенести на другой аккаунт" })
-      .click();
+    await header.getByRole("button", { name: "Сменить аккаунт…" }).click();
     await header.getByRole("combobox", { name: "Аккаунт" }).click();
     await expect(
       header.getByRole("listbox", { name: "Аккаунт" }).getByRole("option"),
@@ -2950,10 +2949,11 @@ test.describe("account move", () => {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await header.getByRole("button", { name: "Ещё действия" }).click();
-    const action = header.getByRole("button", {
-      name: "Перенести на другой аккаунт",
-    });
-    await expect(action).toHaveCount(0);
+    const action = header.getByRole("button", { name: "Сменить аккаунт…" });
+    await expect(action).toBeEnabled();
+    await expect(action).toHaveAccessibleDescription(
+      "Нет другого аккаунта без доплаты за превышение лимита. Аккаунт сменится заменой агента с передачей контекста.",
+    );
   });
 
   test("a Qwen Code session that has not stopped at its quota cannot be moved", async ({
@@ -2977,10 +2977,11 @@ test.describe("account move", () => {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await header.getByRole("button", { name: "Ещё действия" }).click();
-    const action = header.getByRole("button", {
-      name: "Перенести на другой аккаунт",
-    });
-    await expect(action).toHaveCount(0);
+    const action = header.getByRole("button", { name: "Сменить аккаунт…" });
+    await expect(action).toBeEnabled();
+    await expect(action).toHaveAccessibleDescription(
+      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
+    );
   });
 
   test("a Codex session stopped at its limit can open the move dialog", async ({
@@ -3012,9 +3013,7 @@ test.describe("account move", () => {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await header.getByRole("button", { name: "Ещё действия" }).click();
-    const action = header.getByRole("button", {
-      name: "Перенести на другой аккаунт",
-    });
+    const action = header.getByRole("button", { name: "Сменить аккаунт…" });
     await expect(action).toBeEnabled();
     await action.click();
     await expect(
@@ -3038,9 +3037,7 @@ test.describe("account move", () => {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await header.getByRole("button", { name: "Ещё действия" }).click();
-    await header
-      .getByRole("button", { name: "Перенести на другой аккаунт" })
-      .click();
+    await header.getByRole("button", { name: "Сменить аккаунт…" }).click();
     await header
       .getByRole("button", { name: "Перенести", exact: true })
       .click();
@@ -3261,9 +3258,7 @@ for (const language of ["ru", "en"] as const) {
         await more.click();
         const remove = ru ? "Удалить роль" : "Remove role";
         const stop = ru ? "Остановить" : "Stop";
-        const move = ru
-          ? "Перенести на другой аккаунт"
-          : "Move to another account";
+        const account = ru ? "Сменить аккаунт…" : "Change account…";
         const restart = ru
           ? "Перезапустить ту же сессию"
           : "Restart the same session";
@@ -3277,8 +3272,8 @@ for (const language of ["ru", "en"] as const) {
           menu.getByRole("button", { name: restart, exact: true }),
         ).toBeEnabled();
         await expect(
-          menu.getByRole("button", { name: move, exact: true }),
-        ).toHaveCount(0);
+          menu.getByRole("button", { name: account, exact: true }),
+        ).toBeEnabled();
         await expect(menu.getByRole("button").last()).toHaveAccessibleName(
           remove,
         );
@@ -3351,8 +3346,8 @@ for (const language of ["ru", "en"] as const) {
           menu.getByRole("button", { name: stop, exact: true }),
         ).toHaveCount(0);
         await expect(
-          menu.getByRole("button", { name: move, exact: true }),
-        ).toHaveCount(0);
+          menu.getByRole("button", { name: account, exact: true }),
+        ).toBeEnabled();
         await expect(
           menu.getByRole("button", { name: restart, exact: true }),
         ).toHaveCount(0);
