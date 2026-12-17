@@ -442,7 +442,7 @@ mod tests {
             crate::claude::managed_package::check_launch_version(Some("0.0.0 (Claude Code)"))
                 .unwrap_err();
         assert_eq!(
-            refused.details,
+            serde_json::Value::Object(refused.details),
             json!({
                 "what": "managed_dialogue",
                 "reason": "client_version",
