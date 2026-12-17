@@ -107,6 +107,7 @@ struct Spawn {
     assignment_id: Option<String>,
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
+    recovery: Option<roles::recovery::Admission>,
 }
 
 impl Manager {
@@ -485,6 +486,7 @@ impl Manager {
                 assignment_id: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
+                recovery: None,
             },
         )
     }
@@ -505,6 +507,7 @@ impl Manager {
             assignment_id,
             sign_in_account,
             mut handover,
+            recovery,
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
@@ -640,6 +643,11 @@ impl Manager {
                 Ok(())
             })
             .and_then(|()| {
+                // Recheck the admitted recovery before preparing the process and its control role.
+                if let Some(admission) = &recovery {
+                    let store = store.lock().expect("store poisoned");
+                    admission.recheck_before_spawn(service, &store)?;
+                }
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
                 }) {
