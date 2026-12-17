@@ -22,7 +22,8 @@ import type {
   Local_models_reviewed_fit as ReviewedFit,
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
-import { strings } from "../strings";
+import { language, strings } from "../strings";
+import { formatLocalModelSize } from "./local-model-size";
 import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
@@ -30,38 +31,26 @@ import "./local-models.css";
 const text = strings.localModels;
 type Action = Args<"local_models.action">;
 type View = Result<"local_models.get">;
-const memoryNumber = new Intl.NumberFormat(strings.locale, {
-  maximumFractionDigits: 1,
-});
-
 function memorySize(bytes: number | null | undefined): string {
-  if (bytes == null) return text.memoryUnknown;
-  return text.gib(memoryNumber.format(bytes / 1024 ** 3));
+  return bytes == null ? text.memoryUnknown : size(bytes);
 }
 
 function size(bytes: number): string {
-  const [value, unit] =
-    bytes >= 1e9 ? [bytes / 1e9, "GB"] : [bytes / 1e6, "MB"];
-  return new Intl.NumberFormat(strings.locale, {
-    style: "unit",
-    unit: unit === "GB" ? "gigabyte" : "megabyte",
-    unitDisplay: "short",
-    maximumFractionDigits: 1,
-  }).format(value);
+  return formatLocalModelSize(bytes, language());
 }
 
 function fitLabel(profile: FitProfile): string {
   switch (profile.kind) {
     case "gpu":
       return profile.cards === 1
-        ? text.oneGpu(text.gib(String(profile.vram_gib)))
-        : text.severalGpus(profile.cards, text.gib(String(profile.vram_gib)));
+        ? text.oneGpu(size(profile.vram_gib * 1024 ** 3))
+        : text.severalGpus(profile.cards, size(profile.vram_gib * 1024 ** 3));
     case "ram":
-      return text.needsRam(text.gib(String(profile.ram_gib)));
+      return text.needsRam(size(profile.ram_gib * 1024 ** 3));
     case "unified":
-      return text.needsUnified(text.gib(String(profile.ram_gib)));
+      return text.needsUnified(size(profile.ram_gib * 1024 ** 3));
     case "server":
-      return text.serverRam(text.gib(String(profile.ram_gib)));
+      return text.serverRam(size(profile.ram_gib * 1024 ** 3));
   }
 }
 
@@ -69,13 +58,15 @@ function packageSize(pack: ReviewedModel["packages"][number]): number {
   return pack.files.reduce((total, file) => total + file.bytes, 0);
 }
 
-function requiredModelSize(model: ReviewedModel): string {
-  return memorySize(
-    model.packages.reduce(
-      (total, pack) => total + (pack.optional ? 0 : packageSize(pack)),
-      0,
-    ),
+function requiredModelBytes(model: ReviewedModel): number {
+  return model.packages.reduce(
+    (total, pack) => total + (pack.optional ? 0 : packageSize(pack)),
+    0,
   );
+}
+
+function needsVram(model: ReviewedModel): boolean {
+  return model.profiles.every((profile) => profile.kind === "gpu");
 }
 
 function verdictLabel(fit: MemoryFit, needsVram: boolean) {
@@ -100,16 +91,13 @@ function ReviewedModelItem(props: {
           <span class="local-models-metadata muted">
             <span>{model().variant}</span>
             <span>{model().model.licence}</span>
-            <span>{text.variantSize(requiredModelSize(model()))}</span>
+            <span>{text.variantSize(size(requiredModelBytes(model())))}</span>
           </span>
           <Show when={primaryFit()}>
             {(fit) => <span>{fitLabel(fit())}</span>}
           </Show>
           <span data-memory-fit={verdict()}>
-            {verdictLabel(
-              verdict(),
-              model().profiles.every((profile) => profile.kind === "gpu"),
-            )}
+            {verdictLabel(verdict(), needsVram(model()))}
           </span>
           <Show when={model().engine}>
             {(engine) => (
@@ -692,7 +680,11 @@ export function LocalModelsPage(props: { title: string }) {
               {(engine) => (
                 <LlamaModelActions
                   model={model.name}
-                  downloadSize={requiredModelSize(model)}
+                  modelBytes={requiredModelBytes(model)}
+                  vramWarning={
+                    needsVram(model) &&
+                    view()?.reviewed_fit?.[model.name]?.fit === "insufficient"
+                  }
                   engine={engine()}
                   disabled={disabled()}
                   pending={pending()}

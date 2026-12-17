@@ -3180,7 +3180,6 @@ export const ru: typeof en = {
       crashed: "llama-server неожиданно завершил работу",
       failed: "Операция с движком завершилась ошибкой",
       install: (size: string) => `Установить llama-server · ${size}`,
-      engineSize: (size: string) => ` + движок ${size}`,
       retryInstall: "Повторить установку",
       installToRun: "Установите llama-server для запуска",
       start: "Запустить модель",
@@ -3190,8 +3189,21 @@ export const ru: typeof en = {
       localAddress: "Локальный адрес",
       placementUnknown: "Размещение неизвестно",
       freeDisk: (size: string) => `Свободно на диске для моделей · ${size}`,
-      installingEngine: "Установка движка…",
-      downloadingModel: "Скачивание весов…",
+      installingEngine: "Скачивание движка…",
+      downloadingModel: "Скачивание модели…",
+      enginePart: "Движок",
+      modelPart: "Модель",
+      partStatus: (part: string, status: string) => `${part}: ${status}`,
+      modelNext: (size: string) => `Затем модель: ${size}`,
+      downloadTotal: (size: string) => `Всего: ${size}`,
+      engineDownloadError:
+        "Файл движка скачался с ошибкой. Движок не установлен.",
+      modelDownloadError:
+        "Файл модели скачался с ошибкой. Модель не установлена.",
+      confirmDownload: (model: string) => `Скачать ${model}?`,
+      vramConsequence:
+        "Для этой модели не хватит видеопамяти. Она может работать медленно на процессоре или не запуститься.",
+      downloadAnyway: "Всё равно скачать",
       unavailable: "Скачивание для llama-server недоступно на этом компьютере",
       transitions: {
         starting: "Запуск модели…",
@@ -3216,7 +3228,6 @@ export const ru: typeof en = {
         download:
           "Не удалось скачать файлы. Проверьте соединение и повторите попытку.",
         cancelled: "Скачивание отменено.",
-        digest_mismatch: "Контрольная сумма не совпала.",
         invalid_archive: "adehq не удалось распаковать проверенный пакет.",
         package_missing: "Выбранная версия движка или веса модели отсутствуют.",
         process: "Не удалось запустить или остановить llama-server.",
@@ -3333,7 +3344,6 @@ export const ru: typeof en = {
     catalogueInstalled: "Установлена",
     download: "Скачать",
     context: "Контекст",
-    gib: (value: string) => `${value} ГиБ`,
     memoryUnknown: "неизвестно",
     availableRam: (value: string) => `Свободно ОЗУ · ${value}`,
     availableVram: (value: string) => `Свободно видеопамяти · ${value}`,

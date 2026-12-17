@@ -3171,7 +3171,6 @@ export const en = {
       crashed: "llama-server exited unexpectedly",
       failed: "Engine operation failed",
       install: (size: string) => `Install llama-server · ${size}`,
-      engineSize: (size: string) => ` + ${size} engine`,
       retryInstall: "Retry installation",
       installToRun: "Install llama-server to run",
       start: "Run model",
@@ -3181,8 +3180,21 @@ export const en = {
       localAddress: "Local address",
       placementUnknown: "Placement unavailable",
       freeDisk: (size: string) => `Free disk for models · ${size}`,
-      installingEngine: "Installing engine…",
-      downloadingModel: "Downloading weights…",
+      installingEngine: "Downloading engine…",
+      downloadingModel: "Downloading model…",
+      enginePart: "Engine",
+      modelPart: "Model",
+      partStatus: (part: string, status: string) => `${part}: ${status}`,
+      modelNext: (size: string) => `Model next: ${size}`,
+      downloadTotal: (size: string) => `Total: ${size}`,
+      engineDownloadError:
+        "The engine file downloaded incorrectly. The engine wasn’t installed.",
+      modelDownloadError:
+        "The model file downloaded incorrectly. The model wasn’t installed.",
+      confirmDownload: (model: string) => `Download ${model}?`,
+      vramConsequence:
+        "There isn’t enough GPU memory for this model. It may run slowly on the CPU or fail to start.",
+      downloadAnyway: "Download anyway",
       unavailable: "llama-server downloads are unavailable on this computer",
       transitions: {
         starting: "Starting model…",
@@ -3206,7 +3218,6 @@ export const en = {
         download:
           "Couldn’t complete the download. Check your connection and retry.",
         cancelled: "Download cancelled.",
-        digest_mismatch: "The download failed the checksum check.",
         invalid_archive: "adehq couldn’t unpack the verified package.",
         package_missing:
           "The selected engine version or model weights are missing.",
@@ -3316,7 +3327,6 @@ export const en = {
     catalogueInstalled: "Installed",
     download: "Download",
     context: "Context",
-    gib: (value: string) => `${value} GiB`,
     memoryUnknown: "unknown",
     availableRam: (value: string) => `Available RAM · ${value}`,
     availableVram: (value: string) => `Available GPU memory · ${value}`,
