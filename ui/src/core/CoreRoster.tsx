@@ -216,6 +216,24 @@ function RosterLaunch(props: {
   );
 }
 
+/**
+ * Starts a role that never started, as its row's «Запустить» does; the
+ * controls refuse while one of the project's operations runs.
+ */
+export function startWaitingRole(
+  controls: ProjectTerminalActions,
+  role: Common_AdapterRole,
+) {
+  controls.mutateRole("agent.start", {
+    project_id: controls.projectId(),
+    role: { key: role.key, title: role.title },
+    client: role.client,
+    cwd: { kind: "project" },
+    ...(role.model ? { model: role.model } : {}),
+    ...(role.effort ? { effort: role.effort } : {}),
+  });
+}
+
 /** A role that never started: no tab yet, started or removed from its row. */
 function WaitingRow(props: {
   controls: ProjectTerminalActions;
@@ -226,17 +244,7 @@ function WaitingRow(props: {
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
   const title = () => rosterTitle(props.role.title, control());
-  const start = () => {
-    const role = props.role;
-    props.controls.mutateRole("agent.start", {
-      project_id: props.controls.projectId(),
-      role: { key: role.key, title: role.title },
-      client: role.client,
-      cwd: { kind: "project" },
-      ...(role.model ? { model: role.model } : {}),
-      ...(role.effort ? { effort: role.effort } : {}),
-    });
-  };
+  const start = () => startWaitingRole(props.controls, props.role);
   return (
     <div
       class="agent-row agent-row-waiting"

@@ -567,8 +567,13 @@ export const actionRegistry: readonly ActionEntry[] = [
         })),
     state: (ctx, target) => {
       const role = roleOf(ctx, target.roleId);
-      if (role?.waiting)
-        return ctx.connected ? ready(role.state) : unavailable(disconnected());
+      // The roster's own start button: off while an operation runs.
+      if (role?.waiting) {
+        if (!ctx.connected) return unavailable(disconnected());
+        return ctx.busy(target.projectId)
+          ? { kind: "busy", reason: strings.terminal.role.busy }
+          : ready(role.state);
+      }
       return roleState(ctx, target, "role.start", (facts) =>
         facts.terminal.state === "running"
           ? unavailable(text.reasons.running)
@@ -577,7 +582,7 @@ export const actionRegistry: readonly ActionEntry[] = [
     },
     run: (ctx, target) => {
       if (roleOf(ctx, target.roleId)?.waiting)
-        ctx.do.openRole(target.projectId, target.roleId);
+        ctx.do.startRole(target.projectId, target.roleId);
       else ctx.do.roleAction(target.projectId, target.roleId, "role.start");
     },
     surfaces: computer,
