@@ -5,9 +5,11 @@ use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::{
+    accounts::moves::BillingCheck,
     store::account_plan::{
         AccountOverflowEntry, AccountPlan, AccountPlanEntry, AccountPlanSource, OverflowMaximum,
     },
+    supervisor::timestamp,
     usage::fixture::{AccountSpec, Fixture},
     wire::{
         accounts::{
@@ -17,7 +19,7 @@ use crate::{
         agents::AccountClient,
         tasks::{
             TaskActor, TaskAssignment, TaskAssignmentState, TaskGeneration, TaskHolder,
-            TaskIndependence, TaskPurpose, TaskVendor,
+            TaskIndependence, TaskPurpose, TaskSameMaker, TaskSubjectRef, TaskVendor,
         },
     },
 };
@@ -48,6 +50,11 @@ const OPUS: &str = "claude-opus-5-5";
 const SONNET: &str = "claude-sonnet-5-5";
 const FABLE: &str = "claude-fable-5-2";
 const NEON_XHIGH: &str = "gemini-4-neon-xhigh";
+const HOSTED_OPUS: &str = "claude-opus-5-5-high";
+const SOL_1: &str = "gpt-6.2-sol codex-1";
+const SOL_2: &str = "gpt-6.2-sol codex-2";
+const NEON: &str = "gemini-4-neon-xhigh agy-1";
+const REFUSED: &str = "refused no_eligible_option";
 
 fn label(account: &str) -> &str {
     match account {
@@ -67,7 +74,7 @@ fn window(name: &str, minutes: u64, used: f64, reset: i64) -> AccountLimitWindow
     AccountLimitWindow {
         name: name.into(),
         used_percent: serde_json::Number::from_f64(used),
-        resets_at: Some(crate::supervisor::timestamp(reset)),
+        resets_at: Some(timestamp(reset)),
         window_minutes: Some(minutes),
         reached: used >= 100.0,
     }
@@ -84,7 +91,7 @@ fn reading(client: AccountClient, at: i64, weekly: f64, five_hour: f64) -> Accou
     };
     AccountLimitReading {
         source: LimitSource::CodexAppServer,
-        read_at: crate::supervisor::timestamp(at),
+        read_at: timestamp(at),
         verdict: if weekly.max(five_hour) > 90.0 {
             LimitVerdict::Full
         } else {
@@ -102,21 +109,6 @@ fn reading(client: AccountClient, at: i64, weekly: f64, five_hour: f64) -> Accou
     }
 }
 
-fn quotas(client: AccountClient, reading: &AccountLimitReading) -> Vec<Quota> {
-    ModelGroup::of_client(client)
-        .iter()
-        .map(|group| {
-            let mut reading = reading.clone();
-            reading.windows.retain(|window| group.governed_by(window));
-            Quota {
-                group: *group,
-                reading: Some(reading),
-                gates: Vec::new(),
-            }
-        })
-        .collect()
-}
-
 fn account(id: &str, client: AccountClient, pool: Pool) -> PlanAccount {
     PlanAccount {
         id: id.into(),
@@ -126,29 +118,39 @@ fn account(id: &str, client: AccountClient, pool: Pool) -> PlanAccount {
         ceiling: None,
         hold_until: None,
         starts: Vec::new(),
-        quotas: quotas(client, &reading(client, NOW, 10.0, 10.0)),
+        reading: Some(reading(client, NOW, 10.0, 10.0)),
+        gates: Vec::new(),
         history: Vec::new(),
     }
 }
 
+/// A profile for every model the tests name, with each effort the model id leaves open.
 fn profiles() -> Vec<Profile> {
-    AccountClient::ALL
-        .into_iter()
-        .map(|client| Profile {
+    use Need::{Isolation, OutsideWorktree, Resume, Shell, Vision, Web};
+    let release = ActivePolicy::release();
+    let listed = (release.kinds.values().flatten())
+        .map(|option| (option.client, option.model.as_str()))
+        .chain([(AccountClient::QwenCode, "qwen4-max")]);
+    let models: std::collections::BTreeSet<_> = listed.collect();
+    (models.into_iter())
+        .map(|(client, model)| Profile {
             client,
-            model: None,
+            model: model.into(),
             installed: true,
-            capabilities: Capabilities {
-                shell: true,
-                outside_worktree: true,
-                web: true,
-                vision: true,
-                isolation: true,
-                resume: true,
+            capabilities: [Shell, OutsideWorktree, Web, Vision, Isolation, Resume].into(),
+            efforts: match client {
+                AccountClient::Antigravity => Vec::new(),
+                _ => Effort::ALL.into(),
             },
             moves_session: matches!(client, AccountClient::ClaudeCode | AccountClient::Codex),
         })
         .collect()
+}
+
+impl Profile {
+    fn lose(&mut self, need: Need) {
+        self.capabilities.remove(&need);
+    }
 }
 
 fn tuple(client: AccountClient, model: &str, effort: Option<Effort>) -> Tuple {
@@ -175,7 +177,7 @@ fn prior(tuple: Tuple, tier: u32, account: &str) -> Prior {
     Prior {
         kind: Kind::Implementation,
         risk: Risk::Medium,
-        needs: Capabilities::default(),
+        needs: Default::default(),
         tuple,
         tier: Some(tier),
         account_id: account.into(),
@@ -215,7 +217,7 @@ impl Setup {
                 project_id: PROJECT.into(),
                 kind,
                 risk: None,
-                needs: Capabilities::default(),
+                needs: Default::default(),
                 image_attachments: false,
                 intent: Intent::New {
                     unbound_worker: true,
@@ -238,10 +240,30 @@ impl Setup {
 
     fn used(&mut self, id: &str, weekly: f64, five_hour: f64) {
         let account = self.account(id);
-        account.quotas = quotas(
-            account.client,
-            &reading(account.client, NOW, weekly, five_hour),
-        );
+        account.reading = Some(reading(account.client, NOW, weekly, five_hour));
+    }
+
+    /// The weekly window of an account's reading.
+    fn week(&mut self, id: &str) -> &mut AccountLimitWindow {
+        &mut self.account(id).reading.as_mut().unwrap().windows[0]
+    }
+
+    fn profiles(&mut self, client: AccountClient) -> impl Iterator<Item = &mut Profile> {
+        (self.snapshot.profiles.iter_mut()).filter(move |profile| profile.client == client)
+    }
+
+    fn rule(&mut self, id: &str, rule: Value) {
+        self.policy["account_rules"][id] = rule;
+    }
+
+    fn table(&mut self, kind: &str, options: Value) {
+        self.policy["kinds"][kind] = options;
+    }
+
+    /// The policy's own overflow list, each account up to 80% of its week.
+    fn maxima(&mut self, ids: &[&str]) {
+        let entry = |id| json!({"account_id": id, "window": "seven_day", "max_used_pct": 80});
+        self.policy["projects"][PROJECT]["overflow"] = ids.iter().map(entry).collect();
     }
 
     fn hold(&mut self, ids: &[&str]) {
@@ -284,13 +306,32 @@ impl Setup {
 
     fn review(&mut self, authors: &[&[TaskVendor]]) -> &mut Review {
         self.snapshot.review.insert(Review {
+            refusal: None,
             independence: TaskIndependence::Vendor,
             assignments: authors.iter().map(|vendors| work(vendors)).collect(),
             reviewer: holder(REVIEWER),
-            same_maker_approved: false,
+            same_maker: None,
             excluded_makers: Vec::new(),
         })
     }
+}
+
+/// An option as the policy file writes it.
+fn option(client: &str, model: &str, tier: u32, effort: Option<&str>) -> Value {
+    json!({"client": client, "model": model, "tier": tier, "effort": effort})
+}
+
+fn approval(reviewer: TaskVendor, author: TaskVendor) -> Option<TaskSameMaker> {
+    Some(TaskSameMaker {
+        id: TASK.into(),
+        task_id: TASK.into(),
+        reviewer_vendors: vec![reviewer],
+        author_vendors: vec![author],
+        pool: Vec::new(),
+        why: "Nobody else is available".into(),
+        by: TaskActor::Owner,
+        at: timestamp(NOW),
+    })
 }
 
 fn holder(role: &str) -> TaskHolder {
@@ -323,12 +364,12 @@ fn work(vendors: &[TaskVendor]) -> TaskAssignment {
                 client: AccountClient::Codex,
                 model: None,
                 vendors: vendors.to_vec(),
-                started_at: crate::supervisor::timestamp(NOW),
+                started_at: timestamp(NOW),
                 ended_at: None,
             })
             .into_iter()
             .collect(),
-        started_at: crate::supervisor::timestamp(NOW),
+        started_at: timestamp(NOW),
     }
 }
 
@@ -368,6 +409,13 @@ fn reasons(decision: &Decision, model: &str, account: &str) -> Vec<&'static str>
         .into_iter()
         .map(|blocker| blocker.reason)
         .collect()
+}
+
+/// Rows of `cells => expected;`, which rustfmt leaves on one line.
+macro_rules! rows {
+    ($($($cell:expr),+ => $($expected:expr),+;)+) => {
+        &[$(($($cell,)+ $($expected),+)),+]
+    };
 }
 
 type Case = (&'static str, Kind, fn(&mut Setup), &'static str);
@@ -485,9 +533,19 @@ fn a_policy_is_bounded_and_keeps_pause_times_in_utc() {
 
 #[test]
 fn the_release_policy_lists_only_what_the_adapters_can_start() {
+    // The other clients' models come from the vendor, so only Claude's can be checked here.
+    let claude: Vec<_> = include_str!("../accounts/model_catalog/claude-subscription.txt")
+        .lines()
+        .collect();
     let policy = ActivePolicy::release();
     for (kind, options) in &policy.kinds {
         for option in options {
+            assert!(
+                option.client != AccountClient::ClaudeCode
+                    || claude.contains(&option.model.as_str()),
+                "{kind:?} {}",
+                option.model
+            );
             let definition = option.client.definition();
             assert!(definition.launch_available, "{kind:?} {}", option.model);
             assert!(
@@ -616,212 +674,86 @@ fn the_policy_file_replaces_the_release_only_when_it_is_valid_and_resolves() {
 
 #[test]
 fn options_go_by_kind_order_then_plan_order() {
+    use AccountClient::{Antigravity, ClaudeCode, Codex};
     use Kind::{Critical, Design, Helper, Implementation, Research, Routine};
-    check(&[
-        (
-            "the first row",
-            Implementation,
-            |_| {},
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "plan order breaks a tie",
-            Implementation,
-            |setup| setup.snapshot.accounts.swap(2, 3),
-            "gpt-6.2-sol codex-2",
-        ),
-        (
-            "a held account leaves the tie to the other",
-            Implementation,
-            |setup| setup.hold(&[CODEX_1]),
-            "gpt-6.2-sol codex-2",
-        ),
-        (
-            "an expired hold does not count",
-            Implementation,
-            |setup| setup.account(CODEX_1).hold_until = Some(NOW),
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "no account left for the row",
-            Implementation,
-            |setup| setup.hold(&[CODEX_1, CODEX_2]),
-            "gemini-4-neon-xhigh agy-1",
-        ),
-        (
-            "an account that cannot be used",
-            Implementation,
-            |setup| setup.account(CODEX_1).unavailable = Some("signed_out"),
-            "gpt-6.2-sol codex-2",
-        ),
-        (
-            "a paused model",
-            Implementation,
-            |setup| setup.pause("codex", SOL),
-            "gemini-4-neon-xhigh agy-1",
-        ),
-        (
-            "a pause of the same model in another client",
-            Implementation,
-            |setup| setup.pause("open_code2", SOL),
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "a pause of this project",
-            Implementation,
-            |setup| {
-                setup.pause("codex", SOL);
-                let pauses = setup.policy["paused_models"].take();
-                setup.policy["paused_models"] = json!([]);
-                setup.policy["projects"][PROJECT]["paused_models"] = pauses;
-            },
-            "gemini-4-neon-xhigh agy-1",
-        ),
-        (
-            "a pause of another project",
-            Implementation,
-            |setup| {
-                setup.pause("codex", SOL);
-                let pauses = setup.policy["paused_models"].take();
-                setup.policy["paused_models"] = json!([]);
-                setup.policy["projects"][TASK]["paused_models"] = pauses;
-            },
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "a paused project",
-            Implementation,
-            |setup| setup.policy["projects"][PROJECT]["paused"] = json!(true),
-            "refused project_paused",
-        ),
-        (
-            "a project's own table",
-            Implementation,
-            |setup| {
-                setup.policy["projects"][PROJECT]["kinds"]["implementation"] = json!([
-                    {"client": "claude_code", "model": OPUS, "tier": 4, "effort": "high"},
-                ]);
-            },
-            "claude-opus-5-5 claude-1",
-        ),
-        (
-            "a client that is not installed",
-            Implementation,
-            |setup| setup.snapshot.profiles[1].installed = false,
-            "gemini-4-neon-xhigh agy-1",
-        ),
-        (
-            "a client without a launch here",
-            Implementation,
-            |setup| {
-                setup.snapshot.profiles.remove(1);
-            },
-            "gemini-4-neon-xhigh agy-1",
-        ),
-        (
-            "a needed capability",
-            Implementation,
-            |setup| {
-                setup.request.needs.outside_worktree = true;
-                setup.snapshot.profiles[1].capabilities.outside_worktree = false;
-            },
-            "gemini-4-neon-xhigh agy-1",
-        ),
-        (
-            "design needs vision",
-            Design,
-            |setup| setup.snapshot.profiles[0].capabilities.vision = false,
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "an image needs vision",
-            Implementation,
-            |setup| {
-                setup.request.image_attachments = true;
-                setup.snapshot.profiles[1].capabilities.vision = false;
-                setup.snapshot.profiles[3].capabilities.vision = false;
-            },
-            "claude-sonnet-5-5 claude-1",
-        ),
-        (
-            "vision of the exact model",
-            Implementation,
-            |setup| {
-                setup.request.needs.vision = true;
-                setup.hold(&[CODEX_1, CODEX_2]);
-                let mut profile = setup.snapshot.profiles[3].clone();
-                profile.model = Some(NEON_XHIGH.into());
-                profile.capabilities.vision = false;
-                setup.snapshot.profiles.push(profile);
-            },
-            "claude-opus-5-5-high agy-1",
-        ),
-        (
-            "high risk skips the rows that exclude it",
-            Research,
-            |setup| {
-                setup.request.risk = Some(Risk::High);
-                setup.hold(&[AGY_1]);
-            },
-            "claude-sonnet-5-5 claude-1",
-        ),
-        (
-            "high risk needs high effort, so the fallback table is asked",
-            Helper,
-            |setup| setup.request.risk = Some(Risk::High),
-            "claude-opus-5-5 claude-1",
-        ),
-        (
-            "an unavailable table does not open the fallback",
-            Helper,
-            |setup| setup.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1]),
-            "refused no_eligible_option",
-        ),
-        (
-            "Fable is off unless the owner allows it",
-            Routine,
-            |setup| {
-                setup.hold(&[CODEX_1, CODEX_2]);
-                setup.pause("claude_code", SONNET);
-            },
-            "refused no_eligible_option",
-        ),
-        (
-            "Fable when allowed",
-            Routine,
-            |setup| {
-                setup.hold(&[CODEX_1, CODEX_2]);
-                setup.pause("claude_code", SONNET);
-                setup.policy["owner"]["allow_fable"] = json!(true);
-            },
-            "claude-fable-5-2 claude-1",
-        ),
-        (
-            "the stricter effort ceiling of a client",
-            Implementation,
-            |setup| setup.policy["owner"]["effort_by_client"]["codex"] = json!("medium"),
-            "gemini-4-neon-xhigh agy-1",
-        ),
-        (
-            "an effort in the model id meets the ceiling",
-            Implementation,
-            |setup| {
-                setup.policy["owner"]["effort_ceiling"] = json!("high");
-                setup.hold(&[CODEX_1, CODEX_2]);
-            },
-            "claude-opus-5-5-high agy-1",
-        ),
-        (
-            "Fable's own effort ceiling",
-            Critical,
-            |setup| {
-                setup.policy["owner"]["allow_fable"] = json!(true);
-                setup.policy["owner"]["fable_effort_ceiling"] = json!("medium");
-                setup.pause("claude_code", OPUS);
-            },
-            "gpt-6.2-sol codex-1",
-        ),
-    ]);
+    check(rows! {
+        "the first row", Implementation, |_| {} => SOL_1;
+        "plan order breaks a tie", Implementation,
+            |s| s.snapshot.accounts.swap(2, 3) => SOL_2;
+        "a held account leaves the tie to the other", Implementation,
+            |s| s.hold(&[CODEX_1]) => SOL_2;
+        "an expired hold does not count", Implementation,
+            |s| s.account(CODEX_1).hold_until = Some(NOW) => SOL_1;
+        "no account left for the row", Implementation,
+            |s| s.hold(&[CODEX_1, CODEX_2]) => NEON;
+        "an account that cannot be used", Implementation,
+            |s| s.account(CODEX_1).unavailable = Some("signed_out") => SOL_2;
+        "a paused model", Implementation, |s| s.pause("codex", SOL) => NEON;
+        "a pause of the same model in another client", Implementation,
+            |s| s.pause("open_code2", SOL) => SOL_1;
+        "a pause of this project", Implementation, |s| {
+            s.pause("codex", SOL); let pauses = s.policy["paused_models"].take();
+            s.policy["paused_models"] = json!([]);
+            s.policy["projects"][PROJECT]["paused_models"] = pauses;
+        } => NEON;
+        "a pause of another project", Implementation, |s| {
+            s.pause("codex", SOL); let pauses = s.policy["paused_models"].take();
+            s.policy["paused_models"] = json!([]);
+            s.policy["projects"][TASK]["paused_models"] = pauses;
+        } => SOL_1;
+        "a paused project", Implementation,
+            |s| s.policy["projects"][PROJECT]["paused"] = json!(true) => "refused project_paused";
+        "a project's own table", Implementation, |s| {
+            let options = json!([option("claude_code", OPUS, 4, Some("high"))]);
+            s.policy["projects"][PROJECT]["kinds"]["implementation"] = options;
+        } => "claude-opus-5-5 claude-1";
+        "a client that is not installed", Implementation,
+            |s| s.profiles(Codex).for_each(|item| item.installed = false) => NEON;
+        "a model without a profile here", Implementation,
+            |s| s.snapshot.profiles.retain(|item| item.model != SOL) => NEON;
+        "an effort the exact model does not take", Implementation,
+            |s| s.profiles(Codex).for_each(|item| item.efforts = vec![Effort::Max]) => NEON;
+        "a needed capability", Implementation, |s| {
+            s.request.needs.insert(Need::OutsideWorktree);
+            s.profiles(Codex).for_each(|item| item.lose(Need::OutsideWorktree));
+        } => NEON;
+        "design needs vision", Design,
+            |s| s.profiles(ClaudeCode).for_each(|item| item.lose(Need::Vision)) => SOL_1;
+        "an image needs vision", Implementation, |s| {
+            s.request.image_attachments = true;
+            s.profiles(Codex).for_each(|item| item.lose(Need::Vision));
+            s.profiles(Antigravity).for_each(|item| item.lose(Need::Vision));
+        } => "claude-sonnet-5-5 claude-1";
+        "vision of the exact model", Implementation, |s| {
+            s.request.needs.insert(Need::Vision); s.hold(&[CODEX_1, CODEX_2]);
+            let mut neon = s.profiles(Antigravity).filter(|item| item.model == NEON_XHIGH);
+            neon.next().unwrap().lose(Need::Vision);
+        } => "claude-opus-5-5-high agy-1";
+        "high risk skips the rows that exclude it", Research, |s| {
+            s.request.risk = Some(Risk::High); s.hold(&[AGY_1]);
+        } => "claude-sonnet-5-5 claude-1";
+        "high risk needs high effort, so the fallback table is asked", Helper,
+            |s| s.request.risk = Some(Risk::High) => "claude-opus-5-5 claude-1";
+        "an unavailable table does not open the fallback", Helper,
+            |s| s.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1]) => REFUSED;
+        "Fable is off unless the owner allows it", Routine, |s| {
+            s.hold(&[CODEX_1, CODEX_2]); s.pause("claude_code", SONNET);
+        } => REFUSED;
+        "Fable when allowed", Routine, |s| {
+            s.hold(&[CODEX_1, CODEX_2]); s.pause("claude_code", SONNET);
+            s.policy["owner"]["allow_fable"] = json!(true);
+        } => "claude-fable-5-2 claude-1";
+        "the stricter effort ceiling of a client", Implementation,
+            |s| s.policy["owner"]["effort_by_client"] = json!({"codex": "medium"}) => NEON;
+        "an effort in the model id meets the ceiling", Implementation, |s| {
+            s.policy["owner"]["effort_ceiling"] = json!("high"); s.hold(&[CODEX_1, CODEX_2]);
+        } => "claude-opus-5-5-high agy-1";
+        "Fable's own effort ceiling", Critical, |s| {
+            s.policy["owner"]["allow_fable"] = json!(true);
+            s.policy["owner"]["fable_effort_ceiling"] = json!("medium");
+            s.pause("claude_code", OPUS);
+        } => SOL_1;
+    });
 }
 
 #[test]
@@ -833,8 +765,7 @@ fn a_fixed_effort_option_gets_a_pinned_effort_within_the_bounds() {
         (Risk::High, "medium", None),
     ] {
         let mut setup = Setup::new(Kind::Client);
-        setup.policy["kinds"]["client"] =
-            json!([{"client": "claude_code", "model": OPUS, "tier": 4, "effort": null}]);
+        setup.table("client", json!([option("claude_code", OPUS, 4, None)]));
         setup.policy["fallback_kind"] = json!("client");
         setup.policy["owner"]["effort_ceiling"] = json!(ceiling);
         setup.request.risk = Some(risk);
@@ -864,7 +795,7 @@ fn gate(kind: LimitGateKind, state: LimitGateState, reset: Option<i64>) -> Accou
             state,
             percent: Some(50),
             window: reset.map(|_| "seven_day".into()),
-            resets_at: reset.map(crate::supervisor::timestamp),
+            resets_at: reset.map(timestamp),
         },
         vendor_percent: None,
     }
@@ -873,180 +804,64 @@ fn gate(kind: LimitGateKind, state: LimitGateState, reset: Option<i64>) -> Accou
 #[test]
 fn quota_reserve_and_burst_limits_hold_at_their_boundaries() {
     use Kind::{Critical, Implementation};
-    const FIRST: &str = "gpt-6.2-sol codex-1";
-    const SECOND: &str = "gpt-6.2-sol codex-2";
-    check(&[
-        (
-            "room at 90%",
-            Implementation,
-            |setup| setup.used(CODEX_1, 90.0, 10.0),
-            FIRST,
-        ),
-        (
-            "no room above 90%",
-            Implementation,
-            |setup| setup.used(CODEX_1, 90.1, 10.0),
-            SECOND,
-        ),
-        (
-            "no room in the short window",
-            Implementation,
-            |setup| setup.used(CODEX_1, 10.0, 90.1),
-            SECOND,
-        ),
-        (
-            "high risk under 90%",
-            Implementation,
-            |setup| {
-                setup.request.risk = Some(Risk::High);
-                setup.used(CODEX_1, 89.9, 10.0);
-            },
-            FIRST,
-        ),
-        (
-            "high risk at 90%",
-            Implementation,
-            |setup| {
-                setup.request.risk = Some(Risk::High);
-                setup.used(CODEX_1, 90.0, 10.0);
-            },
-            SECOND,
-        ),
-        (
-            "critical work is high risk by default",
-            Critical,
-            |setup| setup.used(CLAUDE_1, 90.0, 10.0),
-            "claude-opus-5-5 claude-2",
-        ),
-        (
-            "a stale reading",
-            Implementation,
-            |setup| {
-                let old = reading(AccountClient::Codex, NOW - 300_001, 10.0, 10.0);
-                setup.account(CODEX_1).quotas = quotas(AccountClient::Codex, &old);
-            },
-            SECOND,
-        ),
-        (
-            "no reading",
-            Implementation,
-            |setup| setup.account(CODEX_1).quotas[0].reading = None,
-            SECOND,
-        ),
-        (
-            "a window without a percentage",
-            Implementation,
-            |setup| {
-                let quota = &mut setup.account(CODEX_1).quotas[0];
-                quota.reading.as_mut().unwrap().windows[0].used_percent = None;
-            },
-            SECOND,
-        ),
-        (
-            "a window that has reset since the reading",
-            Implementation,
-            |setup| {
-                let quota = &mut setup.account(CODEX_1).quotas[0];
-                quota.reading.as_mut().unwrap().windows[1].resets_at =
-                    Some(crate::supervisor::timestamp(NOW - 1));
-            },
-            SECOND,
-        ),
-        (
-            "below the reserve",
-            Implementation,
-            |setup| {
-                setup.policy["account_rules"][CODEX_1] = json!({"reserve_pct": 20});
-                setup.used(CODEX_1, 79.9, 10.0);
-            },
-            FIRST,
-        ),
-        (
-            "at the reserve",
-            Implementation,
-            |setup| {
-                setup.policy["account_rules"][CODEX_1] = json!({"reserve_pct": 20});
-                setup.used(CODEX_1, 80.0, 10.0);
-            },
-            SECOND,
-        ),
-        (
-            "new worker room below the reserve",
-            Implementation,
-            |setup| {
-                setup.policy["account_rules"][CODEX_1] =
-                    json!({"reserve_pct": 20, "new_worker_room_pct": 10});
-                setup.used(CODEX_1, 70.0, 10.0);
-            },
-            FIRST,
-        ),
-        (
-            "inside the new worker room",
-            Implementation,
-            |setup| {
-                setup.policy["account_rules"][CODEX_1] =
-                    json!({"reserve_pct": 20, "new_worker_room_pct": 10});
-                setup.used(CODEX_1, 70.1, 10.0);
-            },
-            SECOND,
-        ),
-        (
-            "a resumed session does not need new worker room",
-            Implementation,
-            |setup| {
-                setup.policy["account_rules"][CODEX_1] =
-                    json!({"reserve_pct": 20, "new_worker_room_pct": 10});
-                setup.used(CODEX_1, 70.1, 10.0);
-                setup.request.intent = Intent::Continue(prior(sol(), 4, CODEX_1));
-            },
-            FIRST,
-        ),
-        (
-            "seven starts in twenty minutes",
-            Implementation,
-            |setup| setup.starts(CODEX_1, &[1; 7]),
-            FIRST,
-        ),
-        (
-            "eight starts in twenty minutes",
-            Implementation,
-            |setup| setup.starts(CODEX_1, &[1; 8]),
-            SECOND,
-        ),
-        (
-            "the oldest start leaves the window",
-            Implementation,
-            |setup| setup.starts(CODEX_1, &[20, 1, 1, 1, 1, 1, 1, 1]),
-            FIRST,
-        ),
-        (
-            "an old pending admission still counts",
-            Implementation,
-            |setup| {
-                setup.starts(CODEX_1, &[45, 1, 1, 1, 1, 1, 1, 1]);
-                setup.account(CODEX_1).starts[0].pending = true;
-            },
-            SECOND,
-        ),
-        (
-            "a configured cap",
-            Implementation,
-            |setup| {
-                setup.policy["account_rules"][CODEX_1] = json!({"burst_max": 1});
-                setup.starts(CODEX_1, &[1]);
-            },
-            SECOND,
-        ),
-        (
-            "a warm continuation takes no slot",
-            Implementation,
-            |setup| {
-                setup.starts(CODEX_1, &[1; 8]);
-                setup.request.intent = Intent::Continue(prior(sol(), 4, CODEX_1));
-            },
-            FIRST,
-        ),
-    ]);
+    check(rows! {
+        "room at 90%", Implementation, |s| s.used(CODEX_1, 90.0, 10.0) => SOL_1;
+        "no room above 90%", Implementation, |s| s.used(CODEX_1, 90.1, 10.0) => SOL_2;
+        "no room in the short window", Implementation, |s| s.used(CODEX_1, 10.0, 90.1) => SOL_2;
+        "high risk under 90%", Implementation, |s| {
+            s.request.risk = Some(Risk::High); s.used(CODEX_1, 89.9, 10.0);
+        } => SOL_1;
+        "high risk at 90%", Implementation, |s| {
+            s.request.risk = Some(Risk::High); s.used(CODEX_1, 90.0, 10.0);
+        } => SOL_2;
+        "critical work is high risk by default", Critical,
+            |s| s.used(CLAUDE_1, 90.0, 10.0) => "claude-opus-5-5 claude-2";
+        "a stale reading", Implementation, |s| {
+            let old = reading(AccountClient::Codex, NOW - 300_001, 10.0, 10.0);
+            s.account(CODEX_1).reading = Some(old);
+        } => SOL_2;
+        "no reading", Implementation, |s| s.account(CODEX_1).reading = None => SOL_2;
+        "a window without a percentage", Implementation,
+            |s| s.week(CODEX_1).used_percent = None => SOL_2;
+        "a window that has reset since the reading", Implementation,
+            |s| s.week(CODEX_1).resets_at = Some(timestamp(NOW - 1)) => SOL_2;
+        "below the reserve", Implementation, |s| {
+            s.rule(CODEX_1, json!({"reserve_pct": 20}));
+            s.used(CODEX_1, 79.9, 10.0);
+        } => SOL_1;
+        "at the reserve", Implementation, |s| {
+            s.rule(CODEX_1, json!({"reserve_pct": 20}));
+            s.used(CODEX_1, 80.0, 10.0);
+        } => SOL_2;
+        "new worker room below the reserve", Implementation, |s| {
+            s.rule(CODEX_1, json!({"reserve_pct": 20, "new_worker_room_pct": 10}));
+            s.used(CODEX_1, 70.0, 10.0);
+        } => SOL_1;
+        "inside the new worker room", Implementation, |s| {
+            s.rule(CODEX_1, json!({"reserve_pct": 20, "new_worker_room_pct": 10}));
+            s.used(CODEX_1, 70.1, 10.0);
+        } => SOL_2;
+        "a resumed session does not need new worker room", Implementation, |s| {
+            s.rule(CODEX_1, json!({"reserve_pct": 20, "new_worker_room_pct": 10}));
+            s.used(CODEX_1, 70.1, 10.0);
+            s.request.intent = Intent::Continue(prior(sol(), 4, CODEX_1));
+        } => SOL_1;
+        "seven starts in twenty minutes", Implementation, |s| s.starts(CODEX_1, &[1; 7]) => SOL_1;
+        "eight starts in twenty minutes", Implementation, |s| s.starts(CODEX_1, &[1; 8]) => SOL_2;
+        "the oldest start leaves the window", Implementation,
+            |s| s.starts(CODEX_1, &[20, 1, 1, 1, 1, 1, 1, 1]) => SOL_1;
+        "an old pending admission still counts", Implementation, |s| {
+            s.starts(CODEX_1, &[45, 1, 1, 1, 1, 1, 1, 1]);
+            s.account(CODEX_1).starts[0].pending = true;
+        } => SOL_2;
+        "a configured cap", Implementation, |s| {
+            s.rule(CODEX_1, json!({"burst_max": 1})); s.starts(CODEX_1, &[1]);
+        } => SOL_2;
+        "a warm continuation takes no slot", Implementation, |s| {
+            s.starts(CODEX_1, &[1; 8]);
+            s.request.intent = Intent::Continue(prior(sol(), 4, CODEX_1));
+        } => SOL_1;
+    });
     for kind in [
         LimitGateKind::Ceiling,
         LimitGateKind::ProjectShare,
@@ -1060,14 +875,14 @@ fn quota_reserve_and_burst_limits_hold_at_their_boundaries() {
             (LimitGateState::Unknown, None, Lifts::Unknown),
         ] {
             let mut setup = Setup::new(Implementation);
-            setup.account(CODEX_1).quotas[0].gates = vec![gate(kind, state, reset)];
+            setup.account(CODEX_1).gates = vec![gate(kind, state, reset)];
             let decision = setup.decide();
-            assert_eq!(outcome(&decision), SECOND, "{kind:?} {state:?}");
+            assert_eq!(outcome(&decision), SOL_2, "{kind:?} {state:?}");
             assert_eq!(blockers(&decision, SOL, CODEX_1)[0].lifts, lifts);
         }
         let mut setup = Setup::new(Implementation);
-        setup.account(CODEX_1).quotas[0].gates = vec![gate(kind, LimitGateState::Under, None)];
-        assert_eq!(outcome(&setup.decide()), FIRST, "{kind:?} under");
+        setup.account(CODEX_1).gates = vec![gate(kind, LimitGateState::Under, None)];
+        assert_eq!(outcome(&setup.decide()), SOL_1, "{kind:?} under");
     }
 }
 
@@ -1075,15 +890,15 @@ fn quota_reserve_and_burst_limits_hold_at_their_boundaries() {
 #[test]
 fn a_qwen_start_needs_a_qualified_reading() {
     let mut setup = Setup::new(Kind::Implementation);
-    setup.policy["kinds"]["implementation"] =
-        json!([{"client": "qwen_code", "model": "qwen4-max", "tier": 3, "effort": "high"}]);
+    let options = json!([option("qwen_code", "qwen4-max", 3, Some("high"))]);
+    setup.table("implementation", options);
     setup.snapshot.accounts = vec![account(QWEN_1, AccountClient::QwenCode, Pool::Primary)];
     assert_eq!(outcome(&setup.decide()), "qwen4-max qwen-1");
-    setup.account(QWEN_1).quotas[0].reading = None;
-    setup.account(QWEN_1).quotas[0].gates =
+    setup.account(QWEN_1).reading = None;
+    setup.account(QWEN_1).gates =
         vec![gate(LimitGateKind::VendorLimit, LimitGateState::None, None)];
     let decision = setup.decide();
-    assert_eq!(outcome(&decision), "refused no_eligible_option");
+    assert_eq!(outcome(&decision), REFUSED);
     assert_eq!(reasons(&decision, "qwen4-max", QWEN_1), ["limits_unknown"]);
     assert_eq!(retry_at(&decision), None);
 }
@@ -1094,138 +909,58 @@ fn overflow_opens_after_the_primary_pool_and_up_to_its_maximum() {
     fn exhausted(setup: &mut Setup) {
         setup.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1]);
         setup.overflow(CODEX_3);
-        setup.policy["projects"][PROJECT]["overflow"] =
-            json!([{"account_id": CODEX_3, "window": "seven_day", "max_used_pct": 80}]);
+        setup.maxima(&[CODEX_3]);
     }
     const OVERFLOW: &str = "gpt-6.2-sol codex-3";
-    const NONE: &str = "refused no_eligible_option";
-    check(&[
-        (
-            "a later primary row before the first overflow row",
-            Implementation,
-            |setup| {
-                exhausted(setup);
-                setup.account(CLAUDE_2).hold_until = None;
-            },
-            "claude-sonnet-5-5 claude-2",
-        ),
-        (
-            "an exhausted primary pool",
-            Implementation,
-            exhausted,
-            OVERFLOW,
-        ),
-        (
-            "use at the maximum",
-            Implementation,
-            |setup| {
-                exhausted(setup);
-                setup.used(CODEX_3, 80.0, 10.0);
-            },
-            OVERFLOW,
-        ),
-        (
-            "use above the maximum",
-            Implementation,
-            |setup| {
-                exhausted(setup);
-                setup.used(CODEX_3, 80.1, 10.0);
-            },
-            NONE,
-        ),
-        (
-            "a window the reading does not have",
-            Implementation,
-            |setup| {
-                exhausted(setup);
-                setup.policy["projects"][PROJECT]["overflow"][0]["window"] = json!("monthly");
-            },
-            NONE,
-        ),
-        (
-            "an empty list closes the overflow",
-            Implementation,
-            |setup| {
-                exhausted(setup);
-                setup.policy["projects"][PROJECT]["overflow"] = json!([]);
-            },
-            NONE,
-        ),
-        (
-            "without a list the plan's own overflow counts",
-            Implementation,
-            |setup| {
-                exhausted(setup);
-                setup.policy["projects"] = json!({});
-            },
-            OVERFLOW,
-        ),
-        (
-            "the policy orders the overflow accounts",
-            Implementation,
-            |setup| {
-                exhausted(setup);
-                setup.overflow(CODEX_4);
-                setup.policy["projects"][PROJECT]["overflow"] = json!([
-                    {"account_id": CODEX_4, "window": "seven_day", "max_used_pct": 80},
-                    {"account_id": CODEX_3, "window": "seven_day", "max_used_pct": 80},
-                ]);
-            },
-            "gpt-6.2-sol codex-4",
-        ),
-    ]);
+    check(rows! {
+        "a later primary row before the first overflow row", Implementation, |s| {
+            exhausted(s); s.account(CLAUDE_2).hold_until = None;
+        } => "claude-sonnet-5-5 claude-2";
+        "an exhausted primary pool", Implementation, exhausted => OVERFLOW;
+        "use at the maximum", Implementation, |s| {
+            exhausted(s); s.used(CODEX_3, 80.0, 10.0);
+        } => OVERFLOW;
+        "use above the maximum", Implementation, |s| {
+            exhausted(s); s.used(CODEX_3, 80.1, 10.0);
+        } => REFUSED;
+        "a window the reading does not have", Implementation, |s| {
+            exhausted(s);
+            s.policy["projects"][PROJECT]["overflow"][0]["window"] = json!("monthly");
+        } => REFUSED;
+        "an empty list closes the overflow", Implementation, |s| {
+            exhausted(s); s.policy["projects"][PROJECT]["overflow"] = json!([]);
+        } => REFUSED;
+        "without a list the plan's own overflow counts", Implementation, |s| {
+            exhausted(s); s.policy["projects"] = json!({});
+        } => OVERFLOW;
+        "the policy orders the overflow accounts", Implementation, |s| {
+            exhausted(s); s.overflow(CODEX_4); s.maxima(&[CODEX_4, CODEX_3]);
+        } => "gpt-6.2-sol codex-4";
+    });
 }
 
 #[test]
 fn a_refusal_names_the_time_only_when_every_obstacle_has_one() {
     type Refusal = (&'static str, fn(&mut Setup), Option<i64>);
-    let cases: &[Refusal] = &[
-        (
-            "the first hold to end; the Fable rows never pass and do not count",
-            |setup| setup.account(CLAUDE_2).hold_until = Some(NOW + 30 * MINUTE),
-            Some(NOW + 30 * MINUTE),
-        ),
-        (
-            "the last obstacle of an account",
-            |setup| setup.used(CLAUDE_2, 95.0, 95.0),
-            Some(NOW + HOUR),
-        ),
-        (
-            "both accounts wait for their week",
-            |setup| {
-                setup.used(CLAUDE_1, 95.0, 95.0);
-                setup.used(CLAUDE_2, 95.0, 95.0);
-            },
-            Some(WEEK_RESET),
-        ),
-        (
-            "an unknown reading could clear at any time",
-            |setup| setup.account(CLAUDE_2).quotas[0].reading = None,
-            None,
-        ),
-        (
-            "a signed-out account waits for a person",
-            |setup| setup.account(CLAUDE_2).unavailable = Some("signed_out"),
-            Some(NOW + HOUR),
-        ),
-        (
-            "the next start slot",
-            |setup| {
-                setup.account(CLAUDE_2).hold_until = None;
-                setup.starts(CLAUDE_2, &[15, 1, 1, 1, 1, 1, 1, 1]);
-            },
-            Some(NOW + 5 * MINUTE),
-        ),
-        (
-            "a cap lowered below the starts waits for more of them",
-            |setup| {
-                setup.policy["account_rules"][CLAUDE_2] = json!({"burst_max": 2});
-                setup.account(CLAUDE_2).hold_until = None;
-                setup.starts(CLAUDE_2, &[15, 10, 5]);
-            },
-            Some(NOW + 10 * MINUTE),
-        ),
-    ];
+    let cases: &[Refusal] = rows! {
+        "the first hold to end; the Fable rows never pass and do not count",
+            |s| s.account(CLAUDE_2).hold_until = Some(NOW + 30 * MINUTE) => Some(NOW + 30 * MINUTE);
+        "the last obstacle of an account", |s| s.used(CLAUDE_2, 95.0, 95.0) => Some(NOW + HOUR);
+        "both accounts wait for their week", |s| {
+            s.used(CLAUDE_1, 95.0, 95.0); s.used(CLAUDE_2, 95.0, 95.0);
+        } => Some(WEEK_RESET);
+        "an unknown reading could clear at any time",
+            |s| s.account(CLAUDE_2).reading = None => None;
+        "a signed-out account waits for a person",
+            |s| s.account(CLAUDE_2).unavailable = Some("signed_out") => Some(NOW + HOUR);
+        "the next start slot", |s| {
+            s.account(CLAUDE_2).hold_until = None; s.starts(CLAUDE_2, &[15, 1, 1, 1, 1, 1, 1, 1]);
+        } => Some(NOW + 5 * MINUTE);
+        "a cap lowered below the starts waits for more of them", |s| {
+            s.rule(CLAUDE_2, json!({"burst_max": 2}));
+            s.account(CLAUDE_2).hold_until = None; s.starts(CLAUDE_2, &[15, 10, 5]);
+        } => Some(NOW + 10 * MINUTE);
+    };
     for (name, edit, expected) in cases {
         let mut setup = Setup::new(Kind::Standing);
         setup.hold(&[CLAUDE_1, CLAUDE_2]);
@@ -1239,155 +974,60 @@ fn a_refusal_names_the_time_only_when_every_obstacle_has_one() {
 #[test]
 fn a_while_lasts_row_waits_only_when_every_account_runs_out_of_its_week() {
     use Kind::Implementation;
-    // From 22% to 40% in six hours: the other 60% last 20 hours of the 72 left.
+    // From 22% to 40% in six hours: the 50% left to new starts last 16 h 40 min of the 72 hours.
     fn fast(setup: &mut Setup, id: &str) {
         setup.used(id, 40.0, 10.0);
         setup.history(id, &[(6, 22.0)]);
     }
-    const KEPT: &str = "gpt-6.2-sol codex-1";
-    const DEMOTED: &str = "gemini-4-neon-xhigh agy-1";
-    check(&[
-        (
-            "every account runs out",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                fast(setup, CODEX_2);
-            },
-            DEMOTED,
-        ),
-        (
-            "one account lasts",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                setup.used(CODEX_2, 40.0, 10.0);
-                setup.history(CODEX_2, &[(6, 39.0)]);
-            },
-            KEPT,
-        ),
-        (
-            "one account has no history",
-            Implementation,
-            |setup| fast(setup, CODEX_1),
-            KEPT,
-        ),
-        (
-            "an account that cannot start the row does not count",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                setup.hold(&[CODEX_2]);
-            },
-            DEMOTED,
-        ),
-        (
-            "no use in the last hours",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                setup.used(CODEX_2, 40.0, 10.0);
-                setup.history(CODEX_2, &[(6, 40.0)]);
-            },
-            KEPT,
-        ),
-        (
-            "history shorter than six hours",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                fast(setup, CODEX_2);
-                setup.history(CODEX_2, &[(5, 22.0)]);
-            },
-            KEPT,
-        ),
-        (
-            "nothing read near the start of the six hours",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                fast(setup, CODEX_2);
-                setup.history(CODEX_2, &[(9, 1.0)]);
-            },
-            KEPT,
-        ),
-        (
-            "samples of the week before",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                fast(setup, CODEX_2);
-                for sample in &mut setup.account(CODEX_2).history {
-                    sample.windows[0].resets_at = Some(crate::supervisor::timestamp(NOW - HOUR));
-                }
-            },
-            KEPT,
-        ),
-        (
-            "a week without a known reset",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                fast(setup, CODEX_2);
-                let account = setup.account(CODEX_2);
-                account.quotas[0].reading.as_mut().unwrap().windows[0].resets_at = None;
-            },
-            KEPT,
-        ),
-        (
-            "the ceiling is the stop",
-            Implementation,
-            |setup| {
-                // 0.5% an hour: 100% is 120 hours away, the 60% ceiling 40.
-                setup.hold(&[CODEX_2]);
-                setup.used(CODEX_1, 40.0, 10.0);
-                setup.history(CODEX_1, &[(6, 37.0)]);
-                setup.account(CODEX_1).ceiling = Some(60);
-            },
-            DEMOTED,
-        ),
-        (
-            "the same pace without the ceiling",
-            Implementation,
-            |setup| {
-                setup.hold(&[CODEX_2]);
-                setup.used(CODEX_1, 40.0, 10.0);
-                setup.history(CODEX_1, &[(6, 37.0)]);
-            },
-            KEPT,
-        ),
-        (
-            "the reserve is the stop",
-            Implementation,
-            |setup| {
-                setup.hold(&[CODEX_2]);
-                setup.used(CODEX_1, 40.0, 10.0);
-                setup.history(CODEX_1, &[(6, 37.0)]);
-                setup.policy["account_rules"][CODEX_1] = json!({"reserve_pct": 40});
-            },
-            DEMOTED,
-        ),
-        (
-            "a demoted row still runs when it is the only one",
-            Implementation,
-            |setup| {
-                fast(setup, CODEX_1);
-                fast(setup, CODEX_2);
-                setup.hold(&[CLAUDE_1, CLAUDE_2, AGY_1]);
-            },
-            KEPT,
-        ),
-        (
-            "a row without the mark keeps its place",
-            Kind::Review,
-            |setup| {
-                setup.review(&[&[TaskVendor::Google]]);
-                fast(setup, CODEX_1);
-                fast(setup, CODEX_2);
-            },
-            KEPT,
-        ),
-    ]);
+    const KEPT: &str = SOL_1;
+    const DEMOTED: &str = NEON;
+    check(rows! {
+        "every account runs out", Implementation, |s| {
+            fast(s, CODEX_1); fast(s, CODEX_2);
+        } => DEMOTED;
+        "one account lasts", Implementation, |s| {
+            fast(s, CODEX_1); s.used(CODEX_2, 40.0, 10.0); s.history(CODEX_2, &[(6, 39.0)]);
+        } => KEPT;
+        "one account has no history", Implementation, |s| fast(s, CODEX_1) => KEPT;
+        "an account that cannot start the row does not count", Implementation, |s| {
+            fast(s, CODEX_1); s.hold(&[CODEX_2]);
+        } => DEMOTED;
+        "no use in the last hours", Implementation, |s| {
+            fast(s, CODEX_1); s.used(CODEX_2, 40.0, 10.0); s.history(CODEX_2, &[(6, 40.0)]);
+        } => KEPT;
+        "history shorter than six hours", Implementation, |s| {
+            fast(s, CODEX_1); fast(s, CODEX_2); s.history(CODEX_2, &[(5, 22.0)]);
+        } => KEPT;
+        "nothing read near the start of the six hours", Implementation, |s| {
+            fast(s, CODEX_1); fast(s, CODEX_2); s.history(CODEX_2, &[(9, 1.0)]);
+        } => KEPT;
+        "samples of the week before", Implementation, |s| {
+            fast(s, CODEX_1); fast(s, CODEX_2);
+            let history = &mut s.account(CODEX_2).history;
+            history[0].windows[0].resets_at = Some(timestamp(NOW - HOUR));
+        } => KEPT;
+        "a week without a known reset", Implementation, |s| {
+            fast(s, CODEX_1); fast(s, CODEX_2); let account = s.account(CODEX_2);
+            account.reading.as_mut().unwrap().windows[0].resets_at = None;
+        } => KEPT;
+        "the ceiling is the stop", Implementation, |s| {
+            s.hold(&[CODEX_2]); s.used(CODEX_1, 40.0, 10.0); s.history(CODEX_1, &[(6, 37.0)]);
+            s.account(CODEX_1).ceiling = Some(60);
+        } => DEMOTED;
+        "the same pace without the ceiling", Implementation, |s| {
+            s.hold(&[CODEX_2]); s.used(CODEX_1, 40.0, 10.0); s.history(CODEX_1, &[(6, 37.0)]);
+        } => KEPT;
+        "the reserve is the stop", Implementation, |s| {
+            s.hold(&[CODEX_2]); s.used(CODEX_1, 40.0, 10.0); s.history(CODEX_1, &[(6, 37.0)]);
+            s.rule(CODEX_1, json!({"reserve_pct": 40}));
+        } => DEMOTED;
+        "a demoted row still runs when it is the only one", Implementation, |s| {
+            fast(s, CODEX_1); fast(s, CODEX_2); s.hold(&[CLAUDE_1, CLAUDE_2, AGY_1]);
+        } => KEPT;
+        "a row without the mark keeps its place", Kind::Review, |s| {
+            s.review(&[&[TaskVendor::Google]]); fast(s, CODEX_1); fast(s, CODEX_2);
+        } => KEPT;
+    });
 
     let mut setup = Setup::new(Implementation);
     for id in [CODEX_1, CODEX_2, AGY_1] {
@@ -1415,99 +1055,49 @@ fn a_while_lasts_row_waits_only_when_every_account_runs_out_of_its_week() {
         (CODEX_1, "seven_day")
     );
     assert!((pace[0].percent_per_hour - 3.0).abs() < 1e-9);
-    assert!((pace[0].stops_at - (NOW + 20 * HOUR)).abs() <= 1);
+    assert!((pace[0].stops_at - (NOW + 1000 * MINUTE)).abs() <= 1);
 }
 
 #[test]
 fn the_last_open_claude_account_is_kept_for_the_kinds_that_stay() {
     use Kind::{Critical, Design};
-    // Claude 1 went from 20% to 60% in 13 hours and has 13 left. Claude 2 is back in 72.
+    // Claude 1 went from 20% to 60% in 13 hours: the 90% of high risk is 9 h 45 min away.
+    // Claude 2 is back in 72 hours.
     fn scarce(setup: &mut Setup) {
         setup.used(CLAUDE_1, 60.0, 10.0);
         setup.history(CLAUDE_1, &[(13, 20.0)]);
         setup.used(CLAUDE_2, 95.0, 10.0);
     }
     const KEPT: &str = "claude-opus-5-5 claude-1";
-    const DEMOTED: &str = "gpt-6.2-sol codex-1";
-    check(&[
-        ("the reserve", Critical, scarce, DEMOTED),
-        ("a kind that stays", Design, scarce, KEPT),
-        (
-            "switched off",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.policy["claude_reserve"]["enabled"] = json!(false);
-            },
-            KEPT,
-        ),
-        (
-            "a worker with a saved binding",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.request.intent = Intent::New {
-                    unbound_worker: false,
-                };
-            },
-            KEPT,
-        ),
-        (
-            "less than twelve hours of samples",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.history(CLAUDE_1, &[(11, 20.0)]);
-            },
-            KEPT,
-        ),
-        (
-            "below the weekly floor",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.used(CLAUDE_1, 49.0, 10.0);
-                setup.history(CLAUDE_1, &[(13, 1.0)]);
-            },
-            KEPT,
-        ),
-        (
-            "two accounts with room",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.used(CLAUDE_2, 10.0, 10.0);
-            },
-            KEPT,
-        ),
-        (
-            "the other account is held by a person, not by a quota",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.hold(&[CLAUDE_2]);
-            },
-            KEPT,
-        ),
-        (
-            "the other account comes back first",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.used(CLAUDE_2, 10.0, 95.0);
-            },
-            KEPT,
-        ),
-        (
-            "no other client can start",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.hold(&[CODEX_1, CODEX_2]);
-            },
-            KEPT,
-        ),
-    ]);
+    const DEMOTED: &str = SOL_1;
+    check(rows! {
+        "the reserve", Critical, scarce => DEMOTED;
+        "a kind that stays", Design, scarce => KEPT;
+        "switched off", Critical, |s| {
+            scarce(s); s.policy["claude_reserve"]["enabled"] = json!(false);
+        } => KEPT;
+        "a worker with a saved binding", Critical, |s| {
+            scarce(s); s.request.intent = Intent::New { unbound_worker: false };
+        } => KEPT;
+        "less than twelve hours of samples", Critical, |s| {
+            scarce(s); s.history(CLAUDE_1, &[(11, 20.0)]);
+        } => KEPT;
+        "below the weekly floor", Critical, |s| {
+            scarce(s); s.used(CLAUDE_1, 49.0, 10.0); s.history(CLAUDE_1, &[(13, 1.0)]);
+        } => KEPT;
+        "two accounts with room", Critical, |s| {
+            scarce(s); s.used(CLAUDE_2, 10.0, 10.0);
+        } => KEPT;
+        "the other account is held by a person, not by a quota", Critical, |s| {
+            scarce(s); s.hold(&[CLAUDE_2]);
+        } => KEPT;
+        "the other account comes back first", Critical, |s| {
+            scarce(s); s.used(CLAUDE_2, 10.0, 95.0);
+        } => KEPT;
+        "no other client can start", Critical, |s| {
+            scarce(s); s.hold(&[CODEX_1, CODEX_2]);
+        } => KEPT;
+    });
     let mut setup = Setup::new(Critical);
     scarce(&mut setup);
     let decision = setup.decide();
@@ -1519,7 +1109,7 @@ fn the_last_open_claude_account_is_kept_for_the_kinds_that_stay() {
     assert_eq!(kept.pace.account_id, CLAUDE_1);
     assert_eq!(kept.next_account_id, CLAUDE_2);
     assert_eq!(kept.next_reset_at, WEEK_RESET);
-    assert!((kept.pace.stops_at - (NOW + 13 * HOUR)).abs() <= 1);
+    assert!((kept.pace.stops_at - (NOW + 585 * MINUTE)).abs() <= 1);
 }
 
 // Review independence.
@@ -1528,137 +1118,64 @@ fn the_last_open_claude_account_is_kept_for_the_kinds_that_stay() {
 fn a_review_goes_to_a_maker_that_wrote_none_of_the_work() {
     use Kind::Review as Reviewing;
     use TaskVendor::{Anthropic, Google, Openai, Unknown};
-    const GOOGLE: &str = "gemini-4-neon-xhigh agy-1";
-    const NONE: &str = "refused no_eligible_option";
-    check(&[
-        (
-            "an OpenAI author",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai]]);
-            },
-            "claude-opus-5-5-high agy-1",
-        ),
-        (
-            "OpenAI and Anthropic authors leave Google",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai], &[Anthropic]]);
-            },
-            GOOGLE,
-        ),
-        (
-            "a model changed inside one generation counts",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai, Anthropic]]);
-            },
-            GOOGLE,
-        ),
-        (
-            "nobody else has room",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai], &[Anthropic]]);
-                setup.hold(&[AGY_1]);
-            },
-            NONE,
-        ),
-        (
-            "an unknown author",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai], &[Unknown]]);
-            },
-            NONE,
-        ),
-        (
-            "no recorded author",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[]]);
-            },
-            NONE,
-        ),
-        (
-            "makers the caller excludes come on top",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai]]).excluded_makers = vec![Anthropic];
-            },
-            GOOGLE,
-        ),
-        (
-            "the journal's approval of the same maker",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai]]).same_maker_approved = true;
-            },
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "independence of the role alone",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai]]).independence = TaskIndependence::Role;
-            },
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "a role does not review its own work",
-            Reviewing,
-            |setup| {
-                let review = setup.review(&[&[Openai]]);
-                review.independence = TaskIndependence::Role;
-                review.reviewer = holder(AUTHOR);
-            },
-            NONE,
-        ),
-        (
-            "the task's purpose decides the kind",
-            Kind::Helper,
-            |setup| {
-                setup.review(&[&[Openai], &[Anthropic]]);
-            },
-            GOOGLE,
-        ),
-        (
-            "the fallback table keeps the exclusion",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Anthropic]]);
-                setup.request.risk = Some(Risk::High);
-                setup.policy["kinds"]["review"] = json!([
-                    {"client": "codex", "model": "gpt-6-luna", "tier": 1, "effort": "low"},
-                ]);
-            },
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "a continuation is checked against the authors of today",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai]]);
-                setup.request.intent = Intent::Continue(prior(sol(), 4, CODEX_1));
-            },
-            NONE,
-        ),
-        (
-            "a retry is checked as well",
-            Reviewing,
-            |setup| {
-                setup.review(&[&[Openai], &[Anthropic]]);
-                setup.request.intent = Intent::Retry(prior(sol(), 4, CODEX_1), Failure::Env);
-            },
-            GOOGLE,
-        ),
-        (
-            "a review needs its task",
-            Reviewing,
-            |_| {},
-            "refused review_subject_required",
-        ),
-    ]);
+    check(rows! {
+        "an OpenAI author", Reviewing, |s| {
+            s.review(&[&[Openai]]);
+        } => "claude-opus-5-5-high agy-1";
+        "OpenAI and Anthropic authors leave Google", Reviewing, |s| {
+            s.review(&[&[Openai], &[Anthropic]]);
+        } => NEON;
+        "a model changed inside one generation counts", Reviewing, |s| {
+            s.review(&[&[Openai, Anthropic]]);
+        } => NEON;
+        "nobody else has room", Reviewing, |s| {
+            s.review(&[&[Openai], &[Anthropic]]); s.hold(&[AGY_1]);
+        } => REFUSED;
+        "an unknown author", Reviewing, |s| { s.review(&[&[Openai], &[Unknown]]); } => REFUSED;
+        "no recorded author", Reviewing, |s| { s.review(&[&[]]); } => REFUSED;
+        "makers the caller excludes come on top", Reviewing, |s| {
+            s.review(&[&[Openai]]).excluded_makers = vec![Anthropic];
+        } => NEON;
+        "the journal's approval of the same maker", Reviewing, |s| {
+            s.review(&[&[Openai]]).same_maker = approval(Openai, Openai);
+        } => SOL_1;
+        "an approval for another reviewer's maker", Reviewing, |s| {
+            s.review(&[&[Openai]]).same_maker = approval(Anthropic, Openai);
+            s.hold(&[CLAUDE_1, CLAUDE_2, AGY_1]);
+        } => REFUSED;
+        "an approval from before another maker joined", Reviewing, |s| {
+            s.review(&[&[Openai], &[Anthropic]]).same_maker = approval(Openai, Openai);
+            s.hold(&[AGY_1]);
+        } => REFUSED;
+        "asked without an approval, overflow has another maker", Reviewing, |s| {
+            s.review(&[&[Openai], &[Anthropic]]); s.account(AGY_1).pool = Pool::Overflow;
+        } => NEON;
+        "a task the journal does not admit", Reviewing, |s| {
+            s.review(&[&[Openai]]).refusal = Some("round_limit");
+        } => "refused round_limit";
+        "independence of the role alone", Reviewing, |s| {
+            s.review(&[&[Openai]]).independence = TaskIndependence::Role;
+        } => SOL_1;
+        "a role does not review its own work", Reviewing, |s| {
+            let review = s.review(&[&[Openai]]); review.independence = TaskIndependence::Role;
+            review.reviewer = holder(AUTHOR);
+        } => REFUSED;
+        "the task's purpose decides the kind", Kind::Helper, |s| {
+            s.review(&[&[Openai], &[Anthropic]]);
+        } => NEON;
+        "the fallback table keeps the exclusion", Reviewing, |s| {
+            s.review(&[&[Anthropic]]); s.request.risk = Some(Risk::High);
+            s.table("review", json!([option("codex", "gpt-6-luna", 1, Some("low"))]));
+        } => SOL_1;
+        "a continuation is checked against the authors of today", Reviewing, |s| {
+            s.review(&[&[Openai]]); s.request.intent = Intent::Continue(prior(sol(), 4, CODEX_1));
+        } => REFUSED;
+        "a retry is checked as well", Reviewing, |s| {
+            s.review(&[&[Openai], &[Anthropic]]);
+            s.request.intent = Intent::Retry(prior(sol(), 4, CODEX_1), Failure::Env);
+        } => NEON;
+        "a review needs its task", Reviewing, |_| {} => "refused review_subject_required";
+    });
 
     let mut setup = Setup::new(Reviewing);
     setup.review(&[&[Openai], &[Anthropic]]);
@@ -1684,84 +1201,34 @@ fn a_continuation_keeps_its_tuple_and_prefers_its_account() {
         &'static str,
         Option<SessionUse>,
     );
-    let cases: &[Continued] = &[
-        (
-            "its own account",
-            |_, _| {},
-            "gpt-6.2-sol codex-2",
-            Some(Resume),
-        ),
-        (
-            "another account of the tuple",
-            |setup, _| setup.hold(&[CODEX_2]),
-            "gpt-6.2-sol codex-1",
-            Some(Move),
-        ),
-        (
-            "a client without verified moves starts fresh there",
-            |setup, _| {
-                setup.hold(&[CODEX_2]);
-                setup.snapshot.profiles[1].moves_session = false;
-            },
-            "gpt-6.2-sol codex-1",
-            Some(New),
-        ),
-        (
-            "an unverified session starts fresh",
-            |_, prior| prior.session_verified = false,
-            "gpt-6.2-sol codex-2",
-            Some(New),
-        ),
-        (
-            "never another model",
-            |setup, _| setup.hold(&[CODEX_1, CODEX_2]),
-            "refused no_eligible_option",
-            None,
-        ),
-        (
-            "a verified session goes on with a paused model",
-            |setup, _| setup.pause("codex", SOL),
-            "gpt-6.2-sol codex-2",
-            Some(Resume),
-        ),
-        (
-            "a new session does not",
-            |setup, prior| {
-                setup.pause("codex", SOL);
-                prior.session_verified = false;
-            },
-            "refused no_eligible_option",
-            None,
-        ),
-        (
-            "its overflow account, while a primary one has room",
-            |setup, prior| {
-                setup.overflow(CODEX_3);
-                prior.account_id = CODEX_3.into();
-            },
-            "gpt-6.2-sol codex-3",
-            Some(Resume),
-        ),
-        (
-            "an admitted override outside the table",
-            |_, prior| {
-                prior.tuple = tuple(AccountClient::ClaudeCode, OPUS, Some(Effort::Medium));
-                prior.tier = None;
-                prior.account_id = CLAUDE_2.into();
-            },
-            "claude-opus-5-5 claude-2",
-            Some(Resume),
-        ),
-        (
-            "the owner's model rule still applies",
-            |_, prior| {
-                prior.tuple = fable();
-                prior.account_id = CLAUDE_2.into();
-            },
-            "refused no_eligible_option",
-            None,
-        ),
-    ];
+    let cases: &[Continued] = rows! {
+        "its own account", |_, _| {} => SOL_2, Some(Resume);
+        "another account of the tuple",
+            |s, _| s.hold(&[CODEX_2]) => SOL_1, Some(Move);
+        "a client without verified moves starts fresh there", |s, _| {
+            s.hold(&[CODEX_2]);
+            s.profiles(AccountClient::Codex).for_each(|item| item.moves_session = false);
+        } => SOL_1, Some(New);
+        "an unverified session starts fresh",
+            |_, prior| prior.session_verified = false => SOL_2, Some(New);
+        "never another model",
+            |s, _| s.hold(&[CODEX_1, CODEX_2]) => REFUSED, None;
+        "a verified session goes on with a paused model",
+            |s, _| s.pause("codex", SOL) => SOL_2, Some(Resume);
+        "a new session does not", |s, prior| {
+            s.pause("codex", SOL); prior.session_verified = false;
+        } => REFUSED, None;
+        "its overflow account, while a primary one has room", |s, prior| {
+            s.overflow(CODEX_3); prior.account_id = CODEX_3.into();
+        } => "gpt-6.2-sol codex-3", Some(Resume);
+        "an admitted override outside the table", |_, prior| {
+            prior.tuple = tuple(AccountClient::ClaudeCode, OPUS, Some(Effort::Medium));
+            prior.tier = None; prior.account_id = CLAUDE_2.into();
+        } => "claude-opus-5-5 claude-2", Some(Resume);
+        "the owner's model rule still applies", |_, prior| {
+            prior.tuple = fable(); prior.account_id = CLAUDE_2.into();
+        } => REFUSED, None;
+    };
     for (name, edit, expected, used) in cases {
         let mut setup = Setup::new(Kind::Helper);
         let mut prior = prior(sol(), 4, CODEX_2);
@@ -1784,9 +1251,6 @@ fn a_retry_follows_its_typed_failure() {
         &'static str,
         Option<SessionUse>,
     );
-    fn table(setup: &mut Setup, options: Value) {
-        setup.policy["kinds"]["implementation"] = options;
-    }
     fn stopped(setup: &mut Setup, account: &str, minutes_ago: i64) {
         setup.request.limit_stops.push(LimitStop {
             account_id: account.into(),
@@ -1794,184 +1258,68 @@ fn a_retry_follows_its_typed_failure() {
             at: NOW - minutes_ago * MINUTE,
         });
     }
-    let cases: &[Retried] = &[
-        (
-            "a stronger tier, in table order",
-            Failure::Model,
-            |_, prior| {
-                prior.tuple = tuple(AccountClient::ClaudeCode, SONNET, Some(Effort::High));
-            },
-            "gpt-6.2-sol codex-1",
-            Some(New),
-        ),
-        (
-            "more effort at the same tier, from the fallback table",
-            Failure::Model,
-            |_, _| {},
-            "claude-opus-5-5 claude-1",
-            Some(New),
-        ),
-        (
-            "a stronger tier goes before more effort",
-            Failure::Model,
-            |setup, prior| {
-                table(
-                    setup,
-                    json!([
-                        {"client": "codex", "model": "gpt-6.1-terra", "tier": 2, "effort": "high"},
-                        {"client": "claude_code", "model": SONNET, "tier": 3, "effort": "medium"},
-                    ]),
-                );
-                prior.tuple = tuple(AccountClient::Codex, "gpt-6.1-terra", Some(Effort::Medium));
-                prior.tier = Some(2);
-            },
-            "claude-sonnet-5-5 claude-1",
-            Some(New),
-        ),
-        (
-            "nothing is stronger",
-            Failure::Model,
-            |_, prior| {
-                prior.kind = Kind::Critical;
-                prior.risk = Risk::High;
-                prior.tuple = tuple(AccountClient::ClaudeCode, OPUS, Some(Effort::Xhigh));
-            },
-            "refused no_stronger_option",
-            None,
-        ),
-        (
-            "a stronger option without room is not the end of the table",
-            Failure::Model,
-            |setup, prior| {
-                prior.tuple = tuple(AccountClient::ClaudeCode, SONNET, Some(Effort::High));
-                setup.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1]);
-            },
-            "refused no_eligible_option",
-            None,
-        ),
-        (
-            "findings go back to the same session",
-            Failure::Review,
-            |_, prior| {
-                prior.tuple = opus();
-                prior.account_id = CLAUDE_2.into();
-            },
-            "claude-opus-5-5 claude-2",
-            Some(Resume),
-        ),
-        (
-            "a broken environment too, on the tuple's other account if need be",
-            Failure::Env,
-            |setup, prior| {
-                prior.tuple = opus();
-                prior.account_id = CLAUDE_2.into();
-                setup.hold(&[CLAUDE_2]);
-            },
-            "claude-opus-5-5 claude-1",
-            Some(Move),
-        ),
-        (
-            "then the normal order",
-            Failure::Env,
-            |setup, prior| {
-                prior.tuple = opus();
-                prior.account_id = CLAUDE_2.into();
-                setup.hold(&[CLAUDE_1, CLAUDE_2]);
-            },
-            "gpt-6.2-sol codex-1",
-            Some(New),
-        ),
-        (
-            "a corrected brief starts a fresh session",
-            Failure::Brief,
-            |_, prior| {
-                prior.tuple = opus();
-                prior.account_id = CLAUDE_2.into();
-            },
-            "claude-opus-5-5 claude-2",
-            Some(New),
-        ),
-        (
-            "a limit moves the tuple to another account",
-            Failure::Limit,
-            |_, _| {},
-            "gpt-6.2-sol codex-2",
-            Some(Move),
-        ),
-        (
-            "and then follows the table, without the stopped account",
-            Failure::Limit,
-            |setup, _| setup.hold(&[CODEX_2]),
-            "gemini-4-neon-xhigh agy-1",
-            Some(New),
-        ),
-        (
-            "an account an earlier attempt stopped on stays out",
-            Failure::Limit,
-            |setup, _| {
-                stopped(setup, CODEX_1, 1);
-                stopped(setup, CODEX_2, 0);
-                setup.used(CODEX_1, 95.0, 10.0);
-            },
-            "gemini-4-neon-xhigh agy-1",
-            Some(New),
-        ),
-        (
-            "until a later reading shows room in that window",
-            Failure::Limit,
-            |setup, _| {
-                stopped(setup, CODEX_1, 30);
-                setup.hold(&[CODEX_2]);
-            },
-            "gpt-6.2-sol codex-1",
-            Some(Resume),
-        ),
-        (
-            "no capacity blocks the model on every account",
-            Failure::Capacity {
-                at: NOW - 10 * MINUTE,
-            },
-            |_, _| {},
-            "gemini-4-neon-xhigh agy-1",
-            Some(New),
-        ),
-        (
-            "for thirty minutes",
-            Failure::Capacity {
-                at: NOW - 30 * MINUTE,
-            },
-            |_, _| {},
-            "gpt-6.2-sol codex-1",
-            Some(New),
-        ),
-        (
-            "also when the model id carries the effort",
-            Failure::Capacity {
-                at: NOW - 10 * MINUTE,
-            },
-            |_, prior| {
-                prior.kind = Kind::Research;
-                prior.tuple = tuple(AccountClient::Antigravity, "gemini-4-neon-high", None);
-                prior.account_id = AGY_1.into();
-            },
-            "gemini-4-neon-medium agy-1",
-            Some(New),
-        ),
-        (
-            "a billing failure never resumes",
-            Failure::Billing,
-            |_, _| {},
-            "gpt-6.2-sol codex-1",
-            Some(New),
-        ),
-        (
-            "a safety refusal stops for the lead",
-            Failure::ContentFilter,
-            |_, _| {},
-            "refused content_filter",
-            None,
-        ),
-    ];
+    let cases: &[Retried] = rows! {
+        "a stronger tier, in table order", Failure::Model, |_, prior| {
+            prior.tuple = tuple(AccountClient::ClaudeCode, SONNET, Some(Effort::High));
+            prior.tier = Some(3);
+        } => SOL_1, Some(New);
+        "more effort at the same tier, from the fallback table", Failure::Model,
+            |_, _| {} => "claude-opus-5-5 claude-1", Some(New);
+        "a stronger tier goes before more effort", Failure::Model, |s, prior| {
+            s.table("implementation", json!([
+                option("codex", "gpt-6.1-terra", 2, Some("high")),
+                option("claude_code", SONNET, 3, Some("medium")),
+            ]));
+            prior.tuple = tuple(AccountClient::Codex, "gpt-6.1-terra", Some(Effort::Medium));
+            prior.tier = Some(2);
+        } => "claude-sonnet-5-5 claude-1", Some(New);
+        "nothing is stronger", Failure::Model, |_, prior| {
+            prior.kind = Kind::Critical; prior.risk = Risk::High;
+            prior.tuple = tuple(AccountClient::ClaudeCode, OPUS, Some(Effort::Xhigh));
+        } => "refused no_stronger_option", None;
+        "a stronger option without room is not the end of the table", Failure::Model, |s, prior| {
+            prior.tuple = tuple(AccountClient::ClaudeCode, SONNET, Some(Effort::High));
+            prior.tier = Some(3);
+            s.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1]);
+        } => REFUSED, None;
+        "findings go back to the same session", Failure::Review, |_, prior| {
+            prior.tuple = opus(); prior.account_id = CLAUDE_2.into();
+        } => "claude-opus-5-5 claude-2", Some(Resume);
+        "a broken environment too, on its other account if need be", Failure::Env, |s, prior| {
+            prior.tuple = opus(); prior.account_id = CLAUDE_2.into(); s.hold(&[CLAUDE_2]);
+        } => "claude-opus-5-5 claude-1", Some(Move);
+        "then the normal order", Failure::Env, |s, prior| {
+            prior.tuple = opus(); prior.account_id = CLAUDE_2.into();
+            s.hold(&[CLAUDE_1, CLAUDE_2]);
+        } => SOL_1, Some(New);
+        "a corrected brief starts a fresh session", Failure::Brief, |_, prior| {
+            prior.tuple = opus(); prior.account_id = CLAUDE_2.into();
+        } => "claude-opus-5-5 claude-2", Some(New);
+        "a limit moves the tuple to another account", Failure::Limit,
+            |_, _| {} => SOL_2, Some(Move);
+        "and then follows the table, without the stopped account", Failure::Limit,
+            |s, _| s.hold(&[CODEX_2]) => NEON, Some(New);
+        "an account an earlier attempt stopped on stays out", Failure::Limit, |s, _| {
+            stopped(s, CODEX_1, 1); stopped(s, CODEX_2, 0); s.used(CODEX_1, 95.0, 10.0);
+        } => NEON, Some(New);
+        "until a later reading shows room in that window", Failure::Limit, |s, _| {
+            stopped(s, CODEX_1, 30); s.hold(&[CODEX_2]);
+        } => SOL_1, Some(Resume);
+        "no capacity blocks the model on every account",
+            Failure::Capacity { at: NOW - 10 * MINUTE }, |_, _| {} => NEON, Some(New);
+        "for thirty minutes", Failure::Capacity { at: NOW - 30 * MINUTE },
+            |_, _| {} => SOL_1, Some(New);
+        "also when the model id carries the effort",
+            Failure::Capacity { at: NOW - 10 * MINUTE }, |_, prior| {
+            prior.kind = Kind::Research;
+            prior.tuple = tuple(AccountClient::Antigravity, "gemini-4-neon-high", None);
+            prior.account_id = AGY_1.into();
+        } => "gemini-4-neon-medium agy-1", Some(New);
+        "a billing failure never resumes", Failure::Billing,
+            |_, _| {} => SOL_1, Some(New);
+        "a safety refusal stops for the lead", Failure::ContentFilter,
+            |_, _| {} => "refused content_filter", None;
+    };
     for (name, failure, edit, expected, used) in cases {
         let mut setup = Setup::new(Kind::Implementation);
         let mut prior = prior(sol(), 4, CODEX_1);
@@ -1984,14 +1332,8 @@ fn a_retry_follows_its_typed_failure() {
 
     // The block covers the effort that failed and the ones above it.
     let mut setup = Setup::new(Kind::Implementation);
-    table(
-        &mut setup,
-        json!([
-            {"client": "codex", "model": SOL, "tier": 4, "effort": "high"},
-            {"client": "codex", "model": SOL, "tier": 4, "effort": "xhigh"},
-            {"client": "codex", "model": SOL, "tier": 4, "effort": "medium"},
-        ]),
-    );
+    let options = ["high", "xhigh", "medium"].map(|effort| option("codex", SOL, 4, Some(effort)));
+    setup.table("implementation", json!(options));
     setup.snapshot.capacity_blocks = vec![CapacityBlock {
         client: AccountClient::Codex,
         model: SOL.into(),
@@ -2015,13 +1357,13 @@ fn a_retry_follows_its_typed_failure() {
     let mut setup = Setup::new(Kind::Helper);
     let mut first = prior(sol(), 4, CODEX_1);
     first.risk = Risk::High;
-    first.needs.web = true;
+    first.needs.insert(Need::Web);
     setup.request.risk = Some(Risk::Low);
-    setup.request.needs.shell = true;
+    setup.request.needs.insert(Need::Shell);
     setup.request.intent = Intent::Retry(first, Failure::Env);
     let decision = setup.decide();
     assert_eq!(decision.risk, Risk::High);
-    assert!(decision.needs.web && decision.needs.shell);
+    assert_eq!(decision.needs, [Need::Shell, Need::Web].into());
 }
 
 #[test]
@@ -2034,98 +1376,33 @@ fn an_override_is_exact_and_an_exception_lifts_only_the_owner_rules() {
         fn(&mut Setup),
         &'static str,
     );
-    let cases: &[Overridden] = &[
-        (
-            "a listed tuple",
-            opus(),
-            None,
-            None,
-            |_| {},
-            "claude-opus-5-5 claude-1",
-        ),
-        (
-            "on a named account",
-            opus(),
-            Some(CLAUDE_2),
-            None,
-            |_| {},
-            "claude-opus-5-5 claude-2",
-        ),
-        (
-            "not on another one",
-            opus(),
-            Some(CLAUDE_2),
-            None,
-            |setup| setup.hold(&[CLAUDE_2]),
-            "refused no_eligible_option",
-        ),
-        (
-            "an unlisted tuple",
-            tuple(AccountClient::ClaudeCode, OPUS, Some(Effort::Low)),
-            None,
-            None,
-            |_| {},
-            "refused unlisted_tuple",
-        ),
-        (
-            "an unlisted tuple with the owner's word",
-            fable(),
-            None,
-            Some(fable()),
-            |setup| {
-                setup.request.kind = Kind::Research;
-                setup.policy["owner"]["effort_ceiling"] = json!("medium");
-            },
-            "claude-fable-5-2 claude-1",
-        ),
-        (
-            "the owner's word for another tuple",
-            fable(),
-            None,
-            Some(opus()),
-            |setup| setup.request.kind = Kind::Research,
-            "refused exception_mismatch",
-        ),
-        (
-            "a pause outranks the exception",
-            fable(),
-            None,
-            Some(fable()),
-            |setup| setup.pause("claude_code", FABLE),
-            "refused no_eligible_option",
-        ),
-        (
-            "high risk outranks the exception",
-            tuple(AccountClient::ClaudeCode, FABLE, Some(Effort::Medium)),
-            None,
-            Some(tuple(
-                AccountClient::ClaudeCode,
-                FABLE,
-                Some(Effort::Medium),
-            )),
-            |setup| setup.request.risk = Some(Risk::High),
-            "refused no_eligible_option",
-        ),
-        (
-            "an overflow account while a primary one has room",
-            sol(),
-            Some(CODEX_3),
-            None,
-            |setup| setup.overflow(CODEX_3),
-            "refused no_eligible_option",
-        ),
-        (
-            "an overflow account after the primary pool",
-            sol(),
-            Some(CODEX_3),
-            None,
-            |setup| {
-                setup.overflow(CODEX_3);
-                setup.hold(&[CODEX_1, CODEX_2]);
-            },
-            "gpt-6.2-sol codex-3",
-        ),
-    ];
+    let medium_fable = || tuple(AccountClient::ClaudeCode, FABLE, Some(Effort::Medium));
+    let cases: &[Overridden] = rows! {
+        "a listed tuple", opus(), None, None, |_| {} => "claude-opus-5-5 claude-1";
+        "on a named account", opus(), Some(CLAUDE_2), None, |_| {} => "claude-opus-5-5 claude-2";
+        "not on another one", opus(), Some(CLAUDE_2), None,
+            |s| s.hold(&[CLAUDE_2]) => REFUSED;
+        "an unlisted tuple", tuple(AccountClient::ClaudeCode, OPUS, Some(Effort::Low)), None, None,
+            |_| {} => "refused unlisted_tuple";
+        "an unlisted tuple with the owner's word", fable(), None, Some(fable()), |s| {
+            s.request.kind = Kind::Research; s.policy["owner"]["effort_ceiling"] = json!("medium");
+        } => "claude-fable-5-2 claude-1";
+        "the owner's word for another tuple", fable(), None, Some(opus()),
+            |s| s.request.kind = Kind::Research => "refused exception_mismatch";
+        "a pause outranks the exception", fable(), None, Some(fable()),
+            |s| s.pause("claude_code", FABLE) => REFUSED;
+        "high risk outranks the exception", medium_fable(), None, Some(medium_fable()),
+            |s| s.request.risk = Some(Risk::High) => REFUSED;
+        "an overflow account while a primary one has room", sol(), Some(CODEX_3), None,
+            |s| s.overflow(CODEX_3) => REFUSED;
+        "an overflow account while another model has room in the primary pool",
+            sol(), Some(CODEX_3), None, |s| {
+            s.overflow(CODEX_3); s.hold(&[CODEX_1, CODEX_2]);
+        } => REFUSED;
+        "an overflow account after the primary pool", sol(), Some(CODEX_3), None, |s| {
+            s.overflow(CODEX_3); s.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1]);
+        } => "gpt-6.2-sol codex-3";
+    };
     for (name, tuple, account, exception, edit, expected) in cases {
         let mut setup = Setup::new(Kind::Implementation);
         edit(&mut setup);
@@ -2156,6 +1433,9 @@ fn inputs() -> Inputs {
         room_percent: 90,
         fresh_ms: 300_000,
         profiles: profiles(),
+        billing_verified: [CLAUDE_1, CODEX_1, CODEX_2, AGY_1]
+            .map(str::to_owned)
+            .into(),
         holds: Vec::new(),
         capacity_blocks: Vec::new(),
         review: None,
@@ -2170,32 +1450,23 @@ fn decide(fixture: &Fixture, kind: Kind, inputs: Inputs) -> Decision {
 
 #[test]
 fn the_weekly_and_five_hour_shares_of_the_plan_gate_a_pick() {
-    for (weekly_share, five_hour_share, ceiling, (weekly, five), expected) in [
-        (Some(50), None, None, (49.9, 10.0), None),
-        (
-            Some(50),
-            None,
-            None,
-            (50.0, 10.0),
-            Some(("share_reached", WEEK_RESET)),
-        ),
-        (None, Some(30), None, (80.0, 29.9), None),
-        (
-            None,
-            Some(30),
-            None,
-            (10.0, 30.0),
-            Some(("share_reached", NOW + 3 * HOUR)),
-        ),
-        (None, None, Some(60), (59.9, 10.0), None),
-        (
-            None,
-            None,
-            Some(60),
-            (60.0, 10.0),
-            Some(("ceiling_reached", WEEK_RESET)),
-        ),
-    ] {
+    type Share = (
+        Option<u8>,
+        Option<u8>,
+        Option<u8>,
+        (f64, f64),
+        Option<(&'static str, i64)>,
+    );
+    // The weekly share, the five-hour share and the ceiling, at some weekly and five-hour use.
+    let cases: &[Share] = rows! {
+        Some(50), None, None, (49.9, 10.0) => None;
+        Some(50), None, None, (50.0, 10.0) => Some(("share_reached", WEEK_RESET));
+        None, Some(30), None, (80.0, 29.9) => None;
+        None, Some(30), None, (10.0, 30.0) => Some(("share_reached", NOW + 3 * HOUR));
+        None, None, Some(60), (59.9, 10.0) => None;
+        None, None, Some(60), (60.0, 10.0) => Some(("ceiling_reached", WEEK_RESET));
+    };
+    for &(weekly_share, five_hour_share, ceiling, (weekly, five), expected) in cases {
         let fixture = Fixture::new();
         fixture.project(PROJECT, 0, false);
         add_account(&fixture, CODEX_1, AccountClient::Codex, weekly, five);
@@ -2251,7 +1522,7 @@ fn the_effective_plan_is_the_project_s_own_then_the_default_and_never_every_acco
             .unwrap()
             .source
     };
-    assert_eq!(pick(), "refused no_eligible_option");
+    assert_eq!(pick(), REFUSED);
 
     let mut default = managed_plan(&[CODEX_2, CLAUDE_1], &[]);
     default.allowed[0].limit_share_percent = Some(40);
@@ -2272,13 +1543,9 @@ fn the_effective_plan_is_the_project_s_own_then_the_default_and_never_every_acco
 
     fixture.allow(PROJECT, CODEX_1, 0);
     assert_eq!(source(), AccountPlanSource::Legacy);
-    assert_eq!(pick(), "gpt-6.2-sol codex-1");
+    assert_eq!(pick(), SOL_1);
     fixture.share_limit(PROJECT, Some(40));
-    assert_eq!(
-        pick(),
-        "refused no_eligible_option",
-        "the saved share holds"
-    );
+    assert_eq!(pick(), REFUSED, "the saved share holds");
 
     let revision = fixture
         .with(|store| store.project_account_plan(PROJECT))
@@ -2291,12 +1558,12 @@ fn the_effective_plan_is_the_project_s_own_then_the_default_and_never_every_acco
     });
     save_plan(&fixture, revision, plan);
     assert_eq!(source(), AccountPlanSource::Project);
-    assert_eq!(pick(), "gpt-6.2-sol codex-1");
+    assert_eq!(pick(), SOL_1);
     execute(
         &fixture,
         &format!("UPDATE accounts SET removed_at = 5 WHERE id = '{CODEX_1}'"),
     );
-    assert_eq!(pick(), "gpt-6.2-sol codex-2", "overflow at its maximum");
+    assert_eq!(pick(), SOL_2, "overflow at its maximum");
     let mut held = inputs();
     held.holds = vec![Hold {
         account_id: CODEX_2.into(),
@@ -2347,7 +1614,7 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
             &fixture,
             &format!("UPDATE generations SET {change} WHERE terminal_id = 'tab-{index}'"),
         );
-        assert_eq!(outcome(&read()), "gpt-6.2-sol codex-1", "{change}");
+        assert_eq!(outcome(&read()), SOL_1, "{change}");
         start(&format!("next-{index}"), 1);
         assert_eq!(reasons(&read(), SOL, CODEX_1), ["burst_cap"], "{change}");
     }
@@ -2356,7 +1623,7 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
         &fixture,
         "UPDATE generations SET started_at = 0 WHERE terminal_id = 'next-0'",
     );
-    assert_eq!(outcome(&read()), "gpt-6.2-sol codex-1");
+    assert_eq!(outcome(&read()), SOL_1);
     execute(
         &fixture,
         "UPDATE generations SET state = 'spawning' WHERE terminal_id = 'tab-2'",
@@ -2377,11 +1644,12 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
     execute(
         &fixture,
         &format!(
-            "UPDATE accounts SET sign_in = json_set(sign_in, '$.method', 'apikey') WHERE id = '{CODEX_2}'"
+            "UPDATE accounts SET sign_in = json_set(sign_in, '$.method', 'apikey')
+             WHERE id = '{CODEX_2}'"
         ),
     );
     assert_eq!(reasons(&read(), SOL, CODEX_2), ["billing_unverified"]);
-    assert_eq!(outcome(&read()), "gemini-4-neon-xhigh agy-1");
+    assert_eq!(outcome(&read()), NEON);
     execute(&fixture, "UPDATE accounts SET overage = 'unknown'");
     assert_eq!(reasons(&read(), NEON_XHIGH, AGY_1), ["metered"]);
     execute(&fixture, "UPDATE accounts SET overage = 'none'");
@@ -2400,15 +1668,63 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
             .unwrap()
     });
     let decision = read();
-    assert_eq!(outcome(&decision), "gemini-4-neon-xhigh agy-1");
+    assert_eq!(outcome(&decision), NEON);
     assert_eq!(
         reasons(&decision, "claude-opus-5-5-high", AGY_1),
-        ["vendor_limit_reached", "no_room"]
+        ["no_room"]
     );
 }
 
 #[test]
 fn a_review_reads_its_authors_from_the_task_journal() {
+    let fixture = review_fixture();
+    execute(
+        &fixture,
+        &format!(
+            "UPDATE tasks SET head = 'aaaa';
+             INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor,
+               started_at, ended_at)
+             VALUES ('fix', '{TASK}', '{AUTHOR}', 'work', 2, '{{\"kind\":\"core\"}}', 3, 4);
+             INSERT INTO assignment_generations (assignment_id, terminal_id, generation, client,
+               model, vendors, started_at)
+             VALUES ('fix', 't2', 1, 'codex', '{SOL}', '[\"openai\"]', 3);"
+        ),
+    );
+    let decision = decide(&fixture, Kind::Review, review_inputs(REVIEWER));
+    assert_eq!(outcome(&decision), NEON);
+    assert_eq!(
+        decision.excluded_makers,
+        [TaskVendor::Anthropic, TaskVendor::Openai]
+    );
+    let decision = decide(&fixture, Kind::Review, review_inputs(AUTHOR));
+    assert_eq!(reasons(&decision, NEON_XHIGH, AGY_1), ["same_role"]);
+
+    // An approval counts for its own task alone.
+    execute(
+        &fixture,
+        "DELETE FROM assignment_generations WHERE terminal_id = 't1'",
+    );
+    let mut approved = review_inputs(REVIEWER);
+    let review = approved.review.as_mut().unwrap();
+    review.same_maker = approval(TaskVendor::Openai, TaskVendor::Openai);
+    assert_eq!(
+        outcome(&decide(&fixture, Kind::Review, approved.clone())),
+        SOL_1
+    );
+    let review = approved.review.as_mut().unwrap();
+    review.same_maker.as_mut().unwrap().task_id = PROJECT.into();
+    let decision = decide(&fixture, Kind::Review, approved);
+    assert_eq!(reasons(&decision, SOL, CODEX_1), ["same_vendor"]);
+
+    fixture.project(REVIEWER, 0, false);
+    let mut crossed = review_inputs(REVIEWER);
+    crossed.project_id = REVIEWER.into();
+    let crossed = fixture.with(|store| Snapshot::read(store, crossed));
+    assert!(crossed.is_err(), "a task of another project");
+}
+
+/// A task Claude worked on, with one review round and nothing offered yet.
+fn review_fixture() -> Fixture {
     let fixture = Fixture::new();
     fixture.project(PROJECT, 0, false);
     add_account(&fixture, CODEX_1, AccountClient::Codex, 10.0, 10.0);
@@ -2419,47 +1735,39 @@ fn a_review_reads_its_authors_from_the_task_journal() {
         &fixture,
         &format!(
             "INSERT INTO tasks (id, project_id, key, title, kind, state, last_step, created_by,
-               created_at, opened_at, updated_at)
+               created_at, opened_at, updated_at, max_review_rounds)
              VALUES ('{TASK}', '{PROJECT}', 'T-1', 'Task', 'implementation', 'open', 'pm',
-               '{{\"kind\":\"owner\"}}', 0, 0, 0);
+               '{{\"kind\":\"owner\"}}', 0, 0, 0, 1);
              INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor,
                started_at, ended_at)
-             VALUES ('first', '{TASK}', '{AUTHOR}', 'work', 1, '{{\"kind\":\"core\"}}', 1, 2),
-                    ('fix', '{TASK}', '{AUTHOR}', 'work', 2, '{{\"kind\":\"core\"}}', 3, 4);
+             VALUES ('first', '{TASK}', '{AUTHOR}', 'work', 1, '{{\"kind\":\"core\"}}', 1, 2);
              INSERT INTO assignment_generations (assignment_id, terminal_id, generation, client,
                model, vendors, started_at)
-             VALUES ('first', 't1', 1, 'codex', '{SOL}', '[\"openai\"]', 1),
-                    ('fix', 't2', 1, 'claude_code', '{OPUS}', '[\"anthropic\"]', 3);"
+             VALUES ('first', 't1', 1, 'claude_code', '{OPUS}', '[\"anthropic\"]', 1);"
         ),
     );
-    let review = |project: &str, reviewer: &str| {
-        let mut inputs = inputs();
-        inputs.project_id = project.into();
-        inputs.review = Some(ReviewInput {
-            task_id: TASK.into(),
-            reviewer: holder(reviewer),
-            same_maker_approved: false,
-            excluded_makers: Vec::new(),
-        });
-        inputs
-    };
-    let decision = decide(&fixture, Kind::Review, review(PROJECT, REVIEWER));
-    assert_eq!(outcome(&decision), "gemini-4-neon-xhigh agy-1");
-    assert_eq!(
-        decision.excluded_makers,
-        [TaskVendor::Anthropic, TaskVendor::Openai]
-    );
-    let decision = decide(&fixture, Kind::Review, review(PROJECT, AUTHOR));
-    assert_eq!(reasons(&decision, NEON_XHIGH, AGY_1), ["same_role"]);
+    fixture
+}
 
-    fixture.project(REVIEWER, 0, false);
-    let crossed = fixture.with(|store| Snapshot::read(store, review(REVIEWER, AUTHOR)));
-    assert!(crossed.is_err(), "a task of another project");
+/// The dispatch verified commit `aaaa`.
+fn review_inputs(reviewer: &str) -> Inputs {
+    let subject = TaskSubjectRef::Commit {
+        head: "aaaa".into(),
+    };
+    let review = ReviewInput {
+        task_id: TASK.into(),
+        subject,
+        reviewer: holder(reviewer),
+        same_maker: None,
+        excluded_makers: Vec::new(),
+    };
+    Inputs {
+        review: Some(review),
+        ..inputs()
+    }
 }
 
 // Findings of the first review.
-
-const HOSTED_OPUS: &str = "claude-opus-5-5-high";
 
 #[test]
 fn an_unverified_billing_route_is_never_picked() {
@@ -2469,16 +1777,26 @@ fn an_unverified_billing_route_is_never_picked() {
     add_account(&fixture, CODEX_2, AccountClient::Codex, 10.0, 10.0);
     add_account(&fixture, AGY_1, AccountClient::Antigravity, 10.0, 10.0);
     save_plan(&fixture, 0, managed_plan(&[CODEX_1, CODEX_2, AGY_1], &[]));
-    let row = fixture
-        .with(|store| store.account(CODEX_1))
-        .unwrap()
-        .unwrap();
+    let row = |id: &str| fixture.with(|store| store.account(id)).unwrap().unwrap();
     std::fs::write(
-        row.canonical.as_path().join("config.toml"),
+        row(CODEX_1).canonical.as_path().join("config.toml"),
         "model_provider = \"custom\"\n",
     )
     .unwrap();
-    let decision = decide(&fixture, Kind::Implementation, inputs());
+    // The same check a move makes before its launch. It has no positive answer for Antigravity.
+    let env = ade_platform::Environment::new();
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: true,
+    };
+    let cwd = tempfile::tempdir().unwrap();
+    let mut inputs = inputs();
+    inputs.billing_verified = [CODEX_1, CODEX_2, AGY_1]
+        .into_iter()
+        .filter(|id| (fixture.service).move_billing_verified(&row(id), cwd.path(), billing))
+        .map(str::to_owned)
+        .collect();
+    let decision = decide(&fixture, Kind::Implementation, inputs);
     assert_eq!(
         (
             reasons(&decision, SOL, CODEX_1),
@@ -2488,7 +1806,7 @@ fn an_unverified_billing_route_is_never_picked() {
         (
             vec!["billing_unverified"],
             vec!["billing_unverified"],
-            "gpt-6.2-sol codex-2".to_owned(),
+            SOL_2.to_owned(),
         )
     );
 }
@@ -2498,7 +1816,7 @@ fn a_model_no_adapter_reports_is_never_picked() {
     let mut setup = Setup::new(Kind::Implementation);
     setup.policy["kinds"]["implementation"][0]["model"] = json!("gpt-6.2-soul");
     let decision = setup.decide();
-    assert_eq!(outcome(&decision), "gemini-4-neon-xhigh agy-1");
+    assert_eq!(outcome(&decision), NEON);
     assert_eq!(
         reasons(&decision, "gpt-6.2-soul", CODEX_1),
         ["model_unsupported"]
@@ -2564,7 +1882,7 @@ fn recorded(decision: &Decision) -> Prior {
     Prior {
         kind: decision.kind,
         risk: decision.risk,
-        needs: decision.needs,
+        needs: decision.needs.clone(),
         tuple: pick.tuple.clone(),
         tier: pick.tier,
         account_id: pick.account_id.clone(),
@@ -2576,10 +1894,8 @@ fn recorded(decision: &Decision) -> Prior {
 fn a_later_attempt_keeps_the_effort_and_tier_it_ran_at() {
     let mut setup = Setup::new(Kind::Implementation);
     setup.policy["fallback_kind"] = json!("implementation");
-    setup.policy["kinds"]["implementation"] = json!([
-        {"client": "codex", "model": SOL, "tier": 4, "effort": null},
-        {"client": "codex", "model": SOL, "tier": 4, "effort": "high"},
-    ]);
+    let options = [None, Some("high")].map(|effort| option("codex", SOL, 4, effort));
+    setup.table("implementation", json!(options));
     let first = recorded(&setup.decide());
     let policy = setup.policy.clone();
     let mut later = |intent: Intent, edit: fn(&mut Value)| {
@@ -2594,8 +1910,8 @@ fn a_later_attempt_keeps_the_effort_and_tier_it_ran_at() {
     let lower = |policy: &mut Value| policy["owner"]["effort_ceiling"] = json!("low");
     let retiered = |policy: &mut Value| {
         policy["kinds"]["implementation"] = json!([
-            {"client": "codex", "model": SOL, "tier": 1, "effort": null},
-            {"client": "codex", "model": "gpt-6-luna", "tier": 2, "effort": "high"},
+            option("codex", SOL, 1, None),
+            option("codex", "gpt-6-luna", 2, Some("high")),
         ]);
     };
     assert_eq!(
@@ -2619,43 +1935,31 @@ fn a_later_attempt_keeps_the_effort_and_tier_it_ran_at() {
 #[test]
 fn a_fresh_overflow_start_waits_for_the_whole_primary_pool() {
     use Kind::Implementation;
-    const PRIMARY: &str = "gpt-6.2-sol codex-1";
+    const PRIMARY: &str = SOL_1;
     fn overflowed(setup: &mut Setup) -> Prior {
         setup.overflow(CODEX_3);
         prior(sol(), 4, CODEX_3)
     }
-    check(&[
-        (
-            "a corrected brief",
-            Implementation,
-            |setup| setup.request.intent = Intent::Retry(overflowed(setup), Failure::Brief),
-            PRIMARY,
-        ),
-        (
-            "an unverified continuation",
-            Implementation,
-            |setup| {
-                let mut prior = overflowed(setup);
-                prior.session_verified = false;
-                setup.request.intent = Intent::Continue(prior);
-            },
-            PRIMARY,
-        ),
-        (
-            "an override only the overflow pool can run",
-            Implementation,
-            |setup| {
-                setup.account(CLAUDE_2).pool = Pool::Overflow;
-                setup.hold(&[CLAUDE_1]);
-                setup.request.intent = Intent::Override {
-                    tuple: opus(),
-                    account_id: None,
-                    exception: None,
-                };
-            },
-            "refused no_eligible_option",
-        ),
-    ]);
+    check(rows! {
+        "a corrected brief", Implementation,
+            |s| s.request.intent = Intent::Retry(overflowed(s), Failure::Brief) => PRIMARY;
+        "an unverified continuation", Implementation, |s| {
+            let mut prior = overflowed(s); prior.session_verified = false;
+            s.request.intent = Intent::Continue(prior);
+        } => PRIMARY;
+        "both open the overflow when nothing else can start", Implementation, |s| {
+            let mut prior = overflowed(s);
+            prior.session_verified = false;
+            s.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2, AGY_1]);
+            s.request.intent = Intent::Continue(prior);
+        } => "gpt-6.2-sol codex-3";
+        "an override only the overflow pool can run", Implementation, |s| {
+            s.account(CLAUDE_2).pool = Pool::Overflow; s.hold(&[CLAUDE_1]);
+            s.request.intent = Intent::Override {
+                tuple: opus(), account_id: None, exception: None,
+            };
+        } => REFUSED;
+    });
 }
 
 #[test]
@@ -2668,36 +1972,17 @@ fn a_projection_ends_where_new_starts_end() {
             setup.history(id, &[(6, six_hours_ago)]);
         }
     }
-    const DEMOTED: &str = "gemini-4-neon-xhigh agy-1";
-    check(&[
-        (
-            "the high-risk margin, 67 hours away",
-            Implementation,
-            |setup| {
-                pace(setup, 35.5);
-                setup.snapshot.room_percent = 100;
-                setup.request.risk = Some(Risk::High);
-            },
-            DEMOTED,
-        ),
-        (
-            "the room limit, 67 hours away",
-            Implementation,
-            |setup| pace(setup, 35.5),
-            DEMOTED,
-        ),
-        (
-            "the new worker room, 60 hours away",
-            Implementation,
-            |setup| {
-                pace(setup, 37.0);
-                for id in [CODEX_1, CODEX_2] {
-                    setup.policy["account_rules"][id] = json!({"new_worker_room_pct": 30});
-                }
-            },
-            DEMOTED,
-        ),
-    ]);
+    const DEMOTED: &str = NEON;
+    check(rows! {
+        "the high-risk margin, 67 hours away", Implementation, |s| {
+            pace(s, 35.5); s.snapshot.room_percent = 100; s.request.risk = Some(Risk::High);
+        } => DEMOTED;
+        "the room limit, 67 hours away", Implementation, |s| pace(s, 35.5) => DEMOTED;
+        "the new worker room, 60 hours away", Implementation, |s| {
+            pace(s, 37.0);
+            for id in [CODEX_1, CODEX_2] { s.rule(id, json!({"new_worker_room_pct": 30})); }
+        } => DEMOTED;
+    });
 }
 
 #[test]
@@ -2708,77 +1993,37 @@ fn the_claude_reserve_counts_startable_accounts_and_moves_hosted_claude() {
         setup.history(CLAUDE_1, &[(13, 20.0)]);
         setup.used(CLAUDE_2, 95.0, 10.0);
     }
-    check(&[
-        (
-            "another account at its burst cap",
-            Critical,
-            |setup| {
-                scarce(setup);
-                let mut capped = account(QWEN_1, AccountClient::ClaudeCode, Pool::Primary);
-                capped.starts = vec![
-                    RecentStart {
-                        at: NOW,
-                        pending: false,
-                    };
-                    8
-                ];
-                setup.snapshot.accounts.push(capped);
-            },
-            "gpt-6.2-sol codex-1",
-        ),
-        (
-            "a Claude model of another client",
-            Critical,
-            |setup| {
-                scarce(setup);
-                setup.policy["kinds"]["critical"] = json!([
-                    {"client": "antigravity", "model": HOSTED_OPUS, "tier": 4, "effort": null},
-                    {"client": "codex", "model": SOL, "tier": 4, "effort": "high"},
-                ]);
-            },
-            "gpt-6.2-sol codex-1",
-        ),
-    ]);
+    check(rows! {
+        "another account at its burst cap", Critical, |s| {
+            scarce(s); let mut capped = account(QWEN_1, AccountClient::ClaudeCode, Pool::Primary);
+            capped.starts = vec![RecentStart { at: NOW, pending: false, }; 8];
+            s.snapshot.accounts.push(capped);
+        } => SOL_1;
+        "a Claude model of another client", Critical, |s| {
+            scarce(s);
+            s.table("critical", json!([
+                option("antigravity", HOSTED_OPUS, 4, None), option("codex", SOL, 4, Some("high")),
+            ]));
+        } => SOL_1;
+    });
 }
 
 #[test]
 fn a_review_needs_an_open_task_an_offered_subject_and_a_round() {
-    let fixture = Fixture::new();
-    fixture.project(PROJECT, 0, false);
-    add_account(&fixture, CODEX_1, AccountClient::Codex, 10.0, 10.0);
-    save_plan(&fixture, 0, managed_plan(&[CODEX_1], &[]));
-    execute(
-        &fixture,
-        &format!(
-            "INSERT INTO tasks (id, project_id, key, title, kind, state, last_step, created_by,
-               created_at, opened_at, updated_at, max_review_rounds)
-             VALUES ('{TASK}', '{PROJECT}', 'T-1', 'Task', 'implementation', 'open', 'pm',
-               '{{\"kind\":\"owner\"}}', 0, 0, 0, 1);
-             INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor,
-               started_at, ended_at)
-             VALUES ('first', '{TASK}', '{AUTHOR}', 'work', 1, '{{\"kind\":\"core\"}}', 1, 2);
-             INSERT INTO assignment_generations (assignment_id, terminal_id, generation, client,
-               model, vendors, started_at)
-             VALUES ('first', 't1', 1, 'claude_code', '{OPUS}', '[\"anthropic\"]', 1);"
-        ),
-    );
+    let fixture = review_fixture();
     let review = |change: &str| {
         execute(&fixture, change);
-        let mut inputs = inputs();
-        inputs.review = Some(ReviewInput {
-            task_id: TASK.into(),
-            reviewer: holder(REVIEWER),
-            same_maker_approved: false,
-            excluded_makers: Vec::new(),
-        });
-        outcome(&decide(&fixture, Kind::Review, inputs))
+        outcome(&decide(&fixture, Kind::Review, review_inputs(REVIEWER)))
     };
     assert_eq!(
         [
             review(""),
             review("UPDATE tasks SET head = 'aaaa'"),
+            review("UPDATE tasks SET head = 'bbbb'"),
+            review("UPDATE tasks SET head = NULL, report_id = 'another'"),
             review(&format!(
-                "INSERT INTO review_receipts (id, task_id, assignment_id, round, subject, by_actor,
+                "UPDATE tasks SET head = 'aaaa';
+                 INSERT INTO review_receipts (id, task_id, assignment_id, round, subject, by_actor,
                    vendors, author_vendors, verdict, report_id, at)
                  VALUES ('r1', '{TASK}', 'first', 1, '{{}}', '{{}}', '[]', '[]', 'changes', 'x', 5)"
             )),
@@ -2786,7 +2031,9 @@ fn a_review_needs_an_open_task_an_offered_subject_and_a_round() {
         ],
         [
             "refused review_subject_required",
-            "gpt-6.2-sol codex-1",
+            SOL_1,
+            "refused stale_head",
+            "refused other_report",
             "refused round_limit",
             "refused task_closed",
         ]

@@ -288,6 +288,15 @@ fn valid_reset(window: &AccountLimitWindow) -> bool {
         .is_none_or(|reset| parse_limit_timestamp(reset).is_some())
 }
 
+/// The maximum of an overflow entry over a fresh reading, as an admission checks it.
+pub(crate) fn overflow_gate(
+    maximum: &OverflowMaximum,
+    fresh: Option<&AccountLimitReading>,
+    at: i64,
+) -> AccountPlanGate {
+    overflow_maximum(maximum, &windows(fresh, at).current)
+}
+
 fn overflow_maximum(maximum: &OverflowMaximum, windows: &[Current<'_>]) -> AccountPlanGate {
     let observed = windows
         .iter()

@@ -121,6 +121,11 @@ fn argument_pointer(mut error: &ValidationError<'_, '_>) -> String {
     while let [cause] = error.causes.as_slice() {
         error = cause;
     }
+    failed_field(error)
+}
+
+/// The pointer of the value a rule failed on, or of the one field it names.
+pub(crate) fn failed_field(error: &ValidationError<'_, '_>) -> String {
     let mut path = error.instance_location.to_string();
     let member = match &error.kind {
         ErrorKind::AdditionalProperties { got } => match got.as_slice() {
@@ -140,18 +145,24 @@ fn argument_pointer(mut error: &ValidationError<'_, '_>) -> String {
     path
 }
 
+/// A compiler of embedded schemas. All references resolve among them.
+pub(crate) fn compiler(sources: &[&str]) -> Result<Compiler, Box<dyn std::error::Error>> {
+    let mut compiler = Compiler::new();
+    compiler.use_loader(Box::new(SchemeUrlLoader::new()));
+    for source in sources {
+        let schema: Value = serde_json::from_str(source)?;
+        let id = schema["$id"]
+            .as_str()
+            .expect("embedded schema has an id")
+            .to_owned();
+        compiler.add_resource(&id, schema)?;
+    }
+    Ok(compiler)
+}
+
 impl RequestDecoder {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let mut compiler = Compiler::new();
-        compiler.use_loader(Box::new(SchemeUrlLoader::new()));
-        for source in SCHEMAS {
-            let schema: Value = serde_json::from_str(source)?;
-            let id = schema["$id"]
-                .as_str()
-                .expect("embedded schema has an id")
-                .to_owned();
-            compiler.add_resource(&id, schema)?;
-        }
+        let mut compiler = compiler(SCHEMAS)?;
         let mut schemas = Schemas::new();
         let mut compile = |reference: &str| -> Result<_, Box<dyn std::error::Error>> {
             Ok(compiler.compile(&format!("{SCHEMA_ROOT}{reference}"), &mut schemas)?)

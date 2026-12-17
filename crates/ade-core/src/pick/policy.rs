@@ -1,7 +1,6 @@
 //! The versioned policy file: strict parsing, validation, references and revision.
 
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fmt,
     io::{self, Read},
@@ -9,17 +8,15 @@ use std::{
     sync::LazyLock,
 };
 
-use boon::{Compiler, ErrorKind, SchemaIndex, Schemas, SchemeUrlLoader, ValidationError};
-use serde::{
-    Deserialize, Deserializer, Serialize,
-    de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor},
-};
-use serde_json::{Map, Number, Value};
+use boon::{ErrorKind, SchemaIndex, Schemas, ValidationError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
+    accounts::import::parse_any,
     store::{Store, StoreError, hash_arguments},
     supervisor::timestamp,
-    wire::agents::AccountClient,
+    wire::{agents::AccountClient, decoder},
 };
 
 pub const POLICY_FILE: &str = "pick-policy.json";
@@ -27,9 +24,9 @@ pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Raise it when the same policy and snapshot can give another pick.
 pub const ENGINE_VERSION: u32 = 1;
 
-const REPEATED: &str = "repeated field";
 const DEFAULT: &str = include_str!("default-policy.json");
 const SCHEMA: &str = include_str!("../../../../contracts/core-ipc/pick-policy.schema.json");
+const SCHEMA_ID: &str = "https://ade.invalid/core-ipc/v1/pick-policy.schema.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,7 +121,7 @@ pub struct PickOption {
     pub tier: u32,
     pub effort: Option<Effort>,
     #[serde(default = "all_risks")]
-    pub risk: BTreeSet<Risk>,
+    pub risk: Vec<Risk>,
     #[serde(default)]
     pub while_lasts: bool,
 }
@@ -167,7 +164,7 @@ impl Default for AccountRule {
 #[serde(default, deny_unknown_fields)]
 pub struct ClaudeReserve {
     pub enabled: bool,
-    pub stay_kinds: BTreeSet<Kind>,
+    pub stay_kinds: Vec<Kind>,
     pub min_sample_hours: u32,
     pub weekly_floor_pct: u8,
 }
@@ -176,7 +173,7 @@ impl Default for ClaudeReserve {
     fn default() -> Self {
         Self {
             enabled: true,
-            stay_kinds: BTreeSet::from([Kind::Design]),
+            stay_kinds: vec![Kind::Design],
             min_sample_hours: 12,
             weekly_floor_pct: 50,
         }
@@ -206,8 +203,8 @@ fn critical() -> Kind {
     Kind::Critical
 }
 
-fn all_risks() -> BTreeSet<Risk> {
-    BTreeSet::from([Risk::Low, Risk::Medium, Risk::High])
+fn all_risks() -> Vec<Risk> {
+    vec![Risk::Low, Risk::Medium, Risk::High]
 }
 
 /// Why a policy is refused: the JSON pointer of the field and a reason code.
@@ -282,7 +279,8 @@ impl ActivePolicy {
         if bytes.len() > MAX_POLICY_BYTES {
             return Err(PolicyError::new("", "too_large"));
         }
-        let document = strict(bytes)?;
+        let document =
+            parse_any(bytes).map_err(|(pointer, reason)| PolicyError::new(pointer, reason))?;
         let (schemas, index) = &*COMPILED;
         schemas
             .validate(&document, *index)
@@ -440,19 +438,9 @@ fn normalize_pauses(root: &str, pauses: &mut [PausedModel]) -> Result<(), Policy
 }
 
 static COMPILED: LazyLock<(Schemas, SchemaIndex)> = LazyLock::new(|| {
-    let schema: Value = serde_json::from_str(SCHEMA).expect("the policy schema is JSON");
-    let id = schema["$id"]
-        .as_str()
-        .expect("the schema has an id")
-        .to_owned();
-    let mut compiler = Compiler::new();
-    compiler.use_loader(Box::new(SchemeUrlLoader::new()));
-    compiler
-        .add_resource(&id, schema)
-        .expect("the policy schema is a resource");
     let mut schemas = Schemas::new();
-    let index = compiler
-        .compile(&id, &mut schemas)
+    let index = decoder::compiler(&[SCHEMA])
+        .and_then(|mut compiler| Ok(compiler.compile(SCHEMA_ID, &mut schemas)?))
         .expect("the policy schema compiles");
     (schemas, index)
 });
@@ -462,20 +450,9 @@ fn diagnostic(mut error: &ValidationError<'_, '_>) -> PolicyError {
     while let Some(cause) = error.causes.first() {
         error = cause;
     }
-    let mut pointer = error.instance_location.to_string();
-    let mut member = |name: &str| {
-        pointer.push('/');
-        pointer.push_str(&escape(name));
-    };
     let reason = match &error.kind {
-        ErrorKind::AdditionalProperties { got } => {
-            got.first().into_iter().for_each(|name| member(name));
-            "unknown_field"
-        }
-        ErrorKind::Required { want } => {
-            want.first().into_iter().for_each(|name| member(name));
-            "missing_field"
-        }
+        ErrorKind::AdditionalProperties { .. } => "unknown_field",
+        ErrorKind::Required { .. } => "missing_field",
         ErrorKind::Const { .. } => "unknown_version",
         ErrorKind::Enum { .. } => "unknown_value",
         ErrorKind::Type { .. } => "invalid_type",
@@ -488,112 +465,5 @@ fn diagnostic(mut error: &ValidationError<'_, '_>) -> PolicyError {
         | ErrorKind::MaxLength { .. } => "invalid_range",
         _ => "invalid_value",
     };
-    PolicyError::new(pointer, reason)
-}
-
-fn escape(name: &str) -> String {
-    name.replace('~', "~0").replace('/', "~1")
-}
-
-/// JSON that refuses a repeated key at any depth, which `serde_json` would overwrite silently.
-fn strict(bytes: &[u8]) -> Result<Value, PolicyError> {
-    let path = RefCell::new(String::new());
-    let mut input = serde_json::Deserializer::from_slice(bytes);
-    let parsed = Strict(&path)
-        .deserialize(&mut input)
-        .and_then(|value| input.end().map(|()| value));
-    parsed.map_err(|error| {
-        let reason = if error.to_string().starts_with(REPEATED) {
-            "duplicate_field"
-        } else {
-            "invalid_json"
-        };
-        PolicyError::new(path.take(), reason)
-    })
-}
-
-/// Carries the pointer of the value being read. It is left in place when a value fails.
-struct Strict<'a>(&'a RefCell<String>);
-
-impl Strict<'_> {
-    fn enter(&self, member: &str) -> usize {
-        let mut path = self.0.borrow_mut();
-        let parent = path.len();
-        path.push('/');
-        path.push_str(&escape(member));
-        parent
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Strict<'_> {
-    type Value = Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<Value, D::Error> {
-        input.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Strict<'_> {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
-        Ok(Value::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    /// `1.0` is the integer 1 in JSON Schema, so it is stored as one.
-    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
-        let whole = value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0;
-        Ok(if whole {
-            Value::from(value as i64)
-        } else {
-            Number::from_f64(value).map_or(Value::Null, Value::Number)
-        })
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
-        Ok(Value::String(value.into()))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
-        let mut list = Vec::new();
-        loop {
-            let parent = self.enter(&list.len().to_string());
-            let Some(item) = items.next_element_seed(Strict(self.0))? else {
-                self.0.borrow_mut().truncate(parent);
-                return Ok(Value::Array(list));
-            };
-            self.0.borrow_mut().truncate(parent);
-            list.push(item);
-        }
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Value, A::Error> {
-        let mut fields = Map::new();
-        while let Some(key) = entries.next_key::<String>()? {
-            let parent = self.enter(&key);
-            if fields.contains_key(&key) {
-                return Err(A::Error::custom(REPEATED));
-            }
-            let value = entries.next_value_seed(Strict(self.0))?;
-            self.0.borrow_mut().truncate(parent);
-            fields.insert(key, value);
-        }
-        Ok(Value::Object(fields))
-    }
+    PolicyError::new(decoder::failed_field(error), reason)
 }

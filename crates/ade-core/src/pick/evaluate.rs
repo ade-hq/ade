@@ -1,90 +1,78 @@
 //! Selection over one snapshot: the same policy, request and snapshot give the same decision.
 
-use std::collections::BTreeSet;
+use std::{cmp::Reverse, collections::BTreeSet};
 
 use crate::{
-    accounts::{gate, home_state},
+    accounts::{gate, home_state, unusable_reason},
     store::{
         AccountRecord, Store, StoreError,
-        account_plan::{AccountPlanSource, EffectiveAccountPlan},
+        account_plan::{AccountPlanSource, EffectiveAccountPlan, OverflowMaximum},
+        tasks::TaskRecord,
     },
     tasks::{independence::Authors, vendors::vendor},
     usage::forecast,
     wire::{
         accounts::{
-            AccountLimitReading, AccountLimitWindow, AccountPlanGate, HomeState, LimitGateState,
-            LimitVerdict, SignInState, parse_limit_timestamp,
+            AccountLimitReading, AccountLimitWindow, AccountPlanGate, LimitGateKind,
+            LimitGateState, LimitVerdict, SignInState, parse_limit_timestamp,
         },
         agents::AccountClient,
         projects::ProjectOrigin,
-        tasks::{TaskAssignment, TaskHolder, TaskIndependence, TaskRef, TaskVendor},
+        tasks::{
+            TaskAssignment, TaskHolder, TaskIndependence, TaskRef, TaskSameMaker, TaskState,
+            TaskSubjectRef, TaskVendor,
+        },
         usage::UsageWindowClass,
     },
 };
 
-use super::policy::{ActivePolicy, Effort, Kind, PickOption, Revision, Risk};
+use super::policy::{ActivePolicy, Effort, Kind, OverflowRule, PickOption, Revision, Risk};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
 const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
 const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
-const HIGH_RISK_PERCENT: f64 = 90.0;
+const HIGH_RISK_PERCENT: u8 = 90;
 
 /// What a task needs, and what a launch profile offers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Capabilities {
-    pub shell: bool,
-    pub outside_worktree: bool,
-    pub web: bool,
-    pub vision: bool,
-    pub isolation: bool,
-    pub resume: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    Shell,
+    OutsideWorktree,
+    Web,
+    Vision,
+    Isolation,
+    Resume,
 }
 
-impl Capabilities {
-    fn union(self, other: Self) -> Self {
-        Self {
-            shell: self.shell || other.shell,
-            outside_worktree: self.outside_worktree || other.outside_worktree,
-            web: self.web || other.web,
-            vision: self.vision || other.vision,
-            isolation: self.isolation || other.isolation,
-            resume: self.resume || other.resume,
+impl Need {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Shell => "needs_shell",
+            Self::OutsideWorktree => "needs_outside_worktree",
+            Self::Web => "needs_web",
+            Self::Vision => "needs_vision",
+            Self::Isolation => "needs_isolation",
+            Self::Resume => "needs_resume",
         }
     }
-
-    fn missing(self, offered: Self) -> impl Iterator<Item = &'static str> {
-        [
-            (self.shell, offered.shell, "needs_shell"),
-            (
-                self.outside_worktree,
-                offered.outside_worktree,
-                "needs_outside_worktree",
-            ),
-            (self.web, offered.web, "needs_web"),
-            (self.vision, offered.vision, "needs_vision"),
-            (self.isolation, offered.isolation, "needs_isolation"),
-            (self.resume, offered.resume, "needs_resume"),
-        ]
-        .into_iter()
-        .filter_map(|(needed, offered, reason)| (needed && !offered).then_some(reason))
-    }
 }
 
-/// What the actual launch of a client can do on this OS. The entry of an exact model wins over
-/// the client's own.
+/// What the launch of an exact model can do on this OS, by the adapter's own evidence. A model
+/// without a profile is not picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub client: AccountClient,
-    pub model: Option<String>,
+    pub model: String,
     pub installed: bool,
-    pub capabilities: Capabilities,
+    pub capabilities: BTreeSet<Need>,
+    /// The levels the model takes. None for a model id that encodes its effort.
+    pub efforts: Vec<Effort>,
     /// A verified session can continue on another account (accounts.md 5).
     pub moves_session: bool,
 }
 
-/// A row of the kind table, as the policy writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tuple {
     pub client: AccountClient,
@@ -93,8 +81,18 @@ pub struct Tuple {
 }
 
 impl Tuple {
-    fn is(&self, option: &PickOption) -> bool {
-        self.client == option.client && self.model == option.model && self.effort == option.effort
+    fn effective(&self) -> Option<Effort> {
+        self.effort.or_else(|| encoded(self.client, &self.model).1)
+    }
+
+    /// Whether a row is this tuple: as the policy writes it, or by the effort it runs at.
+    fn runs(&self, row: &Self, effort: Option<Effort>) -> bool {
+        self.client == row.client
+            && self.model == row.model
+            && (self.effort == row.effort
+                || self
+                    .effective()
+                    .is_some_and(|wanted| effort == Some(wanted)))
     }
 }
 
@@ -110,7 +108,8 @@ pub struct Exception {
 pub struct Prior {
     pub kind: Kind,
     pub risk: Risk,
-    pub needs: Capabilities,
+    pub needs: BTreeSet<Need>,
+    /// With the effort it ran at, as `Selection::tuple` gives it.
     pub tuple: Tuple,
     /// Recorded with the decision; an unlisted tuple has none.
     pub tier: Option<u32>,
@@ -166,7 +165,7 @@ pub struct Request {
     pub project_id: String,
     pub kind: Kind,
     pub risk: Option<Risk>,
-    pub needs: Capabilities,
+    pub needs: BTreeSet<Need>,
     pub image_attachments: bool,
     pub intent: Intent,
     pub limit_stops: Vec<LimitStop>,
@@ -181,7 +180,7 @@ impl Request {
     }
 
     /// Kind, risk and needs of the task: a later attempt keeps its first ones and can only add.
-    fn resolve(&self, review: bool) -> (Kind, Risk, Capabilities) {
+    fn resolve(&self, review: bool) -> (Kind, Risk, BTreeSet<Need>) {
         let prior = self.prior();
         let kind = if review {
             Kind::Review
@@ -197,11 +196,11 @@ impl Request {
             Some(prior) => self.risk.map_or(prior.risk, |risk| risk.max(prior.risk)),
             None => self.risk.unwrap_or(default),
         };
-        let mut needs = self.needs;
-        if let Some(prior) = prior {
-            needs = needs.union(prior.needs);
+        let mut needs = self.needs.clone();
+        needs.extend(prior.into_iter().flat_map(|prior| &prior.needs));
+        if kind == Kind::Design || self.image_attachments {
+            needs.insert(Need::Vision);
         }
-        needs.vision |= kind == Kind::Design || self.image_attachments;
         (kind, risk, needs)
     }
 }
@@ -210,56 +209,6 @@ impl Request {
 pub enum Pool {
     Primary,
     Overflow,
-}
-
-/// The models one set of vendor windows governs. Antigravity reports its limits per group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelGroup {
-    /// Every window of the account counts.
-    All,
-    Gemini,
-    ClaudeAndGpt,
-}
-
-impl ModelGroup {
-    pub(super) fn of_client(client: AccountClient) -> &'static [Self] {
-        match client {
-            AccountClient::Antigravity => &[Self::Gemini, Self::ClaudeAndGpt, Self::All],
-            _ => &[Self::All],
-        }
-    }
-
-    fn of_model(client: AccountClient, model: &str) -> Self {
-        let name = base_name(model);
-        match client {
-            AccountClient::Antigravity if name.starts_with("gemini-") => Self::Gemini,
-            AccountClient::Antigravity
-                if name.starts_with("claude-") || name.starts_with("gpt-") =>
-            {
-                Self::ClaudeAndGpt
-            }
-            _ => Self::All,
-        }
-    }
-
-    /// Group names as `agy usage --json` reports them, before the window's own name. A window of
-    /// a group this core does not know counts for every model.
-    pub(super) fn governed_by(self, window: &AccountLimitWindow) -> bool {
-        let group = match window.name.split_once('.') {
-            Some(("Gemini Models", _)) => Self::Gemini,
-            Some(("Claude and GPT models", _)) => Self::ClaudeAndGpt,
-            _ => Self::All,
-        };
-        self == Self::All || group == Self::All || group == self
-    }
-}
-
-/// The reading and plan gates of one model group on an account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Quota {
-    pub group: ModelGroup,
-    pub reading: Option<AccountLimitReading>,
-    pub gates: Vec<AccountPlanGate>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,14 +229,29 @@ pub struct PlanAccount {
     pub ceiling: Option<u8>,
     pub hold_until: Option<i64>,
     pub starts: Vec<RecentStart>,
-    pub quotas: Vec<Quota>,
+    pub reading: Option<AccountLimitReading>,
+    /// The ceiling, the project's shares and the plan's overflow maximum over the whole reading.
+    pub gates: Vec<AccountPlanGate>,
     pub history: Vec<AccountLimitReading>,
 }
 
 impl PlanAccount {
-    fn quota(&self, model: &str) -> Option<&Quota> {
-        let group = ModelGroup::of_model(self.client, model);
-        self.quotas.iter().find(|quota| quota.group == group)
+    /// The windows that bind a model. Antigravity reports its limits per model group, named as in
+    /// `agy usage --json`; a group this core does not know binds every model.
+    fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
+        let name = base_name(model);
+        let gemini = name.starts_with("gemini-");
+        let hosted = name.starts_with("claude-") || name.starts_with("gpt-");
+        let binds = |window: &&AccountLimitWindow| match window.name.split_once('.') {
+            _ if self.client != AccountClient::Antigravity => true,
+            Some(("Gemini Models", _)) => !hosted,
+            Some(("Claude and GPT models", _)) => !gemini,
+            _ => true,
+        };
+        (self.reading.iter())
+            .flat_map(|reading| &reading.windows)
+            .filter(binds)
+            .collect()
     }
 }
 
@@ -300,20 +264,28 @@ pub struct CapacityBlock {
     pub at: i64,
 }
 
-/// The authors a reviewer must be independent of.
+/// The task a reviewer is picked for, and the authors they must be independent of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
+    /// Why the journal does not admit a review now.
+    pub refusal: Option<&'static str>,
     pub independence: TaskIndependence,
     pub assignments: Vec<TaskAssignment>,
     pub reviewer: TaskHolder,
-    /// The task journal's `TaskSameMaker` approval for this subject. Leave it off to ask whether
-    /// another maker is available.
-    pub same_maker_approved: bool,
+    /// The approval of this task for its makers. Leave it off to ask whether another maker is
+    /// available, overflow included.
+    pub same_maker: Option<TaskSameMaker>,
     /// Makers the caller excludes on top of the journal's.
     pub excluded_makers: Vec<TaskVendor>,
 }
 
 impl Review {
+    fn approved(&self, authors: &Authors<'_>, maker: TaskVendor) -> bool {
+        self.same_maker.as_ref().is_some_and(|approval| {
+            approval.author_vendors == authors.vendors && approval.reviewer_vendors.contains(&maker)
+        })
+    }
+
     fn blocker(&self, authors: &Authors<'_>, maker: TaskVendor) -> Option<&'static str> {
         if self.excluded_makers.contains(&maker) {
             return Some("excluded_maker");
@@ -325,7 +297,7 @@ impl Review {
                 (self.independence == TaskIndependence::Vendor && authors.vendors.is_empty())
                     .then_some("unknown_vendor")
             })
-            .filter(|reason| *reason != "same_vendor" || !self.same_maker_approved)
+            .filter(|reason| *reason != "same_vendor" || !self.approved(authors, maker))
     }
 }
 
@@ -352,8 +324,10 @@ pub struct Hold {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewInput {
     pub task_id: String,
+    /// The subject the dispatch verified against the checkout or the report.
+    pub subject: TaskSubjectRef,
     pub reviewer: TaskHolder,
-    pub same_maker_approved: bool,
+    pub same_maker: Option<TaskSameMaker>,
     pub excluded_makers: Vec<TaskVendor>,
 }
 
@@ -366,6 +340,9 @@ pub struct Inputs {
     pub room_percent: u8,
     pub fresh_ms: i64,
     pub profiles: Vec<Profile>,
+    /// Accounts whose launch here (environment, home and worktree settings) the adapter found to
+    /// bill the subscription (accounts.md 5.3 check 4). The others are not picked.
+    pub billing_verified: BTreeSet<String>,
     pub holds: Vec<Hold>,
     pub capacity_blocks: Vec<CapacityBlock>,
     pub review: Option<ReviewInput>,
@@ -406,13 +383,14 @@ impl Snapshot {
                     .map(|hold| hold.until)
                     .max(),
                 starts: Vec::new(),
-                quotas: Vec::new(),
+                reading: None,
+                gates: Vec::new(),
                 history: Vec::new(),
             };
             if let Some(mut row) = row {
                 // The store keeps no folder state; a launch checks the folder too.
                 row.account.home.state = home_state(row.canonical.as_path());
-                account.unavailable = unavailable(&row);
+                account.unavailable = unavailable(&row, inputs.billing_verified.contains(id));
                 account.ceiling = row.account.limit_ceiling_percent;
                 account.starts = store
                     .account_session_starts(id, inputs.at - BURST_SPAN_MS)?
@@ -420,11 +398,8 @@ impl Snapshot {
                     .map(|(at, pending)| RecentStart { at, pending })
                     .collect();
                 account.history = store.account_limit_history(id)?;
-                for group in ModelGroup::of_client(client) {
-                    account
-                        .quotas
-                        .push(quota(store, &effective, &row, *group, &inputs)?);
-                }
+                account.gates = gates(store, &effective, &row, &inputs)?;
+                account.reading = row.account.limits;
             }
             accounts.push(account);
         }
@@ -437,13 +412,20 @@ impl Snapshot {
                     })?
                     .filter(|task| &task.summary.project_id == project)
                     .ok_or(StoreError::InvalidData("unknown task of this project"))?;
+                let policy = store.task_policy(project)?;
+                let max_rounds = (task.max_review_rounds)
+                    .or_else(|| policy.as_ref().map(|policy| policy.max_review_rounds));
+                let spent = store.task_used_review_rounds(&task)?;
                 Some(Review {
-                    independence: store
-                        .task_policy(project)?
+                    refusal: review_refusal(&task, &review.subject).or(max_rounds
+                        .is_some_and(|max| spent >= max)
+                        .then_some("round_limit")),
+                    independence: policy
                         .map_or(TaskIndependence::Vendor, |policy| policy.independence),
                     assignments: store.task_assignments(&task.summary.id)?,
                     reviewer: review.reviewer,
-                    same_maker_approved: review.same_maker_approved,
+                    same_maker: (review.same_maker)
+                        .filter(|approval| approval.task_id == task.summary.id),
                     excluded_makers: review.excluded_makers,
                 })
             }
@@ -460,17 +442,13 @@ impl Snapshot {
         })
     }
 
-    fn profile(&self, client: AccountClient, model: &str) -> Option<&Profile> {
-        let of = |wanted: Option<&str>| {
-            self.profiles
-                .iter()
-                .find(|profile| profile.client == client && profile.model.as_deref() == wanted)
-        };
-        of(Some(model)).or_else(|| of(None))
+    fn profile(&self, tuple: &Tuple) -> Option<&Profile> {
+        (self.profiles.iter())
+            .find(|profile| profile.client == tuple.client && profile.model == tuple.model)
     }
 
-    fn fresh<'a>(&self, quota: &'a Quota) -> Option<&'a AccountLimitReading> {
-        quota.reading.as_ref().filter(|reading| {
+    fn fresh<'a>(&self, account: &'a PlanAccount) -> Option<&'a AccountLimitReading> {
+        account.reading.as_ref().filter(|reading| {
             reading
                 .age_ms(self.at)
                 .is_some_and(|age| (0..=self.fresh_ms).contains(&age))
@@ -478,42 +456,49 @@ impl Snapshot {
     }
 }
 
-/// Version 1 routes only onto a subscription whose client says it bills the subscription
-/// (accounts.md 1.4, 5.3 check 4). Qwen Code and Antigravity have no status command that names
-/// the route, so for them the sign-in must not be known as bad.
-fn unavailable(row: &AccountRecord) -> Option<&'static str> {
-    let account = &row.account;
-    let sign_in = &account.sign_in;
-    if account.home.state != HomeState::Ok {
-        return Some("home_missing");
+/// An open task and the subject it offers now (tasks.md 5.2).
+fn review_refusal(task: &TaskRecord, subject: &TaskSubjectRef) -> Option<&'static str> {
+    let task = &task.summary;
+    if task.state != TaskState::Open {
+        return Some("task_closed");
     }
-    match sign_in.state {
-        SignInState::SignedOut => return Some("signed_out"),
-        SignInState::Expired => return Some("expired"),
-        _ if account.is_metered() => return Some("metered"),
-        _ => {}
+    match (&task.head, &task.report_id, subject) {
+        (None, None, _) => Some("review_subject_required"),
+        (Some(head), _, TaskSubjectRef::Commit { head: given }) if head == given => None,
+        (None, Some(id), TaskSubjectRef::Report { report_id }) if id == report_id => None,
+        (Some(_), ..) => Some("stale_head"),
+        (None, ..) => Some("other_report"),
     }
-    let method = match account.client {
-        AccountClient::ClaudeCode => "claude.ai",
-        AccountClient::Codex => "chatgpt",
-        _ => return None,
-    };
-    (sign_in.state != SignInState::SignedIn || sign_in.method.as_deref() != Some(method))
-        .then_some("billing_unverified")
 }
 
-/// The account's gates over the windows of one model group, by the same code as a launch.
-fn quota(
+/// Version 1 routes only onto a subscription the launch is verified to bill (accounts.md 5.1).
+fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
+    let account = &row.account;
+    if let Some(reason) = unusable_reason(account) {
+        return Some(reason);
+    }
+    if account.is_metered() {
+        return Some("metered");
+    }
+    let method = match account.client {
+        AccountClient::ClaudeCode => Some("claude.ai"),
+        AccountClient::Codex => Some("chatgpt"),
+        _ => None,
+    };
+    let sign_in = &account.sign_in;
+    let billed = verified
+        && (method.is_none()
+            || sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == method);
+    (!billed).then_some("billing_unverified")
+}
+
+/// The account's gates by the same code as a launch.
+fn gates(
     store: &Store,
     effective: &EffectiveAccountPlan,
     row: &AccountRecord,
-    group: ModelGroup,
     inputs: &Inputs,
-) -> Result<Quota, StoreError> {
-    let mut row = row.clone();
-    if let Some(reading) = &mut row.account.limits {
-        reading.windows.retain(|window| group.governed_by(window));
-    }
+) -> Result<Vec<AccountPlanGate>, StoreError> {
     let (project, at, fresh_ms) = (&inputs.project_id, inputs.at, inputs.fresh_ms);
     let inherited = match effective.source {
         // A launch reads the saved plan alone, so the default's gates are asked for by entry.
@@ -523,9 +508,9 @@ fn quota(
             .and_then(|_| gate::managed::entry(&effective.plan, &row.account.id)),
         AccountPlanSource::Project | AccountPlanSource::Legacy => None,
     };
-    let gates = match inherited {
-        Some(entry) => gate::managed::project(store, &row, project, entry, at, fresh_ms)?.gates,
-        None => gate::checks(store, &row, Some(project), at, fresh_ms)?
+    let mut gates: Vec<_> = match inherited {
+        Some(entry) => gate::managed::project(store, row, project, entry, at, fresh_ms)?.gates,
+        None => gate::checks(store, row, Some(project), at, fresh_ms)?
             .into_iter()
             .map(|check| AccountPlanGate {
                 kind: check.kind,
@@ -535,11 +520,11 @@ fn quota(
             })
             .collect(),
     };
-    Ok(Quota {
-        group,
-        reading: row.account.limits,
-        gates,
-    })
+    if row.account.client == AccountClient::Antigravity {
+        // A used-up model group stops its own models: the room check reads the group's windows.
+        gates.retain(|gate| gate.kind != LimitGateKind::VendorLimit);
+    }
+    Ok(gates)
 }
 
 /// When a blocker goes away.
@@ -652,6 +637,7 @@ impl Candidate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
+    /// With the effort the model runs at: what a later attempt starts from.
     pub tuple: Tuple,
     pub tier: Option<u32>,
     pub launch_effort: Option<Effort>,
@@ -676,7 +662,7 @@ pub struct Decision {
     pub requested_kind: Kind,
     pub kind: Kind,
     pub risk: Risk,
-    pub needs: Capabilities,
+    pub needs: BTreeSet<Need>,
     pub policy: Revision,
     pub plan_revision: i64,
     /// Makers a reviewer could not come from, by the journal and the caller.
@@ -687,13 +673,11 @@ pub struct Decision {
     pub candidates: Vec<Candidate>,
 }
 
-/// Select a tuple and account, or refuse with the reason of every option.
+/// Pick a tuple and an account, or say what stands in the way.
 pub fn evaluate(policy: &ActivePolicy, request: &Request, snapshot: &Snapshot) -> Decision {
-    let (kind, risk, needs) = request.resolve(snapshot.review.is_some());
-    let authors = snapshot
-        .review
-        .as_ref()
-        .map(|review| Authors::new(&review.assignments));
+    let review = snapshot.review.as_ref();
+    let authors = review.map(|review| Authors::new(&review.assignments));
+    let (kind, risk, needs) = request.resolve(review.is_some());
     let pick = Pick {
         policy,
         request,
@@ -701,24 +685,24 @@ pub fn evaluate(policy: &ActivePolicy, request: &Request, snapshot: &Snapshot) -
         kind,
         risk,
         needs,
-        authors: authors.as_ref(),
+        review: review.zip(authors.as_ref()),
     };
-    let mut candidates = Vec::new();
-    let outcome = match pick.rows() {
+    let (outcome, candidates) = match pick.rows() {
         Ok(rows) => {
-            candidates = pick.rank(&rows);
-            pick.outcome(&candidates)
+            let candidates = pick.rank(&rows);
+            (outcome(&candidates), candidates)
         }
-        Err(code) => Outcome::Refused {
-            code,
-            retry_at: None,
-        },
+        Err(code) => {
+            let retry_at = None;
+            (Outcome::Refused { code, retry_at }, Vec::new())
+        }
     };
     let mut excluded: BTreeSet<_> = BTreeSet::new();
-    if let Some((review, authors)) = snapshot.review.as_ref().zip(authors.as_ref()) {
-        excluded.extend(&review.excluded_makers);
-        if review.independence == TaskIndependence::Vendor && !review.same_maker_approved {
-            excluded.extend(&authors.vendors);
+    if let Some((review, authors)) = pick.review {
+        excluded.extend(review.excluded_makers.iter().copied());
+        if review.independence == TaskIndependence::Vendor {
+            let makers = authors.vendors.iter().copied();
+            excluded.extend(makers.filter(|maker| !review.approved(authors, *maker)));
         }
     }
     Decision {
@@ -726,7 +710,7 @@ pub fn evaluate(policy: &ActivePolicy, request: &Request, snapshot: &Snapshot) -
         requested_kind: request.kind,
         kind,
         risk,
-        needs,
+        needs: pick.needs.clone(),
         policy: policy.revision().clone(),
         plan_revision: snapshot.plan_revision,
         excluded_makers: excluded.into_iter().collect(),
@@ -737,15 +721,15 @@ pub fn evaluate(policy: &ActivePolicy, request: &Request, snapshot: &Snapshot) -
 
 /// A row of the table in use, with what rules it out on every account.
 struct Row {
-    kind: Kind,
-    option: PickOption,
-    tier: Option<u32>,
-    effort: Option<Effort>,
-    launch_effort: Option<Effort>,
-    /// Only for a `model` retry: a stronger tier before more effort at the same tier.
+    item: Candidate,
+    while_lasts: bool,
+    /// Passes the risk and retry strength filters.
+    usable: bool,
+    /// Only for a `model` retry: a stronger tier goes before more effort at the same tier.
     same_tier: bool,
-    blockers: Vec<Blocker>,
 }
+
+type Placed<'a> = (usize, &'a PlanAccount, Candidate);
 
 struct Pick<'a> {
     policy: &'a ActivePolicy,
@@ -753,8 +737,8 @@ struct Pick<'a> {
     snapshot: &'a Snapshot,
     kind: Kind,
     risk: Risk,
-    needs: Capabilities,
-    authors: Option<&'a Authors<'a>>,
+    needs: BTreeSet<Need>,
+    review: Option<(&'a Review, &'a Authors<'a>)>,
 }
 
 impl Pick<'_> {
@@ -771,142 +755,151 @@ impl Pick<'_> {
 
     /// The options to consider, or the refusal that stands before any of them.
     fn rows(&self) -> Result<Vec<Row>, &'static str> {
-        let project = &self.request.project_id;
-        if self
-            .policy
-            .projects
-            .get(project)
-            .is_some_and(|rule| rule.paused)
-        {
+        let intent = &self.request.intent;
+        let project = self.policy.projects.get(&self.request.project_id);
+        if project.is_some_and(|rule| rule.paused) {
             return Err("project_paused");
         }
-        if matches!(
-            self.request.intent,
-            Intent::Retry(_, Failure::ContentFilter)
-        ) {
+        if matches!(intent, Intent::Retry(_, Failure::ContentFilter)) {
             return Err("content_filter");
         }
-        if self.kind == Kind::Review && self.snapshot.review.is_none() {
-            return Err("review_subject_required");
-        }
-        let exact = match &self.request.intent {
-            Intent::Override { tuple, .. } => Some(tuple),
-            Intent::Continue(prior) => Some(&prior.tuple),
-            Intent::New { .. } | Intent::Retry(..) => None,
+        let refusal = match self.review {
+            Some((review, _)) => review.refusal,
+            None => (self.kind == Kind::Review).then_some("review_subject_required"),
         };
+        if let Some(refusal) = refusal {
+            return Err(refusal);
+        }
+        let table = |kind| -> Vec<Row> {
+            (self.policy.options(&self.request.project_id, kind).iter())
+                .map(|option| self.row(kind, option))
+                .collect()
+        };
+        let usable = |rows: &[Row]| rows.iter().any(|row| row.usable);
         // The fallback is consulted once, and only when risk or retry strength leaves nothing.
-        let mut rows = self.table(self.kind);
-        let mut usable = rows.iter().any(|(_, usable)| *usable);
-        if !usable && self.policy.fallback_kind != self.kind {
-            let fallback = self.table(self.policy.fallback_kind);
-            usable = fallback.iter().any(|(_, usable)| *usable);
-            rows.extend(fallback);
+        let mut rows = table(self.kind);
+        if !usable(&rows) && self.policy.fallback_kind != self.kind {
+            rows.extend(table(self.policy.fallback_kind));
         }
-        if !usable && matches!(self.request.intent, Intent::Retry(_, Failure::Model)) {
-            return Err("no_stronger_option");
-        }
-        let mut rows: Vec<_> = rows.into_iter().map(|(row, _)| row).collect();
-        let Some(exact) = exact else {
-            return Ok(rows);
+        let (wanted, tier) = match intent {
+            Intent::Retry(_, Failure::Model) if !usable(&rows) => return Err("no_stronger_option"),
+            Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
+            Intent::Override { tuple, .. } => (tuple, None),
+            Intent::Continue(prior) if prior.tuple.effective().is_none() => {
+                return Err("effort_unknown");
+            }
+            Intent::Continue(prior) => (&prior.tuple, prior.tier),
         };
-        // A kind's own row and the fallback's can name the same tuple: the last one is usable.
-        rows.retain(|row| exact.is(&row.option));
-        if let Some(row) = rows.pop() {
-            return Ok(vec![row]);
+        if rows.iter().any(|row| row.item.is(wanted)) {
+            return Ok(rows);
         }
-        match &self.request.intent {
-            Intent::Override {
-                exception: Some(_), ..
-            } if self.exception().is_none() => return Err("exception_mismatch"),
-            Intent::Override {
-                exception: None, ..
-            } => return Err("unlisted_tuple"),
-            _ => {}
+        if let Intent::Override { exception, .. } = intent
+            && self.exception().is_none()
+        {
+            let given = exception.is_some();
+            return Err(if given {
+                "exception_mismatch"
+            } else {
+                "unlisted_tuple"
+            });
         }
         let option = PickOption {
-            client: exact.client,
-            model: exact.model.clone(),
+            client: wanted.client,
+            model: wanted.model.clone(),
             tier: 0,
-            effort: exact.effort,
-            risk: BTreeSet::from([self.risk]),
+            effort: wanted.effort,
+            risk: vec![self.risk],
             while_lasts: false,
         };
-        let mut row = self.row(self.kind, &option).0;
-        row.tier = self.request.prior().and_then(|prior| prior.tier);
-        Ok(vec![row])
+        let mut row = self.row(self.kind, &option);
+        row.item.tier = tier;
+        rows.push(row);
+        Ok(rows)
     }
 
-    /// The rows of a kind, each with whether it passes the risk and retry strength filters.
-    fn table(&self, kind: Kind) -> Vec<(Row, bool)> {
-        self.policy
-            .options(&self.request.project_id, kind)
-            .iter()
-            .map(|option| self.row(kind, option))
-            .collect()
-    }
-
-    fn row(&self, kind: Kind, option: &PickOption) -> (Row, bool) {
-        let mut blockers = Vec::new();
+    fn row(&self, kind: Kind, option: &PickOption) -> Row {
+        let tuple = Tuple {
+            client: option.client,
+            model: option.model.clone(),
+            effort: option.effort,
+        };
+        let profile = self.snapshot.profile(&tuple);
         let ceiling = self.effort_ceiling(option.client, &option.model);
-        let (effort, launch_effort) = match self.effort(option, ceiling) {
+        let mut reasons = Vec::new();
+        let (effort, launch_effort) = match self.effort(&tuple, profile, ceiling) {
             Ok(effort) => effort,
             Err(reason) => {
-                blockers.push(Blocker::never(reason));
+                reasons.push(reason);
                 (None, None)
             }
         };
+        let unfiltered = reasons.len();
         if !option.risk.contains(&self.risk) {
-            blockers.push(Blocker::never("risk_not_allowed"));
+            reasons.push("risk_not_allowed");
         }
         if self.risk == Risk::High && effort.is_some_and(|effort| effort < Effort::High) {
-            blockers.push(Blocker::never("effort_below_risk"));
+            reasons.push("effort_below_risk");
         }
         let mut same_tier = false;
         if let Intent::Retry(prior, Failure::Model) = &self.request.intent {
-            match self.stronger(prior, option, effort) {
-                Some(by_effort) => same_tier = by_effort,
-                None => blockers.push(Blocker::never("not_stronger")),
+            let before = prior.tuple.effective();
+            let more_effort = before.is_some() && effort > before;
+            match prior.tier {
+                Some(tier) if option.tier > tier => {}
+                Some(tier) if option.tier == tier && more_effort => same_tier = true,
+                _ => reasons.push("not_stronger"),
             }
         }
-        let usable = blockers.is_empty();
+        let usable = reasons.len() == unfiltered;
 
-        if self.exception().is_none() {
+        let excepted = |exception: &Exception| exception.tuple.runs(&tuple, effort);
+        if !self.exception().is_some_and(excepted) {
             if is_fable(&option.model) && !self.policy.owner.allow_fable {
-                blockers.push(Blocker::never("fable_not_allowed"));
+                reasons.push("fable_not_allowed");
             }
             if effort.is_some_and(|effort| effort > ceiling) {
-                blockers.push(Blocker::never("effort_above_ceiling"));
+                reasons.push("effort_above_ceiling");
             }
         }
-        match self.snapshot.profile(option.client, &option.model) {
+        match profile {
             _ if !option.client.definition().launch_available => {
-                blockers.push(Blocker::never("qualification_pending"));
+                reasons.push("qualification_pending");
             }
-            None => blockers.push(Blocker::never("platform_unsupported")),
-            Some(profile) if !profile.installed => {
-                blockers.push(Blocker::never("client_not_installed"));
-            }
-            Some(profile) => {
-                blockers.extend(self.needs.missing(profile.capabilities).map(Blocker::never));
-            }
+            None => reasons.push("model_unsupported"),
+            Some(profile) if !profile.installed => reasons.push("client_not_installed"),
+            Some(profile) => reasons
+                .extend((self.needs.difference(&profile.capabilities)).map(|need| need.reason())),
         }
-        if let Some((review, authors)) = self.snapshot.review.as_ref().zip(self.authors) {
-            let maker = vendor(option.client, Some(&option.model));
-            blockers.extend(review.blocker(authors, maker).map(Blocker::never));
-        }
-        if let Some(until) = self.capacity_block(option, effort) {
+        let maker = vendor(option.client, Some(&option.model));
+        reasons.extend(
+            self.review
+                .and_then(|(review, authors)| review.blocker(authors, maker)),
+        );
+        let mut blockers: Vec<_> = reasons.into_iter().map(Blocker::never).collect();
+        if let Some(until) = self.capacity_block(&tuple, effort) {
             blockers.push(Blocker::at("capacity_block", Some(until)));
         }
-        let row = Row {
-            kind,
-            option: option.clone(),
-            tier: Some(option.tier),
-            effort,
-            launch_effort,
+        Row {
+            item: Candidate {
+                kind,
+                tuple,
+                tier: Some(option.tier),
+                effort,
+                launch_effort,
+                account_id: None,
+                pool: None,
+                session: SessionUse::New,
+                blockers,
+                windows: Vec::new(),
+                read_at: None,
+                gates: Vec::new(),
+                pace: Vec::new(),
+                reserve: None,
+            },
+            while_lasts: option.while_lasts,
+            usable,
             same_tier,
-            blockers,
-        };
-        (row, usable)
+        }
     }
 
     fn effort_ceiling(&self, client: AccountClient, model: &str) -> Effort {
@@ -924,25 +917,16 @@ impl Pick<'_> {
     /// The effort an option runs at and the one to pass. Without either, the core pins one.
     fn effort(
         &self,
-        option: &PickOption,
+        tuple: &Tuple,
+        profile: Option<&Profile>,
         ceiling: Effort,
     ) -> Result<(Option<Effort>, Option<Effort>), &'static str> {
-        let supported = |effort: Effort| {
-            option
-                .client
-                .definition()
-                .capabilities
-                .effort_options
-                .contains(&effort.name())
-        };
-        match (option.effort, encoded(option.client, &option.model).1) {
-            (Some(given), coded)
-                if !supported(given) || coded.is_some_and(|coded| coded != given) =>
-            {
-                Err("effort_unsupported")
-            }
-            (Some(given), _) => Ok((Some(given), Some(given))),
-            (None, Some(coded)) => Ok((Some(coded), None)),
+        let supported = |effort| profile.is_none_or(|profile| profile.efforts.contains(&effort));
+        match (tuple.effort, encoded(tuple.client, &tuple.model).1) {
+            (Some(given), Some(coded)) if given != coded => Err("effort_unsupported"),
+            (_, Some(coded)) => Ok((Some(coded), None)),
+            (Some(given), None) if !supported(given) => Err("effort_unsupported"),
+            (Some(given), None) => Ok((Some(given), Some(given))),
             (None, None) => {
                 let pinned = if self.risk == Risk::High {
                     Effort::High
@@ -957,26 +941,7 @@ impl Pick<'_> {
         }
     }
 
-    /// `Some(false)` for a stronger tier, `Some(true)` for more effort at the same tier.
-    fn stronger(&self, prior: &Prior, option: &PickOption, effort: Option<Effort>) -> Option<bool> {
-        let listed = [self.kind, self.policy.fallback_kind]
-            .into_iter()
-            .flat_map(|kind| self.policy.options(&self.request.project_id, kind))
-            .find(|option| prior.tuple.is(option))
-            .map(|option| option.tier);
-        let tier = listed.or(prior.tier)?;
-        let before = prior
-            .tuple
-            .effort
-            .or_else(|| encoded(prior.tuple.client, &prior.tuple.model).1);
-        if option.tier > tier {
-            return Some(false);
-        }
-        (option.tier == tier && effort.zip(before).is_some_and(|(now, then)| now > then))
-            .then_some(true)
-    }
-
-    fn capacity_block(&self, option: &PickOption, effort: Option<Effort>) -> Option<i64> {
+    fn capacity_block(&self, tuple: &Tuple, effort: Option<Effort>) -> Option<i64> {
         let failed = match &self.request.intent {
             Intent::Retry(prior, Failure::Capacity { at }) => Some(CapacityBlock {
                 client: prior.tuple.client,
@@ -986,20 +951,14 @@ impl Pick<'_> {
             }),
             _ => None,
         };
-        let model = encoded(option.client, &option.model).0;
-        self.snapshot
-            .capacity_blocks
-            .iter()
-            .chain(&failed)
+        let model = encoded(tuple.client, &tuple.model).0;
+        (self.snapshot.capacity_blocks.iter().chain(&failed))
             .filter(|block| {
                 let (blocked, coded) = encoded(block.client, &block.model);
-                block.client == option.client
+                let from = block.effort.or(coded);
+                block.client == tuple.client
                     && blocked == model
-                    && block
-                        .effort
-                        .or(coded)
-                        .zip(effort)
-                        .is_none_or(|(blocked, effort)| effort >= blocked)
+                    && (from.zip(effort)).is_none_or(|(from, effort)| effort >= from)
             })
             .map(|block| block.at.saturating_add(CAPACITY_BLOCK_MS))
             .filter(|until| *until > self.snapshot.at)
@@ -1007,39 +966,34 @@ impl Pick<'_> {
     }
 
     /// The accounts of a pool in order, each with the policy's own overflow maximum.
-    fn pool(&self, pool: Pool) -> Vec<(&PlanAccount, Option<(&str, u8)>)> {
-        let accounts = || (self.snapshot.accounts.iter()).filter(move |item| item.pool == pool);
-        let listed = self
-            .policy
-            .projects
-            .get(&self.request.project_id)
-            .and_then(|rule| rule.overflow.as_ref())
-            .filter(|_| pool == Pool::Overflow);
-        match listed {
-            None => accounts().map(|account| (account, None)).collect(),
-            Some(rules) => rules
-                .iter()
+    fn pool(&self, pool: Pool) -> Vec<(&PlanAccount, Option<&OverflowRule>)> {
+        let accounts = (self.snapshot.accounts.iter()).filter(move |account| account.pool == pool);
+        let rule = self.policy.projects.get(&self.request.project_id);
+        match rule.and_then(|rule| rule.overflow.as_ref()) {
+            Some(listed) if pool == Pool::Overflow => (listed.iter())
                 .filter_map(|rule| {
-                    let account = accounts().find(|account| account.id == rule.account_id)?;
-                    Some((account, Some((rule.window.as_str(), rule.max_used_pct))))
+                    let account = accounts
+                        .clone()
+                        .find(|account| account.id == rule.account_id);
+                    Some((account?, Some(rule)))
                 })
                 .collect(),
+            _ => accounts.map(|account| (account, None)).collect(),
         }
     }
 
     /// Every row on every account, in the order they are preferred.
     fn rank(&self, rows: &[Row]) -> Vec<Candidate> {
+        let reserve = self.claude_reserve();
         let pools = [Pool::Primary, Pool::Overflow].map(|pool| (pool, self.pool(pool)));
-        let reserve = self.claude_reserve(&pools[0].1);
-        let mut ranked = Vec::new();
+        let (mut ranked, mut unplaced) = (Vec::new(), Vec::new());
         for (order, row) in rows.iter().enumerate() {
-            let mut placed = false;
-            let mut primary_open = false;
+            let tuple = &row.item.tuple;
+            let claude = vendor(tuple.client, Some(&tuple.model)) == TaskVendor::Anthropic;
+            let before = ranked.len();
             for (pool, accounts) in &pools {
-                let mut group: Vec<_> = accounts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (account, _))| account.client == row.option.client)
+                let group: Vec<Placed<'_>> = (accounts.iter().enumerate())
+                    .filter(|(_, (account, _))| account.client == tuple.client)
                     .map(|(position, (account, maximum))| {
                         (
                             position,
@@ -1048,21 +1002,15 @@ impl Pick<'_> {
                         )
                     })
                     .collect();
-                placed |= !group.is_empty();
-                let open = group.iter().any(|(_, _, item)| item.eligible());
-                self.restrict_account(&mut group, *pool, primary_open);
-                primary_open |= open;
                 let pace = self.weekly_pace(row, &group);
                 for (position, account, mut item) in group {
                     item.pace.clone_from(&pace);
-                    if row.option.client == AccountClient::ClaudeCode {
-                        item.reserve.clone_from(&reserve);
-                    }
-                    let (same_binding, same_tuple) = self.preferred(row, account);
+                    item.reserve = reserve.clone().filter(|_| claude);
+                    let [resumed, same_account, same_tuple] = self.preferred(&item, account);
                     let key = (
-                        !same_binding,
+                        Reverse(resumed),
                         *pool,
-                        !same_tuple,
+                        Reverse((same_account, same_tuple)),
                         row.same_tier,
                         item.reserve.is_some(),
                         !item.pace.is_empty(),
@@ -1072,114 +1020,80 @@ impl Pick<'_> {
                     ranked.push((key, item));
                 }
             }
-            if !placed {
-                let mut item = self.bare(row, SessionUse::New);
+            if ranked.len() == before {
+                let mut item = row.item.clone();
                 item.blockers.push(Blocker::never("no_account_in_plan"));
-                let key = (
-                    true,
-                    Pool::Overflow,
-                    true,
-                    true,
-                    true,
-                    true,
-                    order,
-                    usize::MAX,
-                );
-                ranked.push((key, item));
+                unplaced.push(item);
             }
+        }
+        // Overflow waits for the whole primary pool, whatever tuple was asked for. Only the same
+        // verified session goes on where it runs.
+        let primary =
+            (ranked.iter()).any(|(_, item)| item.pool == Some(Pool::Primary) && item.eligible());
+        for (key, item) in &mut ranked {
+            let waits = primary && item.pool == Some(Pool::Overflow) && key.0 == Reverse(false);
+            let reasons = waits.then_some("primary_available").into_iter();
+            let reasons = reasons.chain(self.not_requested(item));
+            item.blockers.extend(reasons.map(Blocker::never));
         }
         ranked.sort_by_key(|(key, _)| *key);
-        ranked.into_iter().map(|(_, item)| item).collect()
+        (ranked.into_iter().map(|(_, item)| item))
+            .chain(unplaced)
+            .collect()
     }
 
-    /// An override can name its account. An overflow one still waits for the primary pool.
-    fn restrict_account(
-        &self,
-        group: &mut [(usize, &PlanAccount, Candidate)],
-        pool: Pool,
-        primary_open: bool,
-    ) {
-        let Intent::Override {
-            account_id: Some(wanted),
-            ..
-        } = &self.request.intent
-        else {
-            return;
+    /// An override and a continuation are exact. The other rows only show the primary pool's room.
+    fn not_requested(&self, item: &Candidate) -> Option<&'static str> {
+        let (tuple, account) = match &self.request.intent {
+            Intent::Override {
+                tuple, account_id, ..
+            } => (tuple, account_id.as_ref()),
+            Intent::Continue(prior) => (&prior.tuple, None),
+            Intent::New { .. } | Intent::Retry(..) => return None,
         };
-        for (_, account, item) in group {
-            if &account.id != wanted {
-                item.blockers.push(Blocker::never("account_not_requested"));
-            } else if pool == Pool::Overflow && primary_open {
-                item.blockers.push(Blocker::never("primary_available"));
-            }
+        if !item.is(tuple) {
+            return Some("tuple_not_requested");
         }
+        (account.is_some() && item.account_id.as_ref() != account)
+            .then_some("account_not_requested")
     }
 
-    /// Whether a later attempt prefers this account's binding, or at least its tuple.
-    fn preferred(&self, row: &Row, account: &PlanAccount) -> (bool, bool) {
+    /// Whether a later attempt goes on in its session here, prefers the account, or the tuple.
+    fn preferred(&self, item: &Candidate, account: &PlanAccount) -> [bool; 3] {
         let (prior, binding) = match &self.request.intent {
             Intent::Continue(prior)
             | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Brief) => {
                 (prior, true)
             }
             Intent::Retry(prior, Failure::Limit) => (prior, false),
-            _ => return (false, false),
+            _ => return [false; 3],
         };
-        let same = prior.tuple.is(&row.option);
-        (binding && same && account.id == prior.account_id, same)
+        let same = item.is(&prior.tuple);
+        let bound = binding && same && account.id == prior.account_id;
+        [bound && item.session == SessionUse::Resume, bound, same]
     }
 
-    fn session(&self, row: &Row, account: &PlanAccount) -> SessionUse {
+    fn session(&self, item: &Candidate, account: &PlanAccount) -> SessionUse {
         let prior = match &self.request.intent {
             Intent::Continue(prior)
             | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Limit)
-                if prior.session_verified && prior.tuple.is(&row.option) =>
+                if prior.session_verified && item.is(&prior.tuple) =>
             {
                 prior
             }
             _ => return SessionUse::New,
         };
-        let profile = self.snapshot.profile(row.option.client, &row.option.model);
-        if account.id == prior.account_id {
-            if profile.is_some_and(|profile| profile.capabilities.resume) {
-                return SessionUse::Resume;
+        match self.snapshot.profile(&item.tuple) {
+            Some(profile)
+                if account.id == prior.account_id
+                    && profile.capabilities.contains(&Need::Resume) =>
+            {
+                SessionUse::Resume
             }
-        } else if profile.is_some_and(|profile| profile.moves_session) {
-            return SessionUse::Move;
-        }
-        SessionUse::New
-    }
-
-    fn bare(&self, row: &Row, session: SessionUse) -> Candidate {
-        let option = &row.option;
-        let mut blockers = row.blockers.clone();
-        // A pause stops new sessions. A verified one may go on.
-        if session == SessionUse::New
-            && self
-                .policy
-                .model_paused(&self.request.project_id, option.client, &option.model)
-        {
-            blockers.push(Blocker::never("model_paused"));
-        }
-        Candidate {
-            kind: row.kind,
-            tuple: Tuple {
-                client: option.client,
-                model: option.model.clone(),
-                effort: option.effort,
-            },
-            tier: row.tier,
-            effort: row.effort,
-            launch_effort: row.launch_effort,
-            account_id: None,
-            pool: None,
-            session,
-            blockers,
-            windows: Vec::new(),
-            read_at: None,
-            gates: Vec::new(),
-            pace: Vec::new(),
-            reserve: None,
+            Some(profile) if account.id != prior.account_id && profile.moves_session => {
+                SessionUse::Move
+            }
+            _ => SessionUse::New,
         }
     }
 
@@ -1188,30 +1102,38 @@ impl Pick<'_> {
         row: &Row,
         account: &PlanAccount,
         pool: Pool,
-        maximum: Option<(&str, u8)>,
+        maximum: Option<&OverflowRule>,
     ) -> Candidate {
-        let session = self.session(row, account);
-        let mut item = self.bare(row, session);
+        let mut item = row.item.clone();
+        item.session = self.session(&item, account);
         item.account_id = Some(account.id.clone());
         item.pool = Some(pool);
-        let quota = account.quota(&row.option.model);
-        item.blockers.extend(self.account_blockers(account));
-        item.blockers
-            .extend(self.quota_blockers(account, quota, session == SessionUse::New));
-        if let Some((window, percent)) = maximum {
-            item.blockers
-                .extend(self.overflow_blocker(quota, window, percent));
+        let new = item.session == SessionUse::New;
+        let Tuple { client, model, .. } = &item.tuple;
+        // A pause stops new sessions. A verified one may go on.
+        if new && (self.policy).model_paused(&self.request.project_id, *client, model) {
+            item.blockers.push(Blocker::never("model_paused"));
         }
-        if session == SessionUse::New {
+        let windows = account.windows(model);
+        item.blockers.extend(self.account_blockers(account));
+        (item.blockers).extend(self.quota_blockers(account, &windows, new));
+        item.gates.clone_from(&account.gates);
+        if let Some(rule) = maximum {
+            // The policy's own maximum, on top of the plan's.
+            let maximum = OverflowMaximum {
+                window: rule.window.clone(),
+                max_percent: rule.max_used_pct,
+            };
+            let reading = self.snapshot.fresh(account);
+            let gate = gate::managed::overflow_gate(&maximum, reading, self.snapshot.at);
+            item.blockers.extend(gate_blocker(&gate));
+            item.gates.push(gate);
+        }
+        if new {
             item.blockers.extend(self.burst_blocker(account));
         }
-        if let Some(quota) = quota {
-            item.gates.clone_from(&quota.gates);
-            if let Some(reading) = &quota.reading {
-                item.read_at = Some(reading.read_at.clone());
-                item.windows = reading.windows.iter().map(window_use).collect();
-            }
-        }
+        item.read_at = (account.reading.as_ref()).map(|reading| reading.read_at.clone());
+        item.windows = windows.into_iter().map(window_use).collect();
         item
     }
 
@@ -1252,15 +1174,11 @@ impl Pick<'_> {
     /// The account stays out for the task until a reading taken after the stop shows room in the
     /// window that ran out, or in every window when the evidence did not name it.
     fn stopped(&self, account: &PlanAccount, stop: &LimitStop) -> Option<Blocker> {
-        let quota = (account.quotas.iter()).find(|quota| quota.group == ModelGroup::All);
-        let windows: Vec<_> = quota
-            .and_then(|quota| quota.reading.as_ref())
-            .into_iter()
+        let windows: Vec<_> = (account.reading.iter())
             .flat_map(|reading| &reading.windows)
             .filter(|window| stop.window.as_ref().is_none_or(|name| name == &window.name))
             .collect();
-        let read_after = quota
-            .and_then(|quota| self.snapshot.fresh(quota))
+        let read_after = (self.snapshot.fresh(account))
             .and_then(|reading| parse_limit_timestamp(&reading.read_at))
             .is_some_and(|read| read > stop.at);
         let room = |window: &&AccountLimitWindow| {
@@ -1282,19 +1200,11 @@ impl Pick<'_> {
     fn quota_blockers(
         &self,
         account: &PlanAccount,
-        quota: Option<&Quota>,
+        windows: &[&AccountLimitWindow],
         new_session: bool,
     ) -> Vec<Blocker> {
-        let Some(quota) = quota else {
-            return vec![Blocker::at("limits_unknown", None)];
-        };
-        let mut blockers: Vec<_> = quota.gates.iter().filter_map(gate_blocker).collect();
-        let windows = quota
-            .reading
-            .as_ref()
-            .map_or(&[][..], |reading| &reading.windows);
-        let known: Vec<_> = windows
-            .iter()
+        let mut blockers: Vec<_> = account.gates.iter().filter_map(gate_blocker).collect();
+        let known: Vec<_> = (windows.iter())
             .filter(|window| reset(window).is_none_or(|reset| reset > self.snapshot.at))
             .filter_map(|window| Some((gate::percent(window)?, reset(window))))
             .collect();
@@ -1309,12 +1219,10 @@ impl Pick<'_> {
         };
         let room = f64::from(self.snapshot.room_percent);
         blockers.extend(over("no_room", &|used| used > room));
-        let qualified = self.snapshot.fresh(quota).is_some_and(|reading| {
-            reading.verdict != LimitVerdict::Unknown
-                && reading.verdict_at(self.snapshot.at, None) != LimitVerdict::Unknown
-                && known.len() == windows.len()
-                && !windows.is_empty()
-        });
+        let qualified = !windows.is_empty()
+            && known.len() == windows.len()
+            && (self.snapshot.fresh(account))
+                .is_some_and(|reading| reading.verdict != LimitVerdict::Unknown);
         if !qualified {
             blockers.push(Blocker::at("limits_unknown", None));
         }
@@ -1328,28 +1236,11 @@ impl Pick<'_> {
             blockers.extend(over("new_worker_room", &|used| used > start));
         }
         if self.risk == Risk::High {
-            blockers.extend(over("high_risk_margin", &|used| used >= HIGH_RISK_PERCENT));
+            blockers.extend(over("high_risk_margin", &|used| {
+                used >= f64::from(HIGH_RISK_PERCENT)
+            }));
         }
         blockers
-    }
-
-    /// The policy's own maximum on an overflow account, on top of the plan's.
-    fn overflow_blocker(
-        &self,
-        quota: Option<&Quota>,
-        window: &str,
-        maximum: u8,
-    ) -> Option<Blocker> {
-        let found = quota
-            .and_then(|quota| self.snapshot.fresh(quota))
-            .and_then(|reading| reading.windows.iter().find(|item| item.name == window))
-            .filter(|window| reset(window).is_none_or(|reset| reset > self.snapshot.at));
-        match found.and_then(|window| Some((gate::percent(window)?, reset(window)))) {
-            None => Some(Blocker::at("overflow_maximum_unknown", None)),
-            Some((used, reset)) => {
-                (used > f64::from(maximum)).then(|| Blocker::at("overflow_maximum_exceeded", reset))
-            }
-        }
     }
 
     fn burst_blocker(&self, account: &PlanAccount) -> Option<Blocker> {
@@ -1367,15 +1258,15 @@ impl Pick<'_> {
         Some(Blocker::at("burst_cap", ends[over]))
     }
 
-    /// The vendor use at which the account stops: its reserve or its ceiling. A project share is
-    /// not projected, because it moves with the other projects' use.
+    /// The vendor use at which new starts on the account end. A project share is not projected,
+    /// because it moves with the other projects' use.
     fn stop(&self, account: &PlanAccount) -> f64 {
-        let reserve = 100 - self.policy.account_rule(&account.id).reserve_pct.min(100);
-        f64::from(
-            account
-                .ceiling
-                .map_or(reserve, |ceiling| ceiling.min(reserve)),
-        )
+        let rule = self.policy.account_rule(&account.id);
+        let start =
+            100_u8.saturating_sub(rule.reserve_pct.saturating_add(rule.new_worker_room_pct));
+        let margin = (self.risk == Risk::High).then_some(HIGH_RISK_PERCENT);
+        let stops = [Some(self.snapshot.room_percent), account.ceiling, margin];
+        f64::from(stops.into_iter().flatten().fold(start, u8::min))
     }
 
     /// When a window at its rate since `samples[0]` reaches the stop before its own reset.
@@ -1403,16 +1294,15 @@ impl Pick<'_> {
 
     /// A `while_lasts` row goes back when every account that could start it runs out of its week
     /// at the rate of the last six hours. One account without that evidence keeps the row.
-    fn weekly_pace(&self, row: &Row, group: &[(usize, &PlanAccount, Candidate)]) -> Vec<Pace> {
-        if !row.option.while_lasts {
+    fn weekly_pace(&self, row: &Row, group: &[Placed<'_>]) -> Vec<Pace> {
+        if !row.while_lasts {
             return Vec::new();
         }
-        let paces: Option<Vec<_>> = group
-            .iter()
+        let paces: Option<Vec<_>> = (group.iter())
             .filter(|(_, _, item)| item.eligible())
-            .map(|(_, account, _)| {
-                let reading = account.quota(&row.option.model)?.reading.as_ref()?;
-                weekly(reading)
+            .map(|(_, account, item)| {
+                let reading = account.reading.as_ref()?;
+                weekly(account.windows(&item.tuple.model))
                     .filter_map(|window| {
                         let samples = forecast::cycle(&account.history, reading, window);
                         let now = samples.last()?.0;
@@ -1428,34 +1318,32 @@ impl Pick<'_> {
         paces.unwrap_or_default()
     }
 
-    /// One Claude subscription has room and runs out before another comes back: new workers leave
+    /// One Claude subscription can start and runs out before another comes back: new workers leave
     /// it to the kinds that stay.
-    fn claude_reserve(&self, primary: &[(&PlanAccount, Option<(&str, u8)>)]) -> Option<Reserve> {
+    fn claude_reserve(&self) -> Option<Reserve> {
         let rule = &self.policy.claude_reserve;
-        let worker = matches!(
-            self.request.intent,
-            Intent::New {
-                unbound_worker: true
-            }
-        );
-        if !worker || !rule.enabled || rule.stay_kinds.contains(&self.kind) {
+        let Intent::New {
+            unbound_worker: true,
+        } = self.request.intent
+        else {
+            return None;
+        };
+        if !rule.enabled || rule.stay_kinds.contains(&self.kind) {
             return None;
         }
         let mut open = Vec::new();
         let mut next: Option<(i64, &str)> = None;
-        for (account, _) in primary {
+        for (account, _) in self.pool(Pool::Primary) {
             if account.client != AccountClient::ClaudeCode
                 || !self.account_blockers(account).is_empty()
             {
                 continue;
             }
-            let quota = account.quotas.first();
-            let held = self.quota_blockers(account, quota, true);
+            let held = self.quota_blockers(account, &account.windows(""), true);
             if held.is_empty() {
-                open.push(*account);
-                continue;
-            }
-            if let Some(at) = latest(held.iter().map(|blocker| blocker.lifts.time()))
+                // At its burst cap an account has room and still cannot start.
+                open.extend(self.burst_blocker(account).is_none().then_some(account));
+            } else if let Some(at) = latest(held.iter().map(|blocker| blocker.lifts.time()))
                 && next.is_none_or(|(earliest, _)| at < earliest)
             {
                 next = Some((at, &account.id));
@@ -1464,10 +1352,10 @@ impl Pick<'_> {
         let ([account], Some((next_reset_at, next_account_id))) = (open.as_slice(), next) else {
             return None;
         };
-        let reading = account.quotas.first()?.reading.as_ref()?;
+        let reading = account.reading.as_ref()?;
         let span = i64::from(rule.min_sample_hours) * HOUR_MS;
         let cycle = |window| forecast::cycle(&account.history, reading, window);
-        let proven = weekly(reading).any(|window| {
+        let proven = weekly(account.windows("")).any(|window| {
             let samples = cycle(window);
             samples
                 .first()
@@ -1490,25 +1378,34 @@ impl Pick<'_> {
             next_reset_at,
         })
     }
+}
 
-    fn outcome(&self, candidates: &[Candidate]) -> Outcome {
-        let selected = candidates.iter().find(|item| item.eligible());
-        if let Some(item) = selected
-            && let Some((account_id, pool)) = item.account_id.clone().zip(item.pool)
-        {
-            return Outcome::Selected(Selection {
-                tuple: item.tuple.clone(),
-                tier: item.tier,
-                launch_effort: item.launch_effort,
-                account_id,
-                pool,
-                session: item.session,
-            });
-        }
-        Outcome::Refused {
-            code: "no_eligible_option",
-            retry_at: retry_at(candidates),
-        }
+impl Candidate {
+    fn is(&self, tuple: &Tuple) -> bool {
+        tuple.runs(&self.tuple, self.effort)
+    }
+}
+
+fn outcome(candidates: &[Candidate]) -> Outcome {
+    let selected = candidates.iter().find(|item| item.eligible());
+    if let Some(item) = selected
+        && let Some((account_id, pool)) = item.account_id.clone().zip(item.pool)
+    {
+        return Outcome::Selected(Selection {
+            tuple: Tuple {
+                effort: item.effort,
+                ..item.tuple.clone()
+            },
+            tier: item.tier,
+            launch_effort: item.launch_effort,
+            account_id,
+            pool,
+            session: item.session,
+        });
+    }
+    Outcome::Refused {
+        code: "no_eligible_option",
+        retry_at: retry_at(candidates),
     }
 }
 
@@ -1551,8 +1448,8 @@ fn gate_blocker(item: &AccountPlanGate) -> Option<Blocker> {
     )
 }
 
-fn weekly(reading: &AccountLimitReading) -> impl Iterator<Item = &AccountLimitWindow> {
-    (reading.windows.iter()).filter(|window| gate::window_class(window) == UsageWindowClass::Week)
+fn weekly(windows: Vec<&AccountLimitWindow>) -> impl Iterator<Item = &AccountLimitWindow> {
+    (windows.into_iter()).filter(|window| gate::window_class(window) == UsageWindowClass::Week)
 }
 
 fn reset(window: &AccountLimitWindow) -> Option<i64> {

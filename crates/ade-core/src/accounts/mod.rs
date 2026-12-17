@@ -351,13 +351,7 @@ impl Service {
                 return Err(invalid("/args/account_id", "client_mismatch"));
             }
             let account = self.account_view(row);
-            let reason = match (account.home.state, account.sign_in.state) {
-                (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
-                (_, SignInState::SignedOut) => Some("signed_out"),
-                (_, SignInState::Expired) => Some("expired"),
-                _ => None,
-            };
-            if let Some(reason) = reason {
+            if let Some(reason) = unusable_reason(&account) {
                 return Err(unusable(&id, reason));
             }
             ResolveResult {
@@ -1149,6 +1143,16 @@ fn get(store: &Store, id: &str) -> Result<AccountRecord> {
         .account(id)
         .map_err(store_error)?
         .ok_or_else(|| not_found("account", id))
+}
+
+/// Why no launch can use the account as it was last checked.
+pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
+    match (account.home.state, account.sign_in.state) {
+        (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
+        (_, SignInState::SignedOut) => Some("signed_out"),
+        (_, SignInState::Expired) => Some("expired"),
+        _ => None,
+    }
 }
 
 pub(crate) fn home_state(path: &Path) -> HomeState {

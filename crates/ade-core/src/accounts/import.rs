@@ -2,6 +2,8 @@
 mod input;
 mod plan;
 
+pub(crate) use input::parse_any;
+
 use std::{
     collections::VecDeque,
     sync::Arc,

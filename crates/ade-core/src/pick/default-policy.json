@@ -3,280 +3,65 @@
   "owner": {},
   "kinds": {
     "standing": [
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "xhigh"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-fable-5-2",
-        "tier": 4,
-        "effort": "high"
-      }
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "xhigh"},
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "high"},
+      {"client": "claude_code", "model": "claude-fable-5-2", "tier": 4, "effort": "high"}
     ],
     "client": [
-      {
-        "client": "claude_code",
-        "model": "claude-sonnet-5-5",
-        "tier": 3,
-        "effort": "high"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "high"
-      }
+      {"client": "claude_code", "model": "claude-sonnet-5-5", "tier": 3, "effort": "high"},
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "high"}
     ],
     "helper": [
-      {
-        "client": "claude_code",
-        "model": "claude-haiku-5-5",
-        "tier": 1,
-        "effort": "low"
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-hydrogen-low",
-        "tier": 1,
-        "effort": null,
-        "risk": ["low", "medium"]
-      },
-      { "client": "codex", "model": "gpt-6-luna", "tier": 1, "effort": "low" },
-      {
-        "client": "claude_code",
-        "model": "claude-sonnet-5-5",
-        "tier": 3,
-        "effort": "low"
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-neon-low",
-        "tier": 3,
-        "effort": null
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-hydrogen-medium",
-        "tier": 1,
-        "effort": null
-      }
+      {"client": "claude_code", "model": "claude-haiku-5-5", "tier": 1, "effort": "low"},
+      {"client": "antigravity", "model": "gemini-4-hydrogen-low", "tier": 1, "effort": null, "risk": ["low", "medium"]},
+      {"client": "codex", "model": "gpt-6-luna", "tier": 1, "effort": "low"},
+      {"client": "claude_code", "model": "claude-sonnet-5-5", "tier": 3, "effort": "low"},
+      {"client": "antigravity", "model": "gemini-4-neon-low", "tier": 3, "effort": null},
+      {"client": "antigravity", "model": "gemini-4-hydrogen-medium", "tier": 1, "effort": null}
     ],
     "routine": [
-      {
-        "client": "codex",
-        "model": "gpt-6.1-terra",
-        "tier": 2,
-        "effort": "medium"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-sonnet-5-5",
-        "tier": 3,
-        "effort": "medium"
-      },
-      {
-        "client": "codex",
-        "model": "gpt-6.2-sol",
-        "tier": 4,
-        "effort": "medium"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-fable-5-2",
-        "tier": 4,
-        "effort": "medium"
-      },
-      { "client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "high" }
+      {"client": "codex", "model": "gpt-6.1-terra", "tier": 2, "effort": "medium"},
+      {"client": "claude_code", "model": "claude-sonnet-5-5", "tier": 3, "effort": "medium"},
+      {"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "medium"},
+      {"client": "claude_code", "model": "claude-fable-5-2", "tier": 4, "effort": "medium"},
+      {"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "high"}
     ],
     "research": [
-      {
-        "client": "antigravity",
-        "model": "gemini-4-neon-high",
-        "tier": 3,
-        "effort": null
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-neon-medium",
-        "tier": 3,
-        "effort": null
-      },
-      {
-        "client": "codex",
-        "model": "gpt-6.2-sol",
-        "tier": 4,
-        "effort": "high",
-        "risk": ["low", "medium"],
-        "while_lasts": true
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-sonnet-5-5",
-        "tier": 3,
-        "effort": "high"
-      },
-      {
-        "client": "antigravity",
-        "model": "claude-sonnet-5-5-high",
-        "tier": 3,
-        "effort": null,
-        "risk": ["low", "medium"],
-        "while_lasts": true
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-fable-5-2",
-        "tier": 4,
-        "effort": "medium"
-      }
+      {"client": "antigravity", "model": "gemini-4-neon-high", "tier": 3, "effort": null},
+      {"client": "antigravity", "model": "gemini-4-neon-medium", "tier": 3, "effort": null},
+      {"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "high", "risk": ["low", "medium"], "while_lasts": true},
+      {"client": "claude_code", "model": "claude-sonnet-5-5", "tier": 3, "effort": "high"},
+      {"client": "antigravity", "model": "claude-sonnet-5-5-high", "tier": 3, "effort": null, "risk": ["low", "medium"], "while_lasts": true},
+      {"client": "claude_code", "model": "claude-fable-5-2", "tier": 4, "effort": "medium"}
     ],
     "implementation": [
-      {
-        "client": "codex",
-        "model": "gpt-6.2-sol",
-        "tier": 4,
-        "effort": "high",
-        "while_lasts": true
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-neon-xhigh",
-        "tier": 3,
-        "effort": null
-      },
-      {
-        "client": "antigravity",
-        "model": "claude-opus-5-5-high",
-        "tier": 4,
-        "effort": null,
-        "risk": ["low", "medium"],
-        "while_lasts": true
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-sonnet-5-5",
-        "tier": 3,
-        "effort": "high"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-fable-5-2",
-        "tier": 4,
-        "effort": "high"
-      }
+      {"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "high", "while_lasts": true},
+      {"client": "antigravity", "model": "gemini-4-neon-xhigh", "tier": 3, "effort": null},
+      {"client": "antigravity", "model": "claude-opus-5-5-high", "tier": 4, "effort": null, "risk": ["low", "medium"], "while_lasts": true},
+      {"client": "claude_code", "model": "claude-sonnet-5-5", "tier": 3, "effort": "high"},
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "high"},
+      {"client": "claude_code", "model": "claude-fable-5-2", "tier": 4, "effort": "high"}
     ],
     "review": [
-      {
-        "client": "codex",
-        "model": "gpt-6.2-sol",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "antigravity",
-        "model": "claude-opus-5-5-high",
-        "tier": 4,
-        "effort": null,
-        "risk": ["low", "medium"],
-        "while_lasts": true
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-fable-5-2",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-neon-xhigh",
-        "tier": 3,
-        "effort": null
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-neon-high",
-        "tier": 3,
-        "effort": null
-      },
-      {
-        "client": "antigravity",
-        "model": "gemini-4-hydrogen-high",
-        "tier": 2,
-        "effort": null
-      }
+      {"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "high"},
+      {"client": "antigravity", "model": "claude-opus-5-5-high", "tier": 4, "effort": null, "risk": ["low", "medium"], "while_lasts": true},
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "high"},
+      {"client": "claude_code", "model": "claude-fable-5-2", "tier": 4, "effort": "high"},
+      {"client": "antigravity", "model": "gemini-4-neon-xhigh", "tier": 3, "effort": null},
+      {"client": "antigravity", "model": "gemini-4-neon-high", "tier": 3, "effort": null},
+      {"client": "antigravity", "model": "gemini-4-hydrogen-high", "tier": 2, "effort": null}
     ],
     "critical": [
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "xhigh"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-fable-5-2",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "codex",
-        "model": "gpt-6.2-sol",
-        "tier": 4,
-        "effort": "xhigh"
-      }
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "xhigh"},
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "high"},
+      {"client": "claude_code", "model": "claude-fable-5-2", "tier": 4, "effort": "high"},
+      {"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "xhigh"}
     ],
     "design": [
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "xhigh"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-opus-5-5",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "claude_code",
-        "model": "claude-fable-5-2",
-        "tier": 4,
-        "effort": "high"
-      },
-      {
-        "client": "codex",
-        "model": "gpt-6.2-sol",
-        "tier": 4,
-        "effort": "xhigh"
-      }
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "xhigh"},
+      {"client": "claude_code", "model": "claude-opus-5-5", "tier": 4, "effort": "high"},
+      {"client": "claude_code", "model": "claude-fable-5-2", "tier": 4, "effort": "high"},
+      {"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "xhigh"}
     ]
   }
 }

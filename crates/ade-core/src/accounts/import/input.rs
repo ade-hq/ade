@@ -26,12 +26,14 @@ enum Shape {
     Map(&'static Shape),
     Either(&'static Shape, &'static Shape),
     NotImported(&'static Shape),
+    /// Any JSON, for a caller that checks the shape itself.
+    Any,
 }
 
 type Field = (&'static str, Shape, bool);
 
 use Shape::{
-    Array, Bool, Either, False, Map, NotImported, Null, Number, Object, PositiveInteger,
+    Any, Array, Bool, Either, False, Map, NotImported, Null, Number, Object, PositiveInteger,
     SafeInteger, String as Text,
 };
 
@@ -204,28 +206,27 @@ fn load(path: &str, file: &'static str, shape: Shape) -> ImportResult<([u8; 32],
     if bytes.len() as u64 > MAX_BYTES {
         return Err(ImportError::source(file, String::new(), "file_too_large"));
     }
+    let value =
+        parse(&bytes, shape).map_err(|(path, reason)| ImportError::source(file, path, reason))?;
+    Ok((Sha256::digest(bytes).into(), value))
+}
+
+/// One document without repeated keys, or the pointer and reason of what is wrong.
+pub(crate) fn parse_any(bytes: &[u8]) -> Result<Value, (String, &'static str)> {
+    parse(bytes, Any)
+}
+
+fn parse(bytes: &[u8], shape: Shape) -> Result<Value, (String, &'static str)> {
     let mut diagnostic = None;
-    let mut decoder = serde_json::Deserializer::from_slice(&bytes);
+    let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let value = Node {
         shape,
         path: String::new(),
         diagnostic: &mut diagnostic,
     }
     .deserialize(&mut decoder)
-    .and_then(|value| decoder.end().map(|()| value))
-    .map_err(|_| {
-        let (path, reason) = diagnostic.unwrap_or_default();
-        ImportError::source(
-            file,
-            path,
-            if reason.is_empty() {
-                "malformed_json"
-            } else {
-                reason
-            },
-        )
-    })?;
-    Ok((Sha256::digest(bytes).into(), value))
+    .and_then(|value| decoder.end().map(|()| value));
+    value.map_err(|_| diagnostic.unwrap_or((String::new(), "malformed_json")))
 }
 
 type Diagnostic = Option<(String, &'static str)>;
@@ -278,6 +279,7 @@ impl Shape {
             Either(&Text, &Array(..)) => "expected_string_or_array",
             Either(_, _) => "expected_path_string_or_object",
             NotImported(shape) => shape.expected(),
+            Any => "expected_value",
         }
     }
 }
@@ -291,21 +293,21 @@ impl<'de> Visitor<'de> for Node<'_> {
 
     fn visit_str<E: Error>(mut self, value: &str) -> Result<Value, E> {
         self.shape
-            .select(|shape| matches!(shape, Text))
+            .select(|shape| matches!(shape, Text | Any))
             .map(|_| Value::from(value))
             .ok_or_else(|| self.fail(self.shape.expected()))
     }
 
     fn visit_bool<E: Error>(mut self, value: bool) -> Result<Value, E> {
         self.shape
-            .select(|shape| matches!(shape, Bool) || !value && matches!(shape, False))
+            .select(|shape| matches!(shape, Bool | Any) || !value && matches!(shape, False))
             .map(|_| Value::from(value))
             .ok_or_else(|| self.fail(self.shape.expected()))
     }
 
     fn visit_unit<E: Error>(mut self) -> Result<Value, E> {
         self.shape
-            .select(|shape| matches!(shape, Null))
+            .select(|shape| matches!(shape, Null | Any))
             .map(|_| Value::Null)
             .ok_or_else(|| self.fail(self.shape.expected()))
     }
@@ -316,7 +318,7 @@ impl<'de> Visitor<'de> for Node<'_> {
         }
         self.shape
             .select(|shape| {
-                matches!(shape, Number)
+                matches!(shape, Number | Any)
                     || matches!(shape, SafeInteger) && value >= -9_007_199_254_740_991
             })
             .map(|_| Value::from(value))
@@ -326,7 +328,7 @@ impl<'de> Visitor<'de> for Node<'_> {
     fn visit_u64<E: Error>(mut self, value: u64) -> Result<Value, E> {
         self.shape
             .select(|shape| {
-                matches!(shape, Number)
+                matches!(shape, Number | Any)
                     || value > 0 && matches!(shape, PositiveInteger)
                     || value <= 9_007_199_254_740_991 && matches!(shape, SafeInteger)
             })
@@ -335,16 +337,21 @@ impl<'de> Visitor<'de> for Node<'_> {
     }
 
     fn visit_f64<E: Error>(mut self, value: f64) -> Result<Value, E> {
+        if matches!(self.shape, Any) && value.fract() == 0.0 && value.abs() < 9e15 {
+            // `1.0` is the integer 1 in JSON Schema.
+            return Ok(Value::from(value as i64));
+        }
         self.shape
-            .select(|shape| matches!(shape, Number))
+            .select(|shape| matches!(shape, Number | Any))
             .map(|_| Value::from(value))
             .ok_or_else(|| self.fail(self.shape.expected()))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Value, A::Error> {
-        let Some(Array(item, nonempty)) = self.shape.select(|shape| matches!(shape, Array(..)))
-        else {
-            return Err(self.fail(self.shape.expected()));
+        let (item, nonempty) = match self.shape.select(|shape| matches!(shape, Array(..) | Any)) {
+            Some(Array(item, nonempty)) => (item, nonempty),
+            Some(_) => (&Any, false),
+            None => return Err(self.fail(self.shape.expected())),
         };
         let mut values = Vec::new();
         while let Some(value) = seq.next_element_seed(Node {
@@ -365,15 +372,20 @@ impl<'de> Visitor<'de> for Node<'_> {
         let mut keyed = None;
         match self
             .shape
-            .select(|shape| matches!(shape, Object(_) | Map(_)))
+            .select(|shape| matches!(shape, Object(_) | Map(_) | Any))
         {
             Some(Object(object)) => fields = object,
             Some(Map(item)) => keyed = Some(*item),
+            Some(Any) => keyed = Some(Any),
             _ => return Err(self.fail(self.shape.expected())),
         }
         let mut values = serde_json::Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            let (field, shape) = if let Some(shape) = keyed {
+            let name;
+            let (field, shape) = if let Some(Any) = keyed {
+                name = key.replace('~', "~0").replace('/', "~1");
+                (name.as_str(), Any)
+            } else if let Some(shape) = keyed {
                 ("*", shape)
             } else if let Some((field, shape, _)) = fields.iter().find(|field| field.0 == key) {
                 (*field, *shape)

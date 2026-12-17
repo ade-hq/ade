@@ -18,7 +18,7 @@ pub mod accounts;
 pub mod agents;
 pub mod common;
 pub mod control;
-mod decoder;
+pub(crate) mod decoder;
 pub mod envelope;
 pub mod events;
 pub mod lan;

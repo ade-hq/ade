@@ -9,10 +9,9 @@ mod policy;
 mod tests;
 
 pub use evaluate::{
-    Blocker, Candidate, Capabilities, CapacityBlock, Decision, Exception, Failure, Hold, Inputs,
-    Intent, Lifts, LimitStop, ModelGroup, Outcome, Pace, PlanAccount, Pool, Prior, Profile, Quota,
-    RecentStart, Request, Reserve, Review, ReviewInput, Selection, SessionUse, Snapshot, Tuple,
-    WindowUse, evaluate,
+    Blocker, Candidate, CapacityBlock, Decision, Exception, Failure, Hold, Inputs, Intent, Lifts,
+    LimitStop, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
+    Reserve, Review, ReviewInput, Selection, SessionUse, Snapshot, Tuple, WindowUse, evaluate,
 };
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,
