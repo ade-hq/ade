@@ -1,16 +1,13 @@
-// The window's top bar: ADE's mark, project search, commands,
-// voice input and notifications. On a phone the sections open from the menu
-// button and search from its own button, so one row stays enough. In the
-// desktop window without a system title bar it is the window's header too:
-// its empty space moves the window and the window buttons sit at its right.
-import {
-  Show,
-  createEffect,
-  createSignal,
-  createUniqueId,
-  onSettled,
-} from "solid-js";
+// The window's top bar: ADE's mark, «Поиск и команды», voice input and
+// notifications. The search field opens the command palette (ADE-281); on a
+// phone the palette's button stands for it and the sections open from the
+// menu button, so one row stays enough. In the desktop window without a
+// system title bar it is the window's header too: its empty space moves the
+// window and the window buttons sit at its right.
+import { Show, createUniqueId, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { shortcutAria, shortcutLabel } from "../actions/keys";
+import type { Platform } from "../actions/types";
 import { CurrentRestoreSummary } from "../core/RestoreSummary";
 import { useCore } from "../core/parts";
 import { desktopWindow } from "../desktop";
@@ -35,9 +32,7 @@ import {
 const text = strings.shell;
 
 export function TopBar(props: {
-  query: string;
-  onQuery: (query: string) => void;
-  searchRequest: number;
+  platform: Platform;
   paletteId: string;
   onPalette: () => void;
   menuId: string;
@@ -52,31 +47,13 @@ export function TopBar(props: {
   const noticesTitle = createUniqueId();
   let notices: HTMLDialogElement | undefined;
   const ownFrame = desktopWindow()?.ownFrame === true;
-  const inputId = createUniqueId();
-  const scopeId = createUniqueId();
-  const [searchOpen, setSearchOpen] = createSignal(false);
-  let input: HTMLInputElement | undefined;
-
-  const focusSearch = () => {
-    setSearchOpen(true);
-    onSettled(() => {
-      input?.focus();
-      input?.select();
-    });
-  };
+  const keys = shortcutAria("palette", props.platform);
 
   /** ADE-73 review B3: on a phone the bar stays at the top (sticky.ts). */
   let header: HTMLElement | undefined;
   onSettled(() => {
     if (header) measureSticky(header, "--app-header-block-size");
   });
-
-  createEffect(
-    () => props.searchRequest,
-    (request) => {
-      if (request) focusSearch();
-    },
-  );
 
   return (
     <header
@@ -101,55 +78,35 @@ export function TopBar(props: {
         <AdeMark />
         <span>{strings.appName}</span>
       </h1>
-      <form
-        role="search"
-        class="topbar-search"
-        data-open={searchOpen() || props.query ? "" : undefined}
-        onSubmit={(event) => event.preventDefault()}
-      >
-        <label class="visually-hidden" for={inputId}>
-          {text.search.label}
-        </label>
-        <SearchIcon />
-        <input
-          id={inputId}
-          ref={(element) => (input = element)}
-          type="search"
-          autocomplete="off"
-          enterkeyhint="search"
-          spellcheck={false}
-          placeholder={text.search.placeholder}
-          aria-describedby={scopeId}
-          value={props.query}
-          onInput={(event) => props.onQuery(event.currentTarget.value)}
-          onBlur={() => setSearchOpen(false)}
-        />
-        <span id={scopeId} class="visually-hidden">
-          {text.search.scope}
-        </span>
-        <kbd class="topbar-kbd" aria-hidden="true">
-          {text.palette.shortcut}
-        </kbd>
-      </form>
+      {/* PM read (a): the field says what the palette finds and opens it. */}
+      <div role="search" class="topbar-search">
+        <button
+          type="button"
+          class="topbar-search-field"
+          aria-label={text.search.label}
+          aria-haspopup="dialog"
+          aria-controls={props.paletteId}
+          aria-keyshortcuts={keys}
+          onClick={() => props.onPalette()}
+        >
+          <SearchIcon />
+          <span class="topbar-search-text">{text.search.label}</span>
+          <kbd class="topbar-kbd" aria-hidden="true">
+            {shortcutLabel("palette", props.platform)}
+          </kbd>
+        </button>
+      </div>
       <Show when={props.demo}>
         <div class="topbar-demo">{props.demo}</div>
       </Show>
       <div class="topbar-actions">
         <button
           type="button"
-          class="icon-button topbar-search-toggle"
-          aria-label={text.search.open}
-          onClick={() => focusSearch()}
-        >
-          <SearchIcon />
-        </button>
-        <button
-          type="button"
           class="icon-button"
           aria-label={text.palette.title}
           aria-haspopup="dialog"
           aria-controls={props.paletteId}
-          aria-keyshortcuts="Control+K Meta+K"
+          aria-keyshortcuts={keys}
           title={text.palette.title}
           onClick={() => props.onPalette()}
         >

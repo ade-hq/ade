@@ -44,6 +44,8 @@ import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import { RoleTabHeader, UnreadMail } from "./RoleTabHeader";
+import { terminalsHosts, type TerminalsHost } from "../actions/hosts";
+import { isRendered } from "../format";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -409,12 +411,16 @@ export function createProjectTerminals(
       });
   }
 
-  function close() {
-    const current = terminal();
-    if (!current || busy()) return;
+  function closeTerminal(current: Common_Terminal) {
+    if (busy()) return;
     setAttemptedAgent(undefined);
     setActivity("closing");
     void action.run((track) => core.closeTerminal(current, track));
+  }
+
+  function close() {
+    const current = terminal();
+    if (current) closeTerminal(current);
   }
 
   function respawn(current: Common_Terminal) {
@@ -469,6 +475,7 @@ export function createProjectTerminals(
     dialogueResync: core.dialogueResync,
     dialogueSnapshots: core.dialogueSnapshots,
     close,
+    closeTerminal,
     respawn,
     createShell: (onCreated: (id: string) => void) =>
       create(
@@ -487,11 +494,6 @@ export function createProjectTerminals(
 }
 
 export type ProjectTerminalActions = ReturnType<typeof createProjectTerminals>;
-
-export interface TerminalCommands {
-  available(): boolean;
-  launch(program: AgentProgram): void;
-}
 
 export function ProjectTerminals(props: {
   controls: ProjectTerminalActions;
@@ -643,8 +645,61 @@ export function ProjectTerminals(props: {
     );
   };
 
+  // ADE-281: the palette opens, starts and closes terminals through the tab,
+  // so the new shell takes the keyboard and a launch names its account here.
+  let section: HTMLElement | undefined;
+  const focusHeading = () =>
+    onSettled(() => section?.querySelector<HTMLElement>("h4")?.focus());
+  const host: TerminalsHost = {
+    visible: () => Boolean(section && isRendered(section)),
+    newTerminal: () =>
+      props.controls.createShell((id) => {
+        if (props.open) setShellToFocus(id);
+      }),
+    launch(program) {
+      props.controls.launch(program);
+      focusHeading();
+    },
+    launchState(program) {
+      if (launchBlocked(program))
+        return {
+          kind: "unavailable",
+          reason: launchHint(program) ?? strings.actions.reasons.notReady,
+        };
+      if (busy())
+        return {
+          kind: client() ? "busy" : "unavailable",
+          reason: client() ? text.role.busy : text.role.disconnected,
+        };
+      const hint = launchHint(program);
+      return hint ? { kind: "ready", detail: hint } : { kind: "ready" };
+    },
+    respawn(terminalId) {
+      const found = terminals().find((item) => item.id === terminalId);
+      if (found) props.controls.respawn(found);
+    },
+    close(terminalId) {
+      const found = terminals().find((item) => item.id === terminalId);
+      if (!found) return;
+      props.controls.closeTerminal(found);
+      focusHeading();
+    },
+    showTerminal: (terminalId) => props.controls.setChosen(terminalId),
+    busy,
+    current: terminal,
+    roleTab: props.controls.roleTab,
+  };
+  createEffect(
+    () => props.controls.projectId(),
+    (projectId) => terminalsHosts.register(projectId, host),
+  );
+
   return (
-    <section class="project-terminals" aria-labelledby={heading}>
+    <section
+      class="project-terminals"
+      aria-labelledby={heading}
+      ref={(element) => (section = element)}
+    >
       <h4 id={heading} tabindex="-1">
         {text.projectTitle}
       </h4>
