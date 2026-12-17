@@ -211,29 +211,30 @@
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
+/* Review B6: «Подробнее» runs on at the end of the line's text, so a line
+   that wraps does not add a row for it. */
 .dialogue-notice-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--space-2);
+  padding-block: var(--space-1);
 }
 
 .dialogue-notice-line > p {
-  flex: 1 1 12rem;
-  min-inline-size: 0;
+  display: inline;
   margin: 0;
-  padding-block: var(--space-1);
 }
 
 .dialogue-notice-more {
   display: inline-flex;
   align-items: center;
   gap: 0.125rem;
-  margin-inline-start: auto;
-  padding-inline: var(--space-3) var(--space-2);
+  min-block-size: 1.75rem;
+  min-inline-size: 0;
+  margin-inline-start: var(--space-1);
+  padding: 0 var(--space-1);
   border-color: transparent;
   color: var(--accent-text);
   font-size: var(--text-xs);
+  vertical-align: baseline;
+  white-space: nowrap;
 }
 
 .dialogue-notice-more .icon {

@@ -311,9 +311,11 @@
   gap: var(--space-1);
 }
 
-/* ADE-266: one line above the screen: the terminal tabs, the selected
-   agent's header and, at the end, «Новый терминал» with its launcher. On a
-   phone they stack, the new-terminal controls first. */
+/* ADE-266: one line above the screen: the terminal tabs, then the selected
+   agent's header with «Новый терминал» and its launcher at the end. Review
+   B6: the two groups wrap whole, so long tab names move the header to a line
+   of its own instead of squeezing it. On a phone they stack, the
+   new-terminal controls first. */
 .terminal-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -328,47 +330,67 @@
   background: var(--surface);
 }
 
-.terminal-head > .terminals-bar {
+.terminal-head-end {
+  display: contents;
+}
+
+.terminal-head .terminals-bar {
+  order: -1;
   justify-content: flex-end;
 }
 
 @media (min-width: 44rem) {
   .terminal-head {
-    grid-template-columns: fit-content(60%) minmax(0, 1fr) auto;
-    align-items: start;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
   }
 
   .terminal-head > .terminal-tabs-row {
-    grid-row: 1;
-    grid-column: 1;
+    flex: 0 1 auto;
+    max-inline-size: 100%;
+    min-inline-size: 0;
   }
 
   .terminal-head:not([data-role]) > .terminal-tabs-row {
-    grid-column: 1 / 3;
+    flex-grow: 1;
   }
 
-  .terminal-head > .role-tab-header {
-    grid-row: 1;
-    grid-column: 2;
+  .terminal-head-end {
+    display: flex;
+    flex: 1 1 26rem;
+    align-items: flex-start;
+    justify-content: flex-end;
+    gap: var(--space-3);
+    min-inline-size: 0;
   }
 
-  .terminal-head > .terminals-bar {
-    grid-row: 1;
-    grid-column: 3;
+  .terminal-head:not([data-role]) > .terminal-head-end {
+    flex: none;
+  }
+
+  .terminal-head-end > .role-tab-header {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .terminal-head .terminals-bar {
+    order: 0;
+    flex: none;
     flex-wrap: nowrap;
   }
 
   /* ADE-279: a stopped role's line runs under the whole header. */
   .terminal-head > .stopped-role {
-    grid-column: 1 / -1;
+    flex-basis: 100%;
   }
 
-  .terminal-head > .terminals-bar > .terminal-new {
+  .terminal-head .terminals-bar > .terminal-new {
     justify-content: center;
     padding: 0;
   }
 
-  .terminal-head > .terminals-bar .terminal-new-label {
+  .terminal-head .terminals-bar .terminal-new-label {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
@@ -429,7 +451,8 @@
   flex: none;
   align-items: center;
   gap: var(--space-2);
-  max-inline-size: 16rem;
+  /* Review B6: a name is cut only where it is wider than the whole row. */
+  max-inline-size: 100%;
   padding-inline: 0.75rem;
   border: 0;
   border-block: 0.25rem solid transparent;
@@ -705,6 +728,11 @@
   --chip: var(--warn);
 }
 
+/* ADE-266 B2: the Dialogue's notice in short holds the role back. */
+.role-tab-state[data-blocked] {
+  --chip: var(--warn);
+}
+
 .role-tab-facts {
   margin: 0;
   font-size: var(--text-sm);
@@ -865,6 +893,7 @@
    then the actions. Facts that do not fit wrap under the state; the token
    count and the set are in «⋯». */
 .role-tab-header[data-folded] {
+  container: role-head / inline-size;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -915,6 +944,28 @@
 
 .role-tab-header[data-folded] .role-tab-actions {
   flex: none;
+}
+
+/* Review B6: where the header's own line is short, «Остановить» and
+   «Запустить» keep their icon, and their name for assistive technology and
+   the tooltip, so the actions stay on the line. */
+@media (min-width: 44rem) {
+  @container role-head (max-width: 30rem) {
+    .role-tab-lead .role-action-label {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .role-tab-lead > .role-tab-action > button {
+      justify-content: center;
+      padding-inline: 0;
+    }
+  }
 }
 
 /* The line is short until the window is wide: «Диалог» keeps its icon and

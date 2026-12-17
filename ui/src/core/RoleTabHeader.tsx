@@ -22,6 +22,7 @@ import {
   ChevronRight,
   MoreIcon,
   PlayIcon,
+  StopIcon,
   UsersIcon,
 } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
@@ -143,9 +144,21 @@ export function RoleTabHeader(props: {
    * state and facts; the rest of the facts are in «⋯».
    */
   folded?: boolean;
+  /**
+   * ADE-266 B2: the short state of the notice the role's Dialogue blocks
+   * on. It stands in for «Ждёт первого сообщения» or an unknown state, which
+   * would hide what the Dialogue asks for.
+   */
+  notice?: string;
 }) {
   const heading = createUniqueId();
   const folded = () => props.folded === true;
+  const blocked = () =>
+    props.notice &&
+    props.terminal.state === "running" &&
+    props.terminal.agent?.state === "unknown"
+      ? props.notice
+      : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
@@ -731,6 +744,7 @@ export function RoleTabHeader(props: {
       label={stopLabel()}
       reason={stopReason()}
       openingReason={place === "menu" ? menu()?.stopReason : undefined}
+      icon={place === "lead" ? <StopIcon /> : undefined}
       run={closeThen(
         guarded(stopLabel(), (at) =>
           props.controls.mutateRole("agent.stop", {
@@ -811,8 +825,12 @@ export function RoleTabHeader(props: {
                 ? strings.core.sandbox.client
                 : clients[agent().client]}
             </ClientName>
-            <span class="role-tab-state" data-state={agent().state}>
-              {roleStateLabel(props.terminal)}
+            <span
+              class="role-tab-state"
+              data-state={agent().state}
+              data-blocked={blocked() ? "" : undefined}
+            >
+              {blocked() ?? roleStateLabel(props.terminal)}
             </span>
           </div>
           <dl class="role-tab-facts">
@@ -1308,7 +1326,11 @@ export function RoleAction(props: {
       <button
         type="button"
         class={props.primary ? "primary" : "quiet"}
-        title={props.compact ? props.reason : undefined}
+        title={
+          props.compact
+            ? (props.reason ?? (props.icon ? props.label : undefined))
+            : undefined
+        }
         disabled={Boolean(props.reason)}
         aria-describedby={description()}
         aria-expanded={
@@ -1323,7 +1345,7 @@ export function RoleAction(props: {
         }}
       >
         {props.icon}
-        {props.label}
+        <span class="role-action-label">{props.label}</span>
       </button>
       <Show when={props.reason || props.openingReason}>
         <small

@@ -39,7 +39,7 @@ import {
   createStarts,
   startHint,
 } from "../accounts/StartAccounts";
-import { DialoguePane } from "../dialogue/DialoguePane";
+import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { ErrorMessage, Progress, createAction } from "./parts";
@@ -830,6 +830,18 @@ export function ProjectTerminals(props: {
     </div>
   );
 
+  // ADE-266 B2: what the selected role's Dialogue blocks on, for its header.
+  const [dialogueBlock, setDialogueBlock] = createSignal<{
+    terminalId: string;
+    block: DialogueBlock;
+  }>();
+  const headerNotice = (terminalId: string) => {
+    const current = dialogueBlock();
+    return current?.terminalId === terminalId
+      ? text.role.blocked[current.block]
+      : undefined;
+  };
+
   /** The selected role's header; on the tabs' line outside the sandbox. */
   const roleHeader = () => (
     <Show when={terminal()?.agent && terminal()?.id} keyed>
@@ -841,6 +853,7 @@ export function ProjectTerminals(props: {
             controls={props.controls}
             sandbox={props.sandbox}
             folded={!props.sandbox}
+            notice={headerNotice(id)}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
             onScreen={managed() ? undefined : showScreen}
           />
@@ -918,13 +931,13 @@ export function ProjectTerminals(props: {
           </For>
         </div>
       </Show>
-      {/* ADE-266: one line above the screen: the new-terminal controls, the
-          tabs and the selected agent's header. The tabs stay the same nodes
-          whichever terminal is selected, and come before the panel they
-          control. */}
+      {/* ADE-266: one line above the screen: the tabs, then the selected
+          agent's header with the new-terminal controls; review B6: the two
+          groups wrap whole when the line is short. The tabs stay the same
+          nodes whichever terminal is selected, and come before the panel
+          they control. */}
       <Show when={!props.sandbox && Boolean(terminal())}>
         <div class="terminal-head" data-role={isRole() ? "" : undefined}>
-          {newBar()}
           <div class="terminal-tabs-row">
             {tabList()}
             <Show when={!isRole()}>
@@ -966,7 +979,10 @@ export function ProjectTerminals(props: {
               </div>
             </Show>
           </div>
-          {roleHeader()}
+          <div class="terminal-head-end">
+            {roleHeader()}
+            {newBar()}
+          </div>
           {stoppedLine()}
         </div>
       </Show>
@@ -1105,6 +1121,11 @@ export function ProjectTerminals(props: {
                       ? { sentAt: submittedAt(tab.id, tab.generation) }
                       : undefined;
                   }}
+                  onBlock={(block) =>
+                    setDialogueBlock(
+                      block ? { terminalId: current().id, block } : undefined,
+                    )
+                  }
                   stopped={
                     current().state === "exited" || current().state === "lost"
                   }

@@ -921,6 +921,15 @@ export const en = {
       idle: "Idle",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
+      /** ADE-266 B2: the Dialogue's notice in short, while the state is unknown. */
+      blocked: {
+        missing: "Codex hooks missing",
+        approval_needed: "Hooks not approved",
+        unreadable: "Hooks not checked",
+        launch_shape: "Codex not recognised",
+        missed: "Session not found",
+        unavailable: "Dialogue unavailable",
+      },
       state: {
         starting: "Starting",
         running: "Running",
@@ -1114,7 +1123,7 @@ export const en = {
         changed: "Codex setup changed. Check it again.",
         failed: "Codex setup could not be updated.",
         recheck: "Check again",
-        firstPrompt: `${appName} does not see the session yet. Send Codex its first message in the terminal.`,
+        firstPrompt: `${appName} does not see the session yet. Send Codex its first message.`,
         firstPromptMissed: `The message went in, but ${appName} still does not see the session.`,
         firstPromptWhy: `The Codex session links after your first message in the terminal. Codex tells ${appName} about its session through hooks, which run only with the first message, so the Dialogue stays empty until then.`,
       },

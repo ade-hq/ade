@@ -913,6 +913,14 @@ export const ru: typeof en = {
       idle: "Простаивает",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Ждёт первого сообщения",
+      blocked: {
+        missing: "Нет хуков Codex",
+        approval_needed: "Хуки не подтверждены",
+        unreadable: "Хуки не проверены",
+        launch_shape: "Codex не распознан",
+        missed: "Сессия не найдена",
+        unavailable: "Диалог недоступен",
+      },
       state: {
         starting: "Запускается",
         running: "Работает",
@@ -1106,7 +1114,7 @@ export const ru: typeof en = {
         changed: "Настройки Codex изменились. Проверьте их ещё раз.",
         failed: "Не удалось обновить настройки Codex.",
         recheck: "Проверить ещё раз",
-        firstPrompt: `${appName} ещё не видит сессию. Отправьте Codex первое сообщение в терминале.`,
+        firstPrompt: `${appName} ещё не видит сессию. Отправьте Codex первое сообщение.`,
         firstPromptMissed: `Сообщение отправлено, но ${appName} так и не увидел сессию.`,
         firstPromptWhy: `Сессия Codex подключится после первого сообщения в терминале. Codex сообщает ${appName} о сессии через хуки, а они срабатывают только с первым сообщением, поэтому до него Диалог пуст.`,
       },
