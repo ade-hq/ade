@@ -107,6 +107,7 @@ for (const width of [390, 1024, 1200, 1440]) {
 const compactionCopy = {
   ru: {
     summary: "Перечитывать после сжатия",
+    mode: "Режим проекта",
     intro:
       "После сжатия контекста агент заново прочитает эти файлы, чтобы не забыть правила проекта.",
     rules: "Файлы правил после сжатия",
@@ -118,6 +119,7 @@ const compactionCopy = {
   },
   en: {
     summary: "Reread after compaction",
+    mode: "Project mode",
     intro:
       "After context is compacted, the agent rereads these files to remember the project rules.",
     rules: "Compaction rule files",
@@ -154,7 +156,32 @@ for (const locale of ["ru", "en"] as const) {
         name: text.save,
         exact: true,
       });
+      const modeTitle = page.getByRole("heading", {
+        level: 4,
+        name: text.mode,
+        exact: true,
+      });
+      const compactionTitle = section.locator("summary > h4");
+      const titleStyle = (element: Element) => {
+        const { fontFamily, fontSize, fontWeight, lineHeight } =
+          getComputedStyle(element);
+        return { fontFamily, fontSize, fontWeight, lineHeight };
+      };
+      const modeStyle = await modeTitle.evaluate(titleStyle);
+      await expect(section).toHaveJSProperty("open", false);
+      expect(await compactionTitle.evaluate(titleStyle)).toEqual(modeStyle);
+      await page.evaluate(() => document.fonts.ready);
+      await section.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(
+          `ade-299-compaction-${locale}-${width}-collapsed.png`,
+        ),
+        animations: "disabled",
+      });
+
       await summary.click();
+      await expect(section).toHaveJSProperty("open", true);
+      expect(await compactionTitle.evaluate(titleStyle)).toEqual(modeStyle);
       await expect(
         section.getByText(text.intro, { exact: true }),
       ).toBeVisible();
@@ -171,7 +198,9 @@ for (const locale of ["ru", "en"] as const) {
       }
       await section.scrollIntoViewIfNeeded();
       await shot(page, {
-        path: info.outputPath(`ade-295-compaction-${locale}-${width}.png`),
+        path: info.outputPath(
+          `ade-299-compaction-${locale}-${width}-expanded.png`,
+        ),
         animations: "disabled",
       });
 

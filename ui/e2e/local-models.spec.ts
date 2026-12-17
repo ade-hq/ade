@@ -981,7 +981,7 @@ for (const viewport of sizes) {
       row(tag).getByRole("button", { name: "Скачать", exact: true });
     await expect(modelList.getByText("Свободно ОЗУ · 6,4 ГБ")).toBeVisible();
     await expect(
-      modelList.getByText("Свободно видеопамяти · 5 ГБ"),
+      modelList.getByText("Свободно видеопамяти · 5,0 ГБ", { exact: true }),
     ).toBeVisible();
     await expect(row("qwen3:4b").getByText("Подойдёт")).toBeVisible();
     await expect(row("qwen2.5-coder:7b").getByText("Впритык")).toBeVisible();
@@ -1067,6 +1067,9 @@ for (const viewport of sizes) {
     await expect(library).toBeHidden();
     await pageBody.locator(".local-models-library > summary").click();
     await expect(library).toBeVisible();
+    await expect(
+      library.getByText("Available GPU memory · 5.0 GB", { exact: true }),
+    ).toBeVisible();
     await expect(
       library
         .getByRole("listitem")
