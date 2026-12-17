@@ -22,6 +22,7 @@ import type {
   Common_ControlConsent,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
+import { ChevronDown } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
@@ -56,12 +57,17 @@ export function ProjectCompaction(props: {
   const [opened, setOpened] = createSignal(false);
   return (
     <details
-      class="settings-section"
+      class="settings-section compaction-project"
       onToggle={(event) => {
         if (event.currentTarget.open) setOpened(true);
       }}
     >
-      <summary>{text.role.rereadAfterCompaction}</summary>
+      <summary>
+        <h4>
+          {text.role.rereadAfterCompaction}
+          <ChevronDown />
+        </h4>
+      </summary>
       <Show when={opened() && props.projectId} keyed>
         {(projectId) => (
           <CompactionForm core={props.core} projectId={projectId} />

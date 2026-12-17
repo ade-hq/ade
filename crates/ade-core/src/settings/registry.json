@@ -619,8 +619,8 @@
       "ru": "Файл решений после сжатия"
     },
     "description": {
-      "en": "Markdown with the latest decisions. ADE reads it from the end.",
-      "ru": "Markdown с последними решениями. ADE читает файл с конца."
+      "en": "File with the latest decisions. adehq reads it from the end.",
+      "ru": "Файл с последними решениями. adehq читает его с конца."
     },
     "effect": {
       "en": "Applies at the next compaction hook.",

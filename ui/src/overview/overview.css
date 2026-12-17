@@ -1932,7 +1932,8 @@
   scroll-margin-block-start: var(--space-4);
 }
 
-.project-settings > .settings-section > :is(h3, h4, legend) {
+.project-settings > .settings-section > :is(h3, h4, legend),
+.project-settings > .settings-section > summary > h4 {
   margin: 0;
   font-size: var(--text-lg);
   font-weight: 650;

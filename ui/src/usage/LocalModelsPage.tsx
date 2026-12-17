@@ -37,8 +37,13 @@ function decimalSize(bytes: number | null | undefined): string {
     : formatDecimalSize(bytes, language());
 }
 
-function vramSize(bytes: number | null | undefined): string {
-  return bytes == null ? text.memoryUnknown : formatVramSize(bytes, language());
+function vramSize(
+  bytes: number | null | undefined,
+  minimumFractionDigits = 0,
+): string {
+  return bytes == null
+    ? text.memoryUnknown
+    : formatVramSize(bytes, language(), minimumFractionDigits);
 }
 
 function fitLabel(profile: FitProfile): string {
@@ -224,7 +229,7 @@ function ReviewedCatalogue(props: {
                 <span>
                   {text.gpuMemory(
                     index() + 1,
-                    vramSize(gpu.available_bytes),
+                    vramSize(gpu.available_bytes, 1),
                     vramSize(gpu.total_bytes),
                   )}
                 </span>
@@ -574,7 +579,7 @@ export function LocalModelsPage(props: { title: string }) {
             {text.availableRam(decimalSize(view()?.ram_available_bytes))}
           </span>
           <span>
-            {text.availableVram(vramSize(view()?.vram_available_bytes))}
+            {text.availableVram(vramSize(view()?.vram_available_bytes, 1))}
           </span>
         </p>
         <p class="muted">{text.memoryHint}</p>
