@@ -114,7 +114,7 @@ impl Fixture {
     fn connect(core: &Core) -> Box<dyn IpcStream> {
         let mut stream = core.connect();
         let mut greeting = hello();
-        greeting["features"] = json!(["agents", "accounts", "create_project"]);
+        greeting["features"] = json!(["agents", "accounts", "create_project", "control"]);
         core.write(stream.as_mut(), &greeting);
         assert_eq!(core.read(stream.as_mut())["t"], "welcome");
         stream
