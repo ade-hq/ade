@@ -229,7 +229,7 @@ export function ProjectRunButton(props: {
     <>
       <div
         class="project-head-run run-control"
-        data-pointer-focus={pointerFocus()}
+        data-pointer-focus={pointerFocus() ? "true" : "false"}
       >
         <button
           type="button"
@@ -323,7 +323,7 @@ export function ProjectRunButton(props: {
         id={hintId}
         role="tooltip"
         class="run-tooltip"
-        data-open={!binding() && !live() && hint()}
+        data-open={!binding() && !live() && hint() ? "true" : "false"}
       >
         {binding()?.command ?? text.unbound}
       </span>
