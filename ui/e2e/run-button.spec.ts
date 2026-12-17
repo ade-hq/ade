@@ -396,8 +396,11 @@ for (const locale of ["ru", "en"] as const) {
   const run = ru ? "Запустить" : "Run";
   const ask = ru ? "Попросить агента" : "Ask an agent";
   const unboundHint = ru
-    ? "Агент ещё ничего не привязал"
-    : "An agent hasn’t bound a command yet";
+    ? "Команду для этой кнопки ещё не выбрали"
+    : "No command has been chosen for this button yet";
+  const singleGuidance = ru
+    ? "Напишите агенту в терминале, какую команду запускать"
+    : "Tell the agent in the terminal which command to run";
   const binding: Projects_run_binding = {
     revision: "01a254bc-f780-7003-8001-82000000001a",
     label,
@@ -445,6 +448,11 @@ for (const locale of ["ru", "en"] as const) {
       const control = page.locator(".run-control");
       const status = page.locator(".run-summary");
       const tooltip = page.locator(".project-head-main .run-tooltip");
+      const tabs = page.getByRole("tablist", {
+        name: ru ? "Разделы проекта" : "Project tabs",
+      });
+      const tabTop = () =>
+        tabs.evaluate((row) => row.getBoundingClientRect().top);
       await expect(control.getByRole("button", { name: run })).toBeDisabled();
       await control.hover();
       await expect(tooltip).toBeVisible();
@@ -452,9 +460,6 @@ for (const locale of ["ru", "en"] as const) {
         tooltip.getByText(unboundHint, { exact: true }),
       ).toBeVisible();
       if (width === 390) {
-        const tabs = page.getByRole("tablist", {
-          name: ru ? "Разделы проекта" : "Project tabs",
-        });
         const dimensions = await tabs.evaluate((row) => ({
           width: row.clientWidth,
           scroll: row.scrollWidth,
@@ -519,13 +524,20 @@ for (const locale of ["ru", "en"] as const) {
       ).toBeVisible();
       const confirmRun = dialog.getByRole("button", { name: run });
       await expect(confirmRun).toHaveCSS("background-image", /gradient\(/);
+      await page.mouse.move(0, 0);
+      await expect(tooltip).toBeHidden();
+      await expect(status).toBeHidden();
+      const beforeRun = await tabTop();
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("confirm");
 
       await confirmRun.click();
+      await page.mouse.move(0, 0);
       await expect(status).toContainText(
         ru ? "агент не запущен" : "when started",
       );
+      await expect(tooltip).toBeHidden();
+      await expect.poll(tabTop).toBe(beforeRun);
       await expect(
         status.getByRole("button", {
           name: ru ? "Запустить агента" : "Start agent",
@@ -562,13 +574,13 @@ for (const locale of ["ru", "en"] as const) {
             tooltip.boundingBox(),
             status.boundingBox(),
           ]);
-          return hint && summary && hint.y >= summary.y + summary.height;
+          return hint && summary && hint.y + hint.height <= summary.y;
         })
         .toBe(true);
       await page.mouse.move(0, 0);
       await expect(tooltip).toBeHidden();
       await expect.poll(() => splitWords(page)).toEqual([]);
-      await capture("delivered");
+      await capture("failure");
       const openOutput = async (name: string, id: string) => {
         const result = status.getByRole("link", { name, exact: true });
         await expect(result).toHaveAttribute(
@@ -592,11 +604,15 @@ for (const locale of ["ru", "en"] as const) {
           : "Failed · sent to Codex (Development) · exit code 1",
         failureTerminalId,
       );
+      await page.evaluate(() => window.adeRunFixture.display());
+      await expect(status).toBeHidden();
+      const beforeSuccess = await tabTop();
       await page.evaluate(() => window.adeRunFixture.display("success"));
       const success = ru ? "Успешно · 12 с" : "Succeeded · 12 s";
       await expect(
         status.getByRole("link", { name: success, exact: true }),
       ).toBeVisible();
+      await expect.poll(tabTop).toBe(beforeSuccess);
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("success");
       await openOutput(success, successTerminalId);
@@ -620,6 +636,13 @@ for (const locale of ["ru", "en"] as const) {
       await expect
         .poll(() => page.evaluate(() => window.adeRunFixture.stops.length))
         .toBe(1);
+      await status
+        .getByRole("button", {
+          name: ru ? "Скрыть результат запуска" : "Dismiss run status",
+        })
+        .click();
+      await expect(status).toBeHidden();
+      await expect(bound).toBeFocused();
     });
   }
 
@@ -664,29 +687,44 @@ for (const locale of ["ru", "en"] as const) {
       await unbound.tap({ force: true });
       await expect(tooltip).toBeHidden();
     });
+  });
 
-    test("single-agent Run shows the unbound hint without an action", async ({
-      page,
-    }, info) => {
-      await addCoreBridge(page, bridge, {
-        project: { ...project, agent_mode: "single" },
-        binding,
-        locale,
-        roles: [role("agent", leadId)],
-        terminalIds,
+  for (const width of [390, 1024, 1200, 1440]) {
+    test.describe(`single-agent Run in ${locale} at ${width}px`, () => {
+      test.use({
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
       });
-      await page.goto(`/?project=${projectId}`);
-      const unbound = page
-        .locator(".run-control")
-        .getByRole("button", { name: run });
-      const hint = page.locator(".run-tooltip");
-      await expect(unbound).toBeDisabled();
-      await unbound.tap({ force: true });
-      await expect(hint.getByRole("tooltip")).toHaveText(unboundHint);
-      await expect(hint.getByRole("button")).toHaveCount(0);
-      await shot(page, {
-        path: info.outputPath(`run-unbound-single-tap-${locale}-390.png`),
+      test("shows terminal guidance for unbound Run", async ({
+        page,
+      }, info) => {
+        await addCoreBridge(page, bridge, {
+          project: { ...project, agent_mode: "single" },
+          binding,
+          locale,
+          roles: [role("agent", leadId)],
+          terminalIds,
+        });
+        await page.goto(`/?project=${projectId}`);
+        await openDesktopRails(page, width);
+        const unbound = page
+          .locator(".run-control")
+          .getByRole("button", { name: run });
+        const hint = page.locator(".run-tooltip");
+        await expect(unbound).toBeDisabled();
+        if (width === 390) await unbound.tap({ force: true });
+        else await unbound.hover();
+        await expect(hint.getByRole("tooltip")).toHaveText(unboundHint);
+        await expect(
+          hint.getByText(singleGuidance, { exact: true }),
+        ).toBeVisible();
+        await expect(hint.getByRole("button")).toHaveCount(0);
+        await expect.poll(() => splitWords(page)).toEqual([]);
+        await shot(page, {
+          path: info.outputPath(`run-unbound-single-${locale}-${width}.png`),
+        });
       });
     });
-  });
+  }
 }
