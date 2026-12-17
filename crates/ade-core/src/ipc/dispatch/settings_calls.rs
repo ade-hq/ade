@@ -257,6 +257,7 @@ impl Service {
                             json!({"pointer": "/args/value", "reason": reason}),
                         )
                     };
+                    let paths = self.platform.paths.as_ref();
                     match setting.id.as_str() {
                         "compaction_rule_paths" => {
                             settings.rule_paths =
@@ -268,13 +269,13 @@ impl Service {
                         _ => {
                             settings.records_directory = value
                                 .as_str()
-                                .map(compaction::approved_directory)
+                                .map(|path| compaction::approved_directory(paths, path))
                                 .transpose()
                                 .map_err(|_| invalid_path("compaction_path_not_allowed"))?;
                         }
                     }
-                    let checkout = project.canonical_path.as_path();
-                    compaction::validate(checkout, &settings, None).map_err(invalid_path)?;
+                    let checkout = &project.canonical_path;
+                    compaction::validate(paths, checkout, &settings, None).map_err(invalid_path)?;
                     for role in store
                         .roles(Some(project_id), false)
                         .map_err(|_| internal())?
@@ -284,7 +285,7 @@ impl Service {
                             .as_ref()
                             .filter(|control| control.idle_compaction)
                         {
-                            compaction::validate(checkout, &settings, Some(control))
+                            compaction::validate(paths, checkout, &settings, Some(control))
                                 .map_err(invalid_path)?;
                         }
                     }

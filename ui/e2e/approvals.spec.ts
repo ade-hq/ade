@@ -7,6 +7,7 @@
 // shows and Settings says why in one sentence (3.3). Everything is reachable
 // by keyboard with a visible ring.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import settingsRegistry from "../../crates/ade-core/src/settings/registry.json";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -40,17 +41,146 @@ for (const width of [1024, 1200]) {
     await header.getByRole("button", { name: "Ещё действия" }).click();
     await header.getByRole("button", { name: "Изменить набор" }).click();
     const form = page.getByRole("form", { name: "Изменить набор" });
-    await form.getByRole("combobox", { name: "Набор операций роли" }).click();
-    await page.getByRole("option", { name: /^Ревьюер/ }).click();
+    await captureRereadForm(
+      page,
+      form,
+      width,
+      info.outputPath(`role-set-form-${String(width)}.png`),
+    );
+  });
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`ADE-240 compaction sources in project settings at ${width}px`, async ({
+    page,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "one browser draws the comparison");
+    await addCompactionSettingsReplies(page);
+    await open(page, width, `/?project=${teamId}&tab=settings`);
+    const summary = page.getByText("Перечитывать после сжатия", {
+      exact: true,
+    });
+    await summary.click();
+    const section = page.locator("details").filter({ has: summary });
     await expect(
-      form.getByRole("checkbox", { name: "Перечитывать после сжатия" }),
-    ).toBeVisible();
+      section.getByRole("textbox", {
+        name: "Файлы правил после сжатия",
+      }),
+    ).toHaveValue("docs/ROLE-RULES.md");
+    await expect(
+      section.getByRole("textbox", {
+        name: "Файл решений после сжатия",
+      }),
+    ).toHaveValue("docs/DECISIONS.md");
+    await expect(
+      section.getByRole("textbox", {
+        name: "Папка записей для перечитывания",
+      }),
+    ).toHaveValue("/projects/records");
     await noSideScroll(page, width);
-    await shot(form, {
-      path: info.outputPath(`role-set-form-${String(width)}.png`),
+    await section.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`compaction-project-settings-${width}.png`),
       animations: "disabled",
     });
   });
+}
+
+/** Extend the control bridge for these three settings reads. */
+async function addCompactionSettingsReplies(page: Page) {
+  const values = {
+    compaction_rule_paths: ["docs/ROLE-RULES.md"],
+    compaction_decisions_path: "docs/DECISIONS.md",
+    compaction_records_directory: "/projects/records",
+  };
+  const replies = settingsRegistry.flatMap((setting) => {
+    const value = values[setting.id as keyof typeof values];
+    return value === undefined
+      ? []
+      : [[setting.id, { setting, value, configured: true }] as const];
+  });
+  await page.addInitScript((replies) => {
+    type Packet = { index: number; message: Uint8Array };
+    type Bridge = {
+      invoke(command: string, args: unknown): Promise<unknown>;
+      transformCallback(callback: (packet: Packet) => void): number;
+    };
+    const target = window as Window & { __TAURI_INTERNALS__?: Bridge };
+    const results = new Map(replies);
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const inFlight = new Map<number, (typeof replies)[number][1]>();
+
+    function extend(bridge: Bridge) {
+      const send = bridge.invoke.bind(bridge);
+      bridge.invoke = (command, args) => {
+        if (
+          command === "core_send" &&
+          args instanceof Uint8Array &&
+          args[0] === 0
+        ) {
+          const frame = JSON.parse(decoder.decode(args.subarray(1))) as {
+            id: number;
+            op: string;
+            args?: { id: string };
+          };
+          const result = frame.args && results.get(frame.args.id);
+          if (frame.op === "settings.get" && result !== undefined) {
+            inFlight.set(frame.id, result);
+          }
+        }
+        return send(command, args);
+      };
+      const register = bridge.transformCallback.bind(bridge);
+      bridge.transformCallback = (callback) =>
+        register((packet) => {
+          if (packet.message?.[0] === 0 && inFlight.size > 0) {
+            const frame = JSON.parse(
+              decoder.decode(packet.message.subarray(1)),
+            ) as {
+              id: number;
+              t: string;
+              ev: number;
+            };
+            const result = inFlight.get(frame.id);
+            if (frame.t === "res" && result !== undefined) {
+              inFlight.delete(frame.id);
+              const body = encoder.encode(
+                JSON.stringify({
+                  t: "res",
+                  id: frame.id,
+                  ev: frame.ev,
+                  ok: true,
+                  result,
+                }),
+              );
+              const message = new Uint8Array(body.length + 1);
+              message.set(body, 1);
+              callback({ ...packet, message });
+              return;
+            }
+          }
+          callback(packet);
+        });
+    }
+
+    if (target.__TAURI_INTERNALS__) {
+      extend(target.__TAURI_INTERNALS__);
+    } else {
+      Object.defineProperty(target, "__TAURI_INTERNALS__", {
+        configurable: true,
+        set(bridge: Bridge) {
+          extend(bridge);
+          Object.defineProperty(target, "__TAURI_INTERNALS__", {
+            configurable: true,
+            writable: true,
+            value: bridge,
+          });
+        },
+      });
+    }
+  }, replies);
 }
 
 for (const width of [390, 1024, 1200, 1440]) {
@@ -138,6 +268,27 @@ async function noSideScroll(page: Page, width: number) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(width);
+}
+
+async function captureRereadForm(
+  page: Page,
+  form: Locator,
+  width: number,
+  path: string,
+) {
+  await form.getByRole("combobox", { name: "Набор операций роли" }).click();
+  await page.getByRole("option", { name: /^Лид/ }).click();
+  await form
+    .getByRole("checkbox", { name: "Перечитывать после сжатия" })
+    .check();
+  await form
+    .getByRole("textbox", { name: "Файл инструкций для продолжения" })
+    .fill("ops/lead/SESSION-STATE.md");
+  await form
+    .getByRole("textbox", { name: "Файл поправок" })
+    .fill("ops/lead/CORRECTIONS.md");
+  await noSideScroll(page, width);
+  await shot(form, { path, animations: "disabled" });
 }
 
 /** The requests that change something, in the order the page sent them. */
@@ -660,16 +811,18 @@ for (const width of widths) {
 
     await more.click();
     await header.getByRole("button", { name: "Изменить набор" }).click();
+    await captureRereadForm(
+      page,
+      form,
+      width,
+      info.outputPath(`role-set-form-${String(width)}.png`),
+    );
     await form.getByRole("combobox", { name: "Набор операций роли" }).click();
     // A team project offers no `agent` set (6.2).
     await expect(page.getByRole("option", { name: /^Один агент/ })).toHaveCount(
       0,
     );
     await page.getByRole("option", { name: /^Ревьюер/ }).click();
-    await shot(form, {
-      path: info.outputPath(`role-set-form-${String(width)}.png`),
-      animations: "disabled",
-    });
     await form.getByRole("button", { name: "Сохранить" }).click();
     await expect(form).toHaveCount(0);
     await expect(header.locator(".role-control")).toHaveAttribute(

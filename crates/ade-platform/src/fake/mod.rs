@@ -47,6 +47,8 @@ pub struct FakeConfig {
     /// A real, writable directory. The fake home, every ADE directory and the endpoint's path live
     /// under it.
     pub root: PathBuf,
+    /// Fixture directory for sidecars located next to the packaged core.
+    pub bundled_dir: Option<PathBuf>,
     pub containment: FakeContainment,
     pub trace_sinks: Vec<Arc<dyn TraceSink>>,
 }
@@ -55,6 +57,7 @@ impl FakeConfig {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         FakeConfig {
             root: root.into(),
+            bundled_dir: None,
             containment: FakeContainment::Cgroup,
             trace_sinks: Vec::new(),
         }
@@ -179,6 +182,7 @@ pub(crate) struct Instance {
     pub(crate) trace: Arc<Trace>,
     pub(crate) faults: Arc<Mutex<FakeFaults>>,
     pub(crate) root: PathBuf,
+    pub(crate) bundled_dir: Option<PathBuf>,
     pub(crate) secrets: Arc<Mutex<secrets::Store>>,
 }
 
@@ -289,6 +293,7 @@ impl FakeHandle {
             trace: Arc::new(Trace::new(self.config.trace_sinks.clone(), None)),
             faults: self.faults.clone(),
             root: self.config.root.clone(),
+            bundled_dir: self.config.bundled_dir.clone(),
             secrets: self.secrets.clone(),
         });
         let paths: Arc<dyn crate::Paths> = Arc::new(paths::FakePaths::new(inst.clone()));

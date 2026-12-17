@@ -6,6 +6,8 @@ use std::{
     path::Path,
 };
 
+use ade_platform::{CanonicalPath, Paths};
+
 use crate::{
     store::control::ProjectCompactionSettings,
     wire::control::{CompactionContextResult, CompactionStatus, ControlRole, ControlSet},
@@ -21,7 +23,8 @@ pub(crate) fn standing(control: &ControlRole, has_standing_record: bool) -> bool
 }
 
 pub(crate) fn validate(
-    checkout: &Path,
+    paths: &dyn Paths,
+    checkout: &CanonicalPath,
     settings: &ProjectCompactionSettings,
     role: Option<&ControlRole>,
 ) -> Result<(), &'static str> {
@@ -43,23 +46,23 @@ pub(crate) fn validate(
         return Err("compaction_pointer_budget");
     }
     for source in sources {
-        if open(checkout, settings, source.path).is_err() {
+        if open(paths, checkout, settings, source.path).is_err() {
             return Err("compaction_path_not_allowed");
         }
     }
     Ok(())
 }
 
-pub(crate) fn approved_directory(path: &str) -> io::Result<String> {
+pub(crate) fn approved_directory(paths: &dyn Paths, path: &str) -> io::Result<String> {
     let path = Path::new(path);
     if !path.is_absolute() {
         return Err(denied());
     }
-    let path = path.canonicalize()?;
-    if !path.is_dir() || path.parent().is_none() {
+    let path = paths.canonicalize(path).map_err(io::Error::other)?;
+    if !path.as_path().is_dir() || path.as_path().parent().is_none() {
         return Err(denied());
     }
-    path.to_str().map(str::to_owned).ok_or_else(denied)
+    Ok(path.as_str().to_owned())
 }
 
 #[derive(Clone, Copy)]
@@ -162,30 +165,47 @@ fn denied() -> io::Error {
     io::Error::from(io::ErrorKind::PermissionDenied)
 }
 
-fn open(checkout: &Path, settings: &ProjectCompactionSettings, name: &str) -> io::Result<File> {
-    if name.is_empty() || name.chars().any(char::is_control) || checkout.canonicalize()? != checkout
+fn open(
+    paths: &dyn Paths,
+    checkout: &CanonicalPath,
+    settings: &ProjectCompactionSettings,
+    name: &str,
+) -> io::Result<File> {
+    let still_canonical = |stored: &Path| {
+        paths
+            .canonicalize(stored)
+            .ok()
+            .filter(|path| path.as_path() == stored)
+    };
+    if name.is_empty()
+        || name.chars().any(char::is_control)
+        || still_canonical(checkout.as_path()).is_none()
     {
         return Err(denied());
     }
     let configured = Path::new(name);
-    let path = checkout.join(configured).canonicalize()?;
+    let path = paths
+        .canonicalize(&checkout.as_path().join(configured))
+        .map_err(io::Error::other)?;
     let records = settings.records_directory.as_deref().map(Path::new);
-    let within_root = |path: &Path| {
-        path.starts_with(checkout)
+    let within_root = || {
+        still_canonical(checkout.as_path()).is_some_and(|root| paths.is_within(&root, &path))
             || (configured.is_absolute()
-                && records.is_some_and(|root| {
-                    path.starts_with(root)
-                        && root.canonicalize().is_ok_and(|current| current == root)
-                }))
+                && records
+                    .and_then(still_canonical)
+                    .is_some_and(|root| paths.is_within(&root, &path)))
     };
-    if !within_root(&path) || path == checkout.join("CLAUDE.md") {
+    let checkout_source = |name| paths.canonicalize(&checkout.as_path().join(name)).ok();
+    if !within_root()
+        || checkout_source("CLAUDE.md").is_some_and(|root| paths.is_within(&root, &path))
+    {
         return Err(denied());
     }
     let mut file = ade_platform::open_regular_canonical(&path)?;
-    if !within_root(&path) {
+    if !within_root() {
         return Err(denied());
     }
-    if path.starts_with(checkout.join(".claude/rules")) {
+    if checkout_source(".claude/rules").is_some_and(|root| paths.is_within(&root, &path)) {
         let mut header = Vec::new();
         (&mut file).take(4096).read_to_end(&mut header)?;
         let header = String::from_utf8_lossy(&header);
@@ -207,7 +227,8 @@ const OMITTED: &str = "\nRead the omitted section of the file above before resum
 const MISSING: &str = "File unavailable.\n";
 
 pub(crate) fn reread(
-    checkout: &Path,
+    paths: &dyn Paths,
+    checkout: &CanonicalPath,
     settings: &ProjectCompactionSettings,
     role: &ControlRole,
 ) -> CompactionContextResult {
@@ -228,7 +249,7 @@ pub(crate) fn reread(
         } else {
             remaining
         };
-        match open(checkout, settings, source.path)
+        match open(paths, checkout, settings, source.path)
             .and_then(|file| excerpt(file, source.excerpt, budget))
         {
             Ok((body, clipped)) => {
@@ -286,11 +307,23 @@ fn excerpt(mut file: File, mode: Excerpt, budget: usize) -> io::Result<(String, 
             format!("{head}\n...\n{tail}")
         }
         Excerpt::HeadAndTail => take_units(&head, budget).to_owned(),
-        Excerpt::Latest => tail_units(tail, budget)
-            .lines()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Excerpt::Latest => {
+            let recent = tail_units(tail, budget);
+            let offset = tail.len() - recent.len();
+            let starts_inside_line = if offset == 0 {
+                !complete
+            } else {
+                tail.as_bytes()[offset - 1] != b'\n'
+            };
+            if starts_inside_line {
+                recent
+                    .split_once('\n')
+                    .map_or("", |(_, rest)| rest)
+                    .to_owned()
+            } else {
+                recent.to_owned()
+            }
+        }
     };
     let clipped = !complete || units(&head) > budget;
     Ok((text, clipped))
