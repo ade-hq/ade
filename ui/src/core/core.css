@@ -791,6 +791,8 @@
 }
 
 .role-tab-menu .role-tab-action > button {
+  display: inline-flex;
+  align-items: center;
   justify-content: flex-start;
   gap: var(--space-2);
   min-block-size: 2rem;
@@ -821,10 +823,10 @@
   block-size: 1rem;
 }
 
-.role-replace-popover {
+.role-options-popover {
   position: fixed;
   z-index: 35;
-  inline-size: min(52rem, calc(100vw - 1rem));
+  inline-size: min(30rem, calc(100vw - 1rem));
   overflow: auto;
   overscroll-behavior: contain;
   padding: var(--space-3);
@@ -834,9 +836,8 @@
   box-shadow: var(--shadow-menu);
 }
 
-.role-replace-popover .role-tab-settings {
-  padding-block-start: 0;
-  border: 0;
+.role-options-popover[data-wide] {
+  inline-size: min(52rem, calc(100vw - 1rem));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -847,8 +848,6 @@
 
 .role-tab-settings {
   max-inline-size: none;
-  border-block-start: 1px solid var(--border);
-  padding-block-start: var(--space-2);
 }
 
 .role-tab-settings .icon-button {
