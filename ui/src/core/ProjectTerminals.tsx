@@ -56,7 +56,7 @@ import {
   UnreadMail,
   accountLimitLabel,
 } from "./RoleTabHeader";
-import { terminalsHosts, type TerminalsHost } from "../actions/hosts";
+import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 
 const TerminalView = lazy(async () => ({
@@ -1096,6 +1096,9 @@ export function ProjectTerminals(props: {
   // ADE-281: the palette opens, starts and closes terminals through the tab,
   // so the new shell takes the keyboard and a launch names its account here.
   let section: HTMLElement | undefined;
+  /** The start list has its answer, or there are no accounts to ask. */
+  const startsRead = () =>
+    !props.controls.accounts() || starts.starts() !== null;
   const focusHeading = () =>
     onSettled(() => section?.querySelector<HTMLElement>("h4")?.focus());
   const host: TerminalsHost = {
@@ -1104,9 +1107,14 @@ export function ProjectTerminals(props: {
       props.controls.createShell((id) => {
         if (props.open) setShellToFocus(id);
       }),
+    // Review B2: the start list's answer decides, as it does for the button,
+    // so a client that is not installed is not started from the palette. A
+    // read that never comes leaves the button's rule: blocked only when known.
     launch(program) {
-      props.controls.launch(program);
-      focusHeading();
+      whenTrue(startsRead, () => {
+        if (!launchBlocked(program) && !busy()) props.controls.launch(program);
+        focusHeading();
+      });
     },
     launchState(program) {
       if (launchBlocked(program))
@@ -1118,6 +1126,11 @@ export function ProjectTerminals(props: {
         return {
           kind: client() ? "busy" : "unavailable",
           reason: client() ? text.role.busy : text.role.disconnected,
+        };
+      if (!startsRead())
+        return {
+          kind: "busy",
+          reason: strings.actions.reasons.checkingClient,
         };
       const hint = launchHint(program);
       return hint ? { kind: "ready", detail: hint } : { kind: "ready" };
