@@ -200,9 +200,6 @@ pub(in crate::ipc) fn coarse(
             || (control
                 && principal.kind == crate::wire::common::PrincipalKind::Phone
                 && crate::wire::control::PHONE_OPS.contains(&op))
-            // Dispatch only decodes this request when the connection negotiated account_model_catalog.
-            || (principal.kind == crate::wire::common::PrincipalKind::Phone
-                && matches!(request, Request::AccountModelOptionsRefresh(_)))
         {
             return Ok(());
         }
@@ -1386,6 +1383,7 @@ pub(super) mod tests {
             ) && (crate::ipc::PHONE_OPS.contains(&op)
                 || crate::wire::agents::OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == "account.model_options_refresh" // Negotiated phone grant, core IPC §14.3.
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
                 || crate::wire::tasks::OPS.contains(&op));

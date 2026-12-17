@@ -523,13 +523,15 @@ fn task_phone_op(op: &str) -> bool {
     op != "mail.inbox"
 }
 
-/// Whether the principal's grants name `op` (core IPC §2.6 step 5).
+/// Whether the principal can receive a grant for `op` (core IPC §2.6 step 5).
+/// Feature negotiation is enforced by the dispatcher before checking the grant.
 pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
     match principal.kind {
         PrincipalKind::Owner => true,
         PrincipalKind::Phone => {
             PHONE_OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
                 || crate::wire::agents::OPS.contains(&op)
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
