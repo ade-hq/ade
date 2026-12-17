@@ -66,7 +66,7 @@ fn verify_current_schema(db: &Connection) {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 23);
     for table in [
         "roles",
         "role_accounts",
@@ -150,6 +150,8 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
                     (18, 19),
                     (19, 20),
                     (20, 21),
+                    (21, 22),
+                    (22, 23),
                 ]
             );
         } else {

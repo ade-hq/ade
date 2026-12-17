@@ -273,6 +273,7 @@ mod tests {
             .unwrap();
         let lan = LanFile::default();
         let channels = NotificationChannels::default();
+        let compaction = store.compaction_settings("project").unwrap();
         let defaults = HashMap::from([
             // These four preferences had device-local defaults before the shared registry.
             ("language", json!("system")),
@@ -293,6 +294,15 @@ mod tests {
             ("lan_enabled", json!(lan.enabled)),
             ("lan_port", json!(lan.port)),
             ("agent_mode", json!(store.agent_mode("project").unwrap())),
+            ("compaction_rule_paths", json!(compaction.rule_paths)),
+            (
+                "compaction_decisions_path",
+                json!(compaction.decisions_path),
+            ),
+            (
+                "compaction_records_directory",
+                json!(compaction.records_directory),
+            ),
         ]);
         for setting in REGISTRY.iter() {
             if setting.id == "projects_root" {
@@ -307,13 +317,11 @@ mod tests {
                 );
                 continue;
             }
-            if setting.default.is_null() {
-                continue;
+            match defaults.get(setting.id.as_str()) {
+                Some(actual) => assert_eq!(&setting.default, actual, "{} default", setting.id),
+                None if setting.default.is_null() => {}
+                None => panic!("{} has no default comparison", setting.id),
             }
-            let actual = defaults
-                .get(setting.id.as_str())
-                .unwrap_or_else(|| panic!("{} has no default comparison", setting.id));
-            assert_eq!(&setting.default, actual, "{} default", setting.id);
         }
     }
 
