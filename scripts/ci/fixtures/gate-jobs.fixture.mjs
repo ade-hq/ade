@@ -55,6 +55,8 @@ for (const [description, paths, expected, ref, event] of [
     full,
   ],
   ["docs-only", docs, ["history-and-dependencies"]],
+  ["control contract used by Rust tests", ["docs/contracts/control.md"], full],
+  ["tasks contract used by Rust tests", ["docs/contracts/tasks.md"], full],
   ["workflow-only", [".github/workflows/gate.yml"], full],
   ["unknown path", ["new-area/unknown.txt", ...ui], full],
   ["unavailable or empty diff", [], full],
@@ -98,6 +100,12 @@ test("a prior exact-head run is evidenced by its run ID", () => {
   const results = resultsFor(green);
   requireGateResults({ ...green, greenRun: green.green }, results);
   assert.throws(() => requireGateResults(green, results));
+});
+
+test("a grant contract is product input on work and main pushes", () => {
+  const paths = ["docs/contracts/control.md", ...docs];
+  assert.equal(planFor(paths, "refs/heads/worker/task").lane, "quick");
+  assert.equal(planFor(paths, "refs/heads/main").lane, "full");
 });
 
 test("a browser suite that was planned fails on missing selections", () => {
