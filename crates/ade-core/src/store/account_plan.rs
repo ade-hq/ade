@@ -52,7 +52,7 @@ pub struct AccountPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectAccountPlan {
     pub mode: AccountPlanMode,
-    pub revision: u64,
+    pub revision: i64,
     pub plan: AccountPlan,
     pub legacy_share_percent: Option<u8>,
     pub legacy_policy: Option<AccountProjectSettings>,
@@ -74,7 +74,7 @@ impl ProjectAccountPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultAccountPlan {
-    pub revision: u64,
+    pub revision: i64,
     pub plan: Option<AccountPlan>,
 }
 
@@ -90,7 +90,7 @@ impl Store {
     pub fn replace_account_plan(
         &mut self,
         project: &str,
-        expected_revision: u64,
+        expected_revision: i64,
         mut plan: AccountPlan,
     ) -> Result<ProjectAccountPlan, StoreError> {
         let tx = self
@@ -129,7 +129,7 @@ impl Store {
     /// Call under the authorized owner settings write fence.
     pub fn set_default_account_plan(
         &mut self,
-        expected_revision: u64,
+        expected_revision: i64,
         mut plan: Option<AccountPlan>,
     ) -> Result<DefaultAccountPlan, StoreError> {
         let tx = self
@@ -264,7 +264,7 @@ fn read_default(connection: &Connection) -> Result<DefaultAccountPlan, StoreErro
     ))
 }
 
-fn require_revision(expected: u64, revision: u64) -> Result<(), StoreError> {
+fn require_revision(expected: i64, revision: i64) -> Result<(), StoreError> {
     if expected != revision {
         return Err(StoreError::AccountPlanConflict { revision });
     }

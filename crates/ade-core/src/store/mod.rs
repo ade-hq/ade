@@ -80,7 +80,7 @@ pub enum StoreError {
     InvalidOperationId,
     OperationNotRunning(Uuid),
     AccountPlanConflict {
-        revision: u64,
+        revision: i64,
     },
     ManagedAccountPlan,
 }
