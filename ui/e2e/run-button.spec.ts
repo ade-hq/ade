@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Args, Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
@@ -17,6 +17,7 @@ type Setup = FixtureBuild & {
   locale: Locale;
   roles: Common_AdapterRole[];
   terminalIds: [string, string];
+  initiallyFinished?: boolean;
 };
 
 const projectId = "01a254bc-f780-7001-8001-82000000001a";
@@ -139,6 +140,7 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let ev = 1;
+  let runSequence = 0;
   const send = (frame: object) => {
     const body = encoder.encode(JSON.stringify(frame));
     const message = new Uint8Array(body.length + 1);
@@ -160,6 +162,7 @@ function bridge(setup: Setup) {
   window.adeRunFixture = {
     display(delivery, active = false) {
       const success = delivery === "success";
+      if (active || !snapshot.run) runSequence += 1;
       snapshot.binding = {
         ...setup.binding,
         confirmed: Boolean(delivery) || active,
@@ -167,12 +170,13 @@ function bridge(setup: Setup) {
       snapshot.run =
         delivery || active
           ? {
-              id: "01a254bc-f780-7002-8001-82000000001a",
-              terminal_id: success
-                ? setup.terminalIds[1]
-                : delivery === "delivered"
-                  ? setup.terminalIds[0]
-                  : null,
+              id: `01a254bc-f780-7002-8001-${String(runSequence).padStart(12, "0")}`,
+              terminal_id:
+                success || active
+                  ? setup.terminalIds[1]
+                  : delivery === "delivered"
+                    ? setup.terminalIds[0]
+                    : null,
               state: active ? "active" : success ? "succeeded" : "failed",
               exit_code: active ? null : success ? 0 : 1,
               signal: null,
@@ -190,6 +194,7 @@ function bridge(setup: Setup) {
     mail: [],
     attachments: [],
   };
+  if (setup.initiallyFinished) window.adeRunFixture.display("success");
   Object.assign(window, {
     isTauri: true,
     __TAURI_INTERNALS__: {
@@ -306,6 +311,7 @@ function bridge(setup: Setup) {
             break;
           case "project.run.start":
             window.adeRunFixture.starts.push(data.args);
+            snapshot.run = null;
             window.adeRunFixture.display("offline");
             send({
               t: "res",
@@ -395,6 +401,9 @@ for (const locale of ["ru", "en"] as const) {
   const label = ru ? "Сборка" : "Build";
   const run = ru ? "Запустить" : "Run";
   const ask = ru ? "Попросить агента" : "Ask an agent";
+  const outputName = ru
+    ? "Открыть вывод последнего запуска"
+    : "Open last run output";
   const unboundHint = ru
     ? "Команду для этой кнопки ещё не выбрали"
     : "No command has been chosen for this button yet";
@@ -443,11 +452,18 @@ for (const locale of ["ru", "en"] as const) {
         roles,
         terminalIds,
       });
+      await page.clock.install();
       await page.goto(`/?project=${projectId}`);
       await openDesktopRails(page, width);
       const control = page.locator(".run-control");
       const status = page.locator(".run-summary");
       const tooltip = page.locator(".project-head-main .run-tooltip");
+      const lastOutput = control.getByRole("link", { name: outputName });
+      const overview = page.getByRole("tab", {
+        name: ru ? "Обзор" : "Overview",
+        exact: true,
+      });
+      const terminalPanel = page.locator(".project-terminals .terminal-panel");
       const tabs = page.getByRole("tablist", {
         name: ru ? "Разделы проекта" : "Project tabs",
       });
@@ -581,41 +597,55 @@ for (const locale of ["ru", "en"] as const) {
       await expect(tooltip).toBeHidden();
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("failure");
-      const openOutput = async (name: string, id: string) => {
-        const result = status.getByRole("link", { name, exact: true });
-        await expect(result).toHaveAttribute(
+      const openOutput = async (link: Locator, id: string) => {
+        await expect(link).toHaveAttribute(
           "href",
           new RegExp(`terminal=${id}$`),
         );
-        await result.click();
+        await link.click();
         await expect(
           page.locator(`[role="tab"][data-terminal="${id}"]`),
         ).toHaveAttribute("aria-selected", "true");
         await expect
           .poll(() => page.evaluate(() => window.adeRunFixture.attachments))
           .toContain(id);
-        await page
-          .getByRole("tab", { name: ru ? "Обзор" : "Overview", exact: true })
-          .click();
+        await expect(terminalPanel).toBeVisible();
+        await expect(status).toBeHidden();
       };
       await openOutput(
-        ru
-          ? "Ошибка · передана Codex (Разработка) · код выхода 1"
-          : "Failed · sent to Codex (Development) · exit code 1",
+        status.getByRole("link", {
+          name: ru
+            ? "Ошибка · передана Codex (Разработка) · код выхода 1"
+            : "Failed · sent to Codex (Development) · exit code 1",
+          exact: true,
+        }),
         failureTerminalId,
       );
+      await overview.click();
+      await expect(status).toBeVisible();
+      await page.clock.fastForward(10_000);
+      await expect(status).toBeHidden();
+      await expect(lastOutput).toBeVisible();
       await page.evaluate(() => window.adeRunFixture.display());
       await expect(status).toBeHidden();
+      await expect(lastOutput).toBeHidden();
       const beforeSuccess = await tabTop();
       await page.evaluate(() => window.adeRunFixture.display("success"));
       const success = ru ? "Успешно · 12 с" : "Succeeded · 12 s";
-      await expect(
-        status.getByRole("link", { name: success, exact: true }),
-      ).toBeVisible();
+      const successOutput = status.getByRole("link", {
+        name: success,
+        exact: true,
+      });
+      await expect(successOutput).toBeVisible();
       await expect.poll(tabTop).toBe(beforeSuccess);
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("success");
-      await openOutput(success, successTerminalId);
+      await openOutput(successOutput, successTerminalId);
+      await overview.click();
+      await expect(successOutput).toBeVisible();
+      await page.clock.fastForward(10_000);
+      await expect(status).toBeHidden();
+      await expect(lastOutput).toBeVisible();
 
       await page.locator("#project-title").focus();
       await page.keyboard.press("Tab");
@@ -627,15 +657,27 @@ for (const locale of ["ru", "en"] as const) {
       await page.keyboard.press("Tab");
       await expect(tooltip).toBeHidden();
 
+      await openOutput(lastOutput, successTerminalId);
       await page.evaluate(() => window.adeRunFixture.display(undefined, true));
-      await expect(status).toContainText(ru ? "Выполняется" : "Running");
-      await control
-        .getByRole("button", { name: ru ? "Остановить" : "Stop" })
-        .click();
-      await expect(status).toContainText(ru ? "Остановлено" : "Stopped");
+      const stop = control.getByRole("button", {
+        name: ru ? "Остановить" : "Stop",
+      });
+      await expect(stop).toBeVisible();
+      await expect(terminalPanel).toBeVisible();
+      await expect(status).toBeHidden();
+      await capture("terminal-active");
+      await stop.click();
+      await page.mouse.move(0, 0);
+      await expect(bound).toBeVisible();
+      await expect(lastOutput).toBeVisible();
+      await expect(terminalPanel).toBeVisible();
+      await expect(status).toBeHidden();
+      await capture("terminal-finished");
       await expect
         .poll(() => page.evaluate(() => window.adeRunFixture.stops.length))
         .toBe(1);
+      await overview.click();
+      await expect(status).toContainText(ru ? "Остановлено" : "Stopped");
       await status
         .getByRole("button", {
           name: ru ? "Скрыть результат запуска" : "Dismiss run status",
@@ -645,6 +687,33 @@ for (const locale of ["ru", "en"] as const) {
       await expect(bound).toBeFocused();
     });
   }
+
+  test(`stored run output in ${locale} opens without a toast`, async ({
+    page,
+  }) => {
+    await addCoreBridge(page, bridge, {
+      project,
+      binding,
+      locale,
+      roles,
+      terminalIds,
+      initiallyFinished: true,
+    });
+    await page.goto(`/?project=${projectId}`);
+    const output = page
+      .locator(".run-control")
+      .getByRole("link", { name: outputName });
+    await expect(output).toHaveAttribute(
+      "href",
+      new RegExp(`terminal=${successTerminalId}$`),
+    );
+    await expect(page.locator(".run-summary")).toBeHidden();
+    await output.click();
+    await expect(
+      page.locator(`[role="tab"][data-terminal="${successTerminalId}"]`),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".run-summary")).toBeHidden();
+  });
 
   test.describe(`project Run touch in ${locale}`, () => {
     test.use({

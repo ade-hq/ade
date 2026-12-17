@@ -137,6 +137,7 @@ export function ProjectPage(props: {
             <Show when={run.available()}>
               <ProjectRunButton
                 run={run}
+                showResultNotice={tabs.selected() !== "terminals"}
                 edit={() => tabs.select("settings")}
                 openTerminal={(id) => openTerminal(id, "terminal")}
                 outputHref={(id) => {

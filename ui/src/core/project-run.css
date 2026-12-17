@@ -6,11 +6,15 @@
 }
 
 .run-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   min-inline-size: 0;
   max-inline-size: min(14rem, 45vw);
 }
 
 .run-control > .ov-button {
+  min-inline-size: 0;
   max-inline-size: 100%;
 }
 
@@ -78,7 +82,7 @@
   }
 
   .run-tooltip[data-unbound]:hover,
-  .project-head-main:has(> .run-control:hover) > .run-tooltip {
+  .project-head-main:has(> .run-control > button:hover) > .run-tooltip {
     display: block;
   }
 }
