@@ -499,6 +499,24 @@ impl Service {
                 self.link_codex_home(&path, &id)
                     .map_err(|cause| path_error(cause, &root, "account.create"))?;
             }
+            if args.client == AccountClient::ClaudeCode {
+                let settings = path.join("settings.json");
+                crate::lan::records::save_json(
+                    self.platform.paths.as_ref(),
+                    &settings,
+                    &json!({"idleCompaction": true, "autoCompactWindow": 400000}),
+                )
+                .map_err(|_| {
+                    path_error(
+                        PlatformError::Io {
+                            op: "write Claude settings",
+                            source: std::io::Error::other("could not initialize Claude settings"),
+                        },
+                        &settings,
+                        "account.create",
+                    )
+                })?;
+            }
             self.inspect_home(&path.to_string_lossy(), args.client, "account.create")
         })();
         let home = match home {

@@ -1798,6 +1798,7 @@ The feature name is `control` (2.7). A core enables it only on a connection that
 | `control.session.list` | control | read | none | none needed | control.md 6.2 |
 | `control.session.end` | control | write | session | by value | control.md 3.4 |
 | `role.set_control` | control | write | role | by value | control.md 4.1 |
+| `adapter.compaction_context` | control | hook exchange | role generation | none needed | control.md 7.4 |
 | `role.keep` | control | write | role | by value | control.md 8 |
 | `role.reap` | control | write | project | by value | control.md 8 |
 | `project.set_agent_mode` | control | write | project | by value | control.md 6.2 |
@@ -1811,7 +1812,7 @@ With the feature, `agent.start` takes `control` and `AdapterRole` carries it (co
 
 - 2.6: steps 5 and 7 compute the grants of `role` and `cli` principals from the store for each request. Step 6 answers a stored receipt to the requester that admitted it and to the owner. The owner's approval is checked last, right before admission (control.md 5.2).
 - 2.9: no new code. `permission_denied`, `unauthenticated` and `not_idle` gain an optional `reason`; `approval_required`, `approval_invalid` and `session_expired` get their details (control.md 6.3).
-- 3.1: where the feature is offered, a connection on the local endpoint whose process runs inside a role generation's cgroup is no longer the owner, whether its `hello` names `peer` or has no `auth`; it can only send `adapter.report` for that terminal and generation (control.md 3.3). The window's `peer` stays. This replaces, for roles, the rule of 13.6 that they reach the endpoint as the owner. Where the feature is not offered, 3.1 and 13.6 hold as they are, and `core.status` says why in `control: {available, cause?}`.
+- 3.1: where the feature is offered, a connection on the local endpoint whose process runs inside a role generation's cgroup is no longer the owner, whether its `hello` names `peer` or has no `auth`; its grants cover `adapter.report` and `adapter.compaction_context` for that terminal and generation (control.md 3.3). The window's `peer` stays. This replaces, for roles, the rule of 13.6 that they reach the endpoint as the owner. Where the feature is not offered, 3.1 and 13.6 hold as they are, and `core.status` says why in `control: {available, cause?}`.
 - 3.2, hand-over: the capability is a 0600 file in the generation's private folder (13.5), and the environment names only its path. An inherited descriptor does not survive the agent CLIs' launchers (control.md 3.2).
 - 3.2, principals and scopes: `Principal` gains `set` and `session`, `role` may come via `peer`, and `Scope` gains the kinds `team`, `role`, `leads` and `requester`. `owner-credential` and the kind `duty` stay reserved, and `participant` stays a later kind.
 - 3.2, default grants: control.md 4.3 replaces the table. Reads of the caller's own project are open to every role, and reads by the CLI need no approved session.
@@ -1908,6 +1909,11 @@ available in English and Russian.
 - Setting or resetting project mode requires the owner, as with
   `project.set_agent_mode`. Other seats can read it within their project and
   receive `permission_denied` with `owner_only` when they try to change it.
+- The local owner reads and writes `compaction_rule_paths`,
+  `compaction_decisions_path` and `compaction_records_directory` under a
+  project ID. The first is an ordered array of paths. The other two accept
+  a path or `null`. The core stores the policy in schema version 22.
+  See [control 7.4](control.md#74-idle-compaction-and-reread-r7).
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.

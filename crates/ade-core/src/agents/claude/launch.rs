@@ -474,6 +474,10 @@ impl LaunchPlan {
                     gate_stop: None,
                 },
                 generation,
+                compaction_hooks: false,
+                compaction_observed_at: None,
+                compaction_reread: None,
+                context_used_percent: None,
                 home,
                 codex_scoped_hooks: false,
                 client_version: account.client_version.clone(),
@@ -506,6 +510,34 @@ impl LaunchPlan {
     }
 
     /// The caller owns the generation directory's lifetime.
+    /// Install the synchronous hooks in the existing launch overlay.
+    pub fn install_compaction_hooks(&mut self, forwarder: &Path) -> io::Result<()> {
+        if self.generation.binding.client != AccountClient::ClaudeCode {
+            return Ok(());
+        }
+        let Some(settings) = &mut self.settings else {
+            return Ok(());
+        };
+        let command = format!(
+            "{} --ade-hook claude_hook",
+            quote_hook_argument(utf8(forwarder)?)
+        );
+        settings["hooks"]["SessionStart"][0]["matcher"] = json!("startup|resume|clear");
+        let compact_start = json!({
+            "matcher": "compact",
+            "hooks": [{"type": "command", "command": format!("{command} SessionStart compact")}]
+        });
+        if let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() {
+            groups.push(compact_start);
+        }
+        settings["hooks"]["PreCompact"] = json!([{
+            "matcher": "auto|manual",
+            "hooks": [{"type": "command", "command": format!("{command} PreCompact compact")}]
+        }]);
+        self.generation.compaction_hooks = true;
+        Ok(())
+    }
+
     pub fn write_settings(&self, platform: &Platform, dir: &Path) -> io::Result<()> {
         let file = match self.generation.binding.client {
             AccountClient::QwenCode => crate::agents::qwen::SETTINGS_FILE,

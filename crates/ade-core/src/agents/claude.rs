@@ -9,6 +9,7 @@ pub use super::memory::MemoryAttach;
 pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
+pub mod compaction;
 pub(crate) use launch::{launch_home, random_uuid, version_at_least};
 pub use usage::{Transcript, UsageRecord};
 
@@ -84,6 +85,14 @@ fn default_move_confirm_ms() -> u64 {
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) compaction_hooks: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) compaction_observed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) compaction_reread: Option<crate::wire::control::CompactionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) context_used_percent: Option<u8>,
     pub confirmation: Option<Confirmation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear_transcript_path: Option<PathBuf>,
@@ -164,6 +173,10 @@ impl Generation {
             binding,
             generation,
             confirmation: None,
+            compaction_hooks: false,
+            compaction_observed_at: None,
+            compaction_reread: None,
+            context_used_percent: None,
             clear_transcript_path: None,
             quota_prompt: None,
             success_prompt: None,
@@ -443,6 +456,13 @@ impl Generation {
 
     fn statusline(&mut self, report: &ReportArgs, at: i64) {
         let body = &report.payload;
+        if self.binding.client == AccountClient::ClaudeCode {
+            self.context_used_percent = body
+                .get("context_window")
+                .and_then(|window| window["used_percentage"].as_f64())
+                .filter(|percent| (0.0..=100.0).contains(percent))
+                .map(|percent| percent.round() as u8);
+        }
         let fields = (
             body.get("prompt_id")
                 .and_then(Value::as_str)
@@ -527,6 +547,9 @@ impl Generation {
     }
 
     pub(super) fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
+        self.compaction_observed_at = None;
+        self.compaction_reread = None;
+        self.context_used_percent = None;
         self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {
             id: Some(id.into()),

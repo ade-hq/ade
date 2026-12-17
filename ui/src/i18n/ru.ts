@@ -5018,6 +5018,13 @@ export const ru: typeof en = {
       cancel: "Отмена",
       close: "Закрыть",
       setChanged: (title: string, set: string) => `«${title}»: набор «${set}».`,
+      rereadAfterCompaction: "Перечитывать после сжатия",
+      contextUsed: (percent: number) => `Контекст ${percent}%`,
+      restartPath: "Файл инструкций для продолжения",
+      correctionsPath: "Файл поправок",
+      rereadHint:
+        "Включается после перезапуска в проверенной сессии Claude Code.",
+      rereadSaved: "Настройки перечитывания сохранены.",
     },
     recovery: {
       menu: "Восстановление",

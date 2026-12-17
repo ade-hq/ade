@@ -28,6 +28,13 @@ impl Service {
             Some(SettingChange::Reset) => "settings.reset",
             None => "settings.get",
         };
+        if setting.id.starts_with("compaction_") && principal.kind != PrincipalKind::Owner {
+            return Err(crate::ipc::control::grants::denied(
+                principal.set,
+                op,
+                "owner_only",
+            ));
+        }
         let project = self.setting_scope(principal, setting, project, op)?;
         let value = match change {
             None => None,
@@ -225,6 +232,74 @@ impl Service {
                         .map_err(|_| internal())?;
                     Ok((json!(mode), true))
                 }
+            }
+            "compaction_rule_paths"
+            | "compaction_decisions_path"
+            | "compaction_records_directory" => {
+                let project_id = project.ok_or_else(internal)?;
+                let handle = self.store_handle().ok_or_else(internal)?;
+                let store = handle.lock().map_err(|_| internal())?;
+                let project = store
+                    .project(project_id)
+                    .map_err(|_| internal())?
+                    .filter(|project| project.removed_at.is_none())
+                    .ok_or_else(|| not_found("project", project_id))?;
+                let mut settings = store
+                    .compaction_settings(project_id)
+                    .map_err(|_| internal())?;
+                if let Some(value) = change {
+                    use crate::claude::compaction;
+                    let invalid_path = |reason| {
+                        error(
+                            ErrorCode::InvalidArgument,
+                            "Invalid compaction source policy",
+                            false,
+                            json!({"pointer": "/args/value", "reason": reason}),
+                        )
+                    };
+                    match setting.id.as_str() {
+                        "compaction_rule_paths" => {
+                            settings.rule_paths =
+                                serde_json::from_value(value).map_err(|_| internal())?;
+                        }
+                        "compaction_decisions_path" => {
+                            settings.decisions_path = value.as_str().map(str::to_owned);
+                        }
+                        _ => {
+                            settings.records_directory = value
+                                .as_str()
+                                .map(compaction::approved_directory)
+                                .transpose()
+                                .map_err(|_| invalid_path("compaction_path_not_allowed"))?;
+                        }
+                    }
+                    let checkout = project.canonical_path.as_path();
+                    compaction::validate(checkout, &settings, None).map_err(invalid_path)?;
+                    for role in store
+                        .roles(Some(project_id), false)
+                        .map_err(|_| internal())?
+                    {
+                        if let Some(control) = role
+                            .control
+                            .as_ref()
+                            .filter(|control| control.idle_compaction)
+                        {
+                            compaction::validate(checkout, &settings, Some(control))
+                                .map_err(invalid_path)?;
+                        }
+                    }
+                    store
+                        .set_compaction_settings(project_id, &settings)
+                        .map_err(|_| internal())?;
+                    self.trace("compaction.project_policy.saved");
+                }
+                let value = match setting.id.as_str() {
+                    "compaction_rule_paths" => json!(settings.rule_paths),
+                    "compaction_decisions_path" => json!(settings.decisions_path),
+                    _ => json!(settings.records_directory),
+                };
+                let configured = value != setting.default;
+                Ok((value, configured))
             }
             _ if setting.kind == "action" => Ok((Value::Null, false)),
             _ => Err(internal()),

@@ -9,7 +9,7 @@ use crate::{
     wire::{
         accounts::AccountKind,
         control::{
-            ControlConsent, ControlKeep, ControlOverage, ControlSession, ControlSet,
+            ControlConsent, ControlOverage, ControlRole, ControlSession, ControlSet,
             SessionOpenArgs,
         },
     },
@@ -20,6 +20,13 @@ pub(crate) struct SessionIdentity {
     pub(crate) project_id: String,
     pub(crate) seat: ControlSet,
     pub(crate) expires_at: Millis,
+}
+
+#[derive(Default)]
+pub(crate) struct ProjectCompactionSettings {
+    pub rule_paths: Vec<String>,
+    pub decisions_path: Option<String>,
+    pub records_directory: Option<String>,
 }
 
 impl Store {
@@ -111,13 +118,56 @@ impl Store {
     pub(crate) fn set_role_control(
         &self,
         role: &str,
-        set: ControlSet,
-        keep: Option<&ControlKeep>,
+        control: &ControlRole,
         at: Millis,
     ) -> Result<(), StoreError> {
         self.connection.execute(
-            "UPDATE roles SET seat = ?2, keep = ?3, updated_at = ?4 WHERE id = ?1",
-            params![role, enum_text(set)?, to_optional_json(keep)?, at],
+            "UPDATE roles SET seat = ?2, keep = ?3, updated_at = ?4,
+             idle_compaction = ?5, restart_path = ?6, corrections_path = ?7 WHERE id = ?1",
+            params![
+                role,
+                enum_text(control.set)?,
+                to_optional_json(control.keep.as_ref())?,
+                at,
+                control.idle_compaction,
+                control.restart_path,
+                control.corrections_path
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn compaction_settings(
+        &self,
+        project: &str,
+    ) -> Result<ProjectCompactionSettings, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT rule_paths, decisions_path, records_directory
+             FROM project_compaction_settings WHERE project_id = ?1",
+            [project],
+            |row| {
+                Ok(ProjectCompactionSettings {
+                    rule_paths: super::entities::from_json(row, "rule_paths")?,
+                    decisions_path: row.get("decisions_path")?,
+                    records_directory: row.get("records_directory")?,
+                })
+            },
+        )?
+        .unwrap_or_default())
+    }
+
+    pub(crate) fn set_compaction_settings(
+        &self,
+        project: &str,
+        settings: &ProjectCompactionSettings,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO project_compaction_settings VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(project_id) DO UPDATE SET rule_paths = excluded.rule_paths,
+             decisions_path = excluded.decisions_path, records_directory = excluded.records_directory",
+            params![project, serde_json::to_string(&settings.rule_paths)?,
+                settings.decisions_path, settings.records_directory],
         )?;
         Ok(())
     }

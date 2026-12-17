@@ -5000,6 +5000,12 @@ export const en = {
       cancel: "Cancel",
       close: "Close",
       setChanged: (title: string, set: string) => `“${title}”: set “${set}”.`,
+      rereadAfterCompaction: "Reread after compaction",
+      contextUsed: (percent: number) => `Context ${percent}%`,
+      restartPath: "Restart instructions file",
+      correctionsPath: "Corrections file",
+      rereadHint: "Applies after relaunch on a qualified Claude Code session.",
+      rereadSaved: "Compaction reread settings saved.",
     },
     recovery: {
       menu: "Recovery",

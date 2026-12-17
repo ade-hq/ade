@@ -21,7 +21,7 @@ import type {
   Common_ControlSession,
   Common_RoleRecovery,
   Common_role_recovery_set_args,
-  Common_ControlSet,
+  Common_control_role_set_control_args,
   Common_ControlUnavailableCause,
   Common_ProjectCreation,
   Common_ProjectCreationRef,
@@ -200,7 +200,9 @@ export interface ControlActions {
   role(roleId: string): Common_ControlRole | undefined;
   /** The key of a role a starter names; undefined for one not known. */
   roleTitle(roleId: string): string | undefined;
-  setRoleSet(roleId: string, set: Common_ControlSet): Promise<void>;
+  setRoleControl(args: Common_control_role_set_control_args): Promise<void>;
+  localRoleSettings(): boolean;
+  standingRole(roleId: string): boolean;
   /** The owner's recovery policy and its state (recovery.md); undefined while off. */
   recovery(roleId: string): Common_RoleRecovery | undefined;
   /** The live roles of a project, for the PM that hears of recovery and the duty that brings it back. */

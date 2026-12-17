@@ -875,19 +875,24 @@ pub(in crate::ipc) fn welcome(
     features: Features,
 ) -> Vec<Grant> {
     if principal.via == AuthScheme::Peer {
-        return binding
-            .generation
-            .as_ref()
-            .filter(|_| features.agents)
-            .map(|(terminal_id, generation)| Grant {
-                ops: vec!["adapter.report".into()],
-                scope: Scope::Generation {
-                    terminal_id: terminal_id.clone(),
-                    generation: *generation,
-                },
-            })
-            .into_iter()
-            .collect();
+        let Some((terminal_id, generation)) = &binding.generation else {
+            return Vec::new();
+        };
+        let scope = Scope::Generation {
+            terminal_id: terminal_id.clone(),
+            generation: *generation,
+        };
+        return [
+            (features.agents, "adapter.report"),
+            (features.control, crate::wire::control::COMPACTION_OP),
+        ]
+        .into_iter()
+        .filter(|(enabled, _)| *enabled)
+        .map(|(_, op)| Grant {
+            ops: vec![op.into()],
+            scope: scope.clone(),
+        })
+        .collect();
     }
     let solo_planner = features.tasks
         && principal.kind == PrincipalKind::Cli

@@ -107,6 +107,7 @@ struct Outbox {
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
     control: bool,
+    local_owner: bool,
     tasks: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
@@ -246,6 +247,12 @@ impl Hub {
     pub(crate) fn enable_control(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.control = true;
+        }
+    }
+
+    pub(crate) fn enable_local_owner(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.local_owner = true;
         }
     }
 
@@ -691,24 +698,28 @@ impl Outbox {
                 terminal.filter_features(agents, accounts, window_close);
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
-            SubscriptionData::RoleAdded { role } if !control && role.control.is_some() => {
+            SubscriptionData::RoleAdded { role }
+                if (!control || !self.local_owner) && role.control.is_some() =>
+            {
                 let mut role = role.clone();
-                role.control = None;
+                role.filter_control(control, self.local_owner);
                 Some(SubscriptionData::RoleAdded { role })
             }
-            SubscriptionData::RoleUpdated { role } if !control && role.control.is_some() => {
+            SubscriptionData::RoleUpdated { role }
+                if (!control || !self.local_owner) && role.control.is_some() =>
+            {
                 let mut role = role.clone();
-                role.control = None;
+                role.filter_control(control, self.local_owner);
                 Some(SubscriptionData::RoleUpdated { role })
             }
-            SubscriptionData::OperationUpdated { operation } if !accounts || !control => {
+            SubscriptionData::OperationUpdated { operation }
+                if !accounts || !control || !self.local_owner =>
+            {
                 let mut operation = operation.clone();
                 if !accounts {
                     crate::wire::accounts::strip_receipt_bindings(&mut operation);
                 }
-                if !control {
-                    crate::wire::control::strip_operation(&mut operation);
-                }
+                crate::wire::control::filter_operation(&mut operation, control, self.local_owner);
                 Some(SubscriptionData::OperationUpdated { operation })
             }
             _ => None,

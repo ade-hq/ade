@@ -34,6 +34,7 @@ use crate::{
             AdapterReportSource, FEATURE, MAX_REPORT_BYTES, ReportArgs, ReportNotification,
             ReportOp,
         },
+        control::{self, CompactionContextArgs, CompactionContextResult, CompactionEvent},
         envelope::NotificationTag,
         session::Welcome,
     },
@@ -61,6 +62,15 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
         return;
     };
     let mut extra = args.collect::<Vec<_>>();
+    if source == AdapterReportSource::ClaudeHook
+        && let [event, mode] = extra.as_slice()
+        && mode == "compact"
+    {
+        if let Some(event) = event.to_str() {
+            compaction_hook(event);
+        }
+        return;
+    }
     // Claude Code's status line has a source of its own; Antigravity's is the event
     // `statusline` of its hook source (adapters.md 3, 4.5).
     let statusline = if source == AdapterReportSource::ClaudeStatusline {
@@ -214,6 +224,20 @@ fn chain_statusline(command: OsString, mut payload: impl Read) {
 }
 
 async fn forward(report: &ReportNotification) -> Option<()> {
+    let mut wire = hook_connection(FEATURE).await?;
+    wire.send(&serde_json::to_string(report).ok()?).await.ok()?;
+    // The core handles a notification before it reads the connection's next frame, so the answer
+    // to this request is the report's disposition: the forwarder, whose parent admits a Codex
+    // report (homes.md 3.3), lives until the core is done with it.
+    hook_reply(
+        &mut wire,
+        json!({"t": "req", "id": 1, "op": "core.status", "args": {}}),
+    )
+    .await?;
+    Some(())
+}
+
+async fn hook_connection(feature: &str) -> Option<Local> {
     let config = PlatformConfig::default();
     #[cfg(feature = "test-loopback")]
     let config = PlatformConfig {
@@ -224,12 +248,17 @@ async fn forward(report: &ReportNotification) -> Option<()> {
     let platform = ade_platform::native(config).ok()?;
     let connection = platform.ipc.connect(FORWARD_BOUND).await.ok()?;
     let mut wire = Local::new(connection.stream);
+    let features = if feature == control::FEATURE {
+        &[FEATURE, crate::wire::accounts::FEATURE, control::FEATURE][..]
+    } else {
+        &[FEATURE][..]
+    };
     wire.send(
         &json!({
             "t": "hello",
             "protocol": {"versions": [1]},
             "client": {"name": "ade-hook", "version": env!("CARGO_PKG_VERSION")},
-            "features": [FEATURE],
+            "features": features,
             "auth": {"scheme": "peer"},
         })
         .to_string(),
@@ -240,24 +269,111 @@ async fn forward(report: &ReportNotification) -> Option<()> {
         return None;
     };
     let welcome: Welcome = serde_json::from_str(&welcome).ok()?;
-    if !welcome.features.iter().any(|feature| feature == FEATURE) {
-        return None;
-    }
-    wire.send(&serde_json::to_string(report).ok()?).await.ok()?;
-    // The core handles a notification before it reads the connection's next frame, so the answer
-    // to this request is the report's disposition: the forwarder, whose parent admits a Codex
-    // report (homes.md 3.3), lives until the core is done with it.
-    wire.send(&json!({"t": "req", "id": 1, "op": "core.status", "args": {}}).to_string())
-        .await
-        .ok()?;
+    welcome
+        .features
+        .iter()
+        .any(|name| name == feature)
+        .then_some(wire)
+}
+
+async fn hook_reply(wire: &mut Local, request: Value) -> Option<Value> {
+    wire.send(&request.to_string()).await.ok()?;
     loop {
         let Receive::Text(text) = wire.receive(DISPOSITION_BYTES).await else {
             return None;
         };
         let answer: serde_json::Value = serde_json::from_str(&text).ok()?;
         if answer["t"] == "res" && answer["id"] == 1 {
-            return Some(());
+            return Some(answer);
         }
+    }
+}
+
+fn compaction_hook(event: &str) {
+    let Some((terminal_id, generation)) = hook_generation() else {
+        return;
+    };
+    let mut bytes = Vec::new();
+    if stdin()
+        .take((MAX_REPORT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > MAX_REPORT_BYTES
+    {
+        return;
+    }
+    let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
+        return;
+    };
+    let Some(session_id) = payload["session_id"]
+        .as_str()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+    else {
+        return;
+    };
+    if payload["hook_event_name"] != event {
+        return;
+    }
+    let (event, trigger, source) = match event {
+        "PreCompact" => {
+            let Ok(trigger) = serde_json::from_value(payload["trigger"].clone()) else {
+                return;
+            };
+            (CompactionEvent::PreCompact, Some(trigger), None)
+        }
+        "SessionStart" => {
+            let Ok(source) = serde_json::from_value(payload["source"].clone()) else {
+                return;
+            };
+            (CompactionEvent::SessionStart, None, Some(source))
+        }
+        _ => return,
+    };
+    let args = CompactionContextArgs {
+        terminal_id,
+        generation,
+        session_id: session_id.into(),
+        event,
+        trigger,
+        source,
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let text = runtime.block_on(async {
+        tokio::time::timeout(FORWARD_BOUND, async {
+            let mut wire = hook_connection(control::FEATURE).await?;
+            let mut answer = hook_reply(
+                &mut wire,
+                json!({
+                    "t": "req", "id": 1, "op": control::COMPACTION_OP, "args": args,
+                }),
+            )
+            .await?;
+            if answer["ok"] != true {
+                return None;
+            }
+            serde_json::from_value::<CompactionContextResult>(answer["result"].take())
+                .ok()?
+                .text
+        })
+        .await
+        .ok()
+        .flatten()
+    });
+    if let Some(text) = text {
+        let output = match event {
+            CompactionEvent::PreCompact => text,
+            CompactionEvent::SessionStart => json!({
+                "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}
+            })
+            .to_string(),
+        };
+        use std::io::Write;
+        let _ = writeln!(io::stdout().lock(), "{output}");
     }
 }
 

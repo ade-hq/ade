@@ -145,23 +145,76 @@ impl Manager {
         principal: &Principal,
         args: &SetControlArgs,
     ) -> Result<RoleResult> {
-        self.update_role_control(
+        let compaction_changed = args.idle_compaction.is_some()
+            || args.restart_path.is_some()
+            || args.corrections_path.is_some();
+        if compaction_changed && principal.kind != crate::wire::common::PrincipalKind::Owner {
+            return Err(crate::ipc::control::grants::denied(
+                principal.set,
+                "role.set_control",
+                "owner_only",
+            ));
+        }
+        let result = self.update_role_control(
             service,
             store,
             principal,
             &args.role_id,
             |store, role, control| {
-                let mode = store
-                    .agent_mode(&role.project_id)
-                    .map_err(store_failure)?
-                    .ok_or_else(|| not_found("project", &role.project_id))?;
-                if (mode == AdapterAgentMode::Single) != (args.set == ControlSet::Agent) {
-                    return Err(control_invalid("/args/set", "set_not_allowed_in_mode"));
+                if let Some(set) = args.set {
+                    let mode = store
+                        .agent_mode(&role.project_id)
+                        .map_err(store_failure)?
+                        .ok_or_else(|| not_found("project", &role.project_id))?;
+                    if (mode == AdapterAgentMode::Single) != (set == ControlSet::Agent) {
+                        return Err(control_invalid("/args/set", "set_not_allowed_in_mode"));
+                    }
+                    control.set = set;
                 }
-                control.set = args.set;
+                if args.idle_compaction == Some(true)
+                    && !crate::claude::compaction::standing(control, role.standing.is_some())
+                {
+                    return Err(control_invalid(
+                        "/args/idle_compaction",
+                        "standing_role_required",
+                    ));
+                }
+                if compaction_changed {
+                    if let Some(enabled) = args.idle_compaction {
+                        control.idle_compaction = enabled;
+                    }
+                    if let Some(path) = &args.restart_path {
+                        control.restart_path = Some(path.clone());
+                    }
+                    if let Some(path) = &args.corrections_path {
+                        control.corrections_path = Some(path.clone());
+                    }
+                    if control.idle_compaction
+                        || args.restart_path.is_some()
+                        || args.corrections_path.is_some()
+                    {
+                        let project = store
+                            .project(&role.project_id)
+                            .map_err(store_failure)?
+                            .ok_or_else(|| not_found("project", &role.project_id))?;
+                        let settings = store
+                            .compaction_settings(&role.project_id)
+                            .map_err(store_failure)?;
+                        crate::claude::compaction::validate(
+                            project.canonical_path.as_path(),
+                            &settings,
+                            Some(control),
+                        )
+                        .map_err(|reason| control_invalid("/args", reason))?;
+                    }
+                }
                 Ok(None)
             },
-        )
+        )?;
+        if compaction_changed {
+            service.trace("compaction.role_policy.saved");
+        }
+        Ok(result)
     }
 
     pub(crate) fn keep_role(
@@ -218,7 +271,7 @@ impl Manager {
         if role.control.as_ref() != Some(&control) {
             let at = now();
             store
-                .set_role_control(role_id, control.set, control.keep.as_ref(), at)
+                .set_role_control(role_id, &control, at)
                 .map_err(store_failure)?;
             role.control = Some(control);
             role.updated_at = timestamp(at);
@@ -1945,6 +1998,19 @@ pub(super) fn plan_role(
         std::io::ErrorKind::InvalidInput => invalid("/args"),
         _ => internal(),
     })?;
+    // Until the native qualification recording, the replay profile is the
+    // qualified profile. It exercises the same overlay and IPC as Claude.
+    if scenario.is_some()
+        && !managed
+        && service.control_availability.available
+        && role.control.as_ref().is_some_and(|control| {
+            control.idle_compaction
+                && crate::claude::compaction::standing(control, role.standing.is_some())
+        })
+    {
+        plan.install_compaction_hooks(&forwarder)
+            .map_err(|_| internal())?;
+    }
     if managed {
         super::super::managed::prepare_launch(
             service.platform.paths.as_ref(),

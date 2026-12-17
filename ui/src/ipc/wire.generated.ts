@@ -778,6 +778,11 @@ export type Wire = {
       result: Common_control_session_end_result;
       idempotent: false;
     };
+    "adapter.compaction_context": {
+      args: Common_compaction_context_args;
+      result: Common_compaction_context_result;
+      idempotent: false;
+    };
     "role.set_control": {
       args: Common_control_role_set_control_args;
       result: Common_control_role_set_control_result;
@@ -2234,9 +2239,26 @@ export type Common_control_session_end_result = {
   session: Common_ControlSession;
 };
 
+export type Common_compaction_context_args = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  session_id: string;
+  event: "PreCompact" | "SessionStart";
+  trigger?: "auto" | "manual";
+  source?: "compact";
+};
+
+export type Common_compaction_context_result = {
+  status: "prepared" | "partial" | "unavailable";
+  text?: string;
+};
+
 export type Common_control_role_set_control_args = {
   role_id: Common_Uuid7;
-  set: Common_ControlSet;
+  set?: Common_ControlSet;
+  idle_compaction?: boolean;
+  restart_path?: string;
+  corrections_path?: string;
 };
 
 export type Common_control_role_set_control_result = {
@@ -5131,6 +5153,10 @@ export type Common_ControlRole = {
   started_by: Common_ControlStartedBy;
   keep: Common_ControlKeep | null;
   launch: Common_ControlLaunch | null;
+  idle_compaction?: boolean;
+  restart_path?: string;
+  corrections_path?: string;
+  compaction?: Common_CompactionEvidence;
 };
 
 export type Common_RoleRecovery = {
@@ -6182,6 +6208,12 @@ export type Common_ControlStartedBy =
 
 export type Common_ControlKeep = {
   until: Common_Timestamp | null;
+};
+
+export type Common_CompactionEvidence = {
+  context_used_percent?: number;
+  observed_at?: Common_Timestamp;
+  reread?: "prepared" | "partial" | "unavailable";
 };
 
 export type Common_AdapterHandoverNoteState =

@@ -1,0 +1,19 @@
+{
+  "pre_manual": {
+    "hook_event_name": "PreCompact",
+    "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+    "trigger": "manual",
+    "custom_instructions": "Fixture-only instructions"
+  },
+  "pre_auto": {
+    "hook_event_name": "PreCompact",
+    "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+    "trigger": "auto",
+    "custom_instructions": null
+  },
+  "compact_start": {
+    "hook_event_name": "SessionStart",
+    "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+    "source": "compact"
+  }
+}

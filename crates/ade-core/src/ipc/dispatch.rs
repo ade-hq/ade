@@ -313,12 +313,27 @@ impl Service {
         {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             // The hook forwarder uses the core.status reply to confirm its report was processed.
-            let result = if matches!(&call.decoded, Ok(Request::CoreStatus(_))) {
-                Err(refusal)
-            } else {
-                self.trace_control_refusal(principal, &call.trace.op, Err(refusal))
+            let result = match &call.decoded {
+                Ok(Request::AdapterCompactionContext(request)) if call.control => {
+                    if binding.admits_compaction(&request.args) {
+                        self.pty.compaction_context(self, &request.args).map(object)
+                    } else {
+                        Err(grants::denied(
+                            principal.set,
+                            &call.trace.op,
+                            "outside_scope",
+                        ))
+                    }
+                }
+                Ok(Request::CoreStatus(_)) => Err(refusal),
+                _ => self.trace_control_refusal(principal, &call.trace.op, Err(refusal)),
             };
-            self.finish_call(connection, id, call.trace, result);
+            self.finish_call(connection, id, call.trace, result.map(Some));
+            return;
+        }
+        if call.trace.op == crate::wire::control::COMPACTION_OP {
+            let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
+            self.finish_call(connection, id, call.trace, Err(refusal));
             return;
         }
         let request = match &call.decoded {
@@ -451,6 +466,8 @@ impl Service {
             Ok(Execution::Reply(mut result)) => {
                 if !call.control {
                     crate::wire::control::strip_result(&mut result);
+                } else if principal.kind != PrincipalKind::Owner {
+                    crate::wire::control::strip_compaction_paths(&mut result);
                 }
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
@@ -848,13 +865,18 @@ impl Service {
                 if let (Some(snapshot), Some(machine)) = (&mut snapshot, &machine) {
                     snapshot.machine_load = Some((**machine).clone());
                 }
-                if !call_control
+                let local_owner = principal.kind == PrincipalKind::Owner;
+                if (!call_control || !local_owner)
                     && let Some(operations) = snapshot
                         .as_mut()
                         .and_then(|snapshot| snapshot.operations.as_mut())
                 {
                     for operation in operations {
-                        crate::wire::control::strip_operation(operation);
+                        crate::wire::control::filter_operation(
+                            operation,
+                            call_control,
+                            local_owner,
+                        );
                     }
                 }
                 self.subscribe_at_core_cut(connection, id, &call.args, |state| {
@@ -906,9 +928,11 @@ impl Service {
                 drop(store);
                 drop(slot);
                 let mut operation = self.trace_control_refusal(principal, op, operation)?;
-                if !call_control {
-                    crate::wire::control::strip_operation(&mut operation);
-                }
+                crate::wire::control::filter_operation(
+                    &mut operation,
+                    call_control,
+                    principal.kind == PrincipalKind::Owner,
+                );
                 if !tasks && crate::wire::tasks::OPS.contains(&operation.op.as_str()) {
                     return Err(not_found("operation", op_id));
                 }
@@ -1577,6 +1601,11 @@ fn dispatch_module(
             .pty
             .set_role_control(service, store, principal, &call.args)
             .map(object),
+        Request::AdapterCompactionContext(_) => Err(grants::denied(
+            principal.set,
+            crate::wire::control::COMPACTION_OP,
+            "capability_required",
+        )),
         Request::RoleKeep(call) => {
             let approval = approvals::Request::by_value(
                 principal,
