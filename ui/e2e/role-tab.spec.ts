@@ -106,6 +106,7 @@ function coreBridge({
   failedMoveReads,
   extraTerminal,
   extraTerminals,
+  createdShell,
   standaloneDialogue,
   savedEffort,
   refuseRestart,
@@ -128,6 +129,7 @@ function coreBridge({
   failedMoveReads?: number;
   extraTerminal?: Common_Terminal;
   extraTerminals?: Common_Terminal[];
+  createdShell?: Common_Terminal;
   standaloneDialogue?: string;
   savedEffort?: string;
   refuseRestart?: boolean;
@@ -308,6 +310,28 @@ function coreBridge({
               case "terminal.list":
                 reply(frame.id, { terminals });
                 break;
+              case "terminal.create": {
+                if (!createdShell) {
+                  unsupported(frame.id, frame.op);
+                  break;
+                }
+                const position = terminals.length;
+                const added: Common_Terminal = {
+                  ...createdShell,
+                  id: `01a254bc-f780-700a-800a-${String(position).padStart(12, "0")}`,
+                  position,
+                };
+                terminals.push(added);
+                send({
+                  t: "evt",
+                  sub: 1,
+                  ev: ++ev,
+                  name: "terminal.added",
+                  data: { terminal: added },
+                });
+                reply(frame.id, { terminal: added });
+                break;
+              }
               case "terminal.attach": {
                 if (terminalSnapshot === undefined) {
                   unsupported(frame.id, frame.op);
@@ -690,6 +714,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         project,
         terminal: role,
         extraTerminals: [shell, detected, windows],
+        createdShell: { ...shell, cwd: project.path },
         standaloneDialogue: hasStandaloneDialogue ? detected.id : undefined,
         accounts: [
           {
@@ -742,7 +767,7 @@ for (const width of [390, 1024, 1200, 1440]) {
       const dialogue = ru ? "Диалог" : "Dialogue";
       const standalone = ru ? "Вне роли проекта" : "Outside a project role";
       let sharedPositions: number[] | undefined;
-      for (const [kind, name, order] of [
+      const cases = [
         [
           "role",
           `${role.title} · 1`,
@@ -759,7 +784,8 @@ for (const width of [390, 1024, 1200, 1440]) {
           "Claude Code · 3",
           [close, ...(hasStandaloneDialogue ? [dialogue] : []), ...launchers],
         ],
-      ] as const) {
+      ] as const;
+      for (const [kind, name, order] of cases) {
         const tab = tabs.getByRole("tab", { name, exact: true });
         await tab.click();
         await expect(tab).toHaveClass(/\bis-active\b/);
@@ -841,6 +867,33 @@ for (const width of [390, 1024, 1200, 1440]) {
         tabs.getByRole("tab", { name: "Windows worktree · 4", exact: true }),
       ).toBeVisible();
       await expect(tabs.getByText(/user@host/)).toHaveCount(0);
+
+      for (const [kind, name] of cases) {
+        await test.step(`click both launchers on the ${kind} tab`, async () => {
+          const tab = tabs.getByRole("tab", { name, exact: true });
+          await tab.click();
+          await expect(tab).toHaveAttribute("aria-selected", "true");
+          const menu = header.getByRole("button", {
+            name: launchers[1],
+            exact: true,
+          });
+          await menu.click({ timeout: 5_000 });
+          const panel = header.getByRole("group", { name: launchers[1] });
+          await expect(panel).toBeVisible();
+          await expect(panel.getByRole("combobox")).toBeVisible();
+          await menu.click();
+          await expect(panel).toBeHidden();
+
+          const before = await tabs.getByRole("tab").count();
+          await header
+            .getByRole("button", { name: launchers[0], exact: true })
+            .click({ timeout: 5_000 });
+          await expect(tabs.getByRole("tab")).toHaveCount(before + 1);
+          await expect(tabs.getByRole("tab", { selected: true })).toHaveText(
+            `${project.key} · ${before + 1}`,
+          );
+        });
+      }
     });
   }
 }

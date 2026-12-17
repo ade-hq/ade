@@ -323,15 +323,23 @@
   background: var(--surface);
 }
 
-/* Share the first visual row with the lead actions. In the DOM the
-   launchers follow the forms opened by the role's menu. */
-.terminal-head .role-tab-header > :is(.role-tab-row, .terminals-bar) {
+/* Keep the launchers in their own column and after the role forms in the DOM. */
+.terminal-head .role-tab-header {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-1);
+}
+
+.terminal-head .role-tab-header > :not(.role-tab-row, .terminals-bar) {
+  grid-column: 1 / -1;
+}
+
+.terminal-head .role-tab-header > .role-tab-row {
   grid-area: 1 / 1;
 }
 
-.terminal-head .terminals-bar {
+.terminal-head .role-tab-header > .terminals-bar {
+  grid-area: 1 / 2;
   align-self: end;
-  justify-self: end;
   flex-wrap: nowrap;
 }
 
@@ -912,7 +920,7 @@
 /* Keep each action in its column, including when another action is absent. */
 .terminal-head .role-tab-actions {
   display: grid;
-  grid-template-columns: minmax(0, 8rem) repeat(4, var(--touch-target));
+  grid-template-columns: minmax(0, 8rem) repeat(2, var(--touch-target));
   align-self: end;
   align-items: end;
   gap: var(--space-1);
