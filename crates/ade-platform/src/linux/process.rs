@@ -1,8 +1,9 @@
 //! Linux process launch, containment, reaping and crash recovery (contract 1.5).
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -240,6 +241,86 @@ fn gone(error: &io::Error) -> bool {
     error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
+fn client_home(file: fs::File, client: crate::ForegroundClient) -> Option<PathBuf> {
+    let key = match client {
+        crate::ForegroundClient::ClaudeCode => b"CLAUDE_CONFIG_DIR=".as_slice(),
+        crate::ForegroundClient::Codex => b"CODEX_HOME=".as_slice(),
+    };
+    // procfs exposes NUL-delimited entries as one stream. Compare the allowed
+    // name and skip every other entry without extracting its value.
+    let mut env = BufReader::new(file);
+    let mut byte = [0];
+    loop {
+        for &expected in key {
+            env.read_exact(&mut byte).ok()?;
+            match byte[0] {
+                0 => break,
+                byte if byte == expected => {
+                    if expected == b'=' {
+                        let mut value = Vec::new();
+                        env.take(4097).read_until(0, &mut value).ok()?;
+                        return (value.pop() == Some(0) && !value.is_empty())
+                            .then(|| PathBuf::from(std::ffi::OsString::from_vec(value)));
+                    }
+                }
+                _ => {
+                    env.skip_until(0).ok()?;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn process_started_ms(ticks: u64) -> Option<i64> {
+    static CLOCK: std::sync::OnceLock<(i64, i64)> = std::sync::OnceLock::new();
+    let (boot_ms, hz) = CLOCK.get().copied().or_else(|| {
+        let mut uptime = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime writes to the initialized timespec. CLOCK_BOOTTIME
+        // and /proc/<pid>/stat start ticks both count time spent suspended.
+        let (result, hz) = unsafe {
+            (
+                libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut uptime),
+                libc::sysconf(libc::_SC_CLK_TCK),
+            )
+        };
+        if result != 0 || hz <= 0 {
+            return None;
+        }
+        let uptime_ms = i128::from(uptime.tv_sec) * 1000 + i128::from(uptime.tv_nsec) / 1_000_000;
+        let boot_ms = chrono::Utc::now().timestamp_millis() - i64::try_from(uptime_ms).ok()?;
+        Some(*CLOCK.get_or_init(|| (boot_ms, hz)))
+    })?;
+    Some(boot_ms + i64::try_from(i128::from(ticks) * 1000 / i128::from(hz)).ok()?)
+}
+
+fn client_exe(pid: u32, exe: &Path) -> Option<crate::ForegroundClient> {
+    if let Some(client) = crate::unix::pty::foreground_client(exe) {
+        return Some(client);
+    }
+    if !exe.file_name().is_some_and(|name| name == "node") {
+        return None;
+    }
+    // Older npm Claude installs run cli.js under Node. Read its script
+    // argument only, without treating arbitrary node invocations as clients.
+    let file = fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+    let mut args = BufReader::new(file.take(8192));
+    args.skip_until(0).ok()?;
+    let mut script = Vec::new();
+    args.read_until(0, &mut script).ok()?;
+    if script.pop() != Some(0) {
+        return None;
+    }
+    let script = PathBuf::from(std::ffi::OsString::from_vec(script));
+    let script = fs::canonicalize(Path::new(&format!("/proc/{pid}/cwd")).join(script)).ok()?;
+    script
+        .ends_with("@anthropic-ai/claude-code/cli.js")
+        .then_some(crate::ForegroundClient::ClaudeCode)
+}
+
 fn proc_snapshot(deadline: Instant) -> (HashMap<u32, ProcStat>, bool) {
     proc_snapshot_at(Path::new("/proc"), deadline)
 }
@@ -358,6 +439,56 @@ pub(super) struct Tree {
 }
 
 impl Tree {
+    pub(super) fn foreground_session(&self, group: u32) -> Option<crate::ForegroundSession> {
+        let leader = ProcStat::read(group).ok()?;
+        let in_job = |stat: &ProcStat| {
+            stat.alive
+                && stat.session == self.identity.pid
+                && stat.group == group
+                && stat.start >= self.start
+        };
+        if !in_job(&leader) {
+            return None;
+        }
+        let exe = fs::read_link(format!("/proc/{group}/exe")).ok()?;
+        let (stat, client) = if let Some(client) = client_exe(group, &exe) {
+            (leader, client)
+        } else if exe.file_name().is_some_and(|name| name == "node") {
+            // The npm Codex launcher keeps its native child in the foreground group.
+            let children =
+                fs::read_to_string(format!("/proc/{group}/task/{group}/children")).ok()?;
+            let mut clients = children
+                .split_ascii_whitespace()
+                .filter_map(|pid| ProcStat::read(pid.parse().ok()?).ok())
+                .filter(|stat| in_job(stat) && stat.parent == group)
+                .filter_map(|stat| {
+                    let exe = fs::read_link(format!("/proc/{}/exe", stat.pid)).ok()?;
+                    let client = crate::unix::pty::foreground_client(&exe)?;
+                    Some((stat, client))
+                });
+            let child = clients.next()?;
+            if clients.next().is_some() {
+                return None;
+            }
+            child
+        } else {
+            return None;
+        };
+        let proc = PathBuf::from(format!("/proc/{}", stat.pid));
+        let cwd = fs::read_link(proc.join("cwd")).ok()?;
+        let home = fs::File::open(proc.join("environ"))
+            .ok()
+            .and_then(|file| client_home(file, client));
+        let current = ProcStat::read(stat.pid).ok()?;
+        (in_job(&current) && current.start == stat.start).then_some(crate::ForegroundSession {
+            client,
+            pid: stat.pid,
+            started_ms: process_started_ms(stat.start)?,
+            cwd,
+            home,
+        })
+    }
+
     pub(super) fn emit(&self, stage: Stage) {
         self.host
             .trace

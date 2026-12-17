@@ -491,6 +491,10 @@ impl PtyControl for ControlHandle {
         self.0.shared.terminal.lock().unwrap().size
     }
 
+    fn foreground_session(&self) -> Option<crate::ForegroundSession> {
+        self.0.shared.tree.foreground_session()
+    }
+
     fn interrupt_foreground(&self) -> Result<Delivery, PlatformError> {
         let terminal = self.0.shared.terminal.lock().unwrap();
         if terminal.state != TerminalState::Open {

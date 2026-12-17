@@ -87,3 +87,21 @@ pub(crate) fn write(
         }
     }
 }
+/// Native clients, including Claude's versioned native installer.
+pub(crate) fn foreground_client(path: &std::path::Path) -> Option<crate::ForegroundClient> {
+    use crate::ForegroundClient;
+    match path.file_name()?.to_str()? {
+        "codex" => Some(ForegroundClient::Codex),
+        "claude" => Some(ForegroundClient::ClaudeCode),
+        version
+            if path.parent()?.ends_with("claude/versions")
+                && version.split('.').count() == 3
+                && version
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.') =>
+        {
+            Some(ForegroundClient::ClaudeCode)
+        }
+        _ => None,
+    }
+}

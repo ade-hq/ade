@@ -377,6 +377,7 @@ mod tests {
             agent: None,
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
+            hand_session: None,
             turn_end: Mutex::default(),
             launch: Mutex::default(),
             last_task_report: Default::default(),

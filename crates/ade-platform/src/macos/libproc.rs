@@ -1,6 +1,8 @@
 //! Darwin process identity and snapshots (contract 1.3 and 1.5).
 use std::io;
 use std::mem::{MaybeUninit, size_of};
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::unix::process::cvt;
@@ -19,6 +21,49 @@ pub(super) struct ProcInfo {
 }
 
 impl ProcInfo {
+    pub(super) fn executable(self) -> Option<PathBuf> {
+        let mut path = vec![0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer is writable for the length passed to libproc.
+        let written = unsafe {
+            libc::proc_pidpath(
+                positive_pid(self.pid).ok()?,
+                path.as_mut_ptr().cast(),
+                path.len() as u32,
+            )
+        };
+        (written > 0).then_some(())?;
+        path.truncate(path.iter().position(|&byte| byte == 0)?);
+        Some(std::ffi::OsString::from_vec(path).into())
+    }
+
+    pub(super) fn cwd(self) -> Option<PathBuf> {
+        let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::uninit();
+        let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        // SAFETY: libproc writes at most size bytes. A full reply initializes info.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                positive_pid(self.pid).ok()?,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if written != size {
+            return None;
+        }
+        // SAFETY: the complete structure was written.
+        let info = unsafe { info.assume_init() };
+        let path: Vec<u8> = info
+            .pvi_cdir
+            .vip_path
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| byte as u8)
+            .collect();
+        (!path.is_empty()).then(|| std::ffi::OsString::from_vec(path).into())
+    }
+
     pub(super) fn read(pid: u32) -> io::Result<Self> {
         let pid = positive_pid(pid)?;
         let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();

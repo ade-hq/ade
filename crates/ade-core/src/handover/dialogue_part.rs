@@ -29,6 +29,7 @@ fn read_page(
             filter: Some(filter),
             message_chars: after.map(|_| usize::MAX),
             deadline: Some(deadline),
+            nofollow: false,
         },
     )
     .map_err(|error| match error {

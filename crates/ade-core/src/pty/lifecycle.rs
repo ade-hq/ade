@@ -791,6 +791,7 @@ impl Manager {
             agent,
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
+            hand_session: (role.is_none() && sign_in_account.is_none()).then(Default::default),
             turn_end: Mutex::new(None),
             return_stop: Mutex::default(),
             launch: Mutex::new(launch),
@@ -1513,6 +1514,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 }
                 let adapter_tick = time >= next_adapter;
                 if adapter_tick {
+                    super::hand_session::tick(&service, &store, &session, &process);
                     super::managed::tick(&service, &store, &session, &process);
                     match update_adapter(&service, &store, &session, &process) {
                         // New usage moves the project's share (accounts.md 4.4).

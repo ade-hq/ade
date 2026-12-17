@@ -1424,6 +1424,13 @@ export type Common_Terminal = {
   unread_mail?: boolean;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
+  hand_session?: {
+    client?: Common_AccountClient;
+    model?: string;
+    effort?: string;
+    account_id?: Common_Uuid7;
+    transcript_path?: Common_DisplayPath;
+  };
   account_move_blocked?: Common_AccountMoveBlocked;
   restore_limit?: {
     resets_at: Common_Timestamp | null;
@@ -3228,6 +3235,9 @@ export type Common_AdapterBinding = {
   gate_stop?: Common_AccountGateStop;
 };
 
+export type Common_AccountClient =
+  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;
   terminal_id: Common_Uuid7;
@@ -3282,9 +3292,6 @@ export type Common_AdapterCwd =
   | {
       kind: "project";
     };
-
-export type Common_AccountClient =
-  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
 
 export type Common_AdapterModel = string;
 

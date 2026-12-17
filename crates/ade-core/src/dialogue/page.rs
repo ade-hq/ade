@@ -18,6 +18,14 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// A page stops after the line that takes its text past this many bytes.
 const PAGE_TEXT: usize = 1024 * 1024;
 
+fn open(path: &Path, options: ReadOptions) -> io::Result<File> {
+    if options.nofollow {
+        ade_platform::open_regular_nofollow(path)
+    } else {
+        File::open(path)
+    }
+}
+
 pub(super) struct Page {
     pub items: Vec<DialogueItem>,
     pub start: u64,
@@ -115,7 +123,7 @@ pub(super) fn after_with(
     limit: usize,
     options: ReadOptions,
 ) -> Result<Page, ReadError> {
-    let mut file = File::open(path)?;
+    let mut file = open(path, options)?;
     let size = file.metadata()?.len();
     if from > size {
         return Err(ReadError::Expired);
@@ -169,7 +177,7 @@ pub(super) fn before_with(
     limit: usize,
     options: ReadOptions,
 ) -> Result<Page, ReadError> {
-    let mut file = File::open(path)?;
+    let mut file = open(path, options)?;
     let size = file.metadata()?.len();
     let complete = complete_end(&mut file, size, options)?;
     let hi = match before {
