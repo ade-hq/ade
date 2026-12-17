@@ -102,8 +102,14 @@ impl Store {
         }
         let archive = ArchivePin::from(&pin);
         let package = pin.package();
-        let slot = self.lock(&pin.runtime)?;
-        stage_package(handle, slot, vec![archive], package, |_, _| Ok(()))
+        stage_package(
+            self,
+            handle,
+            &pin.runtime,
+            vec![archive],
+            package,
+            |_, _| Ok(()),
+        )
     }
 }
 
@@ -127,11 +133,15 @@ pub(super) struct ArchivePin {
 impl From<&PackagePin> for ArchivePin {
     fn from(pin: &PackagePin) -> Self {
         let format = if pin.url.path().ends_with(".zip") {
-            ArchiveFormat::Zip { links: Links::WithinArchive }
+            ArchiveFormat::Zip {
+                links: Links::WithinArchive,
+            }
         } else if pin.url.path().ends_with(".tar.zst") {
             ArchiveFormat::TarZst
         } else {
-            ArchiveFormat::TarGz { internal_links: false }
+            ArchiveFormat::TarGz {
+                internal_links: false,
+            }
         };
         Self {
             format,
@@ -145,11 +155,11 @@ impl From<&PackagePin> for ArchivePin {
 }
 
 pub(super) fn stage_package(
+    store: &Store,
     handle: &Handle,
-    slot: Slot,
+    runtime: &str,
     archives: Vec<ArchivePin>,
     package: Package,
-
     verify: impl FnOnce(&Slot, &Path) -> Result<(), Failure> + Send + 'static,
 ) -> Result<InstallJob, Failure> {
     let mut required = 0u64;
@@ -164,11 +174,11 @@ pub(super) fn stage_package(
             .saturating_add(archive.unpacked_limit);
         sources.push((archive, transport));
     }
+    let slot = store.lock_package_slot(runtime)?;
     let staging = Staging {
         sources,
         package,
         required,
-
     };
     let job = InstallJob {
         state: Arc::new(Mutex::new(InstallProgress {
@@ -229,7 +239,6 @@ fn install(
         sources,
         package,
         required,
-
     } = staging;
     let mut inventory = slot.inventory()?;
     let packages = slot.path.join("packages");
@@ -347,7 +356,11 @@ pub(super) fn extract_bundle(
     extract_archive(archive, dest, &ArchivePin::from(pin))
 }
 
-fn extract_archive(archive: impl Read + Seek, dest: &Path, pin: &ArchivePin) -> Result<(), Failure> {
+fn extract_archive(
+    archive: impl Read + Seek,
+    dest: &Path,
+    pin: &ArchivePin,
+) -> Result<(), Failure> {
     let mut rule = Rule {
         strip_first: false,
         only: None,
