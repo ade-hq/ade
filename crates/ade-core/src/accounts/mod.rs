@@ -12,6 +12,7 @@ pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
 mod launch;
+mod model_catalog;
 mod models;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable, plain_home};
 pub(crate) mod limits;
@@ -76,6 +77,7 @@ pub(crate) struct Registry {
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
     versions: versions::Cache,
+    model_catalogs: model_catalog::Catalogs,
     pub(crate) projections: projection::Projections,
 }
 
@@ -100,6 +102,7 @@ impl Default for Registry {
             observed: Mutex::default(),
             scan: Mutex::default(),
             versions: versions::Cache::default(),
+            model_catalogs: model_catalog::Catalogs::default(),
             projections: projection::Projections::default(),
         }
     }
@@ -738,6 +741,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        self.accounts.model_catalogs.remove(id);
         self.accounts
             .observed
             .lock()

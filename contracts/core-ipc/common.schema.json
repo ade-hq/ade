@@ -4155,7 +4155,9 @@
           "type": "array",
           "items": { "$ref": "#/$defs/AccountModelOption" }
         },
-        "efforts": { "type": "array", "items": { "$ref": "#/$defs/AdapterEffort" } }
+        "efforts": { "type": "array", "items": { "$ref": "#/$defs/AdapterEffort" } },
+        "catalog": { "$ref": "#/$defs/AccountModelCatalog" },
+        "refresh_throttled": { "type": "boolean" }
       },
       "additionalProperties": false
     },
@@ -4164,11 +4166,44 @@
       "required": ["id", "output_micros_per_mtok", "efforts"],
       "properties": {
         "id": { "$ref": "#/$defs/AdapterModel" },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 200 },
         "output_micros_per_mtok": { "type": ["integer", "null"], "minimum": 0 },
         "efforts": {
           "type": ["array", "null"],
           "items": { "$ref": "#/$defs/AdapterEffort" }
         }
+      },
+      "additionalProperties": false
+    },
+    "account_model_options_refresh_args": {
+      "type": "object",
+      "required": ["account_id", "client", "mode"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "mode": { "enum": ["if_stale", "force"] }
+      },
+      "additionalProperties": false
+    },
+    "account_model_options_refresh_result": {
+      "allOf": [
+        { "$ref": "#/$defs/account_model_options_result" },
+        { "required": ["catalog"], "properties": { "catalog": { "$ref": "#/$defs/AccountModelCatalog" } } }
+      ]
+    },
+    "AccountModelCatalog": {
+      "type": "object",
+      "required": ["account_id", "account_kind", "source", "fetched_at", "stale_at", "published_on", "refreshable", "status", "error"],
+      "properties": {
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "account_kind": { "oneOf": [{ "$ref": "#/$defs/AccountKind" }, { "type": "null" }] },
+        "source": { "enum": ["vendor_api", "vendor_client", "vendor_cache", "configured", "ade_builtin", null] },
+        "fetched_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "stale_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "published_on": { "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "refreshable": { "type": "boolean" },
+        "status": { "enum": ["ready", "stale", "offline", "unavailable"] },
+        "error": { "enum": ["offline", "timeout", "rate_limited", "auth_required", "access_denied", "unsupported", "invalid_catalog", "source_failed", null] }
       },
       "additionalProperties": false
     },

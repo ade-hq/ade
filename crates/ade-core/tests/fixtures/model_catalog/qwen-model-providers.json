@@ -1,0 +1,12 @@
+{
+  "security": { "auth": { "selectedType": "openai" } },
+  "modelProviders": {
+    "openai": [
+      { "id": "qwen3-coder-plus", "name": "Qwen3 Coder Plus" },
+      { "id": "qwen3-coder-flash", "name": "Qwen3 Coder Flash" }
+    ],
+    "anthropic": [
+      { "id": "provider-mismatch-fixture" }
+    ]
+  }
+}

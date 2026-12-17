@@ -335,7 +335,8 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/sign_in_response" => {
             round_trip::<Success<accounts::SignInResult>>(example)
         }
-        "accounts.schema.json#/$defs/model_options_response" => {
+        "accounts.schema.json#/$defs/model_options_response"
+        | "accounts.schema.json#/$defs/model_options_refresh_response" => {
             round_trip::<Success<accounts::ModelOptionsResult>>(example)
         }
         "accounts.schema.json#/$defs/resolve_response" => {

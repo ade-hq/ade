@@ -282,6 +282,50 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str) -> bool {
     })
 }
 
+pub(super) fn claude_api_settings(
+    service: &Service,
+    home: &Path,
+    env: &Environment,
+) -> Result<Value, crate::wire::accounts::ModelCatalogError> {
+    use crate::wire::accounts::ModelCatalogError::{InvalidCatalog, Unsupported};
+
+    const KEY: &str = "ANTHROPIC_API_KEY";
+    let fs = StdFs::new(service.platform.paths.clone());
+    let route_override = |name: &str| {
+        !name.eq_ignore_ascii_case(KEY)
+            && CLAUDE_OVERRIDES
+                .iter()
+                .chain(CLAUDE_ROUTE)
+                .any(|variable| name.eq_ignore_ascii_case(variable))
+    };
+    if CLAUDE_OVERRIDES
+        .iter()
+        .chain(CLAUDE_ROUTE)
+        .any(|name| route_override(name) && env.get(OsStr::new(name)).is_some())
+        || !claude_managed(&fs, env)
+    {
+        return Err(Unsupported);
+    }
+    let settings: Value = match config_bytes(&fs, home, Path::new("settings.json")) {
+        Ok(None) => return Ok(Value::Null),
+        Ok(Some(bytes)) => serde_json::from_slice(&bytes).map_err(|_| InvalidCatalog)?,
+        Err(_) => return Err(InvalidCatalog),
+    };
+    if !settings.is_object()
+        || settings.get("apiKeyHelper").is_some()
+        || settings.get("env").is_some_and(|value| {
+            value.as_object().is_none_or(|vars| {
+                vars.keys().any(|name| {
+                    route_override(name) || (name.eq_ignore_ascii_case(KEY) && name != KEY)
+                }) || vars.get(KEY).is_some_and(|key| !key.is_string())
+            })
+        })
+    {
+        return Err(Unsupported);
+    }
+    Ok(settings)
+}
+
 fn claude_managed(fs: &dyn HomeFs, env: &Environment) -> bool {
     let root = match std::env::consts::OS {
         "linux" => Path::new("/etc/claude-code").to_owned(),

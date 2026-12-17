@@ -641,6 +641,11 @@ export type Wire = {
       result: Common_account_model_options_result;
       idempotent: false;
     };
+    "account.model_options_refresh": {
+      args: Common_account_model_options_refresh_args;
+      result: Common_account_model_options_refresh_result;
+      idempotent: false;
+    };
     "account.resolve": {
       args: Common_account_resolve_args;
       result: Common_account_resolve_result;
@@ -1942,7 +1947,20 @@ export type Common_account_model_options_result = {
   default_model: Common_AdapterModel | null;
   models: Common_AccountModelOption[];
   efforts: Common_AdapterEffort[];
+  catalog?: Common_AccountModelCatalog;
+  refresh_throttled?: boolean;
 };
+
+export type Common_account_model_options_refresh_args = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+  mode: "if_stale" | "force";
+};
+
+export type Common_account_model_options_refresh_result =
+  Common_account_model_options_result & {
+    catalog: Common_AccountModelCatalog;
+  };
 
 export type Common_account_resolve_result = {
   binding: Common_AccountBinding;
@@ -3707,8 +3725,36 @@ export type Common_AccountInstall = {
 
 export type Common_AccountModelOption = {
   id: Common_AdapterModel;
+  display_name?: string;
   output_micros_per_mtok: number | null;
   efforts: Common_AdapterEffort[] | null;
+};
+
+export type Common_AccountModelCatalog = {
+  account_id: Common_Uuid7 | null;
+  account_kind: Common_AccountKind | null;
+  source:
+    | "vendor_api"
+    | "vendor_client"
+    | "vendor_cache"
+    | "configured"
+    | "ade_builtin"
+    | null;
+  fetched_at: Common_Timestamp | null;
+  stale_at: Common_Timestamp | null;
+  published_on: string | null;
+  refreshable: boolean;
+  status: "ready" | "stale" | "offline" | "unavailable";
+  error:
+    | "offline"
+    | "timeout"
+    | "rate_limited"
+    | "auth_required"
+    | "access_denied"
+    | "unsupported"
+    | "invalid_catalog"
+    | "source_failed"
+    | null;
 };
 
 export type Common_AccountLimitReading = {

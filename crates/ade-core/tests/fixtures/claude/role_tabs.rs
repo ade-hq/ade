@@ -650,13 +650,49 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
                 model["id"] == "claude-opus-5-5" && model["output_micros_per_mtok"].is_number()
             })
     );
-    let selected = ok(fixture.read(
+    assert!(launch_order.get("catalog").is_none());
+    let refresh = json!({ "client": "claude_code", "account_id": other, "mode": "force" });
+    let unnegotiated = fixture.read("account.model_options_refresh", refresh.clone());
+    assert_eq!(unnegotiated["error"]["code"], "unknown_op");
+    let mut conn = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["accounts", "account_model_catalog"]);
+    fixture.core.write(&mut *conn, &greeting);
+    assert_eq!(
+        fixture.core.read(&mut *conn)["features"],
+        greeting["features"]
+    );
+    let selected = ok(fixture.core.request(
+        &mut *conn,
+        10,
         "account.model_options",
-        json!({
-            "client":"claude_code", "account_id": other,
-        }),
+        json!({ "client": "claude_code", "account_id": other }),
     ));
     assert_eq!(selected["default_model"], "other-fixture");
+    let catalog = &selected["catalog"];
+    assert_eq!(catalog["account_id"], other);
+    assert_eq!(catalog["account_kind"], "subscription");
+    assert_eq!(catalog["source"], "ade_builtin");
+    assert_eq!(catalog["published_on"], "2026-12-17");
+    assert_eq!(catalog["status"], "ready");
+    assert_eq!(catalog["refreshable"], false);
+    assert_eq!(catalog["fetched_at"], Value::Null);
+    let rows = selected["models"].as_array().unwrap();
+    assert!(rows.iter().all(|model| model["id"] != "other-fixture"));
+    assert_eq!(
+        ok(fixture
+            .core
+            .request(&mut *conn, 11, "account.model_options_refresh", refresh)),
+        selected,
+    );
+    let missing = ok(fixture.core.request(
+        &mut *conn,
+        12,
+        "account.model_options",
+        json!({"client":"antigravity"}),
+    ));
+    assert_eq!(missing["models"], json!([]));
+    assert_eq!(missing["catalog"]["account_id"], Value::Null);
     assert!(fixture.listed().is_empty());
 }
 

@@ -1063,6 +1063,21 @@
         "result": { "$ref": "common.schema.json#/$defs/account_model_options_result" }
       }
     },
+    "model_options_refresh_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "account.model_options_refresh" },
+        "args": { "$ref": "common.schema.json#/$defs/account_model_options_refresh_args" },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "model_options_refresh_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "common.schema.json#/$defs/account_model_options_refresh_result" }
+      }
+    },
     "resolve_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
