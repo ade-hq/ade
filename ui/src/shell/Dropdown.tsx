@@ -56,10 +56,10 @@ export function Dropdown<T extends string>(props: {
   disabled?: boolean;
   describedBy?: string;
   class?: string;
-  /** Place beside the form when there is room to keep its controls visible. */
-  popupAside?: boolean;
   onOpen?: () => void;
   footer?: () => JSX.Element;
+  /** Open below the field at its exact width, including on phones. */
+  anchored?: boolean;
 }) {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
@@ -125,24 +125,12 @@ export function Dropdown<T extends string>(props: {
   const position = () => {
     if (!button) return;
     const box = button.getBoundingClientRect();
-    const form = props.popupAside ? button.closest("form") : null;
-    const aside = form ? form.getBoundingClientRect().right + 8 : 0;
-    if (aside && aside + Math.max(box.width, 280) <= window.innerWidth - 12) {
-      setPlace({
-        "--dropdown-left": `${String(Math.round(aside))}px`,
-        "--dropdown-width": `${String(Math.round(box.width))}px`,
-        "--dropdown-available-width": `${String(Math.floor(window.innerWidth - aside - 12))}px`,
-        "--dropdown-top": `${String(Math.round(box.top))}px`,
-        "--dropdown-bottom": "auto",
-        "--dropdown-room": `${String(Math.round(window.innerHeight - box.top - 12))}px`,
-      });
-      return;
-    }
     const below = window.innerHeight - box.bottom;
-    const up = !props.footer && below < roomBelow && box.top > below;
+    const up =
+      !props.anchored && !props.footer && below < roomBelow && box.top > below;
     setPlace({
-      "--dropdown-left": `${String(Math.round(box.left))}px`,
-      "--dropdown-width": `${String(Math.round(box.width))}px`,
+      "--dropdown-left": `${String(box.left)}px`,
+      "--dropdown-width": `${String(box.width)}px`,
       "--dropdown-top": up ? "auto" : `${String(Math.round(box.bottom + 4))}px`,
       "--dropdown-bottom": up
         ? `${String(Math.round(window.innerHeight - box.top + 4))}px`
@@ -164,7 +152,7 @@ export function Dropdown<T extends string>(props: {
   const show = (at = selectedIndex()) => {
     if (props.disabled || open()) return;
     if (
-      props.footer &&
+      (props.footer || props.anchored) &&
       button &&
       window.innerHeight - button.getBoundingClientRect().bottom < roomBelow
     ) {
@@ -336,6 +324,7 @@ export function Dropdown<T extends string>(props: {
         event.stopPropagation();
         close();
       }}
+      data-anchored={props.anchored ? "" : undefined}
     >
       <button
         type="button"

@@ -829,6 +829,7 @@ export const ru: typeof en = {
     role: {
       title: "Агент",
       resume: "Продолжить",
+      restartSession: "Перезапустить ту же сессию",
       newSession: "Новая сессия",
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
@@ -5056,8 +5057,7 @@ export const ru: typeof en = {
       },
       openTab: "Открыть вкладку",
       openTabLabel: (title: string) => `Открыть вкладку «${title}»`,
-      changeSet: "Изменить набор",
-      setLabel: "Набор операций роли",
+      changeSet: "Изменить права роли",
       save: "Сохранить",
       cancel: "Отмена",
       close: "Закрыть",

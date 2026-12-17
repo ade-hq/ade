@@ -76,10 +76,7 @@
   display: flex;
   flex-direction: column;
   min-inline-size: max(var(--dropdown-width, 12rem), 12rem);
-  max-inline-size: min(
-    28rem,
-    var(--dropdown-available-width, calc(100vw - 1rem))
-  );
+  max-inline-size: min(28rem, calc(100vw - 1rem));
   max-block-size: min(22rem, var(--dropdown-room, 22rem));
   padding: var(--space-1);
   border: 1px solid var(--border);
@@ -183,8 +180,22 @@
 }
 
 /* A phone: the list rises from the bottom over a dimmed page. */
+.dropdown[data-anchored][data-open] .dropdown-popup {
+  inline-size: var(--dropdown-width);
+  min-inline-size: 0;
+  max-inline-size: none;
+  padding: 0;
+  border: 0;
+}
+
+.dropdown[data-anchored] .dropdown-list {
+  border: 1px solid var(--border);
+  border-radius: inherit;
+  padding: var(--space-1);
+}
+
 @media (max-width: 43.99rem) {
-  .dropdown-backdrop:not([hidden]) {
+  .dropdown:not([data-anchored]) > .dropdown-backdrop:not([hidden]) {
     position: fixed;
     z-index: 39;
     inset: 0;
@@ -192,7 +203,7 @@
     background: var(--overlay);
   }
 
-  .dropdown-popup {
+  .dropdown:not([data-anchored]) > .dropdown-popup {
     inset: auto 0 0;
     min-inline-size: 0;
     max-inline-size: none;
@@ -203,7 +214,7 @@
     border-radius: var(--radius) var(--radius) 0 0;
   }
 
-  .dropdown-sheet-title {
+  .dropdown:not([data-anchored]) .dropdown-sheet-title {
     display: block;
     padding: var(--space-2) var(--space-3) var(--space-3);
     color: var(--text-muted);

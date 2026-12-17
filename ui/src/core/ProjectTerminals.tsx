@@ -80,21 +80,30 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
   return text.stoppedRole.at(exit.at);
 }
 
-/**
- * ADE-279 in the ADE-266 layout: a stopped role is one line under its
- * header; the transcript it opens is a drawer over the role.
- */
-function StoppedLine(props: {
+function StoppedCard(props: {
   terminal: Common_Terminal;
   transcript: string | undefined;
   expanded: boolean;
   disabled: boolean;
   onToggle: () => void;
   buttonRef: (element: HTMLButtonElement) => void;
+  startRef: (element: HTMLDivElement) => void;
 }) {
   return (
     <div class="stopped-role">
       <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+      <Show when={props.terminal.exit?.at}>
+        {(at) => (
+          <Show
+            when={
+              stoppedRoleLabel(props.terminal) !== text.stoppedRole.at(at())
+            }
+          >
+            <time datetime={at()}>{text.stoppedRole.at(at())}</time>
+          </Show>
+        )}
+      </Show>
+      <div ref={(element) => props.startRef(element)} />
       <button
         type="button"
         class="quiet"
@@ -793,16 +802,18 @@ export function ProjectTerminals(props: {
     setTranscriptFor(undefined);
     transcriptButton?.focus();
   };
-  const stoppedLine = () => (
+  const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
+  const stoppedCard = () => (
     <Show when={!managed() && stoppedRole() ? terminal() : undefined}>
       {(current) => (
-        <StoppedLine
+        <StoppedCard
           terminal={current()}
           transcript={transcriptShown() ? transcriptId : undefined}
           expanded={transcriptOpen()}
           disabled={!client()}
           onToggle={toggleTranscript}
           buttonRef={(element) => (transcriptButton = element)}
+          startRef={setStoppedStart}
         />
       )}
     </Show>
@@ -952,6 +963,9 @@ export function ProjectTerminals(props: {
             launchers={props.sandbox ? undefined : newBar()}
             notice={headerNotice(id)}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
+            stoppedStartMount={
+              stoppedRole() && terminalShown() ? stoppedStart() : undefined
+            }
             onScreen={managed() ? undefined : showScreen}
           />
         );
@@ -1155,7 +1169,6 @@ export function ProjectTerminals(props: {
           </div>
           {roleHeader()}
           <Show when={!isRole() && terminal()}>{standaloneHeader}</Show>
-          {stoppedLine()}
         </div>
       </Show>
       <div
@@ -1166,10 +1179,7 @@ export function ProjectTerminals(props: {
           !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
         }
       >
-        <Show when={props.sandbox}>
-          {roleHeader()}
-          {stoppedLine()}
-        </Show>
+        <Show when={props.sandbox}>{roleHeader()}</Show>
         <Show
           when={
             (isRole() || detectedDialogueAvailable()) &&
@@ -1203,33 +1213,29 @@ export function ProjectTerminals(props: {
           class="role-view"
           data-role={isRole() || detectedDialogueAvailable() ? "" : undefined}
           data-managed={managed() ? "" : undefined}
-          data-ended={stoppedRole() ? "" : undefined}
-          data-transcript={transcriptShown() ? "" : undefined}
         >
-          {/* ADE-279: a stopped role's transcript, a drawer over the role;
-              what it covers leaves the keyboard's way while it is open. */}
-          <Show when={transcriptShown()} keyed>
-            {(connected) => {
-              const ended = terminal()!;
-              return (
-                <div class="transcript-drawer" onKeyDown={closeTranscript}>
-                  <TerminalTranscript
-                    id={transcriptId}
-                    terminalId={ended.id}
-                    generation={ended.generation}
-                    client={connected}
-                  />
-                </div>
-              );
-            }}
-          </Show>
-          {/* ADE-266: hidden while the dialogue has the room, so the shown
-              view fills the body; a stopped role has no screen. */}
           <div
             class="role-view-terminal"
-            hidden={managed() || !terminalShown() || stoppedRole()}
+            hidden={!terminalShown()}
             ref={(element) => (screenRegion = element)}
           >
+            {stoppedCard()}
+            <Show when={transcriptShown()} keyed>
+              {(connected) => {
+                const ended = terminal()!;
+                return (
+                  <div class="transcript-drawer" onKeyDown={closeTranscript}>
+                    <TerminalTranscript
+                      id={transcriptId}
+                      terminalId={ended.id}
+                      generation={ended.generation}
+                      client={connected}
+                    />
+                  </div>
+                );
+              }}
+            </Show>
+
             <Show
               when={(() => {
                 const roleId = terminal()?.agent?.role_id;
@@ -1284,7 +1290,6 @@ export function ProjectTerminals(props: {
               <div
                 class="role-view-dialogue"
                 hidden={!dialogueShown()}
-                inert={transcriptShown() ? true : undefined}
                 ref={(element) => (dialogueRegion = element)}
               >
                 <DialoguePane

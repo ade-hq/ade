@@ -36,7 +36,7 @@
   visibility: hidden;
 }
 
-@media (min-width: 44rem) and (hover: hover) and (pointer: fine) {
+@media (min-width: 44rem) {
   .project-tabs {
     --tab-start-cover: var(--touch-target);
     --tab-start-fade: calc(var(--tab-start-cover) + var(--space-3));
@@ -2374,6 +2374,11 @@ textarea.role-input {
     gap: var(--space-1);
     padding-inline: var(--space-3);
   }
+}
+
+/* Keep the edge cue visible and the clipped tab's name out of the fade. */
+.project-tab > [data-clipped] {
+  visibility: hidden;
 }
 
 /* ProjectTabs.tsx marks the sides that have more tabs. */

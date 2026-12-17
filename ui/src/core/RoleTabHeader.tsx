@@ -8,7 +8,8 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
+import { RestartIcon, SwapIcon } from "../team/icons";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -21,7 +22,11 @@ import { Dropdown } from "../shell/Dropdown";
 import {
   ChatIcon,
   ChevronRight,
+  GearIcon,
   MoreIcon,
+  PlusIcon,
+  ShieldIcon,
+  TrashIcon,
   PlayIcon,
   StopIcon,
   UsersIcon,
@@ -30,7 +35,7 @@ import { placeUnder } from "../shell/MoreMenu";
 import {
   LaunchNotice,
   RoleControlLine,
-  RoleSetForm,
+  RoleSetOptions,
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
@@ -197,6 +202,7 @@ export function RoleTabHeader(props: {
   single?: true;
   /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
   onDialog?: () => void;
+  stoppedStartMount?: HTMLDivElement;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
   /**
@@ -644,23 +650,27 @@ export function RoleTabHeader(props: {
     moveReason() ? "replace" : "move";
   const replaceAccountId = createUniqueId();
   const [menu, setMenu] = createSignal<{
-    lead: ReturnType<typeof lead>;
-    busyReason?: string;
-    resumeReason?: string;
-    moveReason?: string;
-    stopReason?: string;
+    resume: boolean;
+    newSession: boolean;
+    replace: boolean;
+    move: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
-  // Keep the action strip and the menu's rows in the same places until close.
-  const shownLead = () => menu()?.lead ?? lead();
+  const closeMenu = () => {
+    setSetForm(false);
+    setMenu(undefined);
+  };
   const menuId = createUniqueId();
   let actionsBox: HTMLDivElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
   let menuPanel: HTMLDivElement | undefined;
-  const closeOptions = () => {
+  let replacePanel: HTMLDivElement | undefined;
+  let setButton: HTMLButtonElement | undefined;
+  let optionsAnchor: HTMLElement | undefined;
+  const closeOptions = (restoreFocus = true) => {
     setPanel(undefined);
     setPending(undefined);
-    menuButton?.focus();
+    if (restoreFocus) optionsAnchor?.focus();
   };
   /** Focuses the field with `id`, else the options' first field. */
   const focusOptions = (id?: string) => {
@@ -671,11 +681,16 @@ export function RoleTabHeader(props: {
       )?.focus(),
     );
   };
-  const toggleOptions = (kind: "replace" | "move", field?: string) => {
+  const toggleOptions = (
+    kind: "replace" | "move",
+    field?: string,
+    anchor: HTMLElement | undefined = menuButton,
+  ) => {
     if (panel() === kind) {
       closeOptions();
       return;
     }
+    optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
     props.controls.clearHandoverError(agent().role_id);
     setPanel(kind);
@@ -711,69 +726,67 @@ export function RoleTabHeader(props: {
   const toggleMenu = () => {
     if (panel()) {
       closeOptions();
-      setMenu(undefined);
       return;
     }
-    setMenu(
-      menuOpen()
-        ? undefined
-        : {
-            lead: lead(),
-            busyReason: busyReason(),
-            resumeReason: resumeReason(),
-            moveReason: moveReason(),
-            stopReason: stopReason(),
-          },
-    );
+    if (menuOpen()) {
+      closeMenu();
+      return;
+    }
+    const available = !busyReason();
+    const running = lead() === "stop";
+    // Keep a row's slot until close if a live update makes it unavailable.
+    setMenu({
+      resume: running && !props.sandbox && !resumeReason(),
+      newSession:
+        available && (running || startsResume()) && !managedFallback(),
+      replace: available,
+      move: !props.sandbox && !moveReason(),
+    });
   };
-  // Review 2, B2: placed as the other «⋯» panels, inside the window and
-  // scrolling inside when it is taller than the room it gets.
   placeUnder(
     menuOpen,
     () => menuButton,
     () => menuPanel,
     { fixedWhileOpen: true },
   );
-  // A press outside «⋯» and its panel closes it.
+  placeUnder(
+    replacing,
+    () => optionsAnchor,
+    () => replacePanel,
+  );
+
+  createEffect(replacing, (open) => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !menuButton?.contains(event.target) &&
+        !optionsAnchor?.contains(event.target) &&
+        !replacePanel?.contains(event.target)
+      )
+        closeOptions(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  });
+
   createEffect(menuOpen, (open) => {
     if (!open) return;
     const away = (event: PointerEvent) => {
       if (
-        !(event.target instanceof Node) ||
-        (!menuButton?.contains(event.target) &&
-          !menuPanel?.contains(event.target))
+        event.target instanceof Node &&
+        !menuButton?.contains(event.target) &&
+        !menuPanel?.contains(event.target)
       )
-        setMenu(undefined);
+        closeMenu();
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   });
-  type Place = "lead" | "menu";
-  /** Any action closes «⋯» first, so its question or form shows. */
   const closeThen = (run: () => void) => () => {
-    setMenu(undefined);
+    closeMenu();
     run();
   };
-  // ADE-183: Resume and New session stay under «⋯» as the two ways to start.
-  const resumeAction = () => (
-    <RoleAction
-      label={text.resume}
-      reason={resumeReason()}
-      openingReason={menu()?.resumeReason}
-      run={closeThen(guarded(text.resume, (at) => relaunch(at, "resume")))}
-    />
-  );
-  const newAction = () => (
-    <RoleAction
-      label={text.newSession}
-      reason={busyReason()}
-      openingReason={menu()?.busyReason}
-      run={closeThen(guarded(text.newSession, (at) => relaunch(at, "new")))}
-    />
-  );
-  // ADE-266 (PM 12:04 a, review B11): while the dialogue's copy of Claude
-  // Code is being fetched, or failed, or the version has no dialogue,
-  // «Запустить» starts the agent in the terminal, as the notice's link.
   const managedFallback = () =>
     props.controls.managedLaunchFor(props.terminal)?.run;
   const managedNoteId = createUniqueId();
@@ -811,24 +824,24 @@ export function RoleTabHeader(props: {
       compact
     />
   );
-  const changeAccount = closeThen(() =>
+  const changeAccount = (
+    event: MouseEvent & { currentTarget: HTMLButtonElement },
+  ) => {
+    closeMenu();
+    const kind = accountPanel();
     toggleOptions(
-      accountPanel(),
-      accountPanel() === "replace" ? replaceAccountId : undefined,
-    ),
-  );
+      kind,
+      kind === "replace" ? replaceAccountId : undefined,
+      event.currentTarget,
+    );
+  };
   const stopLabel = () =>
     props.terminal.return_stop_pending ? text.stopNow : text.stop;
-  const stopAction = (place: Place) => (
+  const stopAction = () => (
     <RoleAction
       label={stopLabel()}
       reason={stopReason()}
-      openingReason={place === "menu" ? menu()?.stopReason : undefined}
-      icon={
-        place === "lead" ? (
-          <StopIcon class="role-action-short-icon" />
-        ) : undefined
-      }
+      icon={<StopIcon class="role-action-short-icon" />}
       run={closeThen(
         guarded(stopLabel(), (at) =>
           props.controls.mutateRole("agent.stop", {
@@ -837,7 +850,7 @@ export function RoleTabHeader(props: {
           }),
         ),
       )}
-      compact={place === "lead"}
+      compact
     />
   );
   const teamReason = createUniqueId();
@@ -872,6 +885,45 @@ export function RoleTabHeader(props: {
   /** ADE-257: the managed Claude launch being prepared, or why it was refused. */
   const versionNote = () => (
     <ManagedLaunchNotice controls={props.controls} terminal={props.terminal} />
+  );
+
+  const confirmation = () => (
+    <Show when={pending()}>
+      {(action) => (
+        <div
+          class="core-confirm"
+          role="group"
+          aria-label={text.confirmRunning}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            if (panel()) closeOptions();
+            else setPending(undefined);
+          }}
+        >
+          <p>
+            {action().label === text.stopNow
+              ? text.returnStopWarning
+              : text.confirmDetail(action().label)}
+          </p>
+          <button
+            type="button"
+            class="danger"
+            ref={(element) => (confirmButton = element)}
+            disabled={Boolean(busyReason())}
+            onClick={() => confirm(action())}
+          >
+            {text.confirmYes(action().label)}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => setPending(undefined)}
+          >
+            {text.cancel}
+          </button>
+        </div>
+      )}
+    </Show>
   );
 
   return (
@@ -952,43 +1004,46 @@ export function RoleTabHeader(props: {
                 </div>
               )}
             </Show>
-            <Show when={!folded() && total()}>
+            <Show when={total()}>
               {(value) => (
-                <div>
+                <div class="role-tab-usage">
                   <dt>{text.usage}</dt>
                   <dd>{value()}</dd>
                 </div>
               )}
             </Show>
           </dl>
-          <Show when={!folded()}>
-            <Show when={control()}>
-              {(current) => <RoleControlLine control={current()} />}
-            </Show>
-            {roleNotes()}
+          <Show when={control()}>
+            {(current) => <RoleControlLine control={current()} />}
           </Show>
+          <Show when={!folded()}>{roleNotes()}</Show>
         </div>
         <div
           class="role-tab-actions"
           ref={(element) => (actionsBox = element)}
           onKeyDown={(event) => {
             if (event.key !== "Escape" || !menuOpen()) return;
-            setMenu(undefined);
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            closeMenu();
             menuButton?.focus();
           }}
           onFocusOut={(event) => {
             const next = event.relatedTarget;
             if (next instanceof Node && !actionsBox?.contains(next))
-              setMenu(undefined);
+              closeMenu();
           }}
         >
           {/* ADE-183: the lead action comes first, then «Диалог» and «⋯». */}
           <div class="role-tab-lead">
             <Switch>
-              <Match when={shownLead() === "stop"}>{stopAction("lead")}</Match>
-              <Match when={shownLead() === "start"}>{startAction()}</Match>
+              <Match when={lead() === "stop"}>{stopAction()}</Match>
+              <Match when={!props.stoppedStartMount}>{startAction()}</Match>
             </Switch>
           </div>
+          <Show when={props.stoppedStartMount} keyed>
+            {(mount) => <Portal mount={mount}>{startAction()}</Portal>}
+          </Show>
           <Show when={props.onDialog}>
             {(open) => <TerminalDialogueButton open={open()} />}
           </Show>
@@ -1012,71 +1067,97 @@ export function RoleTabHeader(props: {
             aria-label={text.more}
             hidden={!menuOpen()}
           >
-            {/* ADE-23b N8: Resume is not promised for the sandbox. */}
-            <Show when={!props.sandbox}>{resumeAction()}</Show>
-            {newAction()}
-            <RoleAction
-              label={strings.handover.menu}
-              reason={busyReason()}
-              openingReason={menu()?.busyReason}
-              run={closeThen(() => toggleOptions("replace"))}
-              expanded={replacing()}
-            />
-            <Show when={!props.sandbox}>
-              <RoleAction
-                label={text.moveAction}
-                reason={moveReason()}
-                openingReason={menu()?.moveReason}
-                run={closeThen(() => toggleOptions("move"))}
-                expanded={moving()}
-              />
-            </Show>
-            <Show when={shownLead() !== "stop"}>{stopAction("menu")}</Show>
-            <Show when={props.single}>
-              <RoleAction
-                label={text.secondRole}
-                reason={strings.terminal.single.secondRole}
-                openingReason={strings.terminal.single.secondRole}
-              />
-            </Show>
-            <Show when={!props.sandbox && control()}>
-              <RoleAction
-                label={strings.control.role.changeSet}
-                run={closeThen(() => setSetForm(!setForm()))}
-                expanded={setForm()}
-              />
-              <RoleAction
-                label={strings.control.recovery.menu}
-                run={closeThen(() => setRecoveryForm(!recoveryForm()))}
-                expanded={recoveryForm()}
-              />
-            </Show>
-            <Show when={!props.sandbox}>
-              <RoleAction
-                label={text.remove}
-                reason={busyReason()}
-                openingReason={menu()?.busyReason}
-                run={closeThen(() => setRemoving(!removing()))}
-                expanded={removing()}
-              />
-            </Show>
-            {/* ADE-266: what the folded line leaves out, under the actions so
-                a change in it never moves a row under the pointer. */}
-            <Show when={folded() && (control() || total())}>
-              <div class="role-tab-menu-facts">
-                <Show when={control()}>
-                  {(current) => <RoleControlLine control={current()} />}
+            <Show when={menu()?.resume || menu()?.newSession}>
+              <div class="role-menu-group">
+                <Show when={menu()?.resume}>
+                  <RoleAction
+                    label={text.restartSession}
+                    icon={<RestartIcon />}
+                    unavailable={lead() !== "stop" || Boolean(resumeReason())}
+                    run={closeThen(
+                      guarded(text.restartSession, (at) =>
+                        relaunch(at, "resume"),
+                      ),
+                    )}
+                  />
                 </Show>
-                <Show when={total()}>
-                  {(value) => (
-                    <dl>
-                      <div>
-                        <dt>{text.usage}</dt>
-                        <dd>{value()}</dd>
-                      </div>
-                    </dl>
+                <Show when={menu()?.newSession}>
+                  <RoleAction
+                    label={text.newSession}
+                    icon={<PlusIcon />}
+                    unavailable={Boolean(busyReason())}
+                    run={closeThen(
+                      guarded(text.newSession, (at) => relaunch(at, "new")),
+                    )}
+                  />
+                </Show>
+              </div>
+            </Show>
+            <Show
+              when={
+                menu()?.replace || menu()?.move || (!props.sandbox && control())
+              }
+            >
+              <div class="role-menu-group">
+                <Show when={menu()?.replace}>
+                  <RoleAction
+                    label={strings.handover.menu}
+                    icon={<SwapIcon />}
+                    unavailable={Boolean(busyReason())}
+                    run={closeThen(() => toggleOptions("replace"))}
+                  />
+                </Show>
+                <Show when={menu()?.move}>
+                  <RoleAction
+                    label={text.moveAction}
+                    icon={<SwapIcon />}
+                    unavailable={Boolean(moveReason())}
+                    run={closeThen(() => toggleOptions("move"))}
+                  />
+                </Show>
+                <Show when={!props.sandbox && control()}>
+                  {(current) => (
+                    <>
+                      <RoleAction
+                        label={strings.control.role.changeSet}
+                        icon={<ShieldIcon />}
+                        buttonRef={(button) => (setButton = button)}
+                        run={() => setSetForm(!setForm())}
+                        expanded={setForm()}
+                      />
+                      <Show when={setForm()}>
+                        <RoleSetOptions
+                          roleId={agent().role_id}
+                          projectId={props.controls.projectId()}
+                          title={props.terminal.title}
+                          current={current().set}
+                          onClose={() => {
+                            setSetForm(false);
+                            onSettled(() => setButton?.focus());
+                          }}
+                        />
+                      </Show>
+                      <RoleAction
+                        label={strings.control.recovery.menu}
+                        icon={<GearIcon />}
+                        run={closeThen(() => setRecoveryForm(!recoveryForm()))}
+                        expanded={recoveryForm()}
+                      />
+                    </>
                   )}
                 </Show>
+              </div>
+            </Show>
+            <Show when={!props.sandbox && menu()?.replace}>
+              <div class="role-menu-group">
+                <RoleAction
+                  label={text.remove}
+                  danger
+                  icon={<TrashIcon />}
+                  unavailable={Boolean(busyReason())}
+                  run={closeThen(() => setRemoving(!removing()))}
+                  expanded={removing()}
+                />
               </div>
             </Show>
           </div>
@@ -1103,20 +1184,6 @@ export function RoleTabHeader(props: {
           </div>
         )}
       </Show>
-      <Show when={setForm() && control()}>
-        {(current) => (
-          <RoleSetForm
-            roleId={props.terminal.agent!.role_id}
-            projectId={props.controls.projectId()}
-            title={props.terminal.title}
-            current={current()}
-            onClose={() => {
-              setSetForm(false);
-              onSettled(() => menuButton?.focus());
-            }}
-          />
-        )}
-      </Show>
       <Show when={recoveryForm() && control()}>
         <RecoveryForm
           roleId={props.terminal.agent!.role_id}
@@ -1129,21 +1196,30 @@ export function RoleTabHeader(props: {
         />
       </Show>
       <Show when={replacing()}>
-        <HandoverPanel
-          terminal={props.terminal}
-          controls={props.controls}
-          sandbox={props.sandbox}
-          blocked={inPanel(
-            () =>
-              busyReason() ?? (pending() ? strings.handover.asking : undefined),
-          )}
-          resumeReason={inPanel(resumeReason)}
-          currentAccount={currentAccount}
-          accountFieldId={replaceAccountId}
-          onClose={closeOptions}
-          onSubmit={replace}
-          ref={(element) => (optionsForm = element)}
-        />
+        <div
+          ref={(element) => (replacePanel = element)}
+          class="role-replace-popover"
+          role="dialog"
+          aria-label={strings.handover.title}
+        >
+          <HandoverPanel
+            terminal={props.terminal}
+            controls={props.controls}
+            sandbox={props.sandbox}
+            blocked={inPanel(
+              () =>
+                busyReason() ??
+                (pending() ? strings.handover.asking : undefined),
+            )}
+            resumeReason={inPanel(resumeReason)}
+            currentAccount={currentAccount}
+            accountFieldId={replaceAccountId}
+            onClose={() => closeOptions()}
+            onSubmit={replace}
+            ref={(element) => (optionsForm = element)}
+          />
+          {confirmation()}
+        </div>
       </Show>
       <Show when={moving()}>
         <form
@@ -1183,7 +1259,7 @@ export function RoleTabHeader(props: {
                 type="button"
                 class="role-options-title"
                 aria-expanded="true"
-                onClick={closeOptions}
+                onClick={() => closeOptions()}
               >
                 {text.moveAction}
               </button>
@@ -1193,7 +1269,7 @@ export function RoleTabHeader(props: {
               class="icon-button quiet"
               title={text.closeOptions}
               aria-label={text.closeOptions}
-              onClick={closeOptions}
+              onClick={() => closeOptions()}
             >
               <span aria-hidden="true">×</span>
             </button>
@@ -1202,6 +1278,7 @@ export function RoleTabHeader(props: {
             <div class="single-agent-field">
               <label for={moveToId}>{text.moveTo}</label>
               <Dropdown
+                anchored
                 id={moveToId}
                 label={text.moveTo}
                 value={moveChoice()}
@@ -1227,7 +1304,7 @@ export function RoleTabHeader(props: {
             >
               {text.moveApply}
             </button>
-            <button type="button" class="quiet" onClick={closeOptions}>
+            <button type="button" class="quiet" onClick={() => closeOptions()}>
               {text.cancel}
             </button>
           </div>
@@ -1279,42 +1356,7 @@ export function RoleTabHeader(props: {
           <ErrorMessage error={error()} texts={handoverErrorText} lineOnly />
         )}
       </Show>
-      <Show when={pending()}>
-        {(action) => (
-          <div
-            class="core-confirm"
-            role="group"
-            aria-label={text.confirmRunning}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
-              if (panel()) closeOptions();
-              else setPending(undefined);
-            }}
-          >
-            <p>
-              {action().label === text.stopNow
-                ? text.returnStopWarning
-                : text.confirmDetail(action().label)}
-            </p>
-            <button
-              type="button"
-              class="danger"
-              ref={(element) => (confirmButton = element)}
-              disabled={Boolean(busyReason())}
-              onClick={() => confirm(action())}
-            >
-              {text.confirmYes(action().label)}
-            </button>
-            <button
-              type="button"
-              class="quiet"
-              onClick={() => setPending(undefined)}
-            >
-              {text.cancel}
-            </button>
-          </div>
-        )}
-      </Show>
+      <Show when={!replacing()}>{confirmation()}</Show>
       <Show when={restarted()}>
         <p class="role-tab-notice" role="status">
           {text.restartedMeanwhile}
@@ -1389,9 +1431,10 @@ export function RoleAction(props: {
   label: string;
   shortLabel?: string;
   reason?: string;
-  /** The reason that sets the menu row's height and width until close. */
-  openingReason?: string;
-  run?: () => void;
+  unavailable?: boolean;
+  danger?: boolean;
+  buttonRef?: (element: HTMLButtonElement) => void;
+  run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
   primary?: boolean;
   expanded?: boolean;
   /** Shown as a button: the reason is its tooltip, read as its description. */
@@ -1409,13 +1452,17 @@ export function RoleAction(props: {
       .filter(Boolean)
       .join(" ") || undefined;
   return (
-    <div class="role-tab-action">
+    <div
+      class="role-tab-action"
+      data-unavailable={props.unavailable ? "" : undefined}
+    >
       <button
         type="button"
-        class={props.primary ? "primary" : "quiet"}
+        ref={(element) => props.buttonRef?.(element)}
+        class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
         title={props.compact ? (props.reason ?? accessibleLabel()) : undefined}
         aria-label={accessibleLabel()}
-        disabled={Boolean(props.reason)}
+        disabled={Boolean(props.reason) || props.unavailable}
         aria-describedby={description()}
         aria-expanded={
           props.expanded === undefined
@@ -1424,19 +1471,14 @@ export function RoleAction(props: {
               ? "true"
               : "false"
         }
-        onClick={() => {
-          if (!props.reason) props.run?.();
-        }}
+        onClick={(event) => props.run?.(event)}
       >
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
       </button>
-      <Show when={props.reason || props.openingReason}>
-        <small
-          class={props.openingReason ? undefined : "visually-hidden"}
-          data-opening-reason={props.openingReason}
-        >
-          <span id={reason}>{props.reason}</span>
+      <Show when={props.reason}>
+        <small id={reason} class="visually-hidden">
+          {props.reason}
         </small>
       </Show>
     </div>

@@ -173,7 +173,7 @@ export function ModelPicker(props: {
   effortName?: string;
   describedBy?: string;
   live?: ReturnType<typeof createModelOptions>;
-  popupAside?: boolean;
+  anchored?: boolean;
   onCustom?: (custom: boolean) => void;
 }) {
   const modelId = createUniqueId();
@@ -291,9 +291,9 @@ export function ModelPicker(props: {
           id={modelId}
           label={text.model}
           describedBy={props.describedBy}
-          popupAside={props.popupAside && !props.live}
           onOpen={props.live?.open}
           footer={props.live ? () => catalog() && footer() : undefined}
+          anchored={props.anchored}
           value={selection()}
           options={[
             {
@@ -351,6 +351,7 @@ export function ModelPicker(props: {
           <Dropdown
             id={effortId}
             label={text.effort}
+            anchored={props.anchored}
             name={props.effortName}
             value={props.effort ?? ""}
             options={[
