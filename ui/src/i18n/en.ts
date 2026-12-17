@@ -5326,7 +5326,7 @@ export const en = {
       terminal: ["terminal", "shell", "console", "tab"],
       start: ["start", "launch", "run"],
       stop: ["stop", "halt", "kill"],
-      restart: ["restart", "relaunch", "new session"],
+      restart: ["restart", "relaunch", "new session", "fresh session"],
       resume: ["resume", "continue"],
       model: ["model", "effort"],
       account: ["account", "switch", "move"],
