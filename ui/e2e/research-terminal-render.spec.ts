@@ -1,13 +1,16 @@
 // ADE-280: shots of the terminal's rendering for the side-by-side comparison
 // with a native terminal (the same sample in foot, captured once on the CI
-// runner while ADE-280 was open). The demo terminal draws research-terminal-render.sample.ts at device pixel ratios 1,
-// 1.25 and 1.5, with the WebGL renderer and with the DOM one it falls back to,
-// and the page at the four window widths. Each test writes what the renderer
-// measured (columns, rows, the cell in CSS and device pixels, the WebGL glyph
-// canvas) to metrics.json beside its shot and prints it to the log, and fails
-// when the renderer is not the one asked for or the glyph canvas would clip or
-// stretch the grid.
+// runner while ADE-280 was open). The demo terminal draws
+// research-terminal-render.sample.ts at device pixel ratios 1, 1.25 and 1.5,
+// with the WebGL renderer and with the DOM one it falls back to, and the page
+// at the four window widths. Each test writes what the renderer measured
+// (columns, rows, the cell in CSS and device pixels, the WebGL glyph canvas,
+// the terminal's font faces) to metrics.json beside its shot and prints it to
+// the log, and fails when the renderer is not the one asked for, the glyph
+// canvas would clip or stretch the grid, or the WebGL renderer draws the Nerd
+// icons as missing-glyph boxes.
 import { writeFile } from "node:fs/promises";
+import { inflateSync } from "node:zlib";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import {
   columns,
@@ -69,8 +72,16 @@ async function measure(page: Page, info: TestInfo, name: string) {
     const box = grid.getBoundingClientRect();
     const glyphBox = glyphs?.getBoundingClientRect();
     const dpr = window.devicePixelRatio;
+    // The bundled faces of the terminal's stack and whether each has loaded.
+    const fonts: string[] = [];
+    document.fonts.forEach((face) => {
+      const family = face.family.replace(/^["']|["']$/g, "");
+      if (/^(JetBrains Mono|ADE Terminal)/.test(family))
+        fonts.push(`${family} ${face.weight} ${face.status}`);
+    });
     return {
       dpr,
+      fonts,
       renderer: screen.getAttribute("data-renderer"),
       cols,
       rows,
@@ -136,6 +147,140 @@ function expectWholeGrid(metrics: Metrics | null) {
     Math.abs(glyphCanvas.cssHeight * dpr - glyphCanvas.height),
     "the glyph canvas is shown at its backing height",
   ).toBeLessThanOrEqual(1);
+}
+
+/** PNG's Paeth predictor: whichever neighbour is nearest left + up - corner. */
+function paeth(left: number, up: number, corner: number) {
+  const guess = left + up - corner;
+  const fromLeft = Math.abs(guess - left);
+  const fromUp = Math.abs(guess - up);
+  const fromCorner = Math.abs(guess - corner);
+  if (fromLeft <= fromUp && fromLeft <= fromCorner) return left;
+  return fromUp <= fromCorner ? up : corner;
+}
+
+/** The pixels of an 8-bit, non-interlaced RGB or RGBA PNG, row by row. */
+function decodePng(png: Buffer) {
+  let at = 8;
+  let width = 0;
+  let height = 0;
+  let header = "";
+  const compressed: Buffer[] = [];
+  while (at < png.length) {
+    const length = png.readUInt32BE(at);
+    const type = png.toString("latin1", at + 4, at + 8);
+    const data = png.subarray(at + 8, at + 8 + length);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      header = [data[8], data[9], data[12]].join(",");
+    } else if (type === "IDAT") compressed.push(data);
+    else if (type === "IEND") break;
+    at += 12 + length;
+  }
+  // Bit depth 8, colour type 2 (RGB) or 6 (RGBA), no interlace.
+  expect(["8,2,0", "8,6,0"], "the screenshot's PNG format").toContain(header);
+  const channels = header === "8,6,0" ? 4 : 3;
+  const raw = inflateSync(Buffer.concat(compressed));
+  const stride = width * channels;
+  const rows = new Uint8Array(height * stride);
+  const byte = (array: Uint8Array, index: number) => array[index] ?? 0;
+  for (let y = 0; y < height; y++) {
+    const filter = byte(raw, y * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const value = byte(raw, y * (stride + 1) + 1 + x);
+      const left = x >= channels ? byte(rows, y * stride + x - channels) : 0;
+      const up = y > 0 ? byte(rows, (y - 1) * stride + x) : 0;
+      const corner =
+        x >= channels && y > 0
+          ? byte(rows, (y - 1) * stride + x - channels)
+          : 0;
+      const predicted = [
+        0,
+        left,
+        up,
+        (left + up) >> 1,
+        paeth(left, up, corner),
+      ][filter];
+      expect(predicted, `PNG filter ${filter}`).toBeDefined();
+      rows[y * stride + x] = (value + (predicted ?? 0)) & 255;
+    }
+  }
+  return { width, height, channels, rows };
+}
+
+// The Nerd icons of the powerline line: folder, Node, branch, Rust, Linux.
+const icons = ["\uf07b", "\ue718", "\uf418", "\ue7a8", "\uf17c"];
+const iconLine = sampleLines.findIndex((line) => line.includes("\uf418"));
+
+/**
+ * The WebGL renderer drew the Nerd icons, not the missing-glyph box. Five
+ * different icons have different shapes, while a face that never loaded leaves
+ * one box in every cell. A cell's ink is its pixels that differ from its most
+ * common colour (the background) by more than 45 % of the cell's strongest
+ * difference, so neither the icons' colours nor their contrast count. Measured
+ * on the hosted shots of ADE-280 (gate 49935141814 and 49893691659): five boxes
+ * overlap pairwise with a median of 0.93 to 1, five drawn icons 0.29 to 0.42.
+ */
+async function expectIconsDrawn(page: Page, metrics: Metrics) {
+  const { deviceCell, rows } = metrics;
+  if (!deviceCell) return;
+  const png = await shot(page.locator(".terminal-screen .xterm-screen"), {
+    animations: "disabled",
+  });
+  const image = decodePng(png);
+  const line = sampleLines[iconLine] ?? "";
+  const row = rows - sampleLines.length + iconLine;
+  const inks = icons.map((icon) => {
+    const col = columns(line.slice(0, line.indexOf(icon)));
+    const pixels: number[][] = [];
+    for (let y = 0; y < deviceCell.height; y++)
+      for (let x = 0; x < deviceCell.width; x++) {
+        const offset =
+          ((row * deviceCell.height + y) * image.width +
+            col * deviceCell.width +
+            x) *
+          image.channels;
+        pixels.push([0, 1, 2].map((c) => image.rows[offset + c] ?? 0));
+      }
+    const counts = new Map<string, number>();
+    for (const pixel of pixels) {
+      const key = pixel.join(",");
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const background = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+    const [r = 0, g = 0, b = 0] = background.split(",").map(Number);
+    const distance = pixels.map(
+      ([pr = 0, pg = 0, pb = 0]) =>
+        Math.abs(pr - r) + Math.abs(pg - g) + Math.abs(pb - b),
+    );
+    const cut = Math.max(48, Math.max(...distance) * 0.45);
+    const ink = new Set<number>();
+    distance.forEach((value, index) => {
+      if (value > cut) ink.add(index);
+    });
+    return { col, ink };
+  });
+  const area = deviceCell.width * deviceCell.height;
+  const found = inks.map(({ col, ink }) => `col ${col}: ${ink.size}/${area}`);
+  for (const { ink } of inks)
+    expect(ink.size, `every icon has ink (${found})`).toBeGreaterThan(
+      area * 0.04,
+    );
+  // How much two cells' ink overlaps, from 0 (none) to 1 (the same shape).
+  const overlaps = inks.flatMap(({ ink: first }, a) =>
+    inks.slice(a + 1).map(({ ink: second }) => {
+      let shared = 0;
+      for (const pixel of first) if (second.has(pixel)) shared++;
+      return shared / (first.size + second.size - shared);
+    }),
+  );
+  overlaps.sort((a, b) => a - b);
+  const median = ((overlaps[4] ?? 1) + (overlaps[5] ?? 1)) / 2;
+  expect(
+    median,
+    `the icons differ in shape, not one missing-glyph box (${found}; overlaps ${overlaps.map((o) => o.toFixed(2))})`,
+  ).toBeLessThan(0.7);
 }
 
 /**
@@ -205,6 +350,8 @@ for (const dpr of [1, 1.25, 1.5]) {
           expect(metrics?.rows ?? 0).toBeGreaterThanOrEqual(sampleLines.length);
           expect(metrics?.cols ?? 0).toBeGreaterThanOrEqual(widest);
           expectWholeGrid(metrics);
+          if (renderer === "webgl" && metrics)
+            await expectIconsDrawn(page, metrics);
 
           if (dpr !== 1 || renderer !== "webgl" || !metrics) return;
           // A selection over three lines of the listing, the pointer left on

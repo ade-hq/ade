@@ -62,6 +62,29 @@ const fontFamily =
 const fontSize = 13.5;
 // One glyph of each bundled font, so all three load before xterm measures.
 const fontSample = "WЖ⠋\uf07b";
+// The bundled faces of the stack, each loaded by itself. In WebKit,
+// `document.fonts.load(stack, text)` left the icon and symbol faces unloaded
+// (JetBrains Mono's face covers every character), and the WebGL renderer kept
+// the missing-glyph boxes it drew first (ADE-280, hosted WebKit shots).
+const terminalFamilies = new Set([
+  "JetBrains Mono",
+  "ADE Terminal Symbols",
+  "ADE Terminal Icons",
+]);
+const isTerminalFace = (face: FontFace) =>
+  terminalFamilies.has(face.family.replace(/^["']|["']$/g, ""));
+
+function loadTerminalFaces() {
+  const loads: Promise<FontFace>[] = [];
+  document.fonts.forEach((face) => {
+    if (isTerminalFace(face)) loads.push(face.load());
+  });
+  return Promise.all([
+    ...loads,
+    document.fonts.load(`${fontSize}px ${fontFamily}`, fontSample),
+    document.fonts.load(`700 ${fontSize}px ${fontFamily}`, fontSample),
+  ]);
+}
 
 export function TerminalView(props: {
   terminalId: string;
@@ -456,9 +479,16 @@ export function TerminalView(props: {
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(host);
     window.addEventListener("resize", scheduleFit);
+    // The WebGL renderer keeps each glyph it has drawn; one drawn before its
+    // face arrived stays a fallback box until the atlas is rebuilt.
+    const onFontsLoaded = (event: FontFaceSetLoadEvent) => {
+      if (event.fontfaces.some(isTerminalFace)) terminal.clearTextureAtlas();
+    };
+    document.fonts.addEventListener("loadingdone", onFontsLoaded);
     setMounted({ terminal, scheduleFit });
     return () => {
       disposed = true;
+      document.fonts.removeEventListener("loadingdone", onFontsLoaded);
       terminal.textarea?.removeEventListener("focus", onFocus);
       host.removeEventListener("pointerdown", onFocus, true);
       cancelAnimationFrame(resizeFrame);
@@ -591,10 +621,7 @@ export function TerminalView(props: {
     // xterm measures the cell when it opens and keeps each glyph it draws.
     // Load its fonts, bold too, first so a later font swap cannot change the
     // fitted grid halfway through a resize or leave a fallback glyph drawn.
-    void Promise.all([
-      document.fonts.load(`${fontSize}px ${fontFamily}`, fontSample),
-      document.fonts.load(`700 ${fontSize}px ${fontFamily}`, fontSample),
-    ]).then(start, start);
+    void loadTerminalFaces().then(start, start);
     return () => {
       cancelled = true;
       dispose?.();
