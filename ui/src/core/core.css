@@ -901,13 +901,10 @@
   white-space: nowrap;
 }
 
-.role-tab-header[data-folded] .role-tab-facts > div + div::before {
-  content: "·";
-  color: var(--text-muted);
-}
-
-.role-tab-header[data-folded] .role-tab-usage {
-  flex-wrap: wrap;
+.role-tab-header[data-folded] .role-tab-facts > div {
+  max-inline-size: 100%;
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 .role-tab-header[data-folded] .role-tab-facts dd {

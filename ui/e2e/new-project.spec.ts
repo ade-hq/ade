@@ -2244,7 +2244,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(model).toHaveText("Claude Opus");
+  await expect(model).toHaveText("Claude Opus 5.5");
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(

@@ -1315,6 +1315,7 @@ export type Projects_run_result = {
   exit_code: number | null;
   signal: string | null;
   finished_at: number | null;
+  duration_ms?: number;
   start_error: string | null;
   delivery: "none" | "queued" | "delivered" | "offline" | "failed";
   recipient: Projects_run_agent | null;

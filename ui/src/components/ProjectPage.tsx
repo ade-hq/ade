@@ -131,7 +131,15 @@ export function ProjectPage(props: {
               <ProjectRunButton
                 run={run}
                 edit={() => tabs.select("settings")}
-                openTerminal={openTerminal}
+                openTerminal={(id) => openTerminal(id, "terminal")}
+                outputHref={(id) => {
+                  const url = new URL(
+                    props.navigation.href(projectId, "terminals"),
+                    location.href,
+                  );
+                  url.searchParams.set("terminal", id);
+                  return url.pathname + url.search;
+                }}
                 openAgent={(id) => {
                   if (single()) tabs.select("overview");
                   else if (id && openTeam) openTeam({ kind: "agent", id });

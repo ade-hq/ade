@@ -154,6 +154,10 @@
             }
           ]
         },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
         "start_error": {
           "anyOf": [
             {
