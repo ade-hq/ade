@@ -21,6 +21,8 @@ import { ClientMark } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon } from "../shell/icons";
+import { submittedAt } from "../terminal/submitted";
+import { awaitsFirstMessage } from "../data/projects-source";
 import { strings } from "../strings";
 import {
   agentClients,
@@ -782,6 +784,25 @@ export function ProjectTerminals(props: {
     </div>
   );
 
+  /** The selected role's header; on the tabs' line outside the sandbox. */
+  const roleHeader = () => (
+    <Show when={terminal()?.agent && terminal()?.id} keyed>
+      {(id) => {
+        const activeAtMount = terminal()!;
+        return (
+          <RoleTabHeader
+            terminal={terminal()?.id === id ? terminal()! : activeAtMount}
+            controls={props.controls}
+            sandbox={props.sandbox}
+            folded={!props.sandbox}
+            onDialog={props.sandbox || managed() ? undefined : showDialogue}
+            onScreen={managed() ? undefined : showScreen}
+          />
+        );
+      }}
+    </Show>
+  );
+
   return (
     <section class="project-terminals" aria-labelledby={heading}>
       {/* ADE-266: the selected project tab already names the page. */}
@@ -851,21 +872,16 @@ export function ProjectTerminals(props: {
           </For>
         </div>
       </Show>
-      <div
-        class="terminal-panel"
-        id={panelId}
-        role={props.sandbox ? undefined : "tabpanel"}
-        aria-labelledby={
-          !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
-        }
-        data-role={isRole() ? "" : undefined}
-        data-managed={managed() ? "" : undefined}
-      >
-        <Show when={!props.sandbox && terminal()}>
+      {/* ADE-266: one line above the screen: the new-terminal controls, the
+          tabs and the selected agent's header. The tabs stay the same nodes
+          whichever terminal is selected, and come before the panel they
+          control. */}
+      <Show when={!props.sandbox && Boolean(terminal())}>
+        <div class="terminal-head" data-role={isRole() ? "" : undefined}>
           {newBar()}
-          <Show when={!terminal()?.agent}>
-            <div class="terminal-tabs-row">
-              {tabList()}
+          <div class="terminal-tabs-row">
+            {tabList()}
+            <Show when={!isRole()}>
               <div class="terminal-tab-actions">
                 <Show when={props.controls.accounts()} keyed>
                   {(accounts) => (
@@ -902,24 +918,20 @@ export function ProjectTerminals(props: {
                   {text.close}
                 </button>
               </div>
-            </div>
-          </Show>
-        </Show>
-        <Show when={terminal()?.agent && terminal()?.id} keyed>
-          {(id) => {
-            const activeAtMount = terminal()!;
-            return (
-              <RoleTabHeader
-                terminal={terminal()?.id === id ? terminal()! : activeAtMount}
-                controls={props.controls}
-                sandbox={props.sandbox}
-                onDialog={props.sandbox || managed() ? undefined : showDialogue}
-                onScreen={managed() ? undefined : showScreen}
-                tabs={props.sandbox ? undefined : tabList}
-              />
-            );
-          }}
-        </Show>
+            </Show>
+          </div>
+          {roleHeader()}
+        </div>
+      </Show>
+      <div
+        class="terminal-panel"
+        id={panelId}
+        role={props.sandbox ? undefined : "tabpanel"}
+        aria-labelledby={
+          !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
+        }
+      >
+        <Show when={props.sandbox}>{roleHeader()}</Show>
         <Show when={isRole() && !managed() && !props.sandbox && client()}>
           <div
             class="role-views"
@@ -1029,6 +1041,12 @@ export function ProjectTerminals(props: {
                 <DialoguePane
                   client={client}
                   terminalId={() => current().id}
+                  firstMessage={() => {
+                    const tab = current();
+                    return awaitsFirstMessage(tab)
+                      ? { sentAt: submittedAt(tab.id, tab.generation) }
+                      : undefined;
+                  }}
                   stopped={
                     current().state === "exited" || current().state === "lost"
                   }

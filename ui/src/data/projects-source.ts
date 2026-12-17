@@ -54,16 +54,24 @@ export interface ProjectAgent {
 }
 
 /**
- * ADE-266 (after ADE-265): a running role whose client reports through hooks
- * that run only with the first message. Until then its state is unknown and
- * its session pending; every place that names the state says it the same way.
+ * ADE-266 (after ADE-265): a running Codex role whose hooks are in place and
+ * whose session waits for the first message, the turn that runs them. A hooks
+ * or launch problem keeps its own notice: a message cannot fix it. Every place
+ * that names the role's state says this the same way.
  */
 export function awaitsFirstMessage(terminal: Common_Terminal): boolean {
   const agent = terminal.agent;
   return (
     terminal.state === "running" &&
-    agent?.state === "unknown" &&
-    agent.session.verification === "pending"
+    agent?.client === "codex" &&
+    agent.state === "unknown" &&
+    agent.session.verification === "pending" &&
+    !agent.notes.some(
+      (note) =>
+        note === "hooks_pending" ||
+        note === "hooks_disabled" ||
+        note === "launch_shape",
+    )
   );
 }
 

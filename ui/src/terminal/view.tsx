@@ -19,6 +19,7 @@ import { TerminalAttachment } from "./attachment";
 import { terminalOutput, type TerminalOutputAction } from "./output";
 import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
+import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { MIN_FONT_SIZE, wantedAtBase } from "./size";
 import { terminalTheme } from "./theme";
@@ -441,7 +442,18 @@ export function TerminalView(props: {
     });
     function send(bytes: Uint8Array) {
       if (props.ended) return;
-      void attachment?.input(bytes).catch(() => setInputError(true));
+      void attachment
+        ?.input(bytes)
+        .then(() => {
+          // A role's first message links a Codex session (ADE-266).
+          if (
+            props.role &&
+            props.generation !== undefined &&
+            bytes.includes(13)
+          )
+            noteSubmitted(props.terminalId, props.generation);
+        })
+        .catch(() => setInputError(true));
     }
     const input = terminal.onData((data) => {
       // The core owns terminal replies. While switching, mouse coordinates
@@ -652,10 +664,10 @@ export function TerminalView(props: {
         class="terminal-display"
         data-actions={actionsOpen() ? "open" : undefined}
       >
-        {/* ADE-266: the connection and the output actions float over the
-            screen's top corner instead of taking a row above it. The chip
-            shows only when the view is not attached; the keys are the bar's
-            tooltip and the input's description. */}
+        {/* ADE-266: the connection and the output actions are a short row
+            at the screen's end edge, so nothing covers the terminal's text.
+            The chip shows only when the view is not attached; the keys are
+            the bar's tooltip and the input's description. */}
         <div
           class="terminal-toolbar"
           data-state={ended() ? "ended" : status()}
