@@ -103,12 +103,15 @@ impl Service {
                     .map(|rate| rate.micros_per_mtok.output),
                 id,
                 efforts,
+                display_name: None,
             })
             .collect();
         let efforts = args.client.definition().capabilities.effort_options;
         Ok(ModelOptionsResult {
             default_model,
             models,
+            catalog: None,
+            refresh_throttled: None,
             efforts: efforts.iter().map(|level| (*level).to_owned()).collect(),
         })
     }
@@ -147,7 +150,7 @@ fn codex_models(path: &Path, kind: AccountKind) -> Vec<(String, Option<Vec<Strin
         .collect()
 }
 
-fn valid_effort(value: &str) -> bool {
+pub(super) fn valid_effort(value: &str) -> bool {
     value.len() <= 32
         && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && value.bytes().all(|byte| {
@@ -155,7 +158,7 @@ fn valid_effort(value: &str) -> bool {
         })
 }
 
-fn model_id(value: &str) -> Option<String> {
+pub(super) fn model_id(value: &str) -> Option<String> {
     (value.len() <= 200
         && value
             .as_bytes()
@@ -167,7 +170,7 @@ fn model_id(value: &str) -> Option<String> {
     .then(|| value.to_owned())
 }
 
-fn read(path: &Path) -> Option<String> {
+pub(super) fn read(path: &Path) -> Option<String> {
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
     if !path.metadata().ok()?.is_file() {
         return None;
@@ -181,7 +184,7 @@ fn read(path: &Path) -> Option<String> {
     (bytes as u64 <= MAX_BYTES).then_some(text)
 }
 
-fn json(path: &Path, comments: bool) -> Option<Value> {
+pub(super) fn json(path: &Path, comments: bool) -> Option<Value> {
     let text = read(path)?;
     let text = if comments {
         crate::agents::qwen::strip_comments(&text)

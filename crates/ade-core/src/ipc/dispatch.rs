@@ -123,6 +123,7 @@ impl Call {
                 | Request::AccountProbeHome(_)
                 | Request::AccountResolve(_)
                 | Request::AccountModelOptions(_)
+                | Request::AccountModelOptionsRefresh(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
                 | Request::AccountImportPreview(_)
@@ -243,42 +244,47 @@ impl Service {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let decoded = self
-            .decoder
-            .requests
-            .decode_with_extensions(
-                message,
-                agents,
-                accounts,
-                create_project,
-                usage,
-                (control, tasks),
-            )
-            .and_then(|request| {
-                if !sandbox
-                    && matches!(
-                        request,
-                        Request::SandboxCreate(_) | Request::SandboxRemove(_)
-                    )
-                {
-                    return Err(DecodeError::UnknownOp { id, op: op.clone() });
-                }
-                if let Request::EventsSubscribe(call) = &request
-                    && let Some(index) = call.args.topics.iter().position(|topic| {
-                        (*topic == Topic::Roles && !agents)
-                            || (*topic == Topic::Accounts && !accounts)
-                            || (*topic == Topic::Usage && !usage)
-                            || (*topic == Topic::Control && !control)
-                            || (*topic == Topic::Tasks && !tasks)
-                    })
-                {
-                    return Err(DecodeError::InvalidArgument {
-                        id,
-                        pointer: format!("/args/topics/{index}"),
-                    });
-                }
-                Ok(request)
-            });
+        let decoded = if op == crate::wire::accounts::MODEL_CATALOG_REFRESH
+            && !features.account_model_catalog
+        {
+            Err(DecodeError::UnknownOp { id, op: op.clone() })
+        } else {
+            self.decoder
+                .requests
+                .decode_with_extensions(
+                    message,
+                    agents,
+                    accounts,
+                    create_project,
+                    usage,
+                    (control, tasks),
+                )
+                .and_then(|request| {
+                    if !sandbox
+                        && matches!(
+                            request,
+                            Request::SandboxCreate(_) | Request::SandboxRemove(_)
+                        )
+                    {
+                        return Err(DecodeError::UnknownOp { id, op: op.clone() });
+                    }
+                    if let Request::EventsSubscribe(call) = &request
+                        && let Some(index) = call.args.topics.iter().position(|topic| {
+                            (*topic == Topic::Roles && !agents)
+                                || (*topic == Topic::Accounts && !accounts)
+                                || (*topic == Topic::Usage && !usage)
+                                || (*topic == Topic::Control && !control)
+                                || (*topic == Topic::Tasks && !tasks)
+                        })
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: format!("/args/topics/{index}"),
+                        });
+                    }
+                    Ok(request)
+                })
+        };
         if matches!(decoded, Err(DecodeError::BadFrame)) {
             return Err(Fault::BadFrame("syntax"));
         }
@@ -991,7 +997,16 @@ impl Service {
             Request::AccountClientIcons(_) => object(ClientIconsResult {
                 icons: self.client_icons.clone(),
             }),
-            Request::AccountModelOptions(call) => object(self.account_model_options(&call.args)?),
+            Request::AccountModelOptions(request) => {
+                if call.features.account_model_catalog {
+                    object(self.read_model_catalog(&request.args)?)
+                } else {
+                    object(self.account_model_options(&request.args)?)
+                }
+            }
+            Request::AccountModelOptionsRefresh(call) => {
+                object(self.refresh_model_catalog(principal, &call.args)?)
+            }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
                 object(self.check_sign_in(&call.args.account_id, Some(principal))?)

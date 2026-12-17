@@ -193,7 +193,8 @@ impl Service {
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
         let changed = row.account.sign_in.state != sign_in.state
-            || row.account.sign_in.identity != sign_in.identity;
+            || row.account.sign_in.identity != sign_in.identity
+            || row.account.sign_in.method != sign_in.method;
         row.account.sign_in = sign_in;
         // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
         // owner's `none`: the file says the opposite of what that answer assumed.
@@ -224,6 +225,9 @@ impl Service {
         store
             .change_accounts(&[Change::PutAccount(&row)])
             .map_err(store_error)?;
+        if changed {
+            self.accounts.model_catalogs.unbind_api(&row.account.id);
+        }
         Ok(AccountResult {
             account: self.publish_account(row, false),
         })

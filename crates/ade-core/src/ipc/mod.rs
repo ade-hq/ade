@@ -342,6 +342,7 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 struct Features {
     agents: bool,
     accounts: bool,
+    account_model_catalog: bool,
     create_project: bool,
     usage: bool,
     control: bool,
@@ -355,6 +356,8 @@ impl Features {
         Self {
             agents: has(crate::wire::agents::FEATURE),
             accounts: has(crate::wire::accounts::FEATURE),
+            account_model_catalog: has(crate::wire::accounts::FEATURE)
+                && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
@@ -369,6 +372,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
     let Features {
         agents,
         accounts,
+        account_model_catalog,
         create_project,
         usage,
         tasks,
@@ -419,7 +423,9 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     )
             })
             .chain(usage_ops)
-            .chain(account_ops)
+            .chain(account_ops.iter().filter(|op| {
+                account_model_catalog || **op != crate::wire::accounts::MODEL_CATALOG_REFRESH
+            }))
             .chain(agent_ops)
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| task_phone_op(op)))
@@ -462,6 +468,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && (principal.set.is_some() || principal.via == AuthScheme::Peer));
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
+    let account_model_catalog = requested.account_model_catalog && accounts && owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -481,6 +488,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .then(|| crate::wire::agents::FEATURE.to_owned())
             .into_iter()
             .chain(accounts.then(|| crate::wire::accounts::FEATURE.to_owned()))
+            .chain(
+                account_model_catalog
+                    .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
+            )
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
@@ -494,6 +505,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             Features {
                 agents,
                 accounts,
+                account_model_catalog,
                 create_project,
                 usage,
                 tasks,

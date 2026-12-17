@@ -25,6 +25,8 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
+pub(crate) const MODEL_CATALOG_FEATURE: &str = "account_model_catalog";
+pub(crate) const MODEL_CATALOG_REFRESH: &str = "account.model_options_refresh";
 pub(crate) const OPS: &[&str] = &[
     "account.detect",
     "account.probe_home",
@@ -42,6 +44,7 @@ pub(crate) const OPS: &[&str] = &[
     "account.sign_in",
     "account.resolve",
     "account.model_options",
+    MODEL_CATALOG_REFRESH,
     "account.project.get",
     "account.project.set",
     "account.move",
@@ -739,6 +742,8 @@ pub struct AccountModelOption {
     pub id: String,
     pub output_micros_per_mtok: Option<u64>,
     pub efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -746,7 +751,53 @@ pub struct ModelOptionsResult {
     pub default_model: Option<String>,
     pub models: Vec<AccountModelOption>,
     pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<ModelCatalog>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_throttled: Option<bool>,
 }
+
+wire_enum!(ModelCatalogSource {
+    VendorApi,
+    VendorClient,
+    VendorCache,
+    Configured,
+    AdeBuiltin
+});
+wire_enum!(ModelCatalogStatus {
+    Ready,
+    Stale,
+    Offline,
+    Unavailable
+});
+wire_enum!(ModelCatalogError {
+    Offline,
+    Timeout,
+    RateLimited,
+    AuthRequired,
+    AccessDenied,
+    Unsupported,
+    InvalidCatalog,
+    SourceFailed
+});
+wire_enum!(ModelRefreshMode { IfStale, Force });
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCatalog {
+    pub account_id: Option<Uuid7>,
+    pub account_kind: Option<AccountKind>,
+    pub source: Option<ModelCatalogSource>,
+    pub fetched_at: Option<Timestamp>,
+    pub stale_at: Option<Timestamp>,
+    pub published_on: Option<String>,
+    pub refreshable: bool,
+    pub status: ModelCatalogStatus,
+    pub error: Option<ModelCatalogError>,
+}
+
+args!(ModelOptionsRefreshArgs {
+    account_id: Uuid7, client: AccountClient, mode: ModelRefreshMode
+} optional {});
 
 args!(ResolveArgs { client: AccountClient } optional {
     account_id: Uuid7, role_id: Uuid7, project_id: Uuid7,
