@@ -8,6 +8,7 @@ const labels = {
     duration: "за 3 мин 12 с",
     settings: "Настройки",
     palette: "Палитра команд",
+    commands: "Команды",
     language: "Язык",
     menu: "Меню",
     projects: "Проекты",
@@ -19,6 +20,7 @@ const labels = {
     duration: "in 3 min 12 sec",
     settings: "Settings",
     palette: "Command palette",
+    commands: "Commands",
     language: "Language",
     menu: "Menu",
     projects: "Projects",
@@ -61,6 +63,11 @@ for (const language of ["ru", "en"] as const) {
           .getByRole("button", { name: text.palette, exact: true })
           .click();
         const palette = page.getByRole("dialog", { name: text.palette });
+        // ADE-281: the empty palette shows recent items and «Здесь»; the
+        // «Команды» chip lists the sections.
+        await palette
+          .getByRole("button", { name: text.commands, exact: true })
+          .click();
         await expect(
           palette.getByRole("option", { name: text.projects, exact: true }),
         ).toBeVisible();
@@ -183,11 +190,11 @@ test.describe("command navigation and saved registries", () => {
     await page.keyboard.press("Control+K");
     const input = page.getByRole("combobox", { name: "Search and commands" });
     await expect(input).toBeFocused({ timeout: 2000 });
-    await input.fill("settings");
+    await input.fill("tings");
     // The section comes first; its pages follow under «Settings».
-    await expect(page.getByRole("option", { selected: true })).toHaveText(
-      "Settings",
-    );
+    await expect(
+      page.getByRole("option", { selected: true }),
+    ).toHaveAccessibleName("Settings");
     await input.press("Enter");
     await expect(
       page.getByRole("dialog", { name: "Command palette" }),
@@ -233,8 +240,9 @@ test.describe("command navigation and saved registries", () => {
       "Projects",
     ]);
 
-    // ADE-281: the palette lists the sections in the rail's order; the
-    // palette layout key of before is no longer read.
+    // ADE-281 retired the palette layout key of before: the palette ignores
+    // it, so the sections follow the saved rail, Resources included, and
+    // «New project» stays.
     await page.keyboard.press("Control+K");
     const palette = page.getByRole("dialog", { name: "Command palette" });
     await palette
@@ -252,6 +260,9 @@ test.describe("command navigation and saved registries", () => {
       "Local models",
       "Projects",
     ]);
+    await expect(
+      palette.getByRole("option", { name: "New project", exact: true }),
+    ).toHaveCount(1);
   });
 
   test("the UI applies saved registry order and ignores missing entries", async ({
