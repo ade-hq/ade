@@ -260,7 +260,10 @@ pub struct AccountLimitGate {
 
 wire_enum!(LimitGateKind {
     Ceiling,
-    ProjectShare
+    ProjectShare,
+    FiveHourShare,
+    OverflowMaximum,
+    VendorLimit
 });
 
 /// The gate that stopped a role's generation at the end of its turn, as the
@@ -280,6 +283,31 @@ pub struct AccountProjectShare {
     #[serde(flatten)]
     pub gate: AccountLimitGate,
 }
+
+/// A managed entry's gate and, for a share, the vendor total in the same window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPlanGate {
+    pub kind: LimitGateKind,
+    pub limit_percent: Option<u8>,
+    pub gate: AccountLimitGate,
+    pub vendor_percent: Option<u8>,
+}
+
+/// Stored account evidence for one row of the plan in Settings and Usage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPlanLimits {
+    pub account_id: Uuid7,
+    pub gates: Vec<AccountPlanGate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<AccountPlanUnavailable>,
+}
+
+wire_enum!(AccountPlanUnavailable {
+    Removed,
+    SignedOut,
+    Expired,
+    Metered
+});
 
 impl Account {
     pub fn is_metered(&self) -> bool {
@@ -477,6 +505,9 @@ pub struct AccountProjectResult {
     /// Only `account.project.get` computes the project's current shares (4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shares: Option<Vec<AccountProjectShare>>,
+    /// Present for managed projects, in primary then overflow order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_limits: Option<Vec<AccountPlanLimits>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

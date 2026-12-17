@@ -2095,6 +2095,7 @@ export type Common_account_project_get_args = {
 export type Common_account_project_get_result = {
   settings: Common_AccountProjectSettings;
   shares?: Common_AccountProjectShare[];
+  plan_limits?: Common_AccountPlanLimits[];
 };
 
 export type Common_account_project_set_args = {
@@ -3905,6 +3906,12 @@ export type Common_AccountProjectShare = {
   resets_at: Common_Timestamp | null;
 };
 
+export type Common_AccountPlanLimits = {
+  account_id: Common_Uuid7;
+  gates: Common_AccountPlanGate[];
+  unavailable?: "removed" | "signed_out" | "expired" | "metered";
+};
+
 export type Common_AccountProjectEntry = {
   account_id: Common_Uuid7;
   client?: Common_AccountClient;
@@ -5192,7 +5199,12 @@ export type Common_AdapterNote =
   | "managed_dialogue";
 
 export type Common_AccountGateStop = {
-  gate: "ceiling" | "project_share";
+  gate:
+    | "ceiling"
+    | "project_share"
+    | "five_hour_share"
+    | "overflow_maximum"
+    | "vendor_limit";
   limit_percent: number;
   percent: number | null;
   window: string | null;
@@ -5533,6 +5545,18 @@ export type Common_AccountLimitWindow = {
   reached: boolean;
 };
 
+export type Common_AccountPlanGate = {
+  kind:
+    | "ceiling"
+    | "project_share"
+    | "five_hour_share"
+    | "overflow_maximum"
+    | "vendor_limit";
+  limit_percent: number | null;
+  gate: Common_AccountLimitGate;
+  vendor_percent: number | null;
+};
+
 export type Common_AccountSpendCap = {
   amount_minor: number;
   currency: string;
@@ -5614,6 +5638,7 @@ export type Common_UsageLimitsProject = {
   name: string;
   relations: ("allowed" | "bound" | "saved" | "used")[];
   share?: Common_UsageLimitShare;
+  plan_limits?: Common_AccountPlanLimits;
   spend_cap?: Common_AccountSpendCap;
 };
 
@@ -6032,6 +6057,10 @@ export type Common_TaskSameMaker = {
       | "ceiling_unknown"
       | "share_reached"
       | "share_unknown"
+      | "overflow_maximum_exceeded"
+      | "overflow_maximum_unknown"
+      | "vendor_limit_reached"
+      | "vendor_limit_unknown"
       | "limit_reached"
       | "needs_approval";
     until: Common_Timestamp | null;
@@ -6468,7 +6497,8 @@ export type Common_AdapterHandoverResumeReason =
   | "metered"
   | "reading_full"
   | "ceiling_reached"
-  | "share_reached";
+  | "share_reached"
+  | "overflow_maximum_exceeded";
 
 export type Common_AccountInstallNote =
   | "alibaba_bucket"

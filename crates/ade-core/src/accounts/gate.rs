@@ -5,6 +5,8 @@
 
 use serde_json::{Number, json};
 
+pub(crate) mod managed;
+
 use super::{Result, get, store_error};
 use crate::{
     ipc::error,
@@ -13,24 +15,19 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountGateStop, AccountKind, AccountLimitGate, AccountLimitReading,
-            AccountLimitWindow, AccountProjectShare, LimitGateKind, LimitGateState, LimitVerdict,
+            AccountLimitWindow, AccountProjectShare, LimitGateState, LimitVerdict,
             parse_limit_timestamp,
         },
         common::{Error, ErrorCode},
         projects::ProjectOrigin,
+        usage::UsageWindowClass,
     },
 };
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
 
-/// The gates every start and every running generation passes, in order.
-/// Team shares (vision 35) join this list as a third kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GateKind {
-    Ceiling,
-    ProjectShare,
-}
+pub(crate) use crate::wire::accounts::LimitGateKind as GateKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Check {
@@ -45,8 +42,18 @@ impl Check {
         match (self.kind, self.gate.state) {
             (GateKind::Ceiling, LimitGateState::At) => Some("ceiling_reached"),
             (GateKind::Ceiling, LimitGateState::Unknown) => Some("ceiling_unknown"),
-            (GateKind::ProjectShare, LimitGateState::At) => Some("share_reached"),
-            (GateKind::ProjectShare, LimitGateState::Unknown) => Some("share_unknown"),
+            (GateKind::ProjectShare | GateKind::FiveHourShare, LimitGateState::At) => {
+                Some("share_reached")
+            }
+            (GateKind::ProjectShare | GateKind::FiveHourShare, LimitGateState::Unknown) => {
+                Some("share_unknown")
+            }
+            (GateKind::OverflowMaximum, LimitGateState::At) => Some("overflow_maximum_exceeded"),
+            (GateKind::OverflowMaximum, LimitGateState::Unknown) => {
+                Some("overflow_maximum_unknown")
+            }
+            (GateKind::VendorLimit, LimitGateState::At) => Some("vendor_limit_reached"),
+            (GateKind::VendorLimit, LimitGateState::Unknown) => Some("vendor_limit_unknown"),
             _ => None,
         }
     }
@@ -78,6 +85,10 @@ impl Check {
                     "The account's limits are unknown, so its ceiling cannot be checked"
                 }
                 "share_reached" => "The project reached its share of this subscription",
+                "overflow_maximum_exceeded" => "The account exceeded the plan's overflow maximum",
+                "overflow_maximum_unknown" => "The account's overflow window is unavailable",
+                "vendor_limit_reached" => "The account reached its vendor limit",
+                "vendor_limit_unknown" => "The account's current vendor limit is unknown",
                 _ => "The account's limits are unknown, so the project's share cannot be checked",
             },
             false,
@@ -88,10 +99,7 @@ impl Check {
     /// The stop as the generation's binding records it for the role header.
     pub(crate) fn stop_record(&self) -> AccountGateStop {
         AccountGateStop {
-            gate: match self.kind {
-                GateKind::Ceiling => LimitGateKind::Ceiling,
-                GateKind::ProjectShare => LimitGateKind::ProjectShare,
-            },
+            gate: self.kind,
             limit_percent: self.limit,
             percent: self.gate.percent,
             window: self.gate.window.clone(),
@@ -106,10 +114,17 @@ impl Check {
                 "Stopped at the end of its turn: {label} reached its {}% ceiling",
                 self.limit
             ),
-            GateKind::ProjectShare => format!(
+            GateKind::ProjectShare | GateKind::FiveHourShare => format!(
                 "Stopped at the end of its turn: the project reached its {}% share of {label}",
                 self.limit
             ),
+            GateKind::OverflowMaximum => format!(
+                "Stopped at the end of its turn: {label} exceeded the {}% overflow maximum",
+                self.limit
+            ),
+            GateKind::VendorLimit => {
+                format!("Stopped at the end of its turn: {label} reached its vendor limit")
+            }
         }
     }
 }
@@ -140,6 +155,15 @@ pub(crate) fn length_ms(window: &AccountLimitWindow) -> Option<i64> {
         },
     };
     minutes.checked_mul(MINUTE_MS)
+}
+
+/// Classify the normalized windows using the same names and lengths as the gates.
+pub(crate) fn window_class(window: &AccountLimitWindow) -> UsageWindowClass {
+    match length_ms(window) {
+        Some(18_000_000) => UsageWindowClass::FiveHour,
+        Some(604_800_000) => UsageWindowClass::Week,
+        _ => UsageWindowClass::Other,
+    }
 }
 
 fn percent(window: &AccountLimitWindow) -> Option<f64> {
@@ -173,7 +197,11 @@ fn windows(reading: Option<&AccountLimitReading>, at: i64) -> Windows<'_> {
             }
             None => None,
         };
-        let end = reset.or_else(|| read_at.zip(length).map(|(read, length)| read + length));
+        let end = reset.or_else(|| {
+            read_at
+                .zip(length)
+                .and_then(|(read, length)| read.checked_add(length))
+        });
         if end.is_some_and(|end| end <= at) {
             continue;
         }
@@ -181,7 +209,7 @@ fn windows(reading: Option<&AccountLimitReading>, at: i64) -> Windows<'_> {
         unknown |= used.is_none();
         // Without a reset time the window may have started a whole length
         // before the reading (accounts.md 4.4).
-        let start = length.and_then(|length| reset.or(read_at).map(|from| from - length));
+        let start = length.and_then(|length| reset.or(read_at)?.checked_sub(length));
         current.push(Current {
             window,
             used,
@@ -305,20 +333,8 @@ pub(crate) fn share(
             unknown = true;
             continue;
         };
-        // The bucket hour that holds the start counts whole for this project
-        // and not at all for the others, so the share errs high: a project
-        // may stop early, never late.
-        let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
-        let others_from = if hour == start { hour } else { hour + HOUR_MS };
-        let (project, others) = usage(hour, others_from)?;
-        let (project, all) = match project.saturating_add(others) {
-            0 => (1.0, 1.0),
-            all => (project as f64, all as f64),
-        };
-        let value = used * project / all;
-        if let Some(limit) = limit
-            && used * project >= f64::from(limit) * all
-        {
+        let (value, reached) = attributed_share(used, start, limit, usage)?;
+        if reached {
             at_share.push((window, value));
         }
         shares.push((window, value));
@@ -340,6 +356,28 @@ pub(crate) fn share(
         LimitGateState::None
     };
     Ok(largest(shares.into_iter(), state))
+}
+
+fn attributed_share(
+    used: f64,
+    start: i64,
+    limit: Option<u8>,
+    usage: &mut Usage<'_>,
+) -> std::result::Result<(f64, bool), StoreError> {
+    // The boundary bucket counts whole for this project and only counts for
+    // others when it starts exactly on the window boundary.
+    let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
+    let others_from = if hour == start { hour } else { hour + HOUR_MS };
+    let (project, others) = usage(hour, others_from)?;
+    let (project, all) = match project.saturating_add(others) {
+        0 => (1.0, 1.0),
+        all => (project as f64, all as f64),
+    };
+    let attributed = used * project;
+    Ok((
+        attributed / all,
+        limit.is_some_and(|limit| attributed >= f64::from(limit) * all),
+    ))
 }
 
 /// Output tokens weigh 5 input tokens for Claude Code and 8 for Codex and
@@ -378,6 +416,7 @@ pub(crate) fn checks(
     row: &AccountRecord,
     project: Option<&str>,
     at: i64,
+    fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
     let mut checks = Vec::new();
     if row.account.kind != AccountKind::Subscription {
@@ -390,6 +429,26 @@ pub(crate) fn checks(
     {
         return Ok(checks);
     }
+    let managed = match project {
+        Some(project) if store.has_managed_account_plan(project)? => Some(project),
+        _ => None,
+    };
+    if let Some(project) = managed {
+        let saved = store.project_account_plan_in_snapshot(project)?;
+        if let Some(entry) = managed::entry(&saved.plan, &row.account.id) {
+            return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
+                .gates
+                .into_iter()
+                .filter_map(|gate| {
+                    Some(Check {
+                        kind: gate.kind,
+                        limit: gate.limit_percent?,
+                        gate: gate.gate,
+                    })
+                })
+                .collect());
+        }
+    }
     if let Some(limit) = row.account.limit_ceiling_percent
         && let Some(gate) = ceiling(Some(limit), row.account.limits.as_ref(), at)
     {
@@ -400,6 +459,7 @@ pub(crate) fn checks(
         });
     }
     if let Some(project) = project
+        && managed.is_none()
         && let Some(limit) = store.project_share_percent(project)?
     {
         checks.push(Check {
@@ -425,8 +485,9 @@ pub(crate) fn start_refusal(
     row: &AccountRecord,
     project: Option<&str>,
     at: i64,
+    fresh_ms: i64,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
-    Ok(checks(store, row, project, at)?
+    Ok(checks(store, row, project, at, fresh_ms)?
         .into_iter()
         .find_map(|check| check.refusal(&row.account.id)))
 }
@@ -439,8 +500,9 @@ pub(crate) fn start_blockers(
     row: &AccountRecord,
     project: Option<&str>,
     at: i64,
+    fresh_ms: i64,
 ) -> std::result::Result<Vec<(&'static str, Option<i64>)>, StoreError> {
-    Ok(checks(store, row, project, at)?
+    Ok(checks(store, row, project, at, fresh_ms)?
         .into_iter()
         .filter_map(|check| {
             let reason = check.reason()?;
@@ -468,7 +530,8 @@ impl Service {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
-                let checks = checks(&store, &row, project, now()).map_err(store_error)?;
+                let checks = checks(&store, &row, project, now(), self.accounts.limits.fresh_ms)
+                    .map_err(store_error)?;
                 let Some(check) = checks.into_iter().find(|check| check.reason().is_some()) else {
                     return Ok(());
                 };
@@ -494,7 +557,7 @@ impl Service {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let store = handle.lock().expect("store poisoned");
         let row = get(&store, id)?;
-        let refusal = checks(&store, &row, project, now())
+        let refusal = checks(&store, &row, project, now(), self.accounts.limits.fresh_ms)
             .map_err(store_error)?
             .into_iter()
             .filter(|check| check.gate.state != LimitGateState::Unknown)

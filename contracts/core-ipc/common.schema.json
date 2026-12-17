@@ -1342,7 +1342,11 @@
                       "ceiling_reached",
                       "ceiling_unknown",
                       "share_reached",
-                      "share_unknown"
+                      "share_unknown",
+                      "overflow_maximum_exceeded",
+                      "overflow_maximum_unknown",
+                      "vendor_limit_reached",
+                      "vendor_limit_unknown"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
@@ -2738,7 +2742,7 @@
       "enum": [
         "pending", "unverified", "missing", "lease_held", "other_client", "not_found", "client_mismatch", "same_account", "plain_home",
         "client_not_yet", "move_in_progress", "history_conflict", "one_account", "home", "signed_out", "left_on_limit", "metered",
-        "reading_full", "ceiling_reached", "share_reached"
+        "reading_full", "ceiling_reached", "share_reached", "overflow_maximum_exceeded"
       ]
     },
     "AdapterHandoverResume": {
@@ -3435,12 +3439,33 @@
         "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
       }
     },
+    "AccountPlanGate": {
+      "description": "The shared managed-plan calculation. For a project share, vendor_percent is the account total in the same window. A null limit_percent means that share is unlimited.",
+      "type": "object",
+      "required": ["kind", "limit_percent", "gate", "vendor_percent"],
+      "properties": {
+        "kind": { "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum", "vendor_limit"] },
+        "limit_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "gate": { "$ref": "#/$defs/AccountLimitGate" },
+        "vendor_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 }
+      }
+    },
+    "AccountPlanLimits": {
+      "description": "Managed plan gates and stored availability evidence for one account.",
+      "type": "object",
+      "required": ["account_id", "gates"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "gates": { "type": "array", "maxItems": 4, "items": { "$ref": "#/$defs/AccountPlanGate" } },
+        "unavailable": { "enum": ["removed", "signed_out", "expired", "metered"] }
+      }
+    },
     "AccountGateStop": {
       "description": "Why the core stopped a role's generation (accounts.md 4.4): the gate that was at (ceiling or project_share), the owner's limit, the use it compared rounded down, the window that decided, and when that window resets (null when no reset time is known). The role header shows it until resets_at passes.",
       "type": "object",
       "required": ["gate", "limit_percent", "percent", "window", "resets_at"],
       "properties": {
-        "gate": { "enum": ["ceiling", "project_share"] },
+        "gate": { "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum", "vendor_limit"] },
         "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
         "percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "window": { "type": ["string", "null"], "maxLength": 64 },
@@ -4223,7 +4248,8 @@
       "required": ["settings"],
       "properties": {
         "settings": { "$ref": "#/$defs/AccountProjectSettings" },
-        "shares": { "description": "The project's current share of every live subscription (accounts.md 4.4).", "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/AccountProjectShare" } }
+        "shares": { "description": "The legacy share projection (accounts.md 4.4).", "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/AccountProjectShare" } },
+        "plan_limits": { "description": "Managed-plan gates, in primary then overflow order.", "type": "array", "items": { "$ref": "#/$defs/AccountPlanLimits" } }
       }
     },
     "account_project_set_args": {
@@ -4897,7 +4923,7 @@
     "UsageNoneWhy": {"enum":["signed_out","quota_only","probe_blocked","probe_not_eligible","claude_platform_unsupported","claude_client_missing","claude_version_unsupported","claude_auth_unverified","claude_plan_unsupported","claude_output_unrecognised","claude_probe_failed","claude_model_call","claude_capture_incomplete","codex_no_windows","agy_no_windows","no_reading","qwen_console_closed","qwen_console_loading","qwen_console_sign_in","qwen_console_unavailable"]},
     "UsageLimitsReading": {"description":"usage.md 2.2. none: no stored reading, why says what the store shows; empty: a stored reading with no window.","oneOf":[{"type":"object","required":["state","why"],"properties":{"state":{"const":"none"},"why":{"$ref":"#/$defs/UsageNoneWhy"},"checked_at":{"description":"With agy_no_windows only.","$ref":"#/$defs/Timestamp"}}},{"type":"object","required":["state","source","read_at"],"properties":{"state":{"const":"empty"},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"why":{"$ref":"#/$defs/UsageNoneWhy"}}},{"type":"object","required":["state","source","read_at","completeness","headline","windows"],"properties":{"state":{"enum":["fresh","stale"]},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"completeness":{"enum":["complete","incomplete","unknown"]},"headline":{"type":["string","null"],"minLength":1,"maxLength":64},"windows":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/UsageLimitWindow"}}}}]},
     "UsageLimitShare": {"description":"An owner's limit with its gate (accounts.md 3.4, 4.4; usage.md 2.5). limit_percent is null only on a project's share without a configured limit; a ceiling always has one.","type":"object","required":["limit_percent","gate","basis","inferred_end"],"properties":{"limit_percent":{"type":["integer","null"],"minimum":0,"maximum":100},"gate":{"$ref":"#/$defs/AccountLimitGate"},"basis":{"enum":["zero_limit","reached","observed","no_current_window","unknown"]},"inferred_end":{"type":"boolean"}}},
-    "UsageLimitsProject": {"type":"object","required":["project_id","name","relations"],"properties":{"project_id":{"$ref":"#/$defs/Uuid7"},"name":{"type":"string","minLength":1,"maxLength":255},"relations":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"enum":["allowed","bound","saved","used"]}},"share":{"description":"Present exactly on subscriptions (usage.md 2.5).","$ref":"#/$defs/UsageLimitShare"},"spend_cap":{"$ref":"#/$defs/AccountSpendCap"}}},
+    "UsageLimitsProject": {"type":"object","required":["project_id","name","relations"],"properties":{"project_id":{"$ref":"#/$defs/Uuid7"},"name":{"type":"string","minLength":1,"maxLength":255},"relations":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"enum":["allowed","bound","saved","used"]}},"share":{"description":"Legacy share on a subscription, or the weekly share of a managed primary entry.","$ref":"#/$defs/UsageLimitShare"},"plan_limits":{"$ref":"#/$defs/AccountPlanLimits"},"spend_cap":{"$ref":"#/$defs/AccountSpendCap"}}},
     "UsageLimitsAccount": {"type":"object","required":["account_id","client","label","kind","is_default","sign_in","reading","projects"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"client":{"$ref":"#/$defs/AccountClient"},"label":{"type":"string","minLength":1,"maxLength":80},"kind":{"$ref":"#/$defs/AccountKind"},"is_default":{"type":"boolean"},"sign_in":{"enum":["signed_in","signed_out","expired","configured","unknown"]},"place":{"description":"Present exactly when the request named a project (usage.md 2.4).","enum":["allowed","bound","saved","used","other"]},"reading":{"$ref":"#/$defs/UsageLimitsReading"},"qwen_console_why":{"description":"Why the console has no monthly reading when the row shows the stored CLI quota error.","$ref":"#/$defs/UsageNoneWhy"},"ceiling":{"$ref":"#/$defs/UsageLimitShare"},"projects":{"description":"Every live related project; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsProject"}},"metered":{"type":"boolean"}}},
     "usage_limits_args": {"type":"object","properties":{"project_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},
     "usage_limits_result": {"type":"object","required":["as_of","fresh_ms","next_change_at","accounts"],"properties":{"as_of":{"$ref":"#/$defs/Timestamp"},"fresh_ms":{"type":"integer","minimum":1},"next_change_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"accounts":{"description":"Every live account; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsAccount"}}}},
@@ -5198,7 +5224,7 @@
       "report": { "$ref": "#/$defs/TaskReportRef" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskSameMaker": { "description": "The recorded exception that lets a reviewer of an author's maker count (tasks.md 5.2).", "type": "object", "required": ["id", "task_id", "reviewer_vendors", "author_vendors", "pool", "why", "by", "at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reviewer_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "author_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } },
-      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
+      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "overflow_maximum_exceeded", "overflow_maximum_unknown", "vendor_limit_reached", "vendor_limit_unknown", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
       "why": { "$ref": "#/$defs/TaskText" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskCiReceipt": { "description": "One check run on one exact commit, as GitHub reports it (tasks.md 5.3).", "type": "object", "required": ["id", "project_id", "head", "check", "check_id", "app", "status", "conclusion", "run", "runner", "accepted", "refused", "superseded_by", "read_at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" },

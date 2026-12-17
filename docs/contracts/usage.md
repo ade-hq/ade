@@ -118,7 +118,7 @@ Each account carries `projects`: every live project with at least one relation t
 ### 2.5 Ceilings and shares
 
 - `ceiling`: on a subscription whose `limit_ceiling_percent` is set, that percent and its gate, the same as `Account.ceiling` (accounts 3.4, 4.4; `accounts/gate.rs` `ceiling`). Omitted otherwise.
-- `share` on each project of a subscription's `projects`: the project's `limit_share_percent` (null when the project sets none) and the gate `account.project.get` returns for the pair in `shares` (`gate.rs` `project_shares`). With a null limit that gate has state `none` and still carries the share as its percent, which the detail shows as the project's share without a limit. Accounts that are not subscriptions have no share.
+- For a legacy project, `share` is its `limit_share_percent` and the gate returned by `account.project.get` in `shares`. With a null limit that gate has state `none` and carries the estimate when available. For a managed project, `plan_limits` matches the row of the same name in `account.project.get` for live accounts. The `share` field carries the managed primary entry's weekly share. The five-hour share and the overflow maximum are in `plan_limits`. Only subscription accounts have share estimates.
 
 A gate's percent is not always an observed use. Each `ceiling` and `share` carries `basis`, derived from its gate and the reading, first match in the table's order, so that «сейчас {M}%» appears only for an observed value:
 

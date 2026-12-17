@@ -80,10 +80,14 @@ pub struct DefaultAccountPlan {
 
 impl Store {
     pub fn project_account_plan(&self, project: &str) -> Result<ProjectAccountPlan, StoreError> {
-        let tx = self.connection.unchecked_transaction()?;
-        let saved = read_project(&tx, project)?;
-        tx.commit()?;
-        Ok(saved)
+        self.read_snapshot(|store| store.project_account_plan_in_snapshot(project))
+    }
+
+    pub(crate) fn project_account_plan_in_snapshot(
+        &self,
+        project: &str,
+    ) -> Result<ProjectAccountPlan, StoreError> {
+        read_project(&self.connection, project)
     }
 
     /// Call under the authorized project write fence after feature negotiation.

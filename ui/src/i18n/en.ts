@@ -343,6 +343,11 @@ export const en = {
         "The project reached its share of this subscription: no new sessions start on it until the limit resets",
       share_unknown:
         "The account's usage is unknown, so the project's share cannot be checked: no new sessions start on it",
+      overflow_maximum_exceeded: "The account exceeded its overflow maximum.",
+      overflow_maximum_unknown:
+        "Usage in the account's overflow window is unknown.",
+      vendor_limit_reached: "The account reached its vendor limit.",
+      vendor_limit_unknown: "The account's current vendor limit is unknown.",
     } as Partial<Record<string, string>>,
     unusableFix: {
       install: "How to install the client",
@@ -528,6 +533,8 @@ export const en = {
       reading_full: "The chosen account has no limit left.",
       ceiling_reached: "The chosen account reached its ceiling.",
       share_reached: "The project used up its share of this account's limit.",
+      overflow_maximum_exceeded:
+        "The chosen account exceeded its overflow maximum.",
       unknown: "The session cannot be continued now.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
@@ -4199,6 +4206,14 @@ export const en = {
           : `${limit}% project share reached`,
       shareUnknown: (limit: number) =>
         `${limit}% project share: use unknown, no new sessions start`,
+      overflowExceeded: (limit: number, reset: string | null) =>
+        reset
+          ? `${limit}% overflow maximum exceeded, resets at ${moment(reset)}`
+          : `${limit}% overflow maximum exceeded`,
+      vendorLimitReached: (reset: string | null) =>
+        reset
+          ? `Subscription limit reached, resets at ${moment(reset)}`
+          : "Subscription limit reached",
       used: (percent: number, limit: number | null) =>
         limit == null
           ? `${percent}% of the account's limits`

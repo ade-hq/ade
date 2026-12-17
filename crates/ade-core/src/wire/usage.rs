@@ -240,6 +240,8 @@ pub struct UsageLimitsProject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<UsageLimitShare>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_limits: Option<crate::wire::accounts::AccountPlanLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend_cap: Option<AccountSpendCap>,
 }
 

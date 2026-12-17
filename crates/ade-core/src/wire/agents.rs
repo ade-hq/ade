@@ -865,7 +865,8 @@ wire_enum!(AdapterHandoverResumeReason {
     Metered,
     ReadingFull,
     CeilingReached,
-    ShareReached
+    ShareReached,
+    OverflowMaximumExceeded
 });
 wire_enum!(AdapterHandoverResumeVia { Relaunch, Move });
 wire_enum!(AdapterHandoverChecked {

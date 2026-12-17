@@ -228,7 +228,41 @@ impl Service {
         validate_project(store, project)?;
         let settings = store.project_accounts(project).map_err(store_error)?;
         let shares = Some(self.project_shares(store, project).map_err(store_error)?);
-        Ok(AccountProjectResult { settings, shares })
+        let plan_limits = if store
+            .has_managed_account_plan(project)
+            .map_err(store_error)?
+        {
+            let saved = store.project_account_plan(project).map_err(store_error)?;
+            let at = now();
+            let mut limits = Vec::new();
+            for (id, entry) in gate::managed::entries(&saved.plan) {
+                let row = store.account(id).map_err(store_error)?;
+                let value = match &row {
+                    Some(row) => gate::managed::project(
+                        store,
+                        row,
+                        project,
+                        entry,
+                        at,
+                        self.accounts.limits.fresh_ms,
+                    ),
+                    None => Ok(crate::wire::accounts::AccountPlanLimits {
+                        account_id: id.into(),
+                        gates: Vec::new(),
+                        unavailable: Some(crate::wire::accounts::AccountPlanUnavailable::Removed),
+                    }),
+                };
+                limits.push(value.map_err(store_error)?);
+            }
+            Some(limits)
+        } else {
+            None
+        };
+        Ok(AccountProjectResult {
+            settings,
+            shares,
+            plan_limits,
+        })
     }
 
     pub(crate) fn set_account_project(
@@ -289,6 +323,7 @@ impl Service {
         Ok(AccountProjectResult {
             settings,
             shares: None,
+            plan_limits: None,
         })
     }
 

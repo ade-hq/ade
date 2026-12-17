@@ -1320,6 +1320,7 @@ impl Manager {
                     &record,
                     row.project_id.as_deref(),
                     now(),
+                    self.accounts.limits.fresh_ms,
                 )
                 .map_err(store_failure)?
                 {

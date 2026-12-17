@@ -456,15 +456,30 @@ impl Snapshot {
             LimitVerdict::Unknown => resume.deferred.push(Deferred::ReadingNow),
             LimitVerdict::Room => {}
         }
-        for check in
-            gate::checks(store, target, Some(&self.role.project_id), at).map_err(|_| internal())?
+        for check in gate::checks(
+            store,
+            target,
+            Some(&self.role.project_id),
+            at,
+            service.accounts.limits.fresh_ms,
+        )
+        .map_err(|_| internal())?
         {
             match (check.kind, check.gate.state) {
                 (gate::GateKind::Ceiling, LimitGateState::At) => {
                     resume.reasons.push(Reason::CeilingReached)
                 }
-                (gate::GateKind::ProjectShare, LimitGateState::At) => {
-                    resume.reasons.push(Reason::ShareReached)
+                (
+                    gate::GateKind::ProjectShare | gate::GateKind::FiveHourShare,
+                    LimitGateState::At,
+                ) => resume.reasons.push(Reason::ShareReached),
+                (gate::GateKind::OverflowMaximum, LimitGateState::At) => {
+                    resume.reasons.push(Reason::OverflowMaximumExceeded)
+                }
+                (gate::GateKind::VendorLimit, LimitGateState::At)
+                    if !resume.reasons.contains(&Reason::ReadingFull) =>
+                {
+                    resume.reasons.push(Reason::ReadingFull)
                 }
                 (_, LimitGateState::Unknown) if !resume.deferred.contains(&Deferred::GateRead) => {
                     resume.deferred.push(Deferred::GateRead);
