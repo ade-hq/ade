@@ -28,6 +28,7 @@ mod pick;
 mod project_run;
 mod recovery;
 mod restoration;
+pub(crate) mod search;
 mod sprints;
 pub mod tasks;
 mod usage;

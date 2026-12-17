@@ -25,7 +25,10 @@ export type Target =
   | { kind: "tab"; projectId: string; tab: string }
   | { kind: "role"; projectId: string; roleId: string }
   | { kind: "terminal"; projectId: string; terminalId: string }
-  | { kind: "client"; projectId: string; program: AgentProgram };
+  | { kind: "client"; projectId: string; program: AgentProgram }
+  /** A task or a message the core found (search.query). */
+  | { kind: "task"; projectId: string; taskId: string }
+  | { kind: "mail"; projectId: string; mailId: string };
 
 export type TargetKind = Target["kind"];
 export type TargetOf<K extends TargetKind> = Extract<Target, { kind: K }>;
@@ -81,6 +84,8 @@ export type ActionId =
   | "role.compaction"
   | "role.recovery"
   | "role.remove"
+  | "task.open"
+  | "mail.open"
   | "account.add"
   | "notices.open"
   | "palette.clearRecent";

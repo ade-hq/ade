@@ -821,6 +821,11 @@ export type Wire = {
       result: Local_models_view;
       idempotent: false;
     };
+    "search.query": {
+      args: Search_query_args;
+      result: Search_query_result;
+      idempotent: false;
+    };
     "control.context": {
       args: Common_control_context_args;
       result: Common_control_context_result;
@@ -2364,6 +2369,19 @@ export type Local_models_action =
       action: "llama";
       command: Local_models_llama_command;
     };
+
+export type Search_query_args = {
+  text: string;
+  kinds?: Search_kind[];
+  project_id?: string;
+  limit?: number;
+};
+
+export type Search_query_result = {
+  hits: Search_hit[];
+  truncated: Search_kind[];
+  skipped: Search_skipped[];
+};
 
 export type Common_control_context_args = Record<string, never>;
 
@@ -4343,6 +4361,27 @@ export type Local_models_llama_command =
       kind: "rollback";
       model: string;
     };
+
+export type Search_kind = "project" | "role" | "task" | "mail";
+
+export type Search_hit = {
+  kind: Search_kind;
+  project_id: string;
+  id: string;
+  title: string;
+  detail: string | null;
+  state: string | null;
+  task_id: string | null;
+  task_key: string | null;
+  role_id: string | null;
+  matched: "key" | "title" | "body";
+  at: Common_Timestamp;
+};
+
+export type Search_skipped = {
+  kind: Search_kind;
+  reason: "feature" | "grant";
+};
 
 export type Common_Principal = {
   set?: Common_ControlSet;

@@ -5449,6 +5449,9 @@ export const en = {
       app: "App",
       commands: "Commands",
       agents: "Agents",
+      tasks: "Tasks",
+      mail: "Mail",
+      found: "Tasks and mail",
       projects: "Projects",
       sections: "Sections",
       settings: "Settings",
@@ -5465,6 +5468,8 @@ export const en = {
       commands: "Commands",
       projects: "Projects",
       agents: "Agents",
+      tasks: "Tasks",
+      mail: "Mail",
     },
     placeholder: "Project, agent or command",
     hint: "Type the name of a project, agent, command or setting.",
@@ -5495,6 +5500,9 @@ export const en = {
       /** «Run» whose command the owner has not confirmed yet. */
       runAsks: "Asks before it runs",
       runLive: "Running",
+      task: (key: string, state: string) => `${key} · ${state}`,
+      mail: (kind: string, from: string | null) =>
+        from ? `${kind} · ${from}` : kind,
     },
     reasons: {
       running: "The agent is already running.",
@@ -5510,6 +5518,10 @@ export const en = {
         "This version of adehq does not open folders in an editor.",
       runUnbound:
         "No command has been chosen for Run yet. Choose one in the project's settings.",
+      foundOffline: "No connection to adehq.",
+      foundUnsupported:
+        "This version of adehq on the computer does not search tasks and mail.",
+      foundFailed: "adehq did not answer the search. Try again.",
     },
     labels: {
       settingsPage: (page: string) => `Settings › ${page}`,
@@ -5536,6 +5548,7 @@ export const en = {
       projectRun: "Run",
       projectRunBound: (label: string) => `Run: ${label}`,
       projectRunStop: (label: string) => `Stop: ${label}`,
+      foundOff: "Tasks and mail are not searched now",
     },
     keywords: {
       project: ["project", "open"],
@@ -5558,6 +5571,19 @@ export const en = {
       notices: ["notifications", "alerts"],
       run: ["command", "button", "bind"],
       editor: ["editor", "folder", "code"],
+      task: ["task"],
+      mail: ["mail", "message"],
+    },
+    taskStates: {
+      open: "open",
+      closed: "closed",
+      archived: "archived",
+    },
+    mailKinds: {
+      note: "Message",
+      question: "Question",
+      answer: "Answer",
+      notice: "Notice",
     },
   },
 };

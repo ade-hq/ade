@@ -59,6 +59,7 @@ import {
   type StartEntry,
 } from "../../accounts/StartAccounts";
 import { readRegistry } from "../../registry";
+import { createRemoteSearch } from "./remote";
 import type { WizardNav } from "../../wizard/wizard-nav";
 import { settingsHref, type Sections } from "../section-list";
 import { developerMode } from "../developer";
@@ -246,8 +247,17 @@ export function createPaletteContext(deps: {
   };
   onSettled(() => refresh());
 
+  const remote = createRemoteSearch(() => core);
+
   const record = (id: ActionId, target: Target) => {
-    if (id === "palette.clearRecent") return;
+    // A found task or message is named by the query's answer, which is gone
+    // when the palette opens again.
+    if (
+      id === "palette.clearRecent" ||
+      id === "task.open" ||
+      id === "mail.open"
+    )
+      return;
     const next = remember(recent(), { id, target, at: Date.now() });
     setRecent(next);
     writeRecent(next);
@@ -427,6 +437,11 @@ export function createPaletteContext(deps: {
     });
   };
 
+  const openTask = (projectId: string, taskKey: string) => {
+    openProject(projectId, "tasks");
+    projectHosts.whenShown(projectId, (host) => host.openTask(taskKey));
+  };
+
   const terminalsThen = (
     projectId: string,
     then: (host: NonNullable<ReturnType<typeof terminalsHosts.get>>) => void,
@@ -589,6 +604,9 @@ export function createPaletteContext(deps: {
     get recent() {
       return recent();
     },
+    get found() {
+      return remote.found();
+    },
     do: {
       openSection(section) {
         const entry = sections.entries.find((each) => each.id === section);
@@ -633,6 +651,25 @@ export function createPaletteContext(deps: {
         projectHosts.whenShown(projectId, (host) => host.openRole(roleId));
       },
       roleAction,
+      openTask,
+      openMail(item) {
+        if (item.taskKey) {
+          openTask(item.projectId, item.taskKey);
+          return;
+        }
+        const roleId = item.roleId;
+        if (!roleId) {
+          openProject(item.projectId);
+          return;
+        }
+        // A message outside a task: the dialogue of its agent's tab, else
+        // the agent's row.
+        const tab = core
+          ?.terminals(item.projectId)
+          .some((terminal) => terminal.agent?.role_id === roleId);
+        if (tab) ctx.do.openRole(item.projectId, roleId, "dialogue");
+        else ctx.do.openRole(item.projectId, roleId);
+      },
       startRole(projectId, roleId) {
         openProject(projectId);
         // A refused start brings no agent's row: the focus settles on
@@ -729,5 +766,5 @@ export function createPaletteContext(deps: {
     record("project.open", { kind: "project", projectId });
   };
 
-  return { ctx, record, recordVisit, refresh };
+  return { ctx, record, recordVisit, refresh, query: remote.ask };
 }

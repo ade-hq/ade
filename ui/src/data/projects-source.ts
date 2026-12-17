@@ -309,6 +309,8 @@ export interface CoreActions {
   localModelsAction(
     args: Args<"local_models.action">,
   ): Promise<Result<"local_models.action">>;
+  /** Tasks, mail, agents and projects across projects (docs/contracts/search.md). */
+  search(args: Args<"search.query">): Promise<Result<"search.query">>;
   /** The core's state from its subscription, null before the first snapshot. */
   coreState(): CoreState | null;
   retry(): void;

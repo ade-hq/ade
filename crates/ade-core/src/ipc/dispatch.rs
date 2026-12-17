@@ -40,6 +40,7 @@ use crate::{
         envelope::{Failure, Success},
         events::CoreData,
         requests::Request,
+        search::SkipReason,
         session::{
             AutostartState, AutostartStatus, OperationGetResult, ReloadEnvironmentResult,
             StatusResult, SubscribeArgs, SubscriptionSnapshot, UnsubscribeResult,
@@ -210,6 +211,7 @@ impl Call {
                 | Request::TerminalRespawn(_)
                 | Request::NotificationsConfigure(_)
                 | Request::LocalModelsAction(_)
+                | Request::SearchQuery(_)
                 | Request::NotificationsDisconnectTelegram(_)
                 | Request::TerminalClose(_))
         )
@@ -1150,6 +1152,26 @@ impl Service {
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
             Request::UsageModels(call) => self.usage_models(&call.args, tasks)?,
             Request::LocalModelsGet(_) => object(self.local_models.view()),
+            Request::SearchQuery(query) => {
+                let reach = |negotiated: bool, list: &str| {
+                    if !negotiated {
+                        Some(SkipReason::Feature)
+                    } else if !super::granted(principal, list) {
+                        Some(SkipReason::Grant)
+                    } else {
+                        None
+                    }
+                };
+                let access = crate::search::Access {
+                    project: reach(true, "project.list"),
+                    role: reach(agents, "role.list"),
+                    task: reach(tasks, "task.list"),
+                    mail: reach(tasks, "mail.list"),
+                };
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                object(crate::search::query(&store, &query.args, &access)?)
+            }
             Request::LocalModelsAction(call) => object(self.local_models.action(
                 &tokio::runtime::Handle::current(),
                 &self.platform.machine_load,

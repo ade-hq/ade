@@ -575,6 +575,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const core: CoreActions = {
     localModels: () => live().request("local_models.get", {}),
     localModelsAction: (args) => live().request("local_models.action", args),
+    search: (args) => live().request("search.query", args),
     liveRoles,
     connection,
     coreState: () => store.core()?.core.state ?? null,

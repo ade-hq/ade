@@ -21,7 +21,7 @@ import { SearchIcon } from "../icons";
 import {
   flatRows,
   paletteGroups,
-  scopes,
+  scopesOf,
   viewTitle,
   type GroupId,
   type Row,
@@ -53,6 +53,8 @@ export function Palette(props: {
   ctx: ActionContext;
   onShow: () => void;
   record: (id: ActionId, target: Target) => void;
+  /** The query typed in the search view, for the core's tasks and mail. */
+  onQuery?: (query: string) => void;
 }) {
   const labelId = createUniqueId();
   const resultsId = createUniqueId();
@@ -95,6 +97,7 @@ export function Palette(props: {
     setAnnounced("");
     if (input) input.value = "";
     if (results) results.scrollTop = 0;
+    props.onQuery?.("");
   };
 
   createEffect(
@@ -177,6 +180,10 @@ export function Palette(props: {
     }
     if (row.kind === "step" || row.kind === "all") {
       openActions(row);
+      return;
+    }
+    if (row.kind === "note") {
+      if (row.state.kind !== "ready") say(row.state.reason);
       return;
     }
     if (!row.id || !row.target) return;
@@ -297,6 +304,8 @@ export function Palette(props: {
             spellcheck={false}
             onInput={(event) => {
               setQuery(event.currentTarget.value);
+              if (view().kind === "search")
+                props.onQuery?.(event.currentTarget.value);
               setExpanded(new Set<GroupId>());
               setIndex(0);
               if (results) results.scrollTop = 0;
@@ -311,7 +320,7 @@ export function Palette(props: {
             role="group"
             aria-label={text.scopes.label}
           >
-            <For each={scopes}>
+            <For each={scopesOf(props.ctx)}>
               {(each) => (
                 <button
                   type="button"
