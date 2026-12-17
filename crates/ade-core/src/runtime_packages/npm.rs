@@ -30,6 +30,16 @@ pub(crate) struct NpmPackage<'a> {
 }
 
 impl Store {
+    pub(crate) fn cached_npm(&self, pin: &NpmPackage<'_>) -> Result<PathBuf, Failure> {
+        let slot = self.directory(pin.runtime)?;
+        let inventory = super::read_inventory(&slot)?;
+        [inventory.active, inventory.previous]
+            .into_iter()
+            .flatten()
+            .find_map(|package| npm_executable(&slot, &package, pin))
+            .ok_or(Failure::PackageMissing)
+    }
+
     pub(crate) fn ensure_npm(
         &self,
         runtime: &Handle,
@@ -42,7 +52,7 @@ impl Store {
         )
     }
 
-    pub(super) fn ensure_npm_from(
+    pub(crate) fn ensure_npm_from(
         &self,
         runtime: &Handle,
         pin: &NpmPackage<'_>,
@@ -54,11 +64,7 @@ impl Store {
         }
         let slot = self.lock(pin.runtime)?;
         let mut inventory = slot.inventory()?;
-        let installed = |package: &super::Package| {
-            (package.version == pin.version && package.executable == pin.executable)
-                .then(|| install::executable(&slot.package_dir(package), pin.executable).ok())
-                .flatten()
-        };
+        let installed = |package: &super::Package| npm_executable(&slot.path, package, pin);
         if let Some(path) = inventory.active.as_ref().and_then(installed) {
             return Ok(path);
         }
@@ -70,6 +76,12 @@ impl Store {
         let artifact = runtime.block_on(artifact(pin, registry, transport))?;
         install::install_npm(runtime, &slot, artifact, transport)
     }
+}
+
+fn npm_executable(slot: &Path, package: &super::Package, pin: &NpmPackage<'_>) -> Option<PathBuf> {
+    (package.version == pin.version && package.executable == pin.executable)
+        .then(|| install::executable(&super::package_dir(slot, package), pin.executable).ok())
+        .flatten()
 }
 
 fn valid_version(version: &str) -> bool {

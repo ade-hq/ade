@@ -166,6 +166,8 @@ pub(crate) struct Service {
     #[cfg(feature = "test-loopback")]
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
+    pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
+    #[cfg(feature = "test-loopback")]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
     pub(crate) approvals: crate::control::approvals::Approvals,
     pub(crate) approval_pending_ms: i64,
@@ -316,6 +318,8 @@ impl Service {
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]
             hook_test_instance: std::sync::OnceLock::new(),
+            #[cfg(feature = "test-loopback")]
+            claude_test_registry: std::sync::OnceLock::new(),
             #[cfg(feature = "test-loopback")]
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
@@ -830,6 +834,25 @@ pub fn run_with_install_origin(platform: Platform, origin: String) -> Result<(),
                 .installs
                 .origin
                 .set(origin)
+                .expect("new service");
+        },
+    )
+}
+
+/// Use a local npm registry in managed Claude service tests.
+#[cfg(feature = "test-loopback")]
+pub fn run_with_claude_registry(platform: Platform, registry: url::Url) -> Result<(), StartError> {
+    assert_eq!(registry.scheme(), "http");
+    assert_eq!(registry.host_str(), Some("127.0.0.1"));
+    run_service(
+        platform,
+        Options::default(),
+        ipc::default_limits(),
+        None,
+        move |service| {
+            service
+                .claude_test_registry
+                .set(registry)
                 .expect("new service");
         },
     )
