@@ -181,10 +181,13 @@ test.describe("command navigation and saved registries", () => {
     await page.goto("/");
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     await page.keyboard.press("Control+K");
-    const input = page.getByRole("combobox", { name: "Search commands" });
+    const input = page.getByRole("combobox", { name: "Search and commands" });
     await expect(input).toBeFocused({ timeout: 2000 });
-    await input.fill("tings");
-    await expect(page.getByRole("option")).toHaveText(["Settings"]);
+    await input.fill("settings");
+    // The section comes first; its pages follow under «Settings».
+    await expect(page.getByRole("option", { selected: true })).toHaveText(
+      "Settings",
+    );
     await input.press("Enter");
     await expect(
       page.getByRole("dialog", { name: "Command palette" }),
@@ -230,13 +233,23 @@ test.describe("command navigation and saved registries", () => {
       "Projects",
     ]);
 
+    // ADE-281: the palette lists the sections in the rail's order; the
+    // palette layout key of before is no longer read.
     await page.keyboard.press("Control+K");
-    await expect(page.getByRole("option")).toHaveText([
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette
+      .getByRole("button", { name: "Commands", exact: true })
+      .click();
+    await expect(
+      palette
+        .getByRole("group", { name: "Sections", exact: true })
+        .getByRole("option"),
+    ).toHaveText([
+      "Settings",
       "Agents",
       "Limits",
+      "Resources",
       "Local models",
-      "Settings",
-      "Search projects",
       "Projects",
     ]);
   });
@@ -293,9 +306,16 @@ test.describe("command navigation and saved registries", () => {
     ).toHaveAttribute("aria-selected", "true");
 
     await page.keyboard.press("Control+K");
-    await expect(page.getByRole("option")).toHaveText([
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette
+      .getByRole("button", { name: "Commands", exact: true })
+      .click();
+    await expect(
+      palette
+        .getByRole("group", { name: "Sections", exact: true })
+        .getByRole("option"),
+    ).toHaveText([
       "Settings",
-      "Search projects",
       "Projects",
       "Agents",
       "Overview",

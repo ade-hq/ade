@@ -23,6 +23,7 @@ export function CreateSandbox(props: {
         <button
           type="button"
           class="quiet"
+          data-action="project.sandbox"
           disabled={action.running()}
           onClick={() => {
             void action.run(async (track) => {
@@ -70,6 +71,7 @@ export function CoreProjectRemoval(props: {
           <button
             type="button"
             class="ov-button quiet"
+            data-action="project.remove"
             disabled={
               action.running() ||
               (props.project.sandbox && !props.core.sandboxAvailable())
