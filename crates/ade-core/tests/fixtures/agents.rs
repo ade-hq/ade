@@ -156,6 +156,7 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
                     (21, 22),
                     (22, 23),
                     (23, 24),
+                    (24, 25),
                 ]
             );
         } else {
