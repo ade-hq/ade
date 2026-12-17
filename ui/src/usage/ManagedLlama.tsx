@@ -100,7 +100,9 @@ export function ManagedLlama(props: Actions) {
               disabled={props.disabled}
               onClick={() => props.act({ kind: "install" })}
             >
-              {llama.install(props.size(runtime().download_bytes))}
+              {install()?.phase === "failed"
+                ? llama.retryInstall
+                : llama.install(props.size(runtime().download_bytes))}
             </button>
           </Show>
           <Show when={canCancel(install())}>
@@ -137,7 +139,11 @@ export function ManagedLlama(props: Actions) {
 }
 
 export function LlamaModelActions(
-  props: Actions & { model: string; openEngines: () => void },
+  props: Actions & {
+    model: string;
+    downloadSize: string;
+    openEngines: () => void;
+  },
 ) {
   const entry = () =>
     props.engine.models.find(({ name }) => name === props.model);
@@ -149,6 +155,10 @@ export function LlamaModelActions(
     props.engine.download?.name === props.model
       ? props.engine.download.progress
       : undefined;
+  const placement = (gpus: number[] | undefined) => {
+    if (!gpus) return llama.placementUnknown;
+    return gpus.length ? gpus.map((id) => `GPU ${id}`).join(" + ") : "CPU";
+  };
 
   return (
     <Show when={entry()}>
@@ -156,6 +166,16 @@ export function LlamaModelActions(
         <div class="local-models-llama-actions">
           <div class="local-models-actions">
             <Switch>
+              <Match when={running()}>
+                <span data-connected="">{llama.running}</span>
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={() => props.act({ kind: "stop" })}
+                >
+                  {llama.stopRow}
+                </button>
+              </Match>
               <Match when={installing(progress())}>
                 <span role="status">
                   {progress()?.phase === "cancelling"
@@ -184,10 +204,9 @@ export function LlamaModelActions(
                   }
                 >
                   {progress()?.phase === "failed" ? text.retry : text.download}
+                  {" · "}
+                  {props.downloadSize}
                 </button>
-              </Match>
-              <Match when={running()}>
-                <span data-connected="">{llama.running}</span>
               </Match>
               <Match
                 when={runtime().installed_version || runtime().staged_version}
@@ -241,6 +260,16 @@ export function LlamaModelActions(
               </button>
             </Show>
           </div>
+          <Show when={running() && props.engine.running}>
+            {(details) => (
+              <p class="local-models-metadata muted">
+                <span>{placement(details().gpus)}</span>
+                <span>
+                  {llama.localAddress} <code>{details().endpoint}</code>
+                </span>
+              </p>
+            )}
+          </Show>
           <Show when={installing(progress()) && progress()}>
             {(transfer) => (
               <TransferProgress

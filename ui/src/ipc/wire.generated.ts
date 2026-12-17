@@ -3961,6 +3961,11 @@ export type Local_models_managed = {
 };
 
 export type Local_models_llama = {
+  disk_available_bytes?: number;
+  running?: {
+    endpoint: string;
+    gpus?: number[];
+  };
   runtime: Local_models_managed;
   models: {
     name: string;

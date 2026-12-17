@@ -198,11 +198,16 @@ function bridge(
             version: runtime.installed_version,
           };
           llama.loaded_model = command.model;
+          llama.running = {
+            endpoint: "http://127.0.0.1:48123/v1",
+            gpus: [1, 2],
+          };
         }
         break;
       case "stop":
         runtime.process = { state: "stopped" };
         llama.loaded_model = null;
+        delete llama.running;
         break;
     }
   }
@@ -464,6 +469,7 @@ async function capture(
   name: string,
   railLabel?: string,
   focus?: Locator,
+  fullPage = true,
 ) {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -476,7 +482,10 @@ async function capture(
     info.outputPath(
       `${info.project.name}-${String(width)}-local-models-${name}${suffix}.png`,
     );
-  await shot(page, { path: path(), fullPage: true, animations: "disabled" });
+  if (!fullPage) {
+    await expect(page.locator(".app-header.topbar")).toBeInViewport();
+  }
+  await shot(page, { path: path(), fullPage, animations: "disabled" });
   if (width === 1024 || (width === 390 && railLabel)) {
     await page.locator(".topbar-menu").click();
     const drawer = page.locator("dialog.drawer[open]");
@@ -1055,6 +1064,7 @@ for (const viewport of sizes) {
             .map(({ name }) => ({ name, installed: false })),
           loaded_model: null,
           download: null,
+          disk_available_bytes: 200 * 1024 ** 3,
         },
         reviewedHardware: {
           vram_available_bytes: 25_556_414_464,
@@ -1063,11 +1073,32 @@ for (const viewport of sizes) {
             { total_bytes: 25_753_026_560, available_bytes: 24_078_293_248 },
           ],
           reviewed_fit: {
-            [model]: { fit: "fits", placements: ["fits", "insufficient"] },
+            [model]: { fit: "tight", placements: ["tight", "insufficient"] },
+            "Qwen3.8-27B": { fit: "fits", placements: ["fits"] },
+            "Inkling-2-Mini": { fit: "fits", placements: ["fits", "unknown"] },
           },
         },
       });
       await page.goto("/?section=local-models");
+
+      const catalog = page.getByRole("region", {
+        name: ru ? "Каталог моделей" : "Model catalogue",
+        exact: true,
+      });
+      const entries = catalog.locator("#reviewed-model-list > li");
+      await expect(
+        entries
+          .filter({ hasText: "Qwen3.8-27B" })
+          .locator("summary [data-memory-fit]"),
+      ).toHaveText(ru ? "Подходит этому компьютеру" : "Fits this computer");
+      await expect(
+        catalog.getByText(
+          ru
+            ? "Свободно на диске для моделей · 200 ГиБ"
+            : "Free disk for models · 200 GiB",
+          { exact: true },
+        ),
+      ).toBeVisible();
 
       const engines = page.getByRole("region", {
         name: ru ? "Простые движки" : "Simple engines",
@@ -1082,7 +1113,16 @@ for (const viewport of sizes) {
         "value",
         "12500000",
       );
-      await capture(page, info, `${language}-llama-install`, rail, engine);
+      // A focused mobile viewport keeps the sticky header at the top of the image.
+      const fullPage = viewport.width !== 390;
+      await capture(
+        page,
+        info,
+        `${language}-llama-install`,
+        rail,
+        engine,
+        fullPage,
+      );
       await engine
         .getByRole("button", { name: ru ? "Отмена" : "Cancel", exact: true })
         .click();
@@ -1094,8 +1134,20 @@ for (const viewport of sizes) {
       await expect(engine.getByRole("alert")).toContainText(
         ru ? "Контрольная сумма не совпала" : "failed the checksum check",
       );
-      await capture(page, info, `${language}-llama-failure`, rail, engine);
-      await install.click();
+      const retry = engine.getByRole("button", {
+        name: ru ? "Повторить установку" : "Retry installation",
+        exact: true,
+      });
+      await expect(retry).toBeVisible();
+      await capture(
+        page,
+        info,
+        `${language}-llama-failure`,
+        rail,
+        engine,
+        fullPage,
+      );
+      await retry.click();
       await page.evaluate(() =>
         dispatchEvent(new Event("ade-fixture-llama-install-ready")),
       );
@@ -1103,15 +1155,10 @@ for (const viewport of sizes) {
         ru ? "Движок установлен" : "Engine installed",
       );
 
-      const catalog = page.getByRole("region", {
-        name: ru ? "Каталог моделей" : "Model catalogue",
-        exact: true,
-      });
       await expect(page.locator(".local-models-library")).toHaveCount(0);
-      const entries = catalog.locator("#reviewed-model-list > li");
       const reviewed = entries.filter({ hasText: model });
       const download = reviewed.getByRole("button", {
-        name: ru ? "Скачать" : "Download",
+        name: ru ? "Скачать · 30,6 ГиБ" : "Download · 30.6 GiB",
         exact: true,
       });
       await download.click();
@@ -1134,6 +1181,12 @@ for (const viewport of sizes) {
         ru ? "Модель запущена" : "Running",
       );
       await expect(reviewed.locator("[data-connected]")).toBeVisible();
+      await expect(
+        reviewed.getByText("GPU 1 + GPU 2", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        reviewed.getByText("http://127.0.0.1:48123/v1", { exact: true }),
+      ).toBeVisible();
       await capture(page, info, `${language}-llama-ready`, rail);
       await catalog
         .getByRole("button", {
@@ -1143,8 +1196,8 @@ for (const viewport of sizes) {
       await expect(
         entries.filter({ hasText: "qwen2.5-coder:7b" }),
       ).toBeVisible();
-      await engine
-        .getByRole("button", { name: ru ? "Остановить модель" : "Stop model" })
+      await reviewed
+        .getByRole("button", { name: ru ? "Остановить" : "Stop", exact: true })
         .click();
       await expect(engine.getByRole("status")).toHaveText(
         ru ? "Движок установлен" : "Engine installed",

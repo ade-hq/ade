@@ -10,7 +10,8 @@ use ade_platform::open_regular_nofollow;
 use tokio::runtime::Handle;
 
 use super::{
-    Failure, InstallJob, InstallPhase, Slot, Store, relative, remove_dir, valid_identifier,
+    Failure, InstallJob, InstallPhase, Slot, Store, available_space, relative, remove_dir,
+    valid_identifier,
 };
 
 const SLOT: &str = "llama-weights";
@@ -35,6 +36,16 @@ impl ModelPin {
 }
 
 impl Store {
+    pub(crate) fn model_disk_available(&self) -> Option<u64> {
+        let directory = self.directory(SLOT).ok()?;
+        for path in directory.ancestors() {
+            if path.try_exists().ok()? {
+                return available_space(self.disk.as_ref(), path).ok();
+            }
+        }
+        None
+    }
+
     pub(crate) fn installed_model(&self, pin: &ModelPin) -> Option<PathBuf> {
         let dir = self.directory(SLOT).ok()?.join(&pin.id);
         complete(&dir, pin).then_some(dir)

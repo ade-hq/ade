@@ -86,21 +86,44 @@ fn serve_fixture() {
                         authenticated = value.trim() == auth;
                     }
                 }
-                let (status, body) = match (authenticated, first.split_ascii_whitespace().nth(1)) {
+                let (status, content_type, body) = match (
+                    authenticated,
+                    first.split_ascii_whitespace().nth(1),
+                ) {
                     (true, Some("/props")) => (
                         "200 OK",
+                        "application/json",
                         json!({
                             "build_info": format!("{build}-fixture"),
                             "model_alias": MODEL,
                             "model_path": model_path,
-                        }),
+                        })
+                        .to_string(),
                     ),
-                    _ => ("401 Unauthorized", json!({})),
+                    (true, Some("/models/sse")) => (
+                        "200 OK",
+                        "text/event-stream",
+                        format!(
+                            "data: {{\"data\":{{\"status\":\"loading\"}}}}\n\ndata: {}\n\n",
+                            json!({
+                                "event": "status_change",
+                                "data": {
+                                    "status": "loaded",
+                                    "memory": { "devices": [
+                                        { "kind": "device", "model": 100, "context": 4, "compute": 2 },
+                                        { "kind": "device", "model": 80, "context": 3, "compute": 2 },
+                                        { "kind": "device", "model": 0, "context": 0, "compute": 0 },
+                                        { "kind": "host", "model": 20, "context": 0, "compute": 0 },
+                                    ] }
+                                }
+                            })
+                        ),
+                    ),
+                    _ => ("401 Unauthorized", "application/json", "{}".into()),
                 };
-                let body = body.to_string();
                 let _ = write!(
                     stream.get_mut(),
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -349,6 +372,15 @@ async fn install_start_stop_restart_after_crash_and_rollback() {
         llama: Some(llama),
         ..Registry::default()
     };
+    assert!(
+        registry
+            .view()
+            .llama
+            .flatten()
+            .unwrap()
+            .disk_available_bytes
+            .is_some()
+    );
     install(&mut registry, &platform, pin).await;
     command(
         &registry,
@@ -368,14 +400,21 @@ async fn install_start_stop_restart_after_crash_and_rollback() {
         model: MODEL.into(),
     };
     command(&registry, &platform, start());
-    wait_for(&registry, |view| running(view, "b1")).await;
+    let first = wait_for(&registry, |view| running(view, "b1")).await;
+    let active = first.running.unwrap();
+    let endpoint = url::Url::parse(&active.endpoint).unwrap();
+    assert_eq!(endpoint.host_str(), Some("127.0.0.1"));
+    assert!(endpoint.port().is_some());
+    assert_eq!(endpoint.path(), "/v1");
+    assert_eq!(active.gpus.as_deref(), Some([1, 2].as_slice()));
 
     let crash = registry.llama.as_ref().unwrap().home.join("crash");
     std::fs::write(&crash, []).unwrap();
-    wait_for(&registry, |view| {
+    let crashed = wait_for(&registry, |view| {
         matches!(view.runtime.process, ProcessState::Crashed { .. })
     })
     .await;
+    assert!(crashed.running.is_none());
     std::fs::remove_file(crash).unwrap();
     command(&registry, &platform, start());
     wait_for(&registry, |view| running(view, "b1")).await;

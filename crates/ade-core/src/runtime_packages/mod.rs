@@ -254,11 +254,7 @@ impl Slot {
         result
     }
     fn require_space(&self, required: u64) -> Result<(), Failure> {
-        let available = self
-            .disk
-            .disk_space(&self.path)
-            .map_err(|_| Failure::Storage)?
-            .available_bytes;
+        let available = available_space(self.disk.as_ref(), &self.path)?;
         if available < required {
             return Err(Failure::DiskShortage {
                 required,
@@ -287,6 +283,12 @@ impl Slot {
 
 fn package_dir(slot: &Path, package: &Package) -> PathBuf {
     slot.join("packages").join(package.directory.to_string())
+}
+
+fn available_space(disk: &dyn MachineLoadSource, path: &Path) -> Result<u64, Failure> {
+    disk.disk_space(path)
+        .map(|space| space.available_bytes)
+        .map_err(|_| Failure::Storage)
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {

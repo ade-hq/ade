@@ -115,6 +115,17 @@ pub(crate) struct LlamaView {
     models: Vec<ModelView>,
     loaded_model: Option<String>,
     download: Option<DownloadView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running: Option<RunningView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk_available_bytes: Option<u64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct RunningView {
+    endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpus: Option<Vec<usize>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -188,6 +199,11 @@ impl Llama {
                 .expect("llama-server supervisor")
                 .status()
         };
+        let running = activity
+            .loaded
+            .as_ref()
+            .filter(|_| matches!(process, ProcessState::Running { .. }))
+            .and_then(|loaded| loaded.running.clone());
         LlamaView {
             runtime: ManagedView {
                 pin_version: self.pin.version.clone(),
@@ -218,6 +234,8 @@ impl Llama {
                 .loaded
                 .as_ref()
                 .map(|loaded| loaded.profile.name.clone()),
+            running,
+            disk_available_bytes: self.store.model_disk_available(),
             download: activity
                 .download
                 .as_ref()
@@ -322,7 +340,14 @@ impl Llama {
                 activity.failure = Some(Failure::PackageMissing);
                 return Ok(());
             };
-            Some((which, Loaded { profile, weights }))
+            Some((
+                which,
+                Loaded {
+                    profile,
+                    weights,
+                    running: None,
+                },
+            ))
         } else {
             None
         };
@@ -350,7 +375,7 @@ impl Llama {
             let mut rejected = None;
             let result = supervisor.stop().and_then(|()| {
                 loaded = None;
-                let Some((which, model)) = launch else {
+                let Some((which, mut model)) = launch else {
                     return Ok(());
                 };
                 match handle.block_on(model.start(&mut supervisor, which, &home)) {
@@ -365,14 +390,15 @@ impl Llama {
                         {
                             rejected = staged_version;
                         }
-                        loaded = fallback.filter(|previous| {
+                        loaded = fallback.and_then(|mut previous| {
                             handle
                                 .block_on(previous.start(
                                     &mut supervisor,
                                     StartPackage::Active,
                                     &home,
                                 ))
-                                .is_ok()
+                                .ok()?;
+                            Some(previous)
                         });
                         Err(failure)
                     }
@@ -402,6 +428,7 @@ impl Llama {
 struct Loaded {
     profile: &'static Profile,
     weights: PathBuf,
+    running: Option<RunningView>,
 }
 
 #[derive(Deserialize)]
@@ -413,7 +440,7 @@ struct Props {
 
 impl Loaded {
     async fn start(
-        &self,
+        &mut self,
         supervisor: &mut Supervisor,
         which: StartPackage,
         home: &Path,
@@ -466,8 +493,9 @@ impl Loaded {
             .timeout(Duration::from_secs(2))
             .build()
             .map_err(|_| Failure::Process)?;
-        let url = format!("http://{address}/props");
-        let probe = client.get(url).bearer_auth(&key);
+        let origin = format!("http://{address}");
+        let probe = client.get(format!("{origin}/props")).bearer_auth(&key);
+        let name = &self.profile.name;
         supervisor
             .start(which, args, env, |package| async move {
                 loop {
@@ -475,7 +503,7 @@ impl Loaded {
                     if let Some(props) = probe_props(request).await {
                         let version = props.build_info.split('-').next();
                         return if version == Some(package.version.as_str())
-                            && props.model_alias == self.profile.name
+                            && &props.model_alias == name
                             && props.model_path == model
                         {
                             Ok(())
@@ -487,8 +515,76 @@ impl Loaded {
                     tokio::time::sleep(BACKOFF).await;
                 }
             })
-            .await
+            .await?;
+        // b13361 replays the single-model server's last load event on this stream.
+        let report = client.get(format!("{origin}/models/sse")).bearer_auth(&key);
+        self.running = Some(RunningView {
+            endpoint: format!("{origin}/v1"),
+            gpus: reported_gpus(report).await,
+        });
+        Ok(())
     }
+}
+
+#[derive(Deserialize)]
+struct MemoryEvent {
+    data: MemoryEventData,
+}
+
+#[derive(Deserialize)]
+struct MemoryEventData {
+    memory: MemoryReport,
+}
+
+#[derive(Deserialize)]
+struct MemoryReport {
+    devices: Vec<DeviceMemory>,
+}
+
+#[derive(Deserialize)]
+struct DeviceMemory {
+    kind: String,
+    model: u64,
+    context: u64,
+    compute: u64,
+}
+
+async fn reported_gpus(request: reqwest::RequestBuilder) -> Option<Vec<usize>> {
+    let mut response = request.send().await.ok()?.error_for_status().ok()?;
+    let mut pending = Vec::new();
+    let mut received = 0;
+    while let Some(chunk) = response.chunk().await.ok()? {
+        received += chunk.len();
+        if received > PROBE_LIMIT {
+            return None;
+        }
+        pending.extend_from_slice(&chunk);
+        let Some(end) = pending.iter().rposition(|&byte| byte == b'\n') else {
+            continue;
+        };
+        for line in pending[..end].split(|&byte| byte == b'\n') {
+            if let Some(data) = line.strip_prefix(b"data: ")
+                && let Ok(event) = serde_json::from_slice::<MemoryEvent>(data)
+            {
+                return Some(
+                    event
+                        .data
+                        .memory
+                        .devices
+                        .into_iter()
+                        .filter(|memory| memory.kind == "device")
+                        .enumerate()
+                        .filter(|(_, memory)| {
+                            memory.model > 0 || memory.context > 0 || memory.compute > 0
+                        })
+                        .map(|(index, _)| index + 1)
+                        .collect(),
+                );
+            }
+        }
+        drop(pending.drain(..=end));
+    }
+    None
 }
 
 async fn probe_props(request: reqwest::RequestBuilder) -> Option<Props> {

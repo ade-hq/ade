@@ -69,6 +69,15 @@ function packageSize(pack: ReviewedModel["packages"][number]): number {
   return pack.files.reduce((total, file) => total + file.bytes, 0);
 }
 
+function requiredModelSize(model: ReviewedModel): string {
+  return memorySize(
+    model.packages.reduce(
+      (total, pack) => total + (pack.optional ? 0 : packageSize(pack)),
+      0,
+    ),
+  );
+}
+
 function verdictLabel(fit: MemoryFit, needsVram: boolean) {
   return fit === "insufficient" && !needsVram
     ? text.fit.insufficient
@@ -83,11 +92,6 @@ function ReviewedModelItem(props: {
   const model = () => props.model;
   const verdict = () => props.result?.fit ?? "unknown";
   const primaryFit = () => model().profiles[0];
-  const requiredSize = () =>
-    model().packages.reduce(
-      (total, pack) => total + (pack.optional ? 0 : packageSize(pack)),
-      0,
-    );
   return (
     <li>
       <details class="local-models-review">
@@ -96,7 +100,7 @@ function ReviewedModelItem(props: {
           <span class="local-models-metadata muted">
             <span>{model().variant}</span>
             <span>{model().model.licence}</span>
-            <span>{text.variantSize(memorySize(requiredSize()))}</span>
+            <span>{text.variantSize(requiredModelSize(model()))}</span>
           </span>
           <Show when={primaryFit()}>
             {(fit) => <span>{fitLabel(fit())}</span>}
@@ -200,6 +204,7 @@ function ReviewedCatalogue(props: {
   fit?: View["reviewed_fit"];
   gpus?: View["gpu_memory"];
   ram?: View["ram_available_bytes"];
+  disk?: number;
   exclusions?: LicenceExclusion[];
   modelActions?: (model: ReviewedModel) => JSX.Element;
   additionalCount: number;
@@ -216,7 +221,9 @@ function ReviewedCatalogue(props: {
       <h3 id="reviewed-models">{text.catalogue}</h3>
       <Show when={count()}>
         <p class="muted">{text.fitEstimate}</p>
-        <Show when={props.gpus?.length || props.ram != null}>
+        <Show
+          when={props.gpus?.length || props.ram != null || props.disk != null}
+        >
           <p class="local-models-metadata muted">
             <For each={props.gpus}>
               {(gpu, index) => (
@@ -231,6 +238,9 @@ function ReviewedCatalogue(props: {
             </For>
             <Show when={props.ram != null}>
               <span>{text.availableRam(memorySize(props.ram))}</span>
+            </Show>
+            <Show when={props.disk != null}>
+              <span>{text.llama.freeDisk(memorySize(props.disk))}</span>
             </Show>
           </p>
         </Show>
@@ -667,6 +677,7 @@ export function LocalModelsPage(props: { title: string }) {
           fit={view()?.reviewed_fit}
           gpus={view()?.gpu_memory}
           ram={view()?.ram_available_bytes}
+          disk={llama()?.disk_available_bytes}
           exclusions={view()?.licence_exclusions}
           modelActions={(model) => (
             <Show
@@ -680,6 +691,7 @@ export function LocalModelsPage(props: { title: string }) {
               {(engine) => (
                 <LlamaModelActions
                   model={model.name}
+                  downloadSize={requiredModelSize(model)}
                   engine={engine()}
                   disabled={disabled()}
                   pending={pending()}

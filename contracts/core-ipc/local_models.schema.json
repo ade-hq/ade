@@ -1497,6 +1497,31 @@
     "llama": {
       "type": "object",
       "properties": {
+        "disk_available_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "running": {
+          "type": "object",
+          "properties": {
+            "endpoint": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "gpus": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "required": [
+            "endpoint"
+          ],
+          "additionalProperties": false
+        },
         "runtime": {
           "$ref": "#/$defs/managed"
         },
