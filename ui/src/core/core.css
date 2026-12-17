@@ -927,10 +927,8 @@
 /* Keep each action in its column, including when another action is absent. */
 .terminal-head .role-tab-actions {
   display: grid;
-  grid-template-columns: minmax(max-content, 8rem) repeat(
-      2,
-      var(--touch-target)
-    );
+  --role-lead-width: minmax(0, 8rem);
+  grid-template-columns: var(--role-lead-width) repeat(2, var(--touch-target));
   align-self: end;
   align-items: end;
   gap: var(--space-1);
@@ -938,8 +936,12 @@
   flex: none;
 }
 
+.terminal-head .role-tab-actions:has(> .role-tab-lead button.primary) {
+  --role-lead-width: minmax(max-content, 8rem);
+}
+
 .terminal-head .role-tab-actions:has(> .role-tab-lead:empty) {
-  grid-template-columns: 0 repeat(2, var(--touch-target));
+  --role-lead-width: 0px;
 }
 
 .role-tab-action > button.primary .role-action-label {

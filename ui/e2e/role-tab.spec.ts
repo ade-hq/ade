@@ -1282,7 +1282,9 @@ for (const width of [390, 1024, 1200, 1440]) {
                 ? parseFloat(scrollPaddingRight)
                 : 0);
             return labels.flatMap((label) => {
-              const bounds = label.getBoundingClientRect();
+              const text = document.createRange();
+              text.selectNodeContents(label);
+              const bounds = text.getBoundingClientRect();
               return getComputedStyle(label).visibility === "visible" &&
                 (bounds.left < left - 1 || bounds.right > right + 1)
                 ? [label.textContent]
@@ -1356,6 +1358,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         const first = row.getByRole("tab").first();
         await expect(first).toBeFocused();
         await expect(earlier).toBeHidden();
+        await expect.poll(cutLabels).toEqual([]);
         const startInset = await first.evaluate((el) => {
           const frame = el.closest(".project-tabs-frame")!;
           return (
@@ -1380,7 +1383,11 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(row).toHaveAttribute("data-more-start", "");
           await expect(row).toHaveCSS("mask-image", /linear-gradient/);
           await expect(earlier).toBeHidden();
+        } else if (await hasOverflow()) {
+          await expect(earlier).toBeVisible();
         }
+        await expect.poll(cutLabels).toEqual([]);
+        await expect(last.locator("span")).toBeVisible();
         await page.reload();
         await expect(last).toHaveAttribute("aria-selected", "true");
         await expect.poll(() => tabFits(last)).toBe(true);
@@ -2990,6 +2997,24 @@ for (const width of [390, 1024, 1200, 1440]) {
   });
 }
 
+async function expectStartLabelFits(start: Locator, name: string) {
+  const label = start.locator(".role-action-label");
+  await expect(label).toHaveText(name);
+  await expect(label).toBeVisible();
+  const fits = await label.evaluate((element) => {
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    const lines = text.getClientRects();
+    const button = element.closest("button")!.getBoundingClientRect();
+    return (
+      lines.length === 1 &&
+      lines[0]!.left >= button.left - 1 &&
+      lines[0]!.right <= button.right + 1
+    );
+  });
+  expect(fits).toBe(true);
+}
+
 for (const language of ["ru", "en"] as const) {
   test.describe(`the stopped role in ${language}`, () => {
     test.use({ timezoneId: "UTC" });
@@ -3137,10 +3162,7 @@ for (const language of ["ru", "en"] as const) {
             name: startName,
             exact: true,
           });
-          await expect(headerStart.locator(".role-action-label")).toHaveText(
-            startName,
-          );
-          await expect(headerStart.locator(".role-action-label")).toBeVisible();
+          await expectStartLabelFits(headerStart, startName);
         }
         if (width < 1120)
           await panel
@@ -3154,8 +3176,7 @@ for (const language of ["ru", "en"] as const) {
           exact: true,
         });
         await expect(start).toBeEnabled();
-        await expect(start.locator(".role-action-label")).toHaveText(startName);
-        await expect(start.locator(".role-action-label")).toBeVisible();
+        await expectStartLabelFits(start, startName);
         await expect(
           stoppedCard.getByRole("button", { name: showOutput }),
         ).toBeEnabled();
