@@ -118,6 +118,18 @@
           "models": [{ "id": "example-model", "efforts": null }] } }
     },
     {
+      "name": "model options refresh requires a mode",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_request",
+      "message": { "t": "req", "id": 147, "op": "account.model_options_refresh",
+        "args": { "account_id": "01a254bc-f780-7006-8006-5eed00000006", "client": "claude_code" } }
+    },
+    {
+      "name": "model options refresh success requires a catalogue",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
+      "message": { "t": "res", "id": 147, "ev": 1, "ok": true,
+        "result": { "default_model": null, "models": [], "efforts": [] } }
+    },
+    {
       "name": "invalid account detect request",
       "ref": "accounts.schema.json#/$defs/detect_request",
       "message": {
