@@ -11,6 +11,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -59,6 +60,8 @@ export function DialoguePane(props: {
    * with when this window last sent it Enter.
    */
   firstMessage?: () => FirstMessage | undefined;
+  /** ADE-266 B2: what the Dialogue's notice blocks on, for the role's header. */
+  onBlock?: (block: DialogueBlock | undefined) => void;
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
@@ -72,6 +75,52 @@ export function DialoguePane(props: {
     atEnd: () => following,
   });
   const { feed } = dialogue;
+  const codexSetup = () => {
+    const current = dialogue.state();
+    return current.phase === "unavailable" ? current.codexSetup : undefined;
+  };
+  const waiting = () => {
+    const setup = codexSetup();
+    return (
+      setup !== undefined &&
+      waitsForFirstPrompt(setup, props.stopped, props.firstMessage?.())
+    );
+  };
+  // A check is worth offering only once a message went in and the session
+  // still has no link a while later.
+  const [late, setLate] = createSignal(false);
+  createEffect(
+    () => (waiting() ? props.firstMessage?.()?.sentAt : undefined),
+    (sentAt) => {
+      setLate(false);
+      if (sentAt === undefined) return;
+      const timer = setTimeout(
+        () => setLate(true),
+        Math.max(0, sentAt + LINK_WAIT_MS - Date.now()),
+      );
+      return () => clearTimeout(timer);
+    },
+  );
+  /** The notice that stands between the role and its Dialogue, if any. */
+  const block = (): DialogueBlock | undefined => {
+    const current = dialogue.state();
+    if (current.phase === "failed") return "unavailable";
+    if (current.phase !== "unavailable") return undefined;
+    const setup = current.codexSetup;
+    if (!setup)
+      return current.reason === "session_pending" ? undefined : "unavailable";
+    if (props.stopped) return undefined;
+    return (
+      hooksProblem(setup) ??
+      (setup.launch_shape
+        ? "launch_shape"
+        : waiting() && late()
+          ? "missed"
+          : undefined)
+    );
+  };
+  createEffect(block, (value) => props.onBlock?.(value));
+  onCleanup(() => props.onBlock?.(undefined));
   let scroller: HTMLDivElement | undefined;
   let anchor: { height: number; top: number } | undefined;
   const [unseen, setUnseen] = createSignal(false);
@@ -169,6 +218,7 @@ export function DialoguePane(props: {
                   setup={setup()}
                   stopped={props.stopped}
                   firstMessage={props.firstMessage?.()}
+                  late={late()}
                   retry={dialogue.retry}
                   configure={dialogue.configureCodex}
                 />
@@ -246,13 +296,48 @@ export function DialoguePane(props: {
 
 export type FirstMessage = { sentAt?: number };
 
+/** ADE-266 B2: the notices that hold the Dialogue back, by their short state. */
+export type DialogueBlock =
+  | "missing"
+  | "approval_needed"
+  | "unreadable"
+  | "launch_shape"
+  | "missed"
+  | "unavailable";
+
 /** How long a sent first message may go without a linked session. */
 const LINK_WAIT_MS = 10_000;
+
+/** The hooks problem of a Codex profile, if it has one. */
+function hooksProblem(setup: Common_CodexDialogueSetup) {
+  return setup.state === "missing" ||
+    setup.state === "approval_needed" ||
+    setup.state === "unreadable"
+    ? setup.state
+    : undefined;
+}
+
+/** With the hooks approved and nothing else to fix, the running role only
+    needs its first message to link the session (ADE-266, after ADE-265). */
+function waitsForFirstPrompt(
+  setup: Common_CodexDialogueSetup,
+  stopped: boolean,
+  firstMessage: FirstMessage | undefined,
+) {
+  return (
+    !stopped &&
+    firstMessage !== undefined &&
+    !hooksProblem(setup) &&
+    !setup.launch_shape
+  );
+}
 
 function CodexSetup(props: {
   setup: Common_CodexDialogueSetup;
   stopped: boolean;
   firstMessage?: FirstMessage;
+  /** A first message went in and the session is still not linked. */
+  late: boolean;
   retry: () => void;
   configure: (
     change: Common_dialogue_configure_codex_args["change"],
@@ -289,35 +374,14 @@ function CodexSetup(props: {
   /** The hooks problem, when the profile needs one. */
   const hooksLine = () => {
     const current = setup();
-    if (current.state === "missing")
+    const problem = hooksProblem(current);
+    if (problem === "missing")
       return current.hook_revision ? copy.missing : copy.missingManaged;
-    if (current.state === "approval_needed" || current.state === "unreadable")
-      return copy[current.state];
-    return undefined;
+    return problem ? copy[problem] : undefined;
   };
-  // ADE-266, after ADE-265: with the hooks approved and nothing else to fix,
-  // the running role only needs its first message to link the session.
   const firstPrompt = () =>
-    !props.stopped &&
-    props.firstMessage !== undefined &&
-    !hooksLine() &&
-    !setup().launch_shape;
-  // A check is worth offering only once a message went in and the session
-  // still has no link a while later.
-  const [late, setLate] = createSignal(false);
-  createEffect(
-    () => (firstPrompt() ? props.firstMessage?.sentAt : undefined),
-    (sentAt) => {
-      setLate(false);
-      if (sentAt === undefined) return;
-      const timer = setTimeout(
-        () => setLate(true),
-        Math.max(0, sentAt + LINK_WAIT_MS - Date.now()),
-      );
-      return () => clearTimeout(timer);
-    },
-  );
-  const missed = () => firstPrompt() && late();
+    waitsForFirstPrompt(setup(), props.stopped, props.firstMessage);
+  const missed = () => firstPrompt() && props.late;
   /** The one line the notice shows: what to do now. */
   const line = () =>
     hooksLine() ??
