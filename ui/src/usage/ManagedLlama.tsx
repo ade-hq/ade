@@ -151,10 +151,18 @@ export function LlamaModelActions(
   const running = () =>
     runtime().process.state === "running" &&
     props.engine.loaded_model === props.model;
-  const progress = () =>
+  const download = () =>
     props.engine.download?.name === props.model
-      ? props.engine.download.progress
+      ? props.engine.download
       : undefined;
+  const progress = () => download()?.progress;
+  const engineStage = () => download()?.installing_engine === true;
+  const engineMissing = () =>
+    !runtime().installed_version && !runtime().staged_version;
+  const downloadStatus = (transfer: Transfer) => {
+    if (transfer.phase === "cancelling") return text.phases.cancelling;
+    return engineStage() ? llama.installingEngine : llama.downloadingModel;
+  };
   const placement = (gpus: number[] | undefined) => {
     if (!gpus) return llama.placementUnknown;
     return gpus.length ? gpus.map((id) => `GPU ${id}`).join(" + ") : "CPU";
@@ -176,21 +184,26 @@ export function LlamaModelActions(
                   {llama.stopRow}
                 </button>
               </Match>
-              <Match when={installing(progress())}>
-                <span role="status">
-                  {progress()?.phase === "cancelling"
-                    ? text.phases.cancelling
-                    : llama.downloadingModel}
-                </span>
-                <Show when={canCancel(progress())}>
-                  <button
-                    type="button"
-                    disabled={props.pending}
-                    onClick={() => props.act({ kind: "cancel_download" })}
-                  >
-                    {text.cancel}
-                  </button>
-                </Show>
+              <Match when={installing(progress()) && progress()}>
+                {(transfer) => (
+                  <>
+                    <span role="status">{downloadStatus(transfer())}</span>
+                    <Show
+                      when={
+                        canCancel(transfer()) ||
+                        (engineStage() && transfer().phase === "publishing")
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={props.pending}
+                        onClick={() => props.act({ kind: "cancel_download" })}
+                      >
+                        {text.cancel}
+                      </button>
+                    </Show>
+                  </>
+                )}
               </Match>
               <Match when={!model().installed}>
                 <Show when={progress()?.phase === "cancelled"}>
@@ -203,9 +216,25 @@ export function LlamaModelActions(
                     props.act({ kind: "download", model: props.model })
                   }
                 >
-                  {progress()?.phase === "failed" ? text.retry : text.download}
-                  {" · "}
-                  {props.downloadSize}
+                  <Show
+                    when={progress()?.phase === "failed" && engineStage()}
+                    fallback={
+                      <>
+                        {progress()?.phase === "failed"
+                          ? text.retry
+                          : text.download}
+                        {" · "}
+                        {props.downloadSize}
+                        <Show when={engineMissing()}>
+                          {llama.engineSize(
+                            props.size(runtime().download_bytes),
+                          )}
+                        </Show>
+                      </>
+                    }
+                  >
+                    {llama.retryInstall}
+                  </Show>
                 </button>
               </Match>
               <Match

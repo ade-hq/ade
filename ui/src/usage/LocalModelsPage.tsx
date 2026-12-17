@@ -439,7 +439,8 @@ export function LocalModelsPage(props: { title: string }) {
       engine?.process.state === "crashed" ||
       managedFailure(engine) ||
       llamaWorking() ||
-      llamaRuntime()?.staged_version ||
+      (llamaRuntime()?.staged_version &&
+        (llamaRuntime()?.installed_version || llamaRuntime()?.install)) ||
       llamaRuntime()?.process.state === "running" ||
       llamaRuntime()?.process.state === "crashed" ||
       managedFailure(llamaRuntime()),

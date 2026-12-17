@@ -3124,6 +3124,7 @@ export const en = {
       crashed: "llama-server exited unexpectedly",
       failed: "Engine operation failed",
       install: (size: string) => `Install llama-server · ${size}`,
+      engineSize: (size: string) => ` + ${size} engine`,
       retryInstall: "Retry installation",
       installToRun: "Install llama-server to run",
       start: "Run model",
@@ -3133,6 +3134,7 @@ export const en = {
       localAddress: "Local address",
       placementUnknown: "Placement unavailable",
       freeDisk: (size: string) => `Free disk for models · ${size}`,
+      installingEngine: "Installing engine…",
       downloadingModel: "Downloading weights…",
       unavailable: "llama-server downloads are unavailable on this computer",
       transitions: {
@@ -3157,8 +3159,7 @@ export const en = {
         download:
           "Couldn’t complete the download. Check your connection and retry.",
         cancelled: "Download cancelled.",
-        digest_mismatch:
-          "The download failed the checksum check. Try downloading it again.",
+        digest_mismatch: "The download failed the checksum check.",
         invalid_archive: "adehq couldn’t unpack the verified package.",
         package_missing:
           "The selected engine version or model weights are missing.",

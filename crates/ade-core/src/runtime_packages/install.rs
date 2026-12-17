@@ -41,6 +41,7 @@ pub struct InstallProgress {
 pub struct InstallJob {
     state: Arc<Mutex<InstallProgress>>,
     cancel: Arc<Notify>,
+    done: Arc<Notify>,
     #[cfg(test)]
     extraction_elapsed: Arc<Mutex<Option<Duration>>>,
 }
@@ -55,6 +56,7 @@ impl InstallJob {
                 failure: None,
             })),
             cancel: Arc::new(Notify::new()),
+            done: Arc::new(Notify::new()),
             #[cfg(test)]
             extraction_elapsed: Arc::default(),
         }
@@ -67,6 +69,12 @@ impl InstallJob {
 
     pub fn progress(&self) -> InstallProgress {
         self.state.lock().expect("runtime install progress").clone()
+    }
+
+    /// Wait for publication or cleanup. Each job supports one completion waiter.
+    pub(crate) async fn wait(&self) -> InstallProgress {
+        self.done.notified().await;
+        self.progress()
     }
 
     pub(crate) fn running(&self) -> bool {
@@ -108,6 +116,7 @@ impl InstallJob {
             (_, Ok(())) => (InstallPhase::Installed, None),
             (_, Err(error)) => (InstallPhase::Failed, Some(error)),
         };
+        self.done.notify_one();
     }
 
     pub(super) async fn download_model(

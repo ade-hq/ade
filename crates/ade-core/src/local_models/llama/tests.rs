@@ -168,6 +168,10 @@ async fn download_url(path: &str, body: Vec<u8>, pause: bool) -> url::Url {
 }
 
 async fn package(version: &str, advertised: &str) -> PackagePin {
+    package_with_pause(version, advertised, false).await
+}
+
+async fn package_with_pause(version: &str, advertised: &str, pause: bool) -> PackagePin {
     let bin = std::env::current_exe().unwrap();
     let test = concat!(module_path!(), "::serve_fixture").trim_start_matches("ade_core::");
     let bin = bin.to_str().unwrap();
@@ -213,7 +217,7 @@ exit /b %errorlevel%
         arch: std::env::consts::ARCH.into(),
         sha256: Sha256::digest(&archive).into(),
         download_bytes: archive.len() as u64,
-        url: download_url(archive_name, archive, false).await,
+        url: download_url(archive_name, archive, pause).await,
         unpacked_limit: 64 * 1024,
         executable: executable.into(),
     }
@@ -468,14 +472,15 @@ async fn install_start_stop_restart_after_crash_and_rollback() {
 }
 
 #[tokio::test]
-async fn cancel_or_bad_shard_never_publishes_partial_weights() {
+async fn engine_install_from_a_model_can_be_cancelled_and_retried() {
     if Store::qualification() == Qualification::Unqualified {
         return;
     }
     let root = tempfile::tempdir().unwrap();
     let platform = platform(root.path());
-    let mut llama = Llama::with_pin(&platform, package("b1", "b1").await);
-    llama.profiles = weights(true, false).await;
+    let pin = package_with_pause("b1", "b1", true).await;
+    let mut llama = Llama::with_pin(&platform, pin);
+    llama.profiles = weights(false, false).await;
     let mut registry = Registry {
         llama: Some(llama),
         ..Registry::default()
@@ -484,12 +489,89 @@ async fn cancel_or_bad_shard_never_publishes_partial_weights() {
         model: MODEL.into(),
     };
     command(&registry, &platform, download());
-    wait_for(&registry, |view| {
+    let fetching = wait_for(&registry, |view| {
         view.download
             .as_ref()
-            .is_some_and(|job| job.progress.downloaded_bytes == b"fixture first".len() as u64 + 1)
+            .is_some_and(|job| job.progress.downloaded_bytes == 1)
     })
     .await;
+    assert_eq!(fetching.download.unwrap().installing_engine, Some(true));
+    assert!(fetching.runtime.install.is_none());
+    command(&registry, &platform, LlamaCommand::CancelDownload);
+    let cancelled = wait_for(&registry, |view| {
+        view.download
+            .as_ref()
+            .is_some_and(|job| job.progress.phase == InstallPhase::Cancelled)
+    })
+    .await;
+    assert!(cancelled.runtime.staged_version.is_none());
+    assert!(!cancelled.models[0].installed);
+
+    let mut wrong_digest = package("b1", "b1").await;
+    wrong_digest.sha256[0] ^= 1;
+    registry.llama.as_mut().unwrap().pin = wrong_digest;
+    command(&registry, &platform, download());
+    let failed = wait_for(&registry, |view| {
+        view.download
+            .as_ref()
+            .is_some_and(|job| job.progress.failure == Some(Failure::DigestMismatch))
+    })
+    .await;
+    assert_eq!(failed.download.unwrap().installing_engine, Some(true));
+    assert!(failed.runtime.staged_version.is_none());
+    assert!(!failed.models[0].installed);
+
+    let pin = package("b1", "b1").await;
+    let engine_bytes = pin.download_bytes;
+    let llama = registry.llama.as_mut().unwrap();
+    llama.pin = pin;
+    let total = engine_bytes + llama.profiles[0].pin.bytes();
+    command(&registry, &platform, download());
+    let ready = wait_for(&registry, |view| {
+        view.download
+            .as_ref()
+            .is_some_and(|job| job.progress.phase == InstallPhase::Installed)
+    })
+    .await;
+    assert_eq!(ready.runtime.staged_version.as_deref(), Some("b1"));
+    assert!(ready.models[0].installed);
+    let transfer = ready.download.unwrap();
+    assert_eq!(transfer.installing_engine, None);
+    assert_eq!(transfer.progress.total_bytes, total);
+    assert_eq!(transfer.progress.downloaded_bytes, total);
+}
+
+#[tokio::test]
+async fn cancel_or_bad_shard_never_publishes_partial_weights() {
+    if Store::qualification() == Qualification::Unqualified {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let pin = package("b1", "b1").await;
+    let engine_bytes = pin.download_bytes;
+    let mut llama = Llama::with_pin(&platform, pin);
+    llama.profiles = weights(true, false).await;
+    let weight_bytes = llama.profiles[0].pin.bytes();
+    let mut registry = Registry {
+        llama: Some(llama),
+        ..Registry::default()
+    };
+    let download = || LlamaCommand::Download {
+        model: MODEL.into(),
+    };
+    command(&registry, &platform, download());
+    let fetching = wait_for(&registry, |view| {
+        view.download.as_ref().is_some_and(|job| {
+            job.installing_engine.is_none()
+                && job.progress.downloaded_bytes == engine_bytes + b"fixture first".len() as u64 + 1
+        })
+    })
+    .await;
+    assert_eq!(
+        fetching.download.unwrap().progress.total_bytes,
+        engine_bytes + weight_bytes
+    );
     command(&registry, &platform, LlamaCommand::CancelDownload);
     let cancelled = wait_for(&registry, |view| {
         view.download
@@ -498,6 +580,7 @@ async fn cancel_or_bad_shard_never_publishes_partial_weights() {
     })
     .await;
     assert!(!cancelled.models[0].installed);
+    assert_eq!(cancelled.runtime.staged_version.as_deref(), Some("b1"));
 
     registry.llama.as_mut().unwrap().profiles = weights(false, true).await;
     command(&registry, &platform, download());
@@ -508,4 +591,7 @@ async fn cancel_or_bad_shard_never_publishes_partial_weights() {
     })
     .await;
     assert!(!failed.models[0].installed);
+    let transfer = failed.download.unwrap();
+    assert_eq!(transfer.installing_engine, None);
+    assert_eq!(transfer.progress.total_bytes, weight_bytes);
 }
