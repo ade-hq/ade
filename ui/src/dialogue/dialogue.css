@@ -41,9 +41,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-3);
+  gap: var(--space-1) var(--space-2);
   min-inline-size: 0;
   overflow-wrap: normal;
+}
+
+/* Review B8: the status and its button share one line on a 390px phone. */
+.stopped-role > button {
+  padding-inline: var(--space-2);
 }
 
 .stopped-role p {
@@ -86,7 +91,7 @@
   min-block-size: var(--transcript-drawer);
 }
 
-.role-view > .terminal-transcript {
+.role-view > .transcript-drawer {
   position: absolute;
   z-index: 2;
   inset-block-start: 0;
@@ -102,7 +107,14 @@
   box-shadow: var(--shadow-popover);
 }
 
-.role-view > .terminal-transcript pre {
+.transcript-drawer > .terminal-transcript {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.transcript-drawer > .terminal-transcript pre {
   flex: 1 1 auto;
   min-block-size: 0;
   max-block-size: none;

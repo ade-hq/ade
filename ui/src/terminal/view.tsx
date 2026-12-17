@@ -442,20 +442,23 @@ export function TerminalView(props: {
     });
     function send(bytes: Uint8Array) {
       if (props.ended) return;
+      const target = attachment;
+      if (!target) return;
       // A role's first message links a Codex session (ADE-266). Only a lone
       // Enter to an attached view submits it: Shift+Enter (ESC CR) and pasted
-      // lines only add to the draft.
-      const generation = props.generation;
+      // lines only add to the draft. The terminal and generation are the
+      // input's own, not the view's after the write.
+      const generation = target.generation;
       const submits =
         props.role &&
-        generation !== undefined &&
         status() === "attached" &&
         bytes.length === 1 &&
         bytes[0] === 13;
-      void attachment
-        ?.input(bytes)
+      void target
+        .input(bytes)
         .then(() => {
-          if (submits) noteSubmitted(props.terminalId, generation);
+          if (submits && generation !== undefined)
+            noteSubmitted(target.terminalId, generation);
         })
         .catch(() => setInputError(true));
     }
