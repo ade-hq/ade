@@ -701,9 +701,11 @@
 }
 
 /* The opening reason sizes the row. The live reason can clear or grow
-   without moving a button under the pointer. */
+   without moving a button under the pointer. A row's reason and hint share
+   one place: one shows while the row waits, the other once it can run. */
 .role-tab-menu .role-tab-action > small[data-opening-reason] {
   position: relative;
+  grid-area: 2 / 1;
 }
 
 .role-tab-menu small[data-opening-reason]::before {

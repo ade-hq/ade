@@ -389,9 +389,9 @@ export function RoleTabHeader(props: {
   // Why the session cannot be moved yet (accounts.md 5.2): a move needs the
   // session idle at the limit. Claude Code may wait for the limit to reset;
   // Qwen Code does not, and the core checks that nothing reached it since.
-  const moveReason = () => {
-    const busy = busyReason();
-    if (busy) return busy;
+  const moveReason = () => busyReason() ?? moveBlock();
+  /** Why the session cannot move, apart from an operation it waits for. */
+  const moveBlock = () => {
     const client = agent().client;
     if (
       client !== "claude_code" &&
@@ -521,9 +521,14 @@ export function RoleTabHeader(props: {
     moveReason() ? "replace" : "move";
   const replaceAccountId = createUniqueId();
   /** Why «Сменить аккаунт…» replaces the agent instead of moving the session. */
-  const accountHint = () => {
-    const why = moveReason();
-    return why && !busyReason() ? text.moveFallback(why) : undefined;
+  const accountHint = () => (busyReason() ? undefined : fallbackHint());
+  /**
+   * The same once the operation the row waits for ends (review B14): the
+   * menu keeps its place from the moment it opens.
+   */
+  const fallbackHint = () => {
+    const why = moveBlock();
+    return why ? text.moveFallback(why) : undefined;
   };
   const [menu, setMenu] = createSignal<{
     lead: ReturnType<typeof lead>;
@@ -604,7 +609,7 @@ export function RoleTabHeader(props: {
             busyReason: busyReason(),
             resumeReason: resumeReason(),
             stopReason: stopReason(),
-            accountHint: accountHint() ?? "",
+            accountHint: fallbackHint() ?? "",
           },
     );
   };
@@ -1325,16 +1330,18 @@ export function RoleAction(props: {
   /** Said under an action that can run, and read as its description. */
   hint?: string;
   /**
-   * The hint when the menu opened (empty for none): it sets the row's height
-   * until close, so the rows below stay put; a hint that comes after is not
-   * drawn until the menu opens again.
+   * The hint the row will have when the menu opened, also while it waits
+   * for an operation (empty for none): it shares the reason's place, and the
+   * larger of the two sets the row's height until close, so the rows below
+   * stay put. A hint that comes after is the button's tooltip and
+   * description until the menu opens again.
    */
   openingHint?: string;
 }) {
   const reason = createUniqueId();
   const hint = createUniqueId();
-  const hinted = () =>
-    !props.reason && Boolean(props.hint) && props.openingHint !== "";
+  const hinted = () => !props.reason && Boolean(props.hint);
+  const hintDrawn = () => hinted() && props.openingHint !== "";
   const description = () =>
     [
       props.reason ? reason : undefined,
@@ -1348,7 +1355,13 @@ export function RoleAction(props: {
       <button
         type="button"
         class={props.primary ? "primary" : "quiet"}
-        title={props.compact ? props.reason : undefined}
+        title={
+          props.compact
+            ? props.reason
+            : hinted() && !hintDrawn()
+              ? props.hint
+              : undefined
+        }
         disabled={Boolean(props.reason)}
         aria-describedby={description()}
         aria-expanded={
@@ -1374,7 +1387,12 @@ export function RoleAction(props: {
         </small>
       </Show>
       <Show when={hinted() || props.openingHint}>
-        <small data-opening-reason={props.openingHint || undefined}>
+        <small
+          class={
+            hintDrawn() || props.openingHint ? undefined : "visually-hidden"
+          }
+          data-opening-reason={props.openingHint || undefined}
+        >
           <span id={hint}>{hinted() ? props.hint : ""}</span>
         </small>
       </Show>
