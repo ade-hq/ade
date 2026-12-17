@@ -167,7 +167,7 @@ export function Dropdown<T extends string>(props: {
 
   createEffect(open, (shown) => {
     if (!shown || !root || !button || !popup) return;
-    // Opening takes the catalogue footer out of the form's layout.
+    // Measure the trigger after opening has reflowed the form.
     if (
       (props.footer || props.anchored) &&
       window.innerHeight - button.getBoundingClientRect().bottom < roomBelow
