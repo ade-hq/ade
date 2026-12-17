@@ -71,10 +71,11 @@ impl LaunchAccount {
         cwd: &Path,
         env: &Environment,
         gated: bool,
+        managed: bool,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
         let resolution = service
-            .resolve_account_gated(args, gated)
+            .resolve_account_gated(args, gated, managed)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
                     && failure.details.get("reason").and_then(Value::as_str)
@@ -87,7 +88,9 @@ impl LaunchAccount {
         let account = resolution.account;
         let home = launch_home(&account)?;
         let platform = &service.platform;
-        let (program, client_version) = if args.client == AccountClient::OpenCode2 {
+        let (program, client_version) = if managed {
+            super::managed_package::launch_program(service, cwd, env)?
+        } else if args.client == AccountClient::OpenCode2 {
             let home = home
                 .as_deref()
                 .ok_or_else(|| client_not_installed(args.client))?;
@@ -163,7 +166,7 @@ fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {
     )
 }
 
-fn detect_version(
+pub(super) fn detect_version(
     platform: &Platform,
     program: &Path,
     cwd: &Path,

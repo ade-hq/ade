@@ -41,7 +41,7 @@ import {
 } from "./ApprovalRows";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
-import { RoleTabHeader } from "./RoleTabHeader";
+import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 
 const text = strings.terminal.single;
 
@@ -138,10 +138,13 @@ export function SingleAgent(props: {
               </Show>
             </Show>
           </Show>
-          <Progress
-            action={action}
-            what={strings.terminal[props.controls.activity()]}
-          />
+          <ManagedLaunchNotice controls={props.controls} />
+          <Show when={!props.controls.managedPreparing()}>
+            <Progress
+              action={action}
+              what={strings.terminal[props.controls.activity()]}
+            />
+          </Show>
           <Show when={props.controls.operationError()}>
             {(error) => <ErrorMessage error={error()} />}
           </Show>
@@ -409,6 +412,7 @@ export function StartForm(props: {
   collapsed?: boolean;
 }) {
   const [client, setClient] = createSignal<Common_AccountClient>("claude_code");
+  const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const ids = {
     title: createUniqueId(),
@@ -439,7 +443,11 @@ export function StartForm(props: {
   /** What stops the default start before the core is asked. */
   const blocked = () => {
     const start = resolved();
-    if (start?.kind === "notInstalled") return text.notInstalled;
+    if (start?.kind === "notInstalled") {
+      if (client() === "claude_code" && managed())
+        return accounts(client()).length === 0 ? text.noAccount : undefined;
+      return text.notInstalled;
+    }
     if (start?.kind === "none" && accounts(client()).length === 0)
       return text.noAccount;
     return undefined;
@@ -575,7 +583,12 @@ export function StartForm(props: {
           </Show>
           <Show when={client() === "claude_code"}>
             <label class="single-agent-field">
-              <input type="checkbox" name="managed" />
+              <input
+                type="checkbox"
+                name="managed"
+                checked={managed()}
+                onChange={(event) => setManaged(event.currentTarget.checked)}
+              />
               {strings.terminal.dialogue.composer.enable}
             </label>
           </Show>
