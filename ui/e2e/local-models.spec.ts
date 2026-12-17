@@ -1135,6 +1135,19 @@ for (const viewport of sizes) {
           viewport.width !== 390,
         );
       await captureRow("vram-warning");
+      const secondaryBackground = await download.evaluate(
+        (button) => getComputedStyle(button).backgroundColor,
+      );
+      const expectActiveDownloadFocus = async () => {
+        await expect(actions).toBeFocused();
+        await expect(actions).toHaveCSS("outline-style", "solid");
+        await expect(otherDownload).not.toBeFocused();
+        await expect(otherDownload).toBeDisabled();
+        await expect(otherDownload).toHaveCSS(
+          "background-color",
+          secondaryBackground,
+        );
+      };
 
       const dialog = row.getByRole("dialog", {
         name: ru ? `Скачать ${model}?` : `Download ${model}?`,
@@ -1169,14 +1182,13 @@ for (const viewport of sizes) {
       await proceed.click();
 
       const progress = row.getByRole("progressbar");
-      await expect(actions).toBeFocused();
-      await expect(otherDownload).not.toBeFocused();
       await expect(row.getByRole("status")).toHaveText(
         ru ? "Скачивание движка…" : "Downloading engine…",
       );
       await expect(page.getByRole("progressbar")).toHaveCount(1);
       await expect(progress).toHaveAttribute("max", "28895798");
       await expect(progress).toHaveAttribute("value", "12500000");
+      await expectActiveDownloadFocus();
       await expect(
         row.getByText(
           ru
@@ -1220,7 +1232,7 @@ for (const viewport of sizes) {
       await expect(row.getByRole("status")).toHaveText(
         ru ? "Скачивание модели…" : "Downloading model…",
       );
-      await expect(actions).toBeFocused();
+      await expectActiveDownloadFocus();
       await expect(
         row.getByText(
           ru
