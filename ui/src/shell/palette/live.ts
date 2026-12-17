@@ -44,6 +44,7 @@ import {
   type AgentProgram,
 } from "../../terminal/agents";
 import {
+  keptStartsOf,
   readStarts,
   startHint,
   type StartEntry,
@@ -151,8 +152,10 @@ export function createPaletteContext(deps: {
     // A mounted tab that is not shown has not read its start list.
     const host = terminalsHosts.get(projectId);
     if (host?.visible()) return host.launchState(program);
-    if (!core?.accounts()) return { kind: "ready" };
-    const known = starts().get(projectId);
+    const accounts = core?.accounts();
+    if (!accounts) return { kind: "ready" };
+    // The tab's answer from an earlier visit counts while the accounts hold.
+    const known = keptStartsOf(accounts, projectId) ?? starts().get(projectId);
     if (known === undefined) queueMicrotask(() => readLaunch(projectId));
     if (known === undefined || known === "reading")
       return { kind: "busy", reason: strings.actions.reasons.checkingClient };
