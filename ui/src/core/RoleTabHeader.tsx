@@ -39,6 +39,9 @@ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import { roleHosts, type RoleHost } from "../actions/hosts";
+import type { ActionState } from "../actions/types";
+import { isRendered } from "../format";
 
 const text = strings.terminal.role;
 
@@ -686,9 +689,123 @@ export function RoleTabHeader(props: {
   );
   const teamReason = createUniqueId();
 
+  // ADE-281: the palette reads the reasons these buttons show and runs an
+  // action through them, so a stop still asks first and a form still opens.
+  let section: HTMLElement | undefined;
+  const answer = (reason: string | undefined): ActionState =>
+    reason === undefined
+      ? { kind: "ready" }
+      : props.controls.client() && reason === busyReason()
+        ? { kind: "busy", reason }
+        : { kind: "unavailable", reason };
+  /** Focuses the first control inside the open form's part `selector`. */
+  const focusIn = (selector: string) =>
+    onSettled(() =>
+      optionsForm
+        ?.querySelector<HTMLElement>(
+          `${selector} :is(button, [role="combobox"], select, input)`,
+        )
+        ?.focus(),
+    );
+  const host: RoleHost = {
+    visible: () => Boolean(section && isRendered(section)),
+    state(id) {
+      switch (id) {
+        case "role.terminal":
+          return props.onScreen ? answer(undefined) : undefined;
+        case "role.dialogue":
+          return props.onDialog ? answer(undefined) : undefined;
+        case "role.start":
+          return props.terminal.state === "running"
+            ? { kind: "unavailable", reason: strings.actions.reasons.running }
+            : answer(startsResume() ? resumeReason() : busyReason());
+        case "role.stop":
+          return answer(stopReason());
+        case "role.resume":
+          return props.sandbox ? undefined : answer(resumeReason());
+        case "role.restart":
+        case "role.replace":
+          return answer(busyReason());
+        case "role.changeModel":
+        case "role.changeAccount":
+        case "role.remove":
+          return props.sandbox ? undefined : answer(busyReason());
+        case "role.changeSet":
+          return !props.sandbox && control() ? answer(undefined) : undefined;
+      }
+    },
+    run(id) {
+      setMenu(undefined);
+      switch (id) {
+        case "role.terminal":
+          props.onScreen?.();
+          return;
+        case "role.dialogue":
+          props.onDialog?.();
+          return;
+        case "role.start": {
+          const session = startsResume() ? "resume" : "new";
+          guarded(session === "resume" ? text.resume : text.newSession, (at) =>
+            relaunch(at, session),
+          )();
+          return;
+        }
+        case "role.stop":
+          guarded(stopLabel(), (at) =>
+            props.controls.mutateRole("agent.stop", {
+              ...at,
+              ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
+            }),
+          )();
+          return;
+        case "role.resume":
+          guarded(text.resume, (at) => relaunch(at, "resume"))();
+          return;
+        case "role.restart":
+          guarded(text.newSession, (at) => relaunch(at, "new"))();
+          return;
+        case "role.changeModel":
+          if (!replacing()) toggleOptions("replace");
+          focusIn(".handover-model");
+          return;
+        case "role.changeAccount":
+          if (panel() !== accountPanel())
+            toggleOptions(
+              accountPanel(),
+              accountPanel() === "replace" ? replaceAccountId : undefined,
+            );
+          else
+            focusOptions(
+              accountPanel() === "replace" ? replaceAccountId : undefined,
+            );
+          return;
+        case "role.replace":
+          if (!replacing()) toggleOptions("replace");
+          else focusOptions();
+          return;
+        case "role.changeSet":
+          setSetForm(true);
+          return;
+        case "role.remove":
+          setRemoving(true);
+          onSettled(() =>
+            section
+              ?.querySelector<HTMLElement>(".role-tab-remove button")
+              ?.focus(),
+          );
+          return;
+      }
+    },
+  };
+  createEffect(
+    () => agent().role_id,
+    (roleId) => roleHosts.register(roleId, host),
+  );
+
   return (
     <section
       class="role-tab-header"
+      ref={(element) => (section = element)}
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
     >
@@ -1117,7 +1234,7 @@ export function RoleTabHeader(props: {
         </p>
       </Show>
       <Show when={removing()}>
-        <div class="core-confirm">
+        <div class="core-confirm role-tab-remove">
           <p>{text.removeConfirm}</p>
           <button
             type="button"

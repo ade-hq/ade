@@ -1,3 +1,4 @@
+import { detectPlatform, terminalNeedsCtrlKHelp } from "../actions/keys";
 import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ILinkHandler, type IMarker } from "@xterm/xterm";
@@ -595,14 +596,17 @@ export function TerminalView(props: {
     toolbarFocus().focus();
   }
 
+  // ADE-281: on a Mac the palette is ⌘K, so Ctrl+K reaches the terminal.
+  const keyboardText = () =>
+    terminalNeedsCtrlKHelp(detectPlatform(navigator))
+      ? `${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`
+      : strings.terminal.keyboardExit;
+
   return (
     <>
       {/* ADE-73: the connection as one chip, «Отключить» beside it, and the
           keys as the bar's tooltip and the input's description. */}
-      <div
-        class="terminal-toolbar"
-        title={`${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`}
-      >
+      <div class="terminal-toolbar" title={keyboardText()}>
         <p
           class="terminal-status"
           data-state={ended() ? "ended" : status()}
@@ -645,7 +649,7 @@ export function TerminalView(props: {
         </Show>
       </div>
       <p id={keyboardHelp} class="terminal-shortcuts visually-hidden">
-        {strings.terminal.keyboardExit} {strings.terminal.keyboardShell}
+        {keyboardText()}
       </p>
       <div
         class="terminal-display"

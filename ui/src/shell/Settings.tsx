@@ -80,8 +80,28 @@ const icons: Record<SettingsSection, () => JSX.Element> = {
 
 const param = "settings";
 
+/**
+ * The sections «Настройки» shows: the developer's only with its tools on;
+ * «Навыки и MCP» runs on demo data until the catalogue's wire (S11-j,
+ * S11-b) lands, so on a core only with demo data shown (S11-f); and command
+ * line access only from a source with role control (control.md section 10).
+ */
+export function shownSettingsSections(facts: {
+  developer: boolean;
+  core: boolean;
+  developerShown: boolean;
+  control: boolean;
+}): SettingsSection[] {
+  return sectionIds.filter(
+    (id) =>
+      (id !== "developer" || facts.developer) &&
+      (id !== "catalogue" || !facts.core || facts.developerShown) &&
+      (id !== "cli" || facts.control),
+  );
+}
+
 /** A section's name and hint; «Доступ из командной строки» names its own. */
-function sectionTitle(section: SettingsSection): string {
+export function sectionTitle(section: SettingsSection): string {
   return section === "cli"
     ? settingText("cli_sessions", "label")
     : text.settings.sections[section];
@@ -276,17 +296,13 @@ export function SettingsPage(props: {
   const developer = () =>
     props.developer !== undefined &&
     (props.developerShown === true || developerMode());
-  // S11-f: «Навыки и MCP» runs on demo data until the catalogue's wire
-  // (S11-j, S11-b) lands; keep the catalogue in demo mode even when
-  // the preview supplies simulated core actions for other settings.
   const sections = () =>
-    sectionIds.filter(
-      (id) =>
-        (id !== "developer" || developer()) &&
-        (id !== "catalogue" || !core || props.developerShown) &&
-        // control.md section 10: a source without role control has no sessions.
-        (id !== "cli" || source.control !== undefined),
-    );
+    shownSettingsSections({
+      developer: developer(),
+      core: Boolean(core),
+      developerShown: props.developerShown === true,
+      control: source.control !== undefined,
+    });
   const shown = (): SettingsSection => {
     const current = picked();
     return current && sections().includes(current) ? current : "general";

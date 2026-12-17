@@ -237,14 +237,6 @@ function ProjectItem(props: {
 type ProjectFilter = "all" | "active" | "archive";
 const filters: readonly ProjectFilter[] = ["all", "active", "archive"];
 
-function matches(project: Project, query: string): boolean {
-  const needle = query.trim().toLocaleLowerCase(strings.locale);
-  if (!needle) return true;
-  return [project.name, project.path].some((field) =>
-    field.toLocaleLowerCase(strings.locale).includes(needle),
-  );
-}
-
 function FilterEmpty(props: { title: string; text?: string }) {
   return (
     <div class="filter-empty" role="status">
@@ -259,8 +251,6 @@ export function ProjectsRail(props: {
   selectedId: string | null;
   href: (projectId: string) => string;
   onOpen: (projectId: string) => void;
-  /** The top bar's search text; it narrows every filter. */
-  query: string;
   /** Opens «Новый проект»; without it the button waits for its card. */
   onNewProject?: () => void;
   /** Opens a creation in «Новый проект». */
@@ -273,9 +263,6 @@ export function ProjectsRail(props: {
   const creations = () =>
     (core?.creation()?.list() ?? []).filter((item) => item.state !== "done");
   const [filter, setFilter] = createSignal<ProjectFilter>("all");
-  const found = createMemo(() =>
-    props.projects.filter((project) => matches(project, props.query)),
-  );
   const counts = createMemo((): Record<ProjectFilter, number> => ({
     all: props.projects.length,
     active: props.projects.filter(isActiveProject).length,
@@ -285,7 +272,9 @@ export function ProjectsRail(props: {
   const shown = createMemo(() => {
     const current = filter();
     if (current === "archive") return [];
-    return current === "active" ? found().filter(isActiveProject) : found();
+    return current === "active"
+      ? props.projects.filter(isActiveProject)
+      : props.projects;
   });
 
   return (
@@ -390,10 +379,6 @@ export function ProjectsRail(props: {
               <FilterEmpty
                 title={filterText.archiveEmpty}
                 text={filterText.archiveText}
-              />
-            ) : props.query.trim() ? (
-              <FilterEmpty
-                title={strings.shell.search.noResults(props.query.trim())}
               />
             ) : (
               <FilterEmpty
