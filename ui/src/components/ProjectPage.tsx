@@ -238,6 +238,10 @@ export function ProjectPage(props: {
   let article: HTMLElement | undefined;
   const host: ProjectHost = {
     visible: () => Boolean(article && isRendered(article)),
+    openTask(taskKey) {
+      if (openTeam) openTeam({ kind: "task", id: taskKey });
+      else tabs.select("tasks");
+    },
     busy: () => (terminals ? terminals.busy() : false),
     openEditor() {
       const buttons = article?.querySelectorAll<HTMLButtonElement>(

@@ -18,6 +18,7 @@ import {
   SparkIcon,
   StopIcon,
   SwapIcon,
+  TasksIcon,
 } from "../../team/icons";
 import {
   BellIcon,
@@ -25,6 +26,8 @@ import {
   FolderIcon,
   GearIcon,
   GridIcon,
+  InboxIcon,
+  InfoIcon,
   MemoryIcon,
   MoreIcon,
   OpenIcon,
@@ -67,6 +70,8 @@ const icons: Record<ActionId, () => JSX.Element> = {
   "role.compaction": MemoryIcon,
   "role.recovery": GearIcon,
   "role.remove": StopIcon,
+  "task.open": TasksIcon,
+  "mail.open": InboxIcon,
   "account.add": KeyIcon,
   "notices.open": BellIcon,
   "palette.clearRecent": RestartIcon,
@@ -142,6 +147,7 @@ export function PaletteRow(props: {
     const row = props.row;
     if (row.client) return <ClientMark client={row.client} />;
     if (row.kind === "more" || row.kind === "all") return <MoreIcon />;
+    if (row.kind === "note") return <InfoIcon />;
     const draw =
       placeIcon(row) ?? (row.id ? icons[row.id] : undefined) ?? GridIcon;
     return draw();

@@ -510,6 +510,7 @@ export function App(props: {
           asked={paletteAsked()}
           ctx={palette.ctx}
           onShow={palette.refresh}
+          onQuery={palette.query}
           record={palette.record}
         />
         <SectionsRail

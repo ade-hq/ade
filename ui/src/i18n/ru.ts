@@ -5629,6 +5629,9 @@ export const ru: typeof en = {
       app: "Приложение",
       commands: "Команды",
       agents: "Агенты",
+      tasks: "Задачи",
+      mail: "Почта",
+      found: "Задачи и почта",
       projects: "Проекты",
       sections: "Разделы",
       settings: "Настройки",
@@ -5645,6 +5648,8 @@ export const ru: typeof en = {
       commands: "Команды",
       projects: "Проекты",
       agents: "Агенты",
+      tasks: "Задачи",
+      mail: "Почта",
     },
     placeholder: "Проект, агент или команда",
     hint: "Введите название проекта, агента, команды или настройки.",
@@ -5677,6 +5682,9 @@ export const ru: typeof en = {
       /** «Запустить» whose command the owner has not confirmed yet. */
       runAsks: "Сначала спросит подтверждение",
       runLive: "Выполняется",
+      task: (key: string, state: string) => `${key} · ${state}`,
+      mail: (kind: string, from: string | null) =>
+        from ? `${kind} · ${from}` : kind,
     },
     reasons: {
       running: "Агент уже работает.",
@@ -5691,6 +5699,10 @@ export const ru: typeof en = {
       editorUnsupported: "Эта версия adehq не открывает папки в редакторе.",
       runUnbound:
         "Команду для «Запустить» ещё не выбрали. Выберите её в настройках проекта.",
+      foundOffline: "Нет связи с adehq.",
+      foundUnsupported:
+        "Эта версия adehq на компьютере не ищет задачи и почту.",
+      foundFailed: "adehq не ответил на поиск. Попробуйте ещё раз.",
     },
     labels: {
       settingsPage: (page: string) => `Настройки › ${page}`,
@@ -5717,6 +5729,7 @@ export const ru: typeof en = {
       projectRun: "Запустить",
       projectRunBound: (label: string) => `Запустить: ${label}`,
       projectRunStop: (label: string) => `Остановить: ${label}`,
+      foundOff: "Задачи и почта сейчас не ищутся",
     },
     keywords: {
       project: ["проект", "открыть"],
@@ -5739,6 +5752,19 @@ export const ru: typeof en = {
       notices: ["уведомления", "оповещения"],
       run: ["команда", "кнопка", "привязать"],
       editor: ["редактор", "папка", "код"],
+      task: ["задача"],
+      mail: ["почта", "письмо", "сообщение"],
+    },
+    taskStates: {
+      open: "открыта",
+      closed: "закрыта",
+      archived: "в архиве",
+    },
+    mailKinds: {
+      note: "Сообщение",
+      question: "Вопрос",
+      answer: "Ответ",
+      notice: "Уведомление",
     },
   },
 };

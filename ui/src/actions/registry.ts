@@ -7,6 +7,7 @@ import { strings } from "../strings";
 import { agentPrograms, agents } from "../terminal/agents";
 import type {
   ActionContext,
+  FoundItem,
   ProjectRunItem,
   RoleItem,
   RunIntent,
@@ -85,6 +86,15 @@ const unavailable = (reason: string): ActionState => ({
 
 function projectOf(ctx: ActionContext, id: string) {
   return ctx.projects.find((project) => project.id === id);
+}
+
+/** A task or a message the core found for the current query. */
+export function foundOf(
+  ctx: ActionContext,
+  kind: FoundItem["kind"],
+  id: string,
+): FoundItem | undefined {
+  return ctx.found.items.find((item) => item.kind === kind && item.id === id);
 }
 
 export function roleOf(ctx: ActionContext, id: string): RoleItem | undefined {
@@ -807,6 +817,78 @@ export const actionRegistry: readonly ActionEntry[] = [
     ops: ["role.remove"],
   }),
   {
+    id: "task.open",
+    group: "navigation",
+    target: "task",
+    label: (target, ctx) => foundOf(ctx, "task", target.taskId)?.title ?? "",
+    paletteLabel: (target, ctx) =>
+      foundOf(ctx, "task", target.taskId)?.title ?? "",
+    keywords: () => text.keywords.task,
+    effect: "run",
+    targets: (ctx) =>
+      ctx.found.items
+        .filter((item) => item.kind === "task")
+        .map((item) => ({
+          kind: "task",
+          projectId: item.projectId,
+          taskId: item.id,
+        })),
+    state: (ctx, target) => {
+      const item = foundOf(ctx, "task", target.taskId);
+      const state = item?.state ?? "";
+      return ready(
+        text.details.task(
+          item?.detail ?? "",
+          state in text.taskStates
+            ? text.taskStates[state as keyof typeof text.taskStates]
+            : state,
+        ),
+      );
+    },
+    run: (ctx, target) => {
+      const key = foundOf(ctx, "task", target.taskId)?.taskKey;
+      if (key) ctx.do.openTask(target.projectId, key);
+    },
+    surfaces: everywhere,
+    ops: ["search.query"],
+  } satisfies ActionEntry<"task">,
+  {
+    id: "mail.open",
+    group: "navigation",
+    target: "mail",
+    label: (target, ctx) => foundOf(ctx, "mail", target.mailId)?.title ?? "",
+    paletteLabel: (target, ctx) =>
+      foundOf(ctx, "mail", target.mailId)?.title ?? "",
+    keywords: () => text.keywords.mail,
+    effect: "run",
+    targets: (ctx) =>
+      ctx.found.items
+        .filter((item) => item.kind === "mail")
+        .map((item) => ({
+          kind: "mail",
+          projectId: item.projectId,
+          mailId: item.id,
+        })),
+    state: (ctx, target) => {
+      const item = foundOf(ctx, "mail", target.mailId);
+      const kind = item?.state ?? "";
+      return ready(
+        text.details.mail(
+          kind in text.mailKinds
+            ? text.mailKinds[kind as keyof typeof text.mailKinds]
+            : kind,
+          item?.detail ?? null,
+        ),
+      );
+    },
+    run: (ctx, target) => {
+      const item = foundOf(ctx, "mail", target.mailId);
+      if (item) ctx.do.openMail(item);
+    },
+    surfaces: everywhere,
+    ops: ["search.query"],
+  } satisfies ActionEntry<"mail">,
+  {
     id: "account.add",
     group: "app",
     target: "app",
@@ -915,6 +997,9 @@ export function targetName(ctx: ActionContext, target: Target): string {
       const project = projectOf(ctx, target.projectId)?.name;
       return [role?.title, project].filter(Boolean).join(" · ");
     }
+    case "task":
+    case "mail":
+      return projectOf(ctx, target.projectId)?.name ?? "";
   }
 }
 

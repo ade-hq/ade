@@ -82,6 +82,39 @@ export type RunIntent =
   | { kind: "stop"; runId: string | null }
   | { kind: "start"; revision: string | null };
 
+/** A task or a message the core found for the query (search.query). */
+export interface FoundItem {
+  kind: "task" | "mail";
+  projectId: string;
+  id: string;
+  /** The task's title, the message's first line. */
+  title: string;
+  /** The task's key, or the title of the role that sent the message. */
+  detail: string | null;
+  /** `open`, `closed` or `archived`; the message's kind. */
+  state: string | null;
+  /** The task a message belongs to. */
+  taskId: string | null;
+  /** The task's key: its own, or that of the message's task. */
+  taskKey: string | null;
+  /** The role a message is from, or else the one it went to. */
+  roleId: string | null;
+}
+
+/**
+ * The core's search: off without a core, idle for a query too short to
+ * send, waiting for its answer, or why it gave none.
+ */
+export type FoundStatus =
+  "off" | "idle" | "waiting" | "ready" | "offline" | "unsupported" | "failed";
+
+export interface Found {
+  /** The query the items answer. */
+  query: string;
+  status: FoundStatus;
+  items: readonly FoundItem[];
+}
+
 /** Where the owner is: the palette's «Здесь». */
 export interface Place {
   section: string;
@@ -133,6 +166,8 @@ export interface PaletteData {
   /** The settings forms the role's «⋯» opens (control.md 10, recovery.md). */
   roleForms(roleId: string): { compaction: boolean; recovery: boolean };
   recent: readonly RecentItem[];
+  /** Tasks and mail across projects, from the core. */
+  found: Found;
 }
 
 export interface PaletteEffects {
@@ -169,6 +204,10 @@ export interface PaletteEffects {
   launch(projectId: string, program: AgentProgram): void;
   respawn(projectId: string, terminalId: string): void;
   closeTerminal(projectId: string, terminalId: string): void;
+  /** The task, by its key, on its project's «Задачи». */
+  openTask(projectId: string, taskKey: string): void;
+  /** A message: its task, else the agent's dialogue it is in. */
+  openMail(item: FoundItem): void;
   addAccount(): void;
   notices(): void;
   clearRecent(): void;

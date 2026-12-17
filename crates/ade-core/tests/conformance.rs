@@ -13,7 +13,7 @@ use ade_core::wire::{
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, local_models, meetings, projects, remote,
     requests::EmptyArgs,
-    session, sprints, tasks,
+    search, session, sprints, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -551,6 +551,9 @@ fn response(example: &Example) -> Value {
         }
         "usage.schema.json#/$defs/models_response" => {
             round_trip::<usage::UsageModelsResponse>(example)
+        }
+        "search.schema.json#/$defs/query_response" => {
+            round_trip::<Success<search::QueryResult>>(example)
         }
         "local_models.schema.json#/$defs/get_response"
         | "local_models.schema.json#/$defs/action_response" => {

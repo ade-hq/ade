@@ -1,0 +1,104 @@
+{
+  "cases": [
+    {
+      "name": "Search every kind the connection may read",
+      "ref": "search.schema.json#/$defs/query_request",
+      "message": {
+        "t": "req",
+        "id": 901,
+        "op": "search.query",
+        "args": {
+          "text": "Лотос"
+        }
+      }
+    },
+    {
+      "name": "Search tasks and mail of one project, three of each",
+      "ref": "search.schema.json#/$defs/query_request",
+      "message": {
+        "t": "req",
+        "id": 902,
+        "op": "search.query",
+        "args": {
+          "text": "лот-41",
+          "kinds": ["task", "mail"],
+          "project_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+          "limit": 3
+        }
+      }
+    },
+    {
+      "name": "Hits of every kind, a truncated kind and a skipped one",
+      "ref": "search.schema.json#/$defs/query_response",
+      "message": {
+        "t": "res",
+        "id": 902,
+        "ok": true,
+        "ev": 40,
+        "result": {
+          "hits": [
+            {
+              "kind": "project",
+              "project_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+              "id": "01890a5d-ac96-774b-bcce-b302099a8057",
+              "title": "Лотос",
+              "detail": "/home/user/project/lotos",
+              "state": "ok",
+              "task_id": null,
+              "task_key": null,
+              "role_id": null,
+              "matched": "title",
+              "at": "2026-12-17T01:00:00.000Z"
+            },
+            {
+              "kind": "role",
+              "project_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+              "id": "01890a5d-ac96-774b-bcce-b302099a8058",
+              "title": "Лид",
+              "detail": "lead",
+              "state": "running",
+              "task_id": null,
+              "task_key": null,
+              "role_id": null,
+              "matched": "key",
+              "at": "2026-12-17T01:01:00.000Z"
+            },
+            {
+              "kind": "task",
+              "project_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+              "id": "01890a5d-ac96-774b-bcce-b302099a8059",
+              "title": "Перенести настройки",
+              "detail": "LOT-41",
+              "state": "open",
+              "task_id": null,
+              "task_key": null,
+              "role_id": null,
+              "matched": "key",
+              "at": "2026-12-17T01:02:00.000Z"
+            },
+            {
+              "kind": "mail",
+              "project_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+              "id": "01890a5d-ac96-774b-bcce-b302099a805a",
+              "title": "Готово к ревью: LOT-41",
+              "detail": "Лид",
+              "state": "note",
+              "task_id": "01890a5d-ac96-774b-bcce-b302099a8059",
+              "task_key": "LOT-41",
+              "role_id": "01890a5d-ac96-774b-bcce-b302099a8058",
+              "matched": "body",
+              "at": "2026-12-17T01:03:00.000Z"
+            }
+          ],
+          "truncated": ["task"],
+          "skipped": [
+            {
+              "kind": "role",
+              "reason": "feature"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

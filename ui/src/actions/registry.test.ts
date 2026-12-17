@@ -15,6 +15,8 @@ import { settingText, settingsRegistry } from "../core/settings-registry";
 import { language, setLanguage, strings } from "../strings";
 import type {
   ActionContext,
+  Found,
+  FoundItem,
   PaletteEffects,
   Place,
   ProjectRunItem,
@@ -101,6 +103,8 @@ interface Fixture {
   runs?: Record<string, ProjectRunItem | "reading" | "unknown">;
   /** The window opens folders in an editor (ADE-268); in a window by default. */
   editor?: boolean;
+  /** The core's answer for tasks and mail; `answer` with a core. */
+  found?: Found;
 }
 
 /** Bound and not yet confirmed, nothing bound, and a run going. */
@@ -136,6 +140,59 @@ const tabs = (single: boolean) =>
     ? (["overview", "tasks", "terminals", "settings"] as const)
     : (["overview", "tasks", "agents", "terminals", "settings"] as const)
   ).map((id) => ({ id, title: strings.projectTabs.tabs[id] }));
+
+/** A task the core found, or with `kind` a message. */
+const item = (fields: Partial<FoundItem> & Pick<FoundItem, "id">) =>
+  ({
+    kind: "task",
+    projectId: "lotos",
+    title: "",
+    detail: null,
+    state: null,
+    taskId: null,
+    taskKey: null,
+    roleId: null,
+    ...fields,
+  }) satisfies FoundItem;
+
+/** The core's answer to «лот-41»: two tasks and two messages. */
+const answer: Found = {
+  query: "лот-41",
+  status: "ready",
+  items: [
+    item({
+      id: "t41",
+      title: "Перенести настройки",
+      detail: "ЛОТ-41",
+      state: "open",
+      taskKey: "ЛОТ-41",
+    }),
+    item({
+      id: "t40",
+      title: "Старая палитра",
+      detail: "ЛОТ-40",
+      state: "archived",
+      taskKey: "ЛОТ-40",
+    }),
+    item({
+      id: "m1",
+      kind: "mail",
+      title: "Готово к ревью",
+      detail: "Лид",
+      state: "note",
+      taskId: "t41",
+      taskKey: "ЛОТ-41",
+      roleId: "lead",
+    }),
+    item({
+      id: "m2",
+      kind: "mail",
+      title: "Вопрос по лотосу",
+      state: "question",
+      roleId: "lead",
+    }),
+  ],
+};
 
 /** The demo's shape on a core: a team, a single-agent project and the sandbox. */
 function fixture(options: Fixture): {
@@ -300,6 +357,9 @@ function fixture(options: Fixture): {
       recovery: ["lead", "dev", "stand"].includes(roleId),
     }),
     recent: options.recent ?? [],
+    found:
+      options.found ??
+      (options.core ? answer : { query: "", status: "off", items: [] }),
     do: effects,
   };
   return { ctx, calls };
@@ -1191,5 +1251,96 @@ describe("«Недавние»", () => {
       (group) => group.id === "recent",
     );
     expect(recent?.rows.map((row) => row.label)).toEqual(["Лотос"]);
+  });
+});
+
+describe("tasks and mail from the core (card B)", () => {
+  it("reach every task and message the core found", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx } = fixture({ core: true, connected: true, found: answer });
+    const missing: string[] = [];
+    for (const id of ["task.open", "mail.open"] as const) {
+      const entry = actionEntry(id);
+      const targets = entry?.targets(ctx) ?? [];
+      expect(targets).toHaveLength(2);
+      for (const target of targets)
+        if (entry && reach(ctx, entry, target) !== "row")
+          missing.push(`${id} ${JSON.stringify(target)}`);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("put a task whose key is the query first and open it by its key", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx, calls } = fixture({
+      core: true,
+      connected: true,
+      found: answer,
+    });
+    const groups = search(ctx, "лот-41");
+    expect(groups[0]?.id).toBe("tasks");
+    const first = groups[0]?.rows[0];
+    expect(first?.label).toBe("Перенести настройки");
+    expect(first?.state).toEqual({ kind: "ready", detail: "ЛОТ-41 · открыта" });
+    expect(
+      findRow(groups, "task.open", {
+        kind: "task",
+        projectId: "lotos",
+        taskId: "t40",
+      })?.state,
+    ).toEqual({ kind: "ready", detail: "ЛОТ-40 · в архиве" });
+    expect(
+      findRow(groups, "mail.open", {
+        kind: "mail",
+        projectId: "lotos",
+        mailId: "m1",
+      })?.state,
+    ).toEqual({ kind: "ready", detail: "Сообщение · Лид" });
+
+    actionEntry("task.open")?.run(ctx, {
+      kind: "task",
+      projectId: "lotos",
+      taskId: "t41",
+    });
+    actionEntry("mail.open")?.run(ctx, {
+      kind: "mail",
+      projectId: "lotos",
+      mailId: "m2",
+    });
+    expect(calls).toEqual([
+      'openTask ["lotos","ЛОТ-41"]',
+      `openMail [${JSON.stringify(answer.items[3])}]`,
+    ]);
+  });
+
+  it("say why the core's tasks and mail are missing", () => {
+    setLanguage("ru");
+    flush();
+    const reasons = {
+      offline: strings.actions.reasons.foundOffline,
+      unsupported: strings.actions.reasons.foundUnsupported,
+      failed: strings.actions.reasons.foundFailed,
+    } as const;
+    for (const [status, reason] of Object.entries(reasons)) {
+      const { ctx } = fixture({
+        core: true,
+        connected: true,
+        found: { query: "лот", status: status as Found["status"], items: [] },
+      });
+      const note = search(ctx, "лот").find((group) => group.id === "found");
+      expect(note?.rows.map((row) => [row.kind, row.state])).toEqual([
+        ["note", { kind: "unavailable", reason }],
+      ]);
+    }
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      found: { query: "лот", status: "waiting", items: [] },
+    });
+    expect(search(ctx, "лот").some((group) => group.id === "found")).toBe(
+      false,
+    );
   });
 });

@@ -30,6 +30,7 @@ pub mod project_run;
 pub mod projects;
 pub mod remote;
 pub mod requests;
+pub mod search;
 pub mod session;
 pub mod settings;
 pub mod sprints;
