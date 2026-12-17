@@ -245,6 +245,25 @@ export function BranchIcon() {
   );
 }
 
+/** ADE-266: «Отключить», a plug with a slash. */
+export function UnplugIcon() {
+  return (
+    <Icon>
+      <path d="M9 3v4M15 3v4M7 7h10v3a5 5 0 0 1-10 0V7ZM12 15v6" />
+      <path d="m4 4 16 16" />
+    </Icon>
+  );
+}
+
+/** ADE-266: the output's links, paths and commands as a list. */
+export function ListIcon() {
+  return (
+    <Icon>
+      <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />
+    </Icon>
+  );
+}
+
 export function TerminalIcon() {
   return (
     <Icon>

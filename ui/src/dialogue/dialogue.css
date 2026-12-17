@@ -1,8 +1,20 @@
 /* The role tab's panel: the terminal and the dialogue side by side where the
-   window is wide enough (70rem, dialogue/wide.ts), else one at a time. */
+   window is wide enough (70rem, dialogue/wide.ts), else one at a time.
+   ADE-266: below that, the two as one segmented control. */
 .role-views {
-  display: flex;
-  gap: var(--space-2);
+  display: inline-flex;
+  align-self: flex-start;
+  justify-self: start;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.role-views > button {
+  border-color: transparent;
+  border-radius: 999px;
 }
 
 .role-view {
@@ -73,20 +85,33 @@
     display: none;
   }
 
-  /* The dialogue gets at least half the width. */
+  /* ADE-266: the dialogue is a side panel of one width that nothing
+     opening in the terminal changes; the terminal keeps the rest. */
   .role-view[data-role] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr) clamp(18rem, 34%, 26rem);
   }
 
   /* The stopped state and the dialogue each have the full width. */
   .role-view[data-ended] {
     grid-template-columns: minmax(0, 1fr);
   }
+}
 
-  /* Give the terminal and its actions the same row without covering either. */
-  .role-view[data-role]:has(.terminal-output) {
-    grid-template-columns: minmax(0, 1fr);
+/* ADE-266: from 64rem the dialogue fills the same height as the screen. */
+@media (min-width: 64rem) {
+  .terminal-panel > .role-view:not([data-ended]) > .role-view-dialogue {
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+    min-block-size: 0;
+  }
+
+  .terminal-panel > .role-view:not([data-ended]) .dialogue {
+    block-size: auto;
+    min-block-size: 0;
+  }
+
+  .terminal-panel > .role-view:not([data-ended]) .dialogue-scroll {
+    max-block-size: none;
   }
 }
 
@@ -136,12 +161,57 @@
   margin-block: 0 var(--space-2);
 }
 
-.dialogue-setup details {
+/* ADE-266: a notice is one line with «Подробнее»; the rest opens under it. */
+.dialogue-notice {
   margin-block-end: var(--space-2);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
-.dialogue-setup summary {
-  cursor: pointer;
+.dialogue-notice-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+}
+
+.dialogue-notice-line > p {
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding-block: var(--space-1);
+}
+
+.dialogue-notice-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  margin-inline-start: auto;
+  padding-inline: var(--space-3) var(--space-2);
+  border-color: transparent;
+  color: var(--accent-text);
+  font-size: var(--text-xs);
+}
+
+.dialogue-notice-more .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+  transition: rotate var(--press);
+}
+
+.dialogue-notice-more[aria-expanded="true"] .icon {
+  rotate: 90deg;
+}
+
+.dialogue-notice-details {
+  padding: var(--space-2) var(--space-2) var(--space-1) 0;
+  color: var(--text-muted);
+}
+
+.dialogue-notice-details[hidden] {
+  display: none;
 }
 
 .dialogue-setup-actions {

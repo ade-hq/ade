@@ -6,6 +6,7 @@ import {
   ProjectIcon,
   ProjectStateLine,
   projectStateText,
+  useRunning,
 } from "../components/ProjectsRail";
 import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
@@ -17,12 +18,15 @@ import { measureSticky } from "./sticky";
 const text = strings.shell;
 
 function StateBadge(props: { project: Project }) {
+  // ADE-266 (a): the same count as the agent's tab and the projects row.
+  const running = useRunning();
+  const active = () => isActiveProject(props.project, running(props.project));
   const tone = () =>
     props.project.state === "not_a_repository"
       ? "danger"
       : props.project.state !== "ok"
         ? "warn"
-        : isActiveProject(props.project)
+        : active()
           ? "ok"
           : "idle";
   return (
@@ -32,7 +36,7 @@ function StateBadge(props: { project: Project }) {
         when={props.project.state === "ok"}
         fallback={strings.projects.state[props.project.state]}
       >
-        {isActiveProject(props.project) ? text.badge.active : text.badge.idle}
+        {active() ? text.badge.active : text.badge.idle}
       </Show>
     </span>
   );
@@ -40,11 +44,16 @@ function StateBadge(props: { project: Project }) {
 
 export function ProjectHeader(props: { project: Project }) {
   const notice = useNotice();
+  const running = useRunning();
   const branch = () => text.header.defaultBranch(props.project.default_branch);
   // The line drops whole parts that do not fit; the tooltip has all of it.
   // ADE-73: the path is in the tooltips only, as on the project cards.
   const subtitle = () =>
-    [props.project.path, projectStateText(props.project), branch()].join(" · ");
+    [
+      props.project.path,
+      projectStateText(props.project, running(props.project)),
+      branch(),
+    ].join(" · ");
   let head: HTMLDivElement | undefined;
   onSettled(() => {
     if (head) measureSticky(head, "--project-head-block-size");

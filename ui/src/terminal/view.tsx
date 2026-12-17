@@ -12,6 +12,7 @@ import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
 import { OutputActions } from "../output/OutputActions";
 import type { OutputAction } from "../output/detect";
+import { ListIcon, UnplugIcon } from "../shell/icons";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
@@ -644,53 +645,6 @@ export function TerminalView(props: {
 
   return (
     <>
-      {/* ADE-73: the connection as one chip, «Отключить» beside it, and the
-          keys as the bar's tooltip and the input's description. */}
-      <div
-        class="terminal-toolbar"
-        title={`${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`}
-      >
-        <p
-          class="terminal-status"
-          data-state={ended() ? "ended" : status()}
-          role="status"
-          tabindex="-1"
-          ref={(element) => (statusText = element)}
-        >
-          {strings.terminal.state[ended() ? "ended" : status()]}
-        </p>
-        {/* An ended session has nothing to detach from (ADE-66 review N3). */}
-        <Show
-          when={
-            status() !== "attaching" && !(ended() && status() === "attached")
-          }
-        >
-          <button
-            ref={(element) => {
-              attachButton = element;
-            }}
-            class="quiet"
-            type="button"
-            onClick={toggle}
-          >
-            {status() === "attached"
-              ? strings.terminal.detach
-              : strings.terminal.attach}
-          </button>
-        </Show>
-        <Show when={agentOutput() && status() !== "attaching"}>
-          <button
-            ref={(element) => (actionsButton = element)}
-            class="quiet terminal-output-toggle"
-            type="button"
-            aria-controls={actionsOpen() ? actionsId : undefined}
-            aria-expanded={actionsOpen() ? "true" : "false"}
-            onClick={() => (actionsOpen() ? closeActions() : showActions())}
-          >
-            {strings.terminal.output.title}
-          </button>
-        </Show>
-      </div>
       <p id={keyboardHelp} class="terminal-shortcuts visually-hidden">
         {strings.terminal.keyboardExit} {strings.terminal.keyboardShell}
       </p>
@@ -698,6 +652,76 @@ export function TerminalView(props: {
         class="terminal-display"
         data-actions={actionsOpen() ? "open" : undefined}
       >
+        {/* ADE-266: the connection and the output actions float over the
+            screen's top corner instead of taking a row above it. The chip
+            shows only when the view is not attached; the keys are the bar's
+            tooltip and the input's description. */}
+        <div
+          class="terminal-toolbar"
+          data-state={ended() ? "ended" : status()}
+          title={`${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`}
+        >
+          <p
+            class="terminal-status"
+            data-state={ended() ? "ended" : status()}
+            role="status"
+            tabindex="-1"
+            ref={(element) => (statusText = element)}
+          >
+            {strings.terminal.state[ended() ? "ended" : status()]}
+          </p>
+          {/* An ended session has nothing to detach from (ADE-66 review N3). */}
+          <Show
+            when={
+              status() !== "attaching" && !(ended() && status() === "attached")
+            }
+          >
+            <button
+              ref={(element) => {
+                attachButton = element;
+              }}
+              class={
+                status() === "attached"
+                  ? "quiet icon-button terminal-attach"
+                  : "quiet terminal-attach"
+              }
+              type="button"
+              aria-label={
+                status() === "attached"
+                  ? strings.terminal.detach
+                  : strings.terminal.attach
+              }
+              title={
+                status() === "attached"
+                  ? strings.terminal.detach
+                  : strings.terminal.attach
+              }
+              onClick={toggle}
+            >
+              <Show
+                when={status() === "attached"}
+                fallback={strings.terminal.attach}
+              >
+                <UnplugIcon />
+              </Show>
+            </button>
+          </Show>
+          <Show when={agentOutput() && status() !== "attaching"}>
+            <button
+              ref={(element) => (actionsButton = element)}
+              class="quiet terminal-output-toggle"
+              type="button"
+              aria-label={strings.terminal.output.title}
+              title={strings.terminal.output.title}
+              aria-controls={actionsOpen() ? actionsId : undefined}
+              aria-expanded={actionsOpen() ? "true" : "false"}
+              onClick={() => (actionsOpen() ? closeActions() : showActions())}
+            >
+              <ListIcon />
+              <span aria-hidden="true">{strings.terminal.output.short}</span>
+            </button>
+          </Show>
+        </div>
         <div
           class="terminal-screen"
           data-renderer={renderer()}
