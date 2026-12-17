@@ -6,7 +6,6 @@
 }
 
 .run-control {
-  position: relative;
   min-inline-size: 0;
   max-inline-size: min(14rem, 45vw);
 }
@@ -28,12 +27,10 @@
 
 .run-tooltip {
   display: none;
-  position: absolute;
-  z-index: 2;
-  inset-block-start: 100%;
-  inset-inline-end: 0;
+  grid-column: 1 / -1;
+  justify-self: end;
   inline-size: max-content;
-  max-inline-size: min(28rem, calc(100vw - 2rem));
+  max-inline-size: min(28rem, 100%);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -42,13 +39,17 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   box-shadow: var(--shadow-popover);
-  pointer-events: none;
 }
 
-.run-control:hover .run-tooltip,
-.run-control:focus-within .run-tooltip,
+.project-head-main:has(> .run-control > button:focus-visible) > .run-tooltip,
 .run-tooltip[data-open="true"] {
   display: block;
+}
+
+@media (hover: hover) {
+  .project-head-main:has(> .run-control:hover) > .run-tooltip {
+    display: block;
+  }
 }
 
 .run-summary {
@@ -100,7 +101,6 @@
 .project-run-dialog dl {
   display: grid;
   gap: var(--space-1);
-  margin-block: var(--space-3);
 }
 
 .project-run-dialog dd {
