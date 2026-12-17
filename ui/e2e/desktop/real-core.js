@@ -2567,9 +2567,9 @@
       const panel = terminalPanel();
       const bounds = panel.getBoundingClientRect();
       const controls = all(
-        ".terminals-bar > button, .terminals-bar > .more-menu > button, .terminal-tabs-row button",
+        ".terminal-head .terminals-bar > button, .terminal-head .more-menu > button, .terminal-head .terminal-tab, .terminal-head .terminal-end",
         panel,
-      );
+      ).filter((control) => control.getClientRects().length);
       for (const control of controls) {
         const rect = control.getBoundingClientRect();
         if (
@@ -2590,6 +2590,7 @@
           text(terminalPanel().querySelector(".terminal-status")) ===
           "Сессия завершена",
       );
+      await press("Ещё действия", terminalPanel());
       await press("Запустить снова", terminalPanel());
       terminalPanel().scrollIntoView({ block: "start" });
       await shellOutput("ADE18-CLAUDE-alpha-2");

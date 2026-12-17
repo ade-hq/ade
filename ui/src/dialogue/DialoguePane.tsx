@@ -61,6 +61,7 @@ export function DialoguePane(props: {
   firstMessage?: () => FirstMessage | undefined;
   /** ADE-266 B2: what the Dialogue's notice blocks on, for the role's header. */
   onBlock?: (block: DialogueBlock | undefined) => void;
+  onAvailable?: (available: boolean) => void;
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
@@ -120,6 +121,13 @@ export function DialoguePane(props: {
   };
   createEffect(block, (value) => props.onBlock?.(value));
   onCleanup(() => props.onBlock?.(undefined));
+  if (props.onAvailable) {
+    createEffect(
+      () => dialogue.state().phase,
+      (phase) => props.onAvailable?.(phase === "ready"),
+    );
+    onCleanup(() => props.onAvailable?.(false));
+  }
   let scroller: HTMLDivElement | undefined;
   let anchor: { height: number; top: number } | undefined;
   const [unseen, setUnseen] = createSignal(false);

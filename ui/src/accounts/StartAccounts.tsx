@@ -259,7 +259,7 @@ export function TabAccounts(props: {
 }
 
 /**
- * A shell tab's accounts behind a small control in its row (review B2): the
+ * A terminal's accounts behind a small control in its header: the
  * marks of the clients it carries, then, opened, the bindings and for each
  * other client what it runs without and why a new tab would differ.
  */
