@@ -300,8 +300,6 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `role.recovery.history` | no | no | P | no | no | no | all |
 | `worktree.create` | P | P | no | no | no | no | ask |
 | `worktree.remove` * | P | P | no | no | no | no | ask |
-| `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
-| `pick.history` | P | P | P | P | P | P | no |
 | `control.session.open` | no | no | no | no | no | no | ask |
 
 - `worker` and `reviewer` read only their own tab and dialogue. Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
@@ -320,12 +318,21 @@ New operations for the owner only: `control.approval.list`, `control.approval.de
 
 A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the eight above, `role.keep`, `role.reap`, `terminal.read` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
 
-The [pick contract](pick.md#policy-holds-and-exceptions-operations) adds local-owner-only
-`pick.policy.get` and `pick.policy.replace`, plus the operations in §4.3 for auditing choices,
-managing timed holds and recording dated owner words. Those operations also accept the local
-owner. A PM's hold management and exception recording are scoped to its own project.
-
 The ADE-228 implementation adds `role.set_sandbox` to the operation matrix and the paired phone grants when it wires up the setter. Its matrix grants are P for `pm` and T for `lead`, restricted to workers and reviewers under 4.1. Duty, workers, reviewers, agents and outside callers without a session have no grant for the setter. The window and paired phone act under the owner's authority.
+
+### 4.5 Planned native pick grants
+
+The [pick contract](pick.md#policy-holds-and-exceptions-operations) defines these grants for R5a.
+R5a adds the rows to §4.3 in the same change as the Rust grants, IPC handlers and scoped
+request examples. Until then, §4.3 records the implemented operation matrix.
+
+| Planned operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
+| `pick.history` | P | P | P | P | P | P | no |
+
+The local owner also gets these operations and the local-owner-only `pick.policy.get`
+and `pick.policy.replace`. A PM manages holds and records exceptions in its own project.
 
 ## 5. Approvals
 
