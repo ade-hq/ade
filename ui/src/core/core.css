@@ -1047,6 +1047,25 @@
   margin: 0;
 }
 
+/* ADE-266 (PM 12:04 a): the notice of the dialogue's Claude Code copy has no
+   primary button: «Повторить», then a link to the same start in the
+   terminal as the role's «Запустить». */
+.managed-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.managed-notice-actions > .link-button {
+  padding-inline: var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 /* ADE-183: «Запустить» with its icon, as the project header's. */
 .role-tab-lead > .role-tab-action > button {
   display: inline-flex;

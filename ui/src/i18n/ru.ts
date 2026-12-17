@@ -1049,6 +1049,20 @@ export const ru: typeof en = {
           "adehq не удалось загрузить или проверить свою копию Claude Code.",
         runInTerminal: "Запустить в терминале",
         newInTerminal: "Начать новую сессию в терминале",
+        // ADE-266 (PM 12:04 a, b): why the copy is not ready, and what next.
+        fetchFailedBecause: (cause: string) =>
+          `adehq не удалось загрузить или проверить свою копию Claude Code: ${cause}.`,
+        fetchCause: {
+          network: "нет сети или сервер не ответил",
+          disk: "не хватает места на диске",
+          storage: "не удалось записать на диск",
+          check: "копия не прошла проверку",
+          busy: "копия уже готовится",
+          start: "копия не запустилась",
+        },
+        prepareAgain: "Повторить",
+        startsInTerminal:
+          "Копия Claude Code для диалога не готова: агент запустится в терминале.",
         label: "Сообщение агенту",
         send: "Отправить",
         retry: "Повторить отправку",

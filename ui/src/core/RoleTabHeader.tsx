@@ -81,6 +81,28 @@ const clients = {
   open_code2: "OpenCode 2",
 };
 
+/** ADE-266 (PM 12:04 b): the short cause of a package failure the core names. */
+const failureCauses: Readonly<
+  Record<string, keyof typeof strings.terminal.dialogue.composer.fetchCause>
+> = {
+  download: "network",
+  disk_shortage: "disk",
+  storage: "storage",
+  digest_mismatch: "check",
+  invalid_archive: "check",
+  busy: "busy",
+  process: "start",
+  readiness: "start",
+};
+
+function fetchFailedText(failure: string | undefined) {
+  const composer = strings.terminal.dialogue.composer;
+  const cause = failure ? failureCauses[failure] : undefined;
+  return cause
+    ? composer.fetchFailedBecause(composer.fetchCause[cause])
+    : composer.fetchFailed;
+}
+
 export function ManagedLaunchNotice(props: {
   controls: ProjectTerminalActions;
   terminal?: Common_Terminal;
@@ -103,22 +125,38 @@ export function ManagedLaunchNotice(props: {
             }
           >
             {(failure) => (
-              <div class="role-tab-limit" role="alert">
+              <div class="role-tab-limit managed-notice" role="alert">
                 <p>
                   {failure().state === "package_unavailable"
-                    ? composer.fetchFailed
+                    ? fetchFailedText(failure().failure)
                     : composer.versionMismatch}
                 </p>
-                <button
-                  class="primary"
-                  type="button"
-                  disabled={props.controls.busy()}
-                  onClick={() => failure().run()}
-                >
-                  {failure().startsNew
-                    ? composer.newInTerminal
-                    : composer.runInTerminal}
-                </button>
+                {/* ADE-266 (PM 12:04 a): the role's «Запустить» is the one
+                    primary action; the notice retries, and links to the same
+                    start in the terminal. */}
+                <div class="managed-notice-actions">
+                  <Show when={failure().retry}>
+                    {(retry) => (
+                      <button
+                        type="button"
+                        disabled={props.controls.busy()}
+                        onClick={() => retry()()}
+                      >
+                        {composer.prepareAgain}
+                      </button>
+                    )}
+                  </Show>
+                  <button
+                    class="link-button"
+                    type="button"
+                    disabled={props.controls.busy()}
+                    onClick={() => failure().run()}
+                  >
+                    {failure().startsNew
+                      ? composer.newInTerminal
+                      : composer.runInTerminal}
+                  </button>
+                </div>
               </div>
             )}
           </Show>
@@ -715,13 +753,32 @@ export function RoleTabHeader(props: {
       run={closeThen(guarded(text.newSession, (at) => relaunch(at, "new")))}
     />
   );
+  // ADE-266 (PM 12:04 a): while the dialogue's copy of Claude Code is not
+  // ready, «Запустить» starts the agent in the terminal, as the notice's link.
+  const managedFallback = () => {
+    const launch = props.controls.managedLaunchFor(props.terminal);
+    return launch && launch.state !== "preparing" ? launch : undefined;
+  };
+  const managedNoteId = createUniqueId();
   const startAction = () => (
     <RoleAction
       label={text.start}
       icon={<PlayIcon />}
       reason={startsResume() ? resumeReason() : busyReason()}
-      describedBy={limitNote()?.describes ? limitNoteId : undefined}
+      describedBy={
+        [
+          limitNote()?.describes ? limitNoteId : undefined,
+          managedFallback() ? managedNoteId : undefined,
+        ]
+          .filter(Boolean)
+          .join(" ") || undefined
+      }
       run={closeThen(() => {
+        const fallback = managedFallback();
+        if (fallback) {
+          fallback.run();
+          return;
+        }
         const session = startsResume() ? "resume" : "new";
         guarded(session === "resume" ? text.resume : text.newSession, (at) =>
           relaunch(at, session),
@@ -797,6 +854,11 @@ export function RoleTabHeader(props: {
       data-single={props.single ? "" : undefined}
       data-folded={folded() ? "" : undefined}
     >
+      <Show when={managedFallback()}>
+        <span id={managedNoteId} class="visually-hidden">
+          {strings.terminal.dialogue.composer.startsInTerminal}
+        </span>
+      </Show>
       <Show when={!folded()}>
         {restoreNote()}
         {versionNote()}
