@@ -209,7 +209,7 @@ async fn codex_prompt_hook_reads_recent_phone_context_without_terminal_input() {
 fn codex_setup_requires_the_prompt_hook_approval_for_launches_that_carry_it() {
     let folder = tempfile::tempdir().unwrap();
     let home = folder.path().canonicalize().unwrap();
-    let paths = ade_platform::fake::test_paths(&home, "prompt-setup").unwrap();
+    let paths = ade_platform::fake::test_paths(&home, "promptsetup").unwrap();
     let filesystem = StdFs::new(paths);
     let config_path = home.join("config.toml");
     let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
