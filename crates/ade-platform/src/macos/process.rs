@@ -115,6 +115,62 @@ pub(super) struct Tree {
 }
 
 impl Tree {
+    pub(super) fn foreground_session(&self) -> Option<crate::ForegroundSession> {
+        let foreground = || {
+            let root = ProcInfo::read(self.identity.pid).ok()?;
+            (root.alive
+                && root.started == self.started
+                && root.tty.is_some()
+                && root.tty == self.tty
+                && root.foreground != 0)
+                .then_some(root.foreground)
+        };
+        let group = foreground()?;
+        let in_job = |info: ProcInfo| {
+            info.alive
+                && info.started >= self.started
+                && info.group == group
+                && info.tty == self.tty
+                && info.in_session(self.identity.pid)
+        };
+        let leader = ProcInfo::read(group).ok().filter(|&info| in_job(info))?;
+        let exe = leader.executable()?;
+        let (info, client) = if let Some(client) = crate::unix::pty::foreground_client(&exe) {
+            (leader, client)
+        } else if exe.file_name().is_some_and(|name| name == "node") {
+            let (members, complete) = self.snapshot(Instant::now() + Duration::from_millis(25));
+            if !complete {
+                return None;
+            }
+            let mut children = members
+                .into_iter()
+                .filter(|&info| in_job(info) && info.parent == group)
+                .filter_map(|info| {
+                    Some((
+                        info,
+                        crate::unix::pty::foreground_client(&info.executable()?)?,
+                    ))
+                });
+            let child = children.next()?;
+            if children.next().is_some() {
+                return None;
+            }
+            child
+        } else {
+            return None;
+        };
+        let cwd = info.cwd()?;
+        let current = ProcInfo::read(info.pid).ok()?;
+        (current.started == info.started && in_job(current) && foreground() == Some(group))
+            .then_some(crate::ForegroundSession {
+                client,
+                pid: info.pid,
+                started_ms: i64::try_from(info.started / 1000).ok()?,
+                cwd,
+                home: None,
+            })
+    }
+
     pub(super) fn emit(&self, stage: Stage) {
         self.trace.emit(&self.tag, Some(self.identity.pid), stage);
     }

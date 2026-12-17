@@ -310,5 +310,6 @@ pub(crate) fn terminal(
         position: row.position,
         created_at: timestamp(row.created_at),
         agent: None,
+        hand_session: None,
     })
 }

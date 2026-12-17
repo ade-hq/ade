@@ -45,6 +45,11 @@ use crate::{
     },
 };
 
+struct DialogueTarget {
+    terminal_generation: u64,
+    role: Option<(crate::claude::Generation, bool)>,
+}
+
 /// The identity available to the dispatcher after authentication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
@@ -1211,17 +1216,24 @@ impl Service {
                 json!({"pointer": "/args/after"}),
             ));
         }
-        let (generation, managed) = self.dialogue_generation(&args.terminal_id, owner)?;
-        let mut result =
-            crate::dialogue::read(&generation, args).map_err(|failure| match failure {
-                crate::dialogue::ReadError::Expired => error(
-                    ErrorCode::CursorExpired,
-                    "The session file is shorter than the offset",
-                    false,
-                    json!({}),
-                ),
-                crate::dialogue::ReadError::Io(_) => internal(),
-            })?;
+        let target = self.dialogue_target(&args.terminal_id, owner)?;
+        let read_error = |failure| match failure {
+            crate::dialogue::ReadError::Expired => error(
+                ErrorCode::CursorExpired,
+                "The session file is shorter than the offset",
+                false,
+                json!({}),
+            ),
+            crate::dialogue::ReadError::Io(_) => internal(),
+        };
+        let Some((generation, managed)) = target.role else {
+            return self
+                .pty
+                .read_hand_dialogue(args, target.terminal_generation)
+                .ok_or_else(|| not_found("role_tab", &args.terminal_id))?
+                .map_err(read_error);
+        };
+        let mut result = crate::dialogue::read(&generation, args).map_err(read_error)?;
         if owner
             && result.client == AccountClient::Codex
             && result.reason == Some(DialogueUnavailable::SessionPending)
@@ -1236,6 +1248,16 @@ impl Service {
         terminal_id: &str,
         owner: bool,
     ) -> Result<(crate::claude::Generation, bool), Error<ErrorCode>> {
+        self.dialogue_target(terminal_id, owner)?
+            .role
+            .ok_or_else(|| not_found("role_tab", terminal_id))
+    }
+
+    fn dialogue_target(
+        &self,
+        terminal_id: &str,
+        owner: bool,
+    ) -> Result<DialogueTarget, Error<ErrorCode>> {
         let store = self.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
         let terminal = store
@@ -1243,10 +1265,15 @@ impl Service {
             .map_err(|_| internal())?
             .filter(|terminal| terminal.closed_at.is_none())
             .ok_or_else(|| not_found("terminal", terminal_id))?;
-        let generation = store
+        let Some(generation) = store
             .claude_generation(&terminal.id, terminal.generation)
             .map_err(|_| internal())?
-            .ok_or_else(|| not_found("role_tab", terminal_id))?;
+        else {
+            return Ok(DialogueTarget {
+                terminal_generation: terminal.generation,
+                role: None,
+            });
+        };
         let mut managed = false;
         if owner
             && generation.binding.client == AccountClient::Codex
@@ -1262,7 +1289,10 @@ impl Service {
                     record.account.projection == crate::wire::accounts::Projection::Ade
                 });
         }
-        Ok((generation, managed))
+        Ok(DialogueTarget {
+            terminal_generation: terminal.generation,
+            role: Some((generation, managed)),
+        })
     }
 
     pub(super) fn overload(&self, connection: ConnectionId, call: &Call) {

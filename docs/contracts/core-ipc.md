@@ -698,6 +698,8 @@ Settlement details on the operation's error (`interrupted`, `git_failed` or `tim
 
 ### 4.5 Terminals family (`terminals.schema.json`)
 
+With the agents feature, a plain terminal can include `hand_session` while a supported client runs in its foreground. Its optional fields are `client`, `model`, `effort`, `account_id` (with the accounts feature), and `transcript_path`. The core matches a session file to the client's working directory and launch time and omits the transcript when more than one file matches. `dialogue.read` takes the terminal ID and reads the matched file on the core. Terminal updates carry changes to the facts, and `terminal.dialogue_updated` carries changes to the file length.
+
 #### 4.5.1 The terminal
 
 `Terminal`: `id`, `project_id` and `worktree_id` (the project and the most specific worktree whose canonical path contains the canonical cwd; null outside projects), `cwd`, `shell` (`program`, `args`), `title`, `title_user`, `title_program` (the last OSC 0 or 2 title from the program), `size` (`cols`, `rows`), `state` (`starting`, `running`, `exited`, `lost`, `closed`), `generation`, `process` (the current generation's `ProcessIdentity` or null), `exit` (or null), `survivors` (`none` or `possible`, 4.5.10), `output_epoch`, `seq_head`, `attached` (number of attachments), `position` (tab order), `created_at`. `title` is `title_user`, else `title_program`, else the shell's name and the cwd's base name.

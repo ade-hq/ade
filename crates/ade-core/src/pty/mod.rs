@@ -1,5 +1,6 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod hand_session;
 mod input;
 mod launch_state;
 mod lifecycle;
@@ -117,6 +118,7 @@ struct Running {
     adapter_dirty: AtomicBool,
     /// The length of the dialogue file as the adapter tick last saw it.
     dialogue: Mutex<crate::dialogue::Watch>,
+    hand_session: Option<hand_session::Monitor>,
     /// Codex: the tab's last input when the latest turn completion came,
     /// `None` before any (accounts.md 4.4).
     turn_end: Mutex<Option<(Option<i64>, i64)>>,
@@ -675,13 +677,26 @@ impl Manager {
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
-            if let Some(adapter) = &mut adapter
-                && let Some(running) = session
-                    .running()
-                    .filter(|running| running.generation == terminal.generation)
-                && let Some(at) = running.writer.last_write()
+            if let Some(running) = session
+                .running()
+                .filter(|running| running.generation == terminal.generation)
             {
-                adapter.input(at);
+                if let Some(adapter) = &mut adapter {
+                    if let Some(at) = running.writer.last_write() {
+                        adapter.input(at);
+                    }
+                } else if terminal.state == State::Running
+                    && let Some(monitor) = &running.hand_session
+                {
+                    let observed = monitor
+                        .current
+                        .lock()
+                        .expect("hand session snapshot poisoned")
+                        .clone();
+                    terminal.hand_session = observed
+                        .map(|observation| observation.wire(store))
+                        .transpose()?;
+                }
             }
             let streams = session.lock_streams();
             terminal.attached = streams.count();
@@ -732,6 +747,43 @@ impl Manager {
             terminal.agent = Some(adapter.binding);
         }
         Ok(terminal)
+    }
+
+    pub(crate) fn read_hand_dialogue(
+        &self,
+        args: &crate::wire::agents::DialogueReadArgs,
+        generation: u64,
+    ) -> Option<
+        std::result::Result<crate::wire::agents::DialogueReadResult, crate::dialogue::ReadError>,
+    > {
+        use crate::wire::agents::{DialogueReadResult, DialogueUnavailable};
+        let running = self.get(&args.terminal_id)?.running()?;
+        let monitor = running
+            .hand_session
+            .as_ref()
+            .filter(|_| running.generation == generation)?;
+        let observation = monitor
+            .current
+            .lock()
+            .expect("hand session snapshot poisoned")
+            .clone()?;
+        let Some(file) = observation.file.filter(|file| file.readable()) else {
+            return Some(Ok(DialogueReadResult::unavailable(
+                observation.client,
+                DialogueUnavailable::FileMissing,
+            )));
+        };
+        Some(crate::dialogue::read_file(
+            observation.client,
+            &file.path,
+            Some(file.id),
+            generation,
+            args,
+            crate::dialogue::ReadOptions {
+                nofollow: true,
+                ..Default::default()
+            },
+        ))
     }
 
     pub(crate) fn attach(

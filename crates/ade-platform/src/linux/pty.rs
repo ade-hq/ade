@@ -501,6 +501,19 @@ impl PtyControl for ControlHandle {
         self.0.shared.terminal.lock().unwrap().size
     }
 
+    fn foreground_session(&self) -> Option<crate::ForegroundSession> {
+        let foreground = || {
+            let terminal = self.0.shared.terminal.lock().unwrap();
+            let master = terminal.master.as_ref()?;
+            // SAFETY: the terminal lock keeps the master open.
+            let group = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+            u32::try_from(group).ok().filter(|&group| group != 0)
+        };
+        let group = foreground()?;
+        let session = self.0.shared.tree.foreground_session(group)?;
+        (foreground() == Some(group)).then_some(session)
+    }
+
     fn interrupt_foreground(&self) -> Result<Delivery, PlatformError> {
         let terminal = self.0.shared.terminal.lock().unwrap();
         let master = terminal

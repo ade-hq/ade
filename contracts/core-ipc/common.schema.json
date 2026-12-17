@@ -2102,6 +2102,18 @@
           "description": "S2 agents feature (adapters.md 1.1): present exactly when the terminal is a role tab. Absent without the feature.",
           "$ref": "#/$defs/AdapterBinding"
         },
+        "hand_session": {
+          "description": "Facts observed for a client started within a plain terminal. Absent without the agents feature.",
+          "type": "object",
+          "properties": {
+            "client": { "$ref": "#/$defs/AccountClient" },
+            "model": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "effort": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "account_id": { "$ref": "#/$defs/Uuid7" },
+            "transcript_path": { "$ref": "#/$defs/DisplayPath" }
+          },
+          "additionalProperties": false
+        },
         "account_move_blocked": {
           "$ref": "#/$defs/AccountMoveBlocked"
         },

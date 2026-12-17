@@ -1,5 +1,6 @@
 //! PTY (contract 1.4).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -81,12 +82,31 @@ pub trait PtyInput: Send {
     fn write(&mut self, bytes: &[u8], wait: Duration) -> Result<usize, PlatformError>;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundClient {
+    ClaudeCode,
+    Codex,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct ForegroundSession {
+    pub client: ForegroundClient,
+    pub pid: u32,
+    pub started_ms: i64,
+    pub cwd: PathBuf,
+    pub home: Option<PathBuf>,
+}
+
 pub trait PtyControl: Send + Sync {
     /// Blocking, bounded by 2 s. Never from the reader thread or from inside PtyOutput. After Timeout
     /// the sink receives exactly one `Settled::Resize` for this call (1.4.3).
     fn resize(&self, size: PtySize) -> Result<(), PlatformError>;
     /// The last size the OS accepted.
     fn size(&self) -> PtySize;
+    /// The observed client of a foreground job, where the OS identifies one.
+    fn foreground_session(&self) -> Option<ForegroundSession> {
+        None
+    }
     /// Wire INT: the terminal's foreground process group (1.6).
     fn interrupt_foreground(&self) -> Result<Delivery, PlatformError>;
     /// Blocking, bounded by grace + 4 s. The close sequence of 1.4.3. A second call waits for the first.

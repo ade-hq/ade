@@ -70,6 +70,7 @@ pub(crate) struct ReadOptions {
     pub filter: Option<fn(&str) -> String>,
     pub message_chars: Option<usize>,
     pub deadline: Option<Instant>,
+    pub nofollow: bool,
 }
 
 impl ReadOptions {
@@ -176,11 +177,35 @@ pub(crate) fn read_with(
         }
         Err(reason) => return Ok(DialogueReadResult::unavailable(client, reason)),
     };
-    let source = source(client).expect("only a supported client has a dialogue file");
+    read_file(
+        client,
+        &path,
+        generation.binding.session.id.clone(),
+        generation.generation,
+        args,
+        options,
+    )
+}
+
+pub(crate) fn read_file(
+    client: AccountClient,
+    path: &std::path::Path,
+    session_id: Option<String>,
+    generation: u64,
+    args: &DialogueReadArgs,
+    options: ReadOptions,
+) -> Result<DialogueReadResult, ReadError> {
+    options.check()?;
+    let Some(source) = source(client) else {
+        return Ok(DialogueReadResult::unavailable(
+            client,
+            DialogueUnavailable::UnsupportedClient,
+        ));
+    };
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 200) as usize;
     let page = match args.after {
-        Some(after) => page::after_with(&path, source, after, limit, options),
-        None => page::before_with(&path, source, args.before, limit, options),
+        Some(after) => page::after_with(path, source, after, limit, options),
+        None => page::before_with(path, source, args.before, limit, options),
     };
     let page = match page {
         Ok(page) => page,
@@ -203,8 +228,8 @@ pub(crate) fn read_with(
         client,
         reason: None,
         codex_setup: None,
-        session_id: generation.binding.session.id.clone(),
-        generation: Some(generation.generation),
+        session_id,
+        generation: Some(generation),
         items: Some(page.items),
         start: Some(page.start),
         end: Some(page.end),

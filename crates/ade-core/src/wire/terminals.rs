@@ -69,6 +69,8 @@ pub struct Terminal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<super::agents::AdapterBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hand_session: Option<HandSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_move_blocked: Option<super::accounts::AccountMoveBlocked>,
@@ -86,10 +88,25 @@ pub struct RestoreLimit {
     pub resets_at: Option<Timestamp>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandSession {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<super::agents::AccountClient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
+}
+
 impl Terminal {
     pub(crate) fn filter_features(&mut self, agents: bool, accounts: bool, window_close: bool) {
         if !agents {
             self.agent = None;
+            self.hand_session = None;
             self.return_stop_pending = false;
             self.unread_mail = false;
         }
@@ -98,6 +115,9 @@ impl Terminal {
         }
         if !accounts {
             self.accounts = None;
+            if let Some(facts) = &mut self.hand_session {
+                facts.account_id = None;
+            }
         }
         if !agents || !accounts {
             self.account_move_blocked = None;
