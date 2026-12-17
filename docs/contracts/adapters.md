@@ -520,6 +520,10 @@ The core stores mail under the recipient's stable role and project (tasks 3). An
 
 Event: a client update removes a wake protocol, and a fallback to the PTY would submit an owner's draft along with the notice.
 
+On a verified interactive Claude Code or Codex role, ADE's `UserPromptSubmit` hook reads a recent owner-mail signal over local role-peer IPC. `adapter.prompt_context` is scoped to the caller's current terminal, generation and bound vendor session. The latest owner mail addressed to that role must have arrived since launch and within the last five minutes. Only mail with phone source causes the hook to return the qualified guidance as `additionalContext` for the submitted prompt. Later computer or unknown mail suppresses it. Reading the signal leaves delivery and acknowledgment to the inbox. The hook writes no PTY input and starts no turn. A managed dialogue uses its own source rules.
+
+Codex 0.178 and later receive the prompt hook as a separate launch-scoped definition. The owner enables and trusts it through `/hooks`. ADE verifies the hook's native Codex parent as it does for the binding hooks. Older or untrusted Codex launches retain inbox read and wait.
+
 For Claude Code, an `ade event wait` started by the session as a background command is a wake candidate for the Claude inbox card. Qualify whether command completion wakes an idle turn, how expiry is reported and whether an owner prompt and unsent draft remain usable throughout. Until it passes those checks, it is unavailable as an ADE wake transport. [Claude Code background commands](https://code.claude.com/docs/en/tools-reference#background-commands)
 
 Event: a background wait expires with an empty mailbox and its completion notification can spend a turn even though nobody sent mail.
@@ -615,6 +619,7 @@ The wire names below are enabled by the feature `agents` (core-ipc 2.7, 13.1). A
 | `agent.handover_confirm` (`op_id`) | handover.md 4.3 | Answers a handover in `confirming`: starts the new session of the stored request with the pack whose digest the owner read, rebuilds the pack, or cancels the handover (ADE-107). |
 | `role.remove` (`op_id`) | `adapter_role_remove_args` / `adapter_role_remove_result` | Stops the generation if it runs, closes the tab, as `terminal.close` does, and marks the role removed. The vendor sessions stay in the agent CLI's home. |
 | `adapter.report` (`ntf`) | `adapter_report_args` | The forwarder's report (section 3). Never answered. |
+| `adapter.prompt_context` | `{terminal_id, generation, session_id}` | Local role-peer hook lookup (section 6.6). Returns `{phone}`. |
 | `agent.usage` | `adapter_usage_args` / `adapter_usage_result` | Usage buckets in `[from, to)` (section 7). Each given project or role id filters the result. Omit `to` for an open end. Buckets are ordered by `AdapterUsageKey` (hour, terminal, generation, session, model), up to 10,000 per answer within the frame limit. `next` is the last returned key to pass as exclusive `after`, or null at the end. Several buckets may share one hour. |
 
 `terminal.close` on a role tab is refused with `role_tab` (use `role.remove`), and `terminal.respawn` on a role tab is refused the same way (use `agent.relaunch`). Event this stops: closing the role's tab from the tab strip and leaving a role without a tab, which I3 forbids. Plain shell tabs keep every S1 operation.

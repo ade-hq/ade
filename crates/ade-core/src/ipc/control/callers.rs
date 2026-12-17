@@ -74,6 +74,7 @@ impl Drop for Capability {
 #[derive(Clone, Default)]
 pub(in crate::ipc) struct Binding {
     pub generation: Option<(String, u64)>,
+    pub(in crate::ipc) peer_parent: Option<crate::homes::codex_process::ProcessStamp>,
     session: Option<[u8; 32]>,
     starting_peer: Option<u32>,
 }
@@ -365,15 +366,10 @@ pub(in crate::ipc) fn local(
 }
 
 impl Binding {
-    pub(in crate::ipc) fn admits_compaction(
-        &self,
-        args: &crate::wire::control::CompactionContextArgs,
-    ) -> bool {
+    pub(in crate::ipc) fn admits_generation(&self, terminal_id: &str, generation: u64) -> bool {
         self.generation
             .as_ref()
-            .is_some_and(|(terminal, generation)| {
-                terminal == &args.terminal_id && *generation == args.generation
-            })
+            .is_some_and(|(terminal, active)| terminal == terminal_id && *active == generation)
     }
 
     pub(in crate::ipc) fn caller(

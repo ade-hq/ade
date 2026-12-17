@@ -323,7 +323,8 @@ impl Service {
             // The hook forwarder uses the core.status reply to confirm its report was processed.
             let result = match &call.decoded {
                 Ok(Request::AdapterCompactionContext(request)) if call.control => {
-                    if binding.admits_compaction(&request.args) {
+                    if binding.admits_generation(&request.args.terminal_id, request.args.generation)
+                    {
                         self.pty.compaction_context(self, &request.args).map(object)
                     } else {
                         Err(grants::denied(
@@ -333,13 +334,22 @@ impl Service {
                         ))
                     }
                 }
+                Ok(Request::AdapterPromptContext(request)) if call.agents => {
+                    let args = &request.args;
+                    let phone = binding.admits_generation(&args.terminal_id, args.generation)
+                        && self.pty.prompt_phone_hint(self, args, binding.peer_parent);
+                    Ok(object(crate::wire::agents::PromptContextResult { phone }))
+                }
                 Ok(Request::CoreStatus(_)) => Err(refusal),
                 _ => self.trace_control_refusal(principal, &call.trace.op, Err(refusal)),
             };
             self.finish_call(connection, id, call.trace, result.map(Some));
             return;
         }
-        if call.trace.op == crate::wire::control::COMPACTION_OP {
+        if matches!(
+            call.trace.op.as_str(),
+            crate::wire::control::COMPACTION_OP | crate::wire::agents::PROMPT_CONTEXT_OP
+        ) {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             self.finish_call(connection, id, call.trace, Err(refusal));
             return;
@@ -1621,11 +1631,9 @@ fn dispatch_module(
             .pty
             .set_role_control(service, store, principal, &call.args)
             .map(object),
-        Request::AdapterCompactionContext(_) => Err(grants::denied(
-            principal.set,
-            crate::wire::control::COMPACTION_OP,
-            "capability_required",
-        )),
+        Request::AdapterCompactionContext(_) | Request::AdapterPromptContext(_) => Err(
+            grants::denied(principal.set, &features.trace.op, "capability_required"),
+        ),
         Request::RoleKeep(call) => {
             let approval = approvals::Request::by_value(
                 principal,

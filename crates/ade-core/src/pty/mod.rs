@@ -9,6 +9,7 @@ mod managed;
 pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
+mod prompt_context;
 mod read;
 mod rest;
 mod return_stop;
