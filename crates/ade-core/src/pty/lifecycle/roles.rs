@@ -1765,6 +1765,12 @@ pub(super) fn plan_role(
         ));
     }
     let managed = super::super::managed::launch_mode(service, &row, role.client, options.managed)?;
+    if managed {
+        super::super::managed::check_launch_client(
+            role.client,
+            project.origin == ProjectOrigin::Sandbox,
+        )?;
+    }
     row.generation += 1;
     row.state = State::Starting;
     row.updated_at = now();
@@ -1778,6 +1784,9 @@ pub(super) fn plan_role(
     env.set("ADE_PROJECT_ID", &role.project_id);
     if let Some(id) = &row.worktree_id {
         env.set("ADE_WORKTREE_ID", id);
+    }
+    if managed {
+        env.set("DISABLE_UPDATES", "1");
     }
     let cwd = row.cwd_canonical.as_path();
     let (account, scenario) = if project.origin == ProjectOrigin::Sandbox {
@@ -1809,7 +1818,7 @@ pub(super) fn plan_role(
         if options.gated {
             service.refresh_role_account(&resolve);
         }
-        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, options.gated)?;
+        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, options.gated, managed)?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }
@@ -1818,13 +1827,6 @@ pub(super) fn plan_role(
         }
         (account, None)
     };
-    if managed {
-        super::super::managed::check_launch_version(
-            role.client,
-            account.client_version.as_deref(),
-            scenario.is_some(),
-        )?;
-    }
     let owner_home = service.platform.paths.home();
     if let Some(session) = options
         .resume

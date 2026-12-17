@@ -16,7 +16,7 @@ const WAIT: Duration = Duration::from_secs(10);
 const EXECUTABLE: &str = "bin/runtime";
 const SCRIPT: &[u8] = b"#!/bin/sh\nprintf '%s' '$VERSION' > \"$3\"\nwhile [ ! -f \"$1\" ]; do /bin/sleep 0.02; done\nexit \"$2\"\n";
 
-fn linux_platform(root: &Path) -> Option<Platform> {
+pub(crate) fn linux_platform(root: &Path) -> Option<Platform> {
     if Store::qualification() != Qualification::Linux {
         return None;
     }
@@ -31,6 +31,10 @@ fn linux_platform(root: &Path) -> Option<Platform> {
 }
 
 fn bundle(version: &str) -> Vec<u8> {
+    bundle_for(Path::new(EXECUTABLE), version)
+}
+
+fn bundle_for(executable: &Path, version: &str) -> Vec<u8> {
     let script = String::from_utf8(SCRIPT.to_vec())
         .unwrap()
         .replace("$VERSION", version);
@@ -40,7 +44,7 @@ fn bundle(version: &str) -> Vec<u8> {
     header.set_mode(0o755);
     header.set_size(script.len() as u64);
     builder
-        .append_data(&mut header, EXECUTABLE, script.as_bytes())
+        .append_data(&mut header, executable, script.as_bytes())
         .unwrap();
     let mut gzip = builder.into_inner().unwrap();
     gzip.flush().unwrap();
@@ -559,4 +563,138 @@ async fn windows_installs_a_zip_package_through_the_store() {
         );
         assert!(!folder.join("stage").exists());
     }
+}
+
+async fn npm_registry(
+    pin: &NpmPackage<'_>,
+    bundle: Vec<u8>,
+    digest_matches: bool,
+) -> (url::Url, JoinHandle<()>) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use sha2::Sha512;
+
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let registry = url::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    let archive = pin.native.rsplit('/').next().unwrap();
+    let tarball_path = format!("{}/-/{archive}-{}.tgz", pin.native, pin.version);
+    let tarball = registry.join(&tarball_path).unwrap();
+    let integrity = STANDARD.encode(if digest_matches {
+        Sha512::digest(&bundle).into()
+    } else {
+        [0u8; 64]
+    });
+    let dist = json!({"integrity": format!("sha512-{integrity}"), "tarball": tarball.as_str()});
+    let replies = [
+        (
+            format!("/{}/{}", pin.name.replace('/', "%2f"), pin.version),
+            json!({"name":pin.name, "version":pin.version, "dist":dist,
+                "optionalDependencies":{(pin.native):pin.version}})
+            .to_string()
+            .into_bytes(),
+        ),
+        (
+            format!("/{}/{}", pin.native.replace('/', "%2f"), pin.version),
+            json!({"name":pin.native, "version":pin.version, "dist":dist})
+                .to_string()
+                .into_bytes(),
+        ),
+        (format!("/{tarball_path}"), bundle),
+    ];
+    let task = tokio::spawn(async move {
+        tokio::time::timeout(WAIT, async {
+            for (path, bytes) in replies {
+                let (socket, _) = server.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert_eq!(
+                    line.split_whitespace().nth(1).unwrap().to_ascii_lowercase(),
+                    path.to_ascii_lowercase(),
+                );
+                loop {
+                    line.clear();
+                    assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                socket
+                    .get_mut()
+                    .write_all(headers.as_bytes())
+                    .await
+                    .unwrap();
+                socket.get_mut().write_all(&bytes).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    });
+    (registry, task)
+}
+
+pub(crate) async fn install_npm_fixture(platform: &Platform, pin: &NpmPackage<'_>) -> PathBuf {
+    let (registry, server) = npm_registry(pin, bundle_for(pin.executable, pin.version), true).await;
+    let store = Store::new(platform);
+    let path = tokio::task::block_in_place(|| {
+        store
+            .ensure_npm_from(&Handle::current(), pin, &registry)
+            .unwrap()
+    });
+    server.await.unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn npm_installs_only_verified_archives_and_reuses_the_previous_version_offline() {
+    let scratch = tempfile::tempdir().unwrap();
+    let Some(platform) = linux_platform(scratch.path()) else {
+        return;
+    };
+    let store = Store::new(&platform);
+    let mut pin = NpmPackage {
+        runtime: "npm-fixture",
+        name: "@vendor/runtime",
+        native: "@vendor/runtime-linux",
+        version: "1.2.3",
+        executable: Path::new(EXECUTABLE),
+    };
+    let install = |pin: &NpmPackage<'_>, registry: &url::Url| {
+        tokio::task::block_in_place(|| store.ensure_npm_from(&Handle::current(), pin, registry))
+    };
+    let (registry, server) = npm_registry(&pin, bundle(pin.version), false).await;
+    assert_eq!(install(&pin, &registry), Err(Failure::DigestMismatch));
+    server.await.unwrap();
+    assert_eq!(store.inventory(pin.runtime).unwrap(), Inventory::default());
+    assert_eq!(install(&pin, &registry), Err(Failure::Download));
+
+    let (registry, server) = npm_registry(&pin, bundle(pin.version), true).await;
+    let first = install(&pin, &registry).unwrap();
+    server.await.unwrap();
+    assert_eq!(install(&pin, &registry).unwrap(), first);
+    pin.version = "1.2.4";
+    let (registry, server) = npm_registry(&pin, bundle(pin.version), true).await;
+    let next = install(&pin, &registry).unwrap();
+    server.await.unwrap();
+    assert_ne!(first, next);
+    assert!(first.is_file());
+    let inventory = store.inventory(pin.runtime).unwrap();
+    assert_eq!(inventory.active.unwrap().version, "1.2.4");
+    assert_eq!(inventory.previous.unwrap().version, "1.2.3");
+
+    pin.version = "1.2.3";
+    assert_eq!(install(&pin, &registry).unwrap(), first);
+    assert_eq!(
+        store
+            .inventory(pin.runtime)
+            .unwrap()
+            .active
+            .unwrap()
+            .version,
+        "1.2.3"
+    );
 }

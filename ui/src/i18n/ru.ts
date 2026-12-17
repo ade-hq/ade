@@ -1030,10 +1030,11 @@ export const ru: typeof en = {
     dialogue: {
       composer: {
         enable: "Писать в диалоге",
-        versionMismatch: (installed: string | null, supported: string) =>
-          installed
-            ? `Установлен Claude Code ${installed}. Чтобы писать в диалоге, нужен Claude Code ${supported}.`
-            : `adehq не удалось определить версию Claude Code. Чтобы писать в диалоге, нужен Claude Code ${supported}.`,
+        versionMismatch:
+          "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
+        preparing: "Готовим Claude Code для диалога…",
+        fetchFailed:
+          "adehq не удалось загрузить или проверить свою копию Claude Code.",
         runInTerminal: "Запустить в терминале",
         newInTerminal: "Начать новую сессию в терминале",
         label: "Сообщение агенту",

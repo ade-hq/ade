@@ -2,6 +2,7 @@
 
 pub mod carry;
 mod launch;
+mod managed_package;
 mod usage;
 
 pub use super::memory::MemoryAttach;

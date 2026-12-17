@@ -277,15 +277,17 @@ impl Service {
 
     /// The selection used by both account.resolve and the agent launch path.
     pub(crate) fn resolve_account(&self, args: &ResolveArgs) -> Result<ResolveResult> {
-        self.resolve_account_gated(args, true)
+        self.resolve_account_gated(args, true, false)
     }
 
     /// `gated: false` skips the ceiling and the share: a move's rollback goes
-    /// back to the account it left (accounts.md 5.4).
+    /// back to the account it left (accounts.md 5.4). A managed Claude launch
+    /// resolves its executable separately from the account.
     pub(crate) fn resolve_account_gated(
         &self,
         args: &ResolveArgs,
         gated: bool,
+        managed_claude: bool,
     ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
@@ -315,16 +317,19 @@ impl Service {
                 account,
             }
         };
-        let env = self
-            .platform
-            .shells
-            .base_environment(false)
-            .map_err(|cause| platform_error(&cause, "account.resolve"))?;
-        if args.client != AccountClient::OpenCode2
-            && detection::program(&self.platform, args.client, &env.env).is_none()
-            && !(args.client == AccountClient::Codex && self.preferred_codex_launcher().is_some())
-        {
-            return Err(unusable(&account.account.id, "client_not_installed"));
+        if !managed_claude {
+            let env = self
+                .platform
+                .shells
+                .base_environment(false)
+                .map_err(|cause| platform_error(&cause, "account.resolve"))?;
+            if args.client != AccountClient::OpenCode2
+                && detection::program(&self.platform, args.client, &env.env).is_none()
+                && !(args.client == AccountClient::Codex
+                    && self.preferred_codex_launcher().is_some())
+            {
+                return Err(unusable(&account.account.id, "client_not_installed"));
+            }
         }
         // The owner's ceiling and the project's share come after the rule that
         // named the account, with no fall-through (accounts.md 4.4).
