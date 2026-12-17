@@ -2991,7 +2991,14 @@ export type Session_setting_definition = {
   id: string;
   section: string;
   scope: "app" | "project";
-  kind: "boolean" | "choice" | "path" | "integer" | "action";
+  kind:
+    | "boolean"
+    | "choice"
+    | "path"
+    | "path_list"
+    | "optional_path"
+    | "integer"
+    | "action";
   default: unknown;
   allowed: unknown;
   label: Session_setting_text;
