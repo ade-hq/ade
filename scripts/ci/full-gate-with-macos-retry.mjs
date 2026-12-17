@@ -9,6 +9,8 @@ const repo = "repos/ade-hq/ade";
 const workflow = ".github/workflows/gate.yml";
 const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
+const jobsThePlanMaySkip =
+  /^(?:Check Windows and macOS targets|Browser e2e \((?:WebKit|Chromium)\) shard [12]\/2|Build phone wasm and run phone e2e|Desktop smoke|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
 
 function isUnassignedMacOS(job, run) {
   return (
@@ -55,13 +57,23 @@ export function selectUnassignedMacOS(jobs, run) {
     (job) =>
       job === macOS ||
       job === gates[0] ||
-      (job.status === "completed" && job.conclusion === "success"),
+      (job.status === "completed" &&
+        (job.conclusion === "success" ||
+          // The dependent gate still checks whether each of these skips was planned.
+          (job.conclusion === "skipped" && jobsThePlanMaySkip.test(job.name)))),
   )
     ? macOS
     : undefined;
 }
 
 class GitHubRequestError extends Error {}
+class GateStillWaiting extends Error {}
+
+export function gateResultExitCode(conclusion) {
+  if (conclusion === "success") return 0;
+  if (conclusion === "cancelled") return 2;
+  return 1;
+}
 
 function gh(path, args = []) {
   try {
@@ -95,7 +107,11 @@ async function waitForAttempt(getRun, attempt) {
     }
     await sleep(60_000);
   } while (Date.now() < deadline);
-  throw new Error(`timed out waiting for attempt ${attempt}`);
+  const run = getRun();
+  if (run.run_attempt >= attempt && run.status === "completed") return run;
+  throw new GateStillWaiting(
+    `run ${run.id} has no result for attempt ${attempt} (status: ${run.status})`,
+  );
 }
 
 function retryableJob(run) {
@@ -175,7 +191,7 @@ async function main() {
   console.log(
     `Full gate ${run.id}, attempt ${run.run_attempt}: ${run.conclusion}`,
   );
-  if (run.conclusion !== "success") process.exitCode = 1;
+  process.exitCode = gateResultExitCode(run.conclusion);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -183,6 +199,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await main();
   } catch (error) {
     console.error(`full-gate-with-macos-retry: ${error.message}`);
-    process.exitCode = 1;
+    process.exitCode = error instanceof GateStillWaiting ? 2 : 1;
   }
 }

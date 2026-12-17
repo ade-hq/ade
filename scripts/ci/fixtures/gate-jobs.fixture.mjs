@@ -95,6 +95,35 @@ test("no prerequisites can be omitted from the aggregate", () => {
   assert.deepEqual(workflow.jobs.gate.needs, ["plan", ...diagnosticJobs]);
 });
 
+test("counted pushes and the nightly gate use a queue with more than one waiting slot", () => {
+  assert.equal(workflow.concurrency.queue, "max");
+  assert.equal(workflow.concurrency["cancel-in-progress"], undefined);
+  assert.match(
+    workflow.concurrency.group,
+    /github\.event_name == 'push'.*github\.event_name == 'schedule'.*'ade-full-gates'/,
+  );
+});
+
+test("the aggregate requires the run ID when Linux unit checks were reused", () => {
+  const selected = planFor(core);
+  const plan = gateJobPlan(
+    { event: "push", ref: fullRef },
+    { ...selected, quickRun: "80" },
+  );
+  const results = resultsFor({ plan });
+  requireGateResults({ ...selected, plan, combinedCross: "success" }, results);
+  assert.throws(() =>
+    requireGateResults(
+      {
+        ...selected,
+        plan: { ...plan, quickRun: "" },
+        combinedCross: "success",
+      },
+      results,
+    ),
+  );
+});
+
 test("a prior exact-head run is evidenced by its run ID", () => {
   const green = planFor(core, "refs/heads/main", "push", "123");
   const results = resultsFor(green);

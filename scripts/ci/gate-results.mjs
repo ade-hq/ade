@@ -40,6 +40,13 @@ export function requireGateResults(
     throw new Error(
       "The combined Check job did not run the cross-target checks",
     );
+  if (lane === "full" && skipped.unit) {
+    if (!/^[1-9]\d*$/.test(plan.quickRun))
+      throw new Error("Missing exact-head quick run ID");
+    console.log(
+      `Linux source and unit checks passed on this commit in quick run ${plan.quickRun}`,
+    );
+  }
   if (lane === "green")
     console.log(`The gate already passed on this commit in run ${greenRun}`);
 }
