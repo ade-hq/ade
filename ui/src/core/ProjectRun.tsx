@@ -4,6 +4,7 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
+  onSettled,
 } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -191,9 +192,20 @@ export function ProjectRunButton(props: {
   const live = () => last()?.state === "active";
   const [confirmation, setConfirmation] = createSignal<Binding>();
   const [hint, setHint] = createSignal(false);
+  const [pointerFocus, setPointerFocus] = createSignal(false);
   const titleId = createUniqueId();
   const hintId = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
+
+  // WebKit can match :focus-visible after a click or dialog focus restoration.
+  onSettled(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") setPointerFocus(false);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  });
+
   function status(run: Run) {
     switch (run.state) {
       case "active":
@@ -215,7 +227,10 @@ export function ProjectRunButton(props: {
   }
   return (
     <>
-      <div class="project-head-run run-control">
+      <div
+        class="project-head-run run-control"
+        data-pointer-focus={pointerFocus()}
+      >
         <button
           type="button"
           class="ov-button"
@@ -226,6 +241,7 @@ export function ProjectRunButton(props: {
           }
           aria-describedby={hintId}
           onBlur={() => setHint(false)}
+          onPointerDown={() => setPointerFocus(true)}
           onClick={() => {
             if (props.run.action.running()) return;
             const run = last();
@@ -316,6 +332,7 @@ export function ProjectRunButton(props: {
         aria-labelledby={titleId}
         ref={(element) => (dialog = element)}
         onClose={() => setConfirmation(undefined)}
+        onPointerDown={() => setPointerFocus(true)}
       >
         <Show when={confirmation()}>
           {(snapshot) => (

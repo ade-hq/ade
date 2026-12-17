@@ -41,7 +41,10 @@
   box-shadow: var(--shadow-popover);
 }
 
-.project-head-main:has(> .run-control > button:focus-visible) > .run-tooltip,
+.project-head-main:has(
+    > .run-control[data-pointer-focus="false"] > button:focus-visible
+  )
+  > .run-tooltip,
 .run-tooltip[data-open="true"] {
   display: block;
 }
