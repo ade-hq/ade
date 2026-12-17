@@ -239,6 +239,10 @@ pub struct View {
     pub(crate) managed: Option<crate::local_models::ManagedView>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub using_managed: bool,
-    #[serde(default)]
-    pub(crate) llama: Option<crate::local_models::LlamaView>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_nullable"
+    )]
+    pub(crate) llama: Option<Option<crate::local_models::LlamaView>>,
 }

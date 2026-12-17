@@ -204,7 +204,7 @@ impl Registry {
             problem: state.problem.clone(),
             using_managed: state.managed_api.is_some() && !lost,
             managed,
-            llama,
+            llama: Some(llama),
         }
     }
 

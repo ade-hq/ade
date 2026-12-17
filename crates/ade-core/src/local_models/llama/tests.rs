@@ -223,7 +223,7 @@ fn command(registry: &Registry, platform: &Platform, command: LlamaCommand) {
 async fn wait_for(registry: &Registry, expected: impl Fn(&LlamaView) -> bool) -> LlamaView {
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
-            let view = registry.view().llama.unwrap();
+            let view = registry.view().llama.flatten().unwrap();
             if expected(&view) {
                 return view;
             }
