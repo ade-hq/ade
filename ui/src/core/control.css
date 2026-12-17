@@ -348,17 +348,39 @@
   margin: 0;
 }
 
-.compaction-project-field {
+.compaction-project-form > fieldset {
   display: grid;
   gap: var(--space-2);
-  margin-block-start: var(--space-3);
-}
-
-.compaction-project-field :is(input, textarea) {
   min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.compaction-project-field button {
+.compaction-project-field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.compaction-project-field label {
+  margin: 0;
+}
+
+.compaction-project-field textarea {
+  resize: none;
+}
+
+.compaction-project-path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.compaction-project-path input {
+  flex: 1 1 12rem;
+}
+
+.compaction-project-form button {
   justify-self: start;
 }
 
