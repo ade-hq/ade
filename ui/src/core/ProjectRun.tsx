@@ -225,7 +225,6 @@ export function ProjectRunButton(props: {
               : "false"
           }
           aria-describedby={hintId}
-          title={binding()?.command}
           onBlur={() => setHint(false)}
           onClick={() => {
             if (props.run.action.running()) return;
@@ -251,9 +250,6 @@ export function ProjectRunButton(props: {
           </Show>
           <span>{live() ? text.stop : (binding()?.label ?? text.start)}</span>
         </button>
-        <span id={hintId} role="tooltip" class="run-tooltip" data-open={hint()}>
-          {binding()?.command ?? text.unbound}
-        </span>
       </div>
       <Show when={last() || props.run.action.error()}>
         <div class="run-summary" aria-live="polite">
@@ -307,6 +303,14 @@ export function ProjectRunButton(props: {
           </Show>
         </div>
       </Show>
+      <span
+        id={hintId}
+        role="tooltip"
+        class="run-tooltip"
+        data-open={!binding() && !live() && hint()}
+      >
+        {binding()?.command ?? text.unbound}
+      </span>
       <dialog
         class="team-dialog project-run-dialog"
         aria-labelledby={titleId}
@@ -315,7 +319,7 @@ export function ProjectRunButton(props: {
       >
         <Show when={confirmation()}>
           {(snapshot) => (
-            <>
+            <div class="team-dialog-body">
               <h3 id={titleId}>{text.confirm(snapshot().label)}</h3>
               <pre translate="no">{snapshot().command}</pre>
               <dl>
@@ -325,7 +329,7 @@ export function ProjectRunButton(props: {
                 <dd translate="no">{snapshot().terms.shell ?? text.noShell}</dd>
               </dl>
               <p class="muted">{boundDescription(snapshot())}</p>
-              <div class="run-dialog-actions">
+              <div class="team-dialog-actions">
                 <button
                   type="button"
                   class="run-link"
@@ -355,7 +359,7 @@ export function ProjectRunButton(props: {
                   {text.start}
                 </button>
               </div>
-            </>
+            </div>
           )}
         </Show>
       </dialog>

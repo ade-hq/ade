@@ -292,7 +292,9 @@ async function openDesktopRails(page: Page, width: number) {
 
 async function splitWords(page: Page) {
   return page
-    .locator(".run-summary, .project-tabs, .run-dialog-actions")
+    .locator(
+      ".run-summary, .project-tabs, .project-run-dialog .team-dialog-actions",
+    )
     .evaluateAll((regions) => {
       const split: string[] = [];
       for (const region of regions) {
@@ -339,9 +341,11 @@ for (const locale of ["ru", "en"] as const) {
       await openDesktopRails(page, width);
       const control = page.locator(".run-control");
       const status = page.locator(".run-summary");
+      const tooltip = page.locator(".project-head-main .run-tooltip");
       await expect(control.getByRole("button", { name: run })).toBeDisabled();
       await control.hover();
-      await expect(control.getByRole("tooltip")).toHaveText(
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toHaveText(
         ru
           ? "Агент ещё ничего не привязал"
           : "An agent hasn’t bound a command yet",
@@ -370,9 +374,23 @@ for (const locale of ["ru", "en"] as const) {
         });
       await page.evaluate(() => window.adeRunFixture.display());
       const bound = control.getByRole("button", { name: label });
-      await expect(bound).toHaveAttribute("title", binding.command);
+      await bound.hover();
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toHaveText(binding.command);
       await bound.click();
       const dialog = page.getByRole("dialog");
+      const padded = await dialog
+        .locator(".team-dialog-body")
+        .evaluate((body) => {
+          const style = getComputedStyle(body);
+          return [
+            style.paddingBlockStart,
+            style.paddingBlockEnd,
+            style.paddingInlineStart,
+            style.paddingInlineEnd,
+          ].every((padding) => Number.parseFloat(padding) > 0);
+        });
+      expect(padded).toBe(true);
       await expect(dialog).toContainText(binding.command);
       await expect(dialog).toContainText(binding.terms.cwd);
       await expect(dialog).toContainText(
@@ -416,6 +434,19 @@ for (const locale of ["ru", "en"] as const) {
         ru ? "передана Codex (Разработка)" : "sent to Codex (Development)",
       );
       await expect(status).toContainText(ru ? "код выхода 1" : "exit code 1");
+      await bound.hover();
+      await expect(tooltip).toBeVisible();
+      await expect
+        .poll(async () => {
+          const [hint, summary] = await Promise.all([
+            tooltip.boundingBox(),
+            status.boundingBox(),
+          ]);
+          return hint && summary && hint.y >= summary.y + summary.height;
+        })
+        .toBe(true);
+      await page.mouse.move(0, 0);
+      await expect(tooltip).toBeHidden();
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("delivered");
 
