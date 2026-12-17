@@ -65,8 +65,20 @@ function trimUrl(value: string): string {
 
 const rootedPath = /^(?:[a-z]:[\\/]|(?:~|\.\.?)[\\/]|[\\/]{1,2})[^\\/]/i;
 const fileLocation = /^[\w.-]+\.[\w-]+:\d+(?::\d+)?$/;
-const tokens =
-  /\[([^\]\r\n]+)\]\((https?:\/\/(?:[^\s<>"`()]|\([^\s<>"`()]*\))+)\)|https?:\/\/[^\s<>"'`]+|(?:`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+')(?::\d+){0,2}|[^\s<>"'`()[\]{},;=|]+/giu;
+const markdownLink =
+  /\[([^\]\r\n]+)\]\((https?:\/\/(?:[^\s<>"`()]|\([^\s<>"`()]*\))+)\)/;
+const bareLink = /https?:\/\/[^\s<>"'`]+/;
+const terminalText =
+  /(?:`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+')(?::\d+){0,2}|[^\s<>"'`()[\]{},;=|]+/;
+const inlineCode = /`[^`\r\n]+`/;
+const tokens = new RegExp(
+  `${markdownLink.source}|${bareLink.source}|${terminalText.source}`,
+  "giu",
+);
+const replyLinks = new RegExp(
+  `${markdownLink.source}|${bareLink.source}|${inlineCode.source}`,
+  "giu",
+);
 
 function explicitPath(value: string): boolean {
   if (rootedPath.test(value) || fileLocation.test(value)) return true;
@@ -84,8 +96,8 @@ export function detectOutput(
     terminal?: boolean;
     truncated?: boolean;
     links?: OutputLink[];
-    /** Return fence and explicit Markdown link spans for the reply renderer. */
-    markdownOnly?: boolean;
+    /** Return fence and link spans for the reply renderer. */
+    reply?: boolean;
   } = {},
 ): OutputAction[] {
   const actions: OutputAction[] = [];
@@ -98,18 +110,21 @@ export function detectOutput(
 
   function prose(start: number, end: number) {
     const slice = source.slice(start, end);
-    if (options.markdownOnly) {
-      for (const match of slice.matchAll(tokens)) {
-        const [token, label, value] = match;
-        if (!label || !value) continue;
+    if (options.reply) {
+      for (const match of slice.matchAll(replyLinks)) {
+        const [token, label, destination] = match;
         const from = start + match.index;
-        if (source[from - 1] === "!" || source[from - 1] === "\\") continue;
+        if (label && (source[from - 1] === "!" || source[from - 1] === "\\"))
+          continue;
+        const value =
+          destination ?? (webStart.test(token) ? trimUrl(token) : "");
+        if (!value) continue;
         actions.push({
           kind: "link",
           value,
-          label,
+          label: label ?? value,
           start: from,
-          end: from + token.length,
+          end: from + (destination ? token.length : value.length),
         });
       }
       return;
@@ -177,7 +192,7 @@ export function detectOutput(
         : shell.test(opening.label)
           ? "command"
           : "code";
-      if (options.markdownOnly || value.trim())
+      if (options.reply || value.trim())
         actions.push({
           kind,
           value,
@@ -200,7 +215,7 @@ export function detectOutput(
   }
   if (opening) {
     const value = source.slice(opening.body);
-    if (options.markdownOnly || value.trim())
+    if (options.reply || value.trim())
       actions.push({
         kind: "partial",
         value,

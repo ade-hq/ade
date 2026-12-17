@@ -43,7 +43,11 @@ function ReplyLink(props: {
           {props.item.label}
         </a>
       </Show>
-      <Show when={props.item.label !== url.href}>
+      <Show
+        when={
+          props.item.label !== url.href && props.item.label !== props.item.value
+        }
+      >
         {" "}
         <bdi class="dialogue-link-target" dir="ltr">
           ({url.href})
@@ -63,7 +67,7 @@ function ReplyLink(props: {
 function replyParts(body: string, truncated: boolean) {
   const parts: (string | OutputAction)[] = [];
   let after = 0;
-  for (const item of detectOutput(body, { truncated, markdownOnly: true })) {
+  for (const item of detectOutput(body, { truncated, reply: true })) {
     // The block supplies its own spacing around the fence.
     const prose = body.slice(after, item.start);
     parts.push(

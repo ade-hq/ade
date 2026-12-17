@@ -1311,6 +1311,9 @@ const outputLabels = {
 };
 
 const linkTarget = "https://destination.example/guide";
+const setupTarget = "https://destination.example/setup";
+const bareTarget = "https://destination.example/run";
+const hostTarget = "http://127.0.0.1:8800/guide";
 const literalHtml = "<strong data-fixture-html>Raw HTML</strong>";
 const unsafeLink = "[Unsafe](javascript:void(0))";
 const request = `See [Guide](${linkTarget}) and ~/scratch/request.md:2`;
@@ -1321,7 +1324,7 @@ const partialCommand = "printf '%s' 'visible";
 const initialOutput = [
   shellLine,
   "./docs/build.md:3:2",
-  "http://127.0.0.1:8800/guide",
+  hostTarget,
   `\x1b]8;;${linkTarget}\x07Guide\x1b]8;;\x07`,
 ].join("\r\n");
 
@@ -1358,7 +1361,9 @@ function outputDialogue(): Line[] {
             "```bash",
             command,
             "```",
-            `Open [Guide](${linkTarget}) or view \`./docs/build.md:3:2\`.`,
+            `Here's the [Guide](${linkTarget}) when it's ready.`,
+            `Open "[Setup](${setupTarget})" or ${bareTarget}.`,
+            `Local preview: ${hostTarget}`,
             `${literalHtml} ${unsafeLink}`,
             "```sh",
             partialCommand,
@@ -1628,7 +1633,25 @@ for (const locale of ["ru", "en"] as const) {
       await expect(reply.locator("[data-fixture-html]")).toHaveCount(0);
       await expect(reply).toContainText(unsafeLink);
       const inline = reply.getByRole("link", { name: "Guide", exact: true });
-      await expect(reply.getByRole("link")).toHaveCount(1);
+      await expect(reply.getByRole("link")).toHaveCount(phone ? 3 : 4);
+      await expect(
+        reply.getByRole("link", { name: "Setup", exact: true }),
+      ).toHaveAttribute("href", setupTarget);
+      await expect(
+        reply.getByRole("link", { name: bareTarget, exact: true }),
+      ).toHaveAttribute("href", bareTarget);
+      const hostLink = reply.getByRole("link", {
+        name: hostTarget,
+        exact: true,
+      });
+      if (phone) {
+        await expect(hostLink).toHaveCount(0);
+        await expect(
+          reply.getByText(hostTarget, { exact: true }),
+        ).toBeVisible();
+      } else {
+        await expect(hostLink).toHaveAttribute("href", hostTarget);
+      }
       await expect(inline).toHaveAttribute("href", linkTarget);
       await expect(inline).toHaveAttribute("rel", "noopener noreferrer");
       await expect(
