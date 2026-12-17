@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ru" width="390" height="2112" viewBox="0 0 390 2112" font-family="DejaVu Sans, sans-serif" role="img">
+<title>Заменить агента · 390 px</title>
+<desc>Текущий список, Устаревший список, Список без сети</desc>
+<rect x="0" y="0" width="390" height="2112" rx="0" fill="#2e2e35" stroke="none"/>
+<g transform="translate(0 0)" aria-label="Текущий список">
+<rect x="0" y="0" width="390" height="696" rx="0" fill="#0f0f12" stroke="none"/>
+
+<text x="22" y="32" fill="#f1f1f3" font-size="15" font-weight="600">Пример проекта</text>
+<rect x="13" y="59" width="364" height="621" rx="10" fill="#1b1b20" stroke="#2e2e35"/>
+<rect x="22" y="72" width="96" height="28" rx="14" fill="#373064" stroke="none"/>
+<text x="36" y="91" fill="#f1f1f3" font-size="13" font-weight="600">Агент 1</text>
+<text x="22" y="136" fill="#f1f1f3" font-size="17" font-weight="650">Заменить агента</text>
+<text x="356" y="135" fill="#b4b4be" font-size="18" font-weight="400">×</text>
+<text x="22" y="173" fill="#b4b4be" font-size="13" font-weight="600">Клиент</text><rect x="22" y="182" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="208" fill="#f1f1f3" font-size="14" font-weight="400">Codex</text><path d="M343 201 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="22" y="235" fill="#b4b4be" font-size="13" font-weight="600">Аккаунт</text><rect x="22" y="244" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="270" fill="#f1f1f3" font-size="14" font-weight="400">Codex 1</text><path d="M343 263 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="22" y="322" fill="#b4b4be" font-size="13" font-weight="600">Модель</text><rect x="22" y="331" width="346" height="42" rx="10" fill="#27272d" stroke="#8f72ff"/><text x="34" y="357" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 354 l4 -4 l4 4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="264" y="294" width="104" height="32" rx="8" fill="#27272d" stroke="#2e2e35"/>
+<text x="275" y="315" fill="#f1f1f3" font-size="13" font-weight="600">Обновить</text>
+<rect x="22" y="377" width="346" height="175" rx="10" fill="#27272d" stroke="#2e2e35"/>
+<rect x="27" y="382" width="336" height="34" rx="6" fill="#373064" stroke="none"/><text x="35" y="404" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 399 l3 3 l6 -6" fill="none" stroke="#8f72ff" stroke-width="2"/><text x="35" y="439" fill="#f1f1f3" font-size="14" font-weight="400">GPT-6.3 Astra</text><text x="35" y="456" fill="#b4b4be" font-size="12" font-weight="400">Цена неизвестна</text><text x="35" y="487" fill="#f1f1f3" font-size="14" font-weight="400">GPT-6.2 Sol</text><text x="35" y="504" fill="#b4b4be" font-size="12" font-weight="400">15 $ / 1 млн токенов вывода</text><text x="35" y="535" fill="#f1f1f3" font-size="14" font-weight="400">Другая модель…</text>
+<text x="22" y="578" fill="#b4b4be" font-size="13" font-weight="400">Список на 15:37</text>
+
+<text x="22" y="624" fill="#b4b4be" font-size="13" font-weight="600">Усилие</text><rect x="22" y="633" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="659" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 652 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+</g>
+<g transform="translate(0 708)" aria-label="Устаревший список">
+<rect x="0" y="0" width="390" height="696" rx="0" fill="#0f0f12" stroke="none"/>
+
+<text x="22" y="32" fill="#f1f1f3" font-size="15" font-weight="600">Пример проекта</text>
+<rect x="13" y="59" width="364" height="621" rx="10" fill="#1b1b20" stroke="#2e2e35"/>
+<rect x="22" y="72" width="96" height="28" rx="14" fill="#373064" stroke="none"/>
+<text x="36" y="91" fill="#f1f1f3" font-size="13" font-weight="600">Агент 1</text>
+<text x="22" y="136" fill="#f1f1f3" font-size="17" font-weight="650">Заменить агента</text>
+<text x="356" y="135" fill="#b4b4be" font-size="18" font-weight="400">×</text>
+<text x="22" y="173" fill="#b4b4be" font-size="13" font-weight="600">Клиент</text><rect x="22" y="182" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="208" fill="#f1f1f3" font-size="14" font-weight="400">Codex</text><path d="M343 201 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="22" y="235" fill="#b4b4be" font-size="13" font-weight="600">Аккаунт</text><rect x="22" y="244" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="270" fill="#f1f1f3" font-size="14" font-weight="400">Codex 1</text><path d="M343 263 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="22" y="322" fill="#b4b4be" font-size="13" font-weight="600">Модель</text><rect x="22" y="331" width="346" height="42" rx="10" fill="#27272d" stroke="#8f72ff"/><text x="34" y="357" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 354 l4 -4 l4 4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="264" y="294" width="104" height="32" rx="8" fill="#27272d" stroke="#2e2e35"/>
+<text x="275" y="315" fill="#f1f1f3" font-size="13" font-weight="600">Обновить</text>
+<rect x="22" y="377" width="346" height="175" rx="10" fill="#27272d" stroke="#2e2e35"/>
+<rect x="27" y="382" width="336" height="34" rx="6" fill="#373064" stroke="none"/><text x="35" y="404" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 399 l3 3 l6 -6" fill="none" stroke="#8f72ff" stroke-width="2"/><text x="35" y="439" fill="#f1f1f3" font-size="14" font-weight="400">GPT-6.3 Astra</text><text x="35" y="456" fill="#b4b4be" font-size="12" font-weight="400">Цена неизвестна</text><text x="35" y="487" fill="#f1f1f3" font-size="14" font-weight="400">GPT-6.2 Sol</text><text x="35" y="504" fill="#b4b4be" font-size="12" font-weight="400">15 $ / 1 млн токенов вывода</text><text x="35" y="535" fill="#f1f1f3" font-size="14" font-weight="400">Другая модель…</text>
+<text x="22" y="578" fill="#b4b4be" font-size="13" font-weight="400">Список на 15:18</text>
+<text x="22" y="599" fill="#f2b84b" font-size="13" font-weight="400">Список мог устареть.</text>
+<text x="22" y="624" fill="#b4b4be" font-size="13" font-weight="600">Усилие</text><rect x="22" y="633" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="659" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 652 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+</g>
+<g transform="translate(0 1416)" aria-label="Список без сети">
+<rect x="0" y="0" width="390" height="696" rx="0" fill="#0f0f12" stroke="none"/>
+
+<text x="22" y="32" fill="#f1f1f3" font-size="15" font-weight="600">Пример проекта</text>
+<rect x="13" y="59" width="364" height="621" rx="10" fill="#1b1b20" stroke="#2e2e35"/>
+<rect x="22" y="72" width="96" height="28" rx="14" fill="#373064" stroke="none"/>
+<text x="36" y="91" fill="#f1f1f3" font-size="13" font-weight="600">Агент 1</text>
+<text x="22" y="136" fill="#f1f1f3" font-size="17" font-weight="650">Заменить агента</text>
+<text x="356" y="135" fill="#b4b4be" font-size="18" font-weight="400">×</text>
+<text x="22" y="173" fill="#b4b4be" font-size="13" font-weight="600">Клиент</text><rect x="22" y="182" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="208" fill="#f1f1f3" font-size="14" font-weight="400">Codex</text><path d="M343 201 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="22" y="235" fill="#b4b4be" font-size="13" font-weight="600">Аккаунт</text><rect x="22" y="244" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="270" fill="#f1f1f3" font-size="14" font-weight="400">Codex 1</text><path d="M343 263 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="22" y="322" fill="#b4b4be" font-size="13" font-weight="600">Модель</text><rect x="22" y="331" width="346" height="42" rx="10" fill="#27272d" stroke="#8f72ff"/><text x="34" y="357" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 354 l4 -4 l4 4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="264" y="294" width="104" height="32" rx="8" fill="#27272d" stroke="#2e2e35"/>
+<text x="275" y="315" fill="#f1f1f3" font-size="13" font-weight="600">Обновить</text>
+<rect x="22" y="377" width="346" height="175" rx="10" fill="#27272d" stroke="#2e2e35"/>
+<rect x="27" y="382" width="336" height="34" rx="6" fill="#373064" stroke="none"/><text x="35" y="404" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 399 l3 3 l6 -6" fill="none" stroke="#8f72ff" stroke-width="2"/><text x="35" y="439" fill="#f1f1f3" font-size="14" font-weight="400">GPT-6.3 Astra</text><text x="35" y="456" fill="#b4b4be" font-size="12" font-weight="400">Цена неизвестна</text><text x="35" y="487" fill="#f1f1f3" font-size="14" font-weight="400">GPT-6.2 Sol</text><text x="35" y="504" fill="#b4b4be" font-size="12" font-weight="400">15 $ / 1 млн токенов вывода</text><text x="35" y="535" fill="#f1f1f3" font-size="14" font-weight="400">Другая модель…</text>
+<text x="22" y="578" fill="#b4b4be" font-size="13" font-weight="400">Список на 15:18</text>
+<text x="22" y="599" fill="#f2b84b" font-size="13" font-weight="400">Нет связи. Показан сохранённый список.</text>
+<text x="22" y="624" fill="#b4b4be" font-size="13" font-weight="600">Усилие</text><rect x="22" y="633" width="346" height="42" rx="10" fill="#1b1b20" stroke="#2e2e35"/><text x="34" y="659" fill="#f1f1f3" font-size="14" font-weight="400">По умолчанию</text><path d="M343 652 l4 4 l4 -4" fill="none" stroke="#b4b4be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+</g>
+</svg>
