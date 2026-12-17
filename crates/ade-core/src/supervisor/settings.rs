@@ -279,6 +279,8 @@ mod tests {
             ("terminal_screen_reader", json!(false)),
             ("developer_mode", json!(false)),
             ("show_deploy", json!(true)),
+            // ADE-204: the theme follows each device's scheme by default.
+            ("theme", json!("system")),
             ("skip_folder_trust", json!(config.skip_folder_trust)),
             (
                 "start_at_login",

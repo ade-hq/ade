@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Common_ClientIcon } from "../ipc/wire.generated";
 import { type ClientIconId, localIconUrls, markSource } from "./marks";
+import openAiBlossomBlack from "./marks/OAI_OpenAI-Blossom_Black.svg";
 import openAiBlossom from "./marks/OAI_OpenAI-Blossom_White.svg";
 
 const svg = btoa('<svg xmlns="http://www.w3.org/2000/svg"/>');
@@ -70,6 +71,31 @@ describe("client marks", () => {
     // Even the shipped vendor mark has a letter behind it.
     damaged.add(openAiBlossom);
     expect(markSource("codex", local, damaged)).toEqual({
+      kind: "neutral",
+      letter: "O",
+    });
+  });
+
+  it("ships OpenAI's black mark for Codex on the light theme and keeps the letter behind it", () => {
+    expect(markSource("codex", {}, new Set(), "light")).toEqual({
+      kind: "image",
+      src: openAiBlossomBlack,
+    });
+    expect(markSource("codex", {}, new Set(), "dark")).toEqual({
+      kind: "image",
+      src: openAiBlossom,
+    });
+    // The owner's icon still wins, and a failed black mark falls back to the letter.
+    const local = localIconUrls([
+      { client: "codex", media_type: "image/png", data: png },
+    ]);
+    expect(markSource("codex", local, new Set(), "light")).toEqual({
+      kind: "image",
+      src: `data:image/png;base64,${png}`,
+    });
+    expect(
+      markSource("codex", {}, new Set([openAiBlossomBlack]), "light"),
+    ).toEqual({
       kind: "neutral",
       letter: "O",
     });
