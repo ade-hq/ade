@@ -1,0 +1,442 @@
+// The command palette (ADE-281): every action of the registry, found by
+// what it does or by the project or agent it acts on. An action that cannot
+// run now stays in the list with its reason and, where there is one, the
+// way to fix it. On a phone it is a sheet over the lower part of the screen.
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
+import type { ActionContext } from "../../actions/context";
+import { actionEntry } from "../../actions/registry";
+import type { ActionId, ActionState, Target } from "../../actions/types";
+import { ChevronLeft } from "../../components/icons";
+import { strings } from "../../strings";
+import { SearchIcon } from "../icons";
+import {
+  flatRows,
+  paletteGroups,
+  scopes,
+  viewTitle,
+  type GroupId,
+  type Row,
+  type Scope,
+  type View,
+} from "./results";
+import { PaletteRow } from "./rows";
+import "./palette.css";
+
+const text = strings.actions;
+const shell = strings.shell.palette;
+
+/** The fix a disabled row offers, with its label; none when it has none. */
+function fixOf(ctx: ActionContext, state: ActionState) {
+  if (state.kind !== "unavailable" || !state.fix) return undefined;
+  const entry = actionEntry(state.fix.id);
+  if (!entry) return undefined;
+  return {
+    entry,
+    target: state.fix.target,
+    label: entry.paletteLabel(state.fix.target, ctx),
+  };
+}
+
+export function Palette(props: {
+  id: string;
+  open: boolean;
+  ctx: ActionContext;
+  onShow: () => void;
+  onClose: () => void;
+  record: (id: ActionId, target: Target) => void;
+}) {
+  const labelId = createUniqueId();
+  const resultsId = createUniqueId();
+  const reasonId = createUniqueId();
+  const optionId = (index: number) => `${resultsId}-${index}`;
+  const [query, setQuery] = createSignal("");
+  const [scope, setScope] = createSignal<Scope>("all");
+  const [view, setView] = createSignal<View>({ kind: "search" });
+  const [expanded, setExpanded] = createSignal<ReadonlySet<GroupId>>(new Set());
+  const [index, setIndex] = createSignal(0);
+  const [announced, setAnnounced] = createSignal("");
+  const phone = () => props.ctx.surface === "phone";
+  const groups = createMemo(() =>
+    props.open
+      ? paletteGroups(props.ctx, query(), scope(), view(), expanded())
+      : [],
+  );
+  const rows = createMemo(() => flatRows(groups()));
+  const positions = createMemo(
+    () => new Map<Row, number>(rows().map((row, at) => [row, at])),
+  );
+  const current = () => {
+    const list = rows();
+    return list[Math.min(index(), list.length - 1)];
+  };
+  const currentIndex = () => Math.min(index(), rows().length - 1);
+  let dialog: HTMLDialogElement | undefined;
+  let input: HTMLInputElement | undefined;
+  let results: HTMLDivElement | undefined;
+
+  const reset = (next: View) => {
+    setView(next);
+    setQuery("");
+    setExpanded(new Set<GroupId>());
+    setIndex(0);
+    setAnnounced("");
+    if (input) input.value = "";
+    if (results) results.scrollTop = 0;
+  };
+
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (!open || !dialog || dialog.open) return;
+      setScope("all");
+      reset({ kind: "search" });
+      props.onShow();
+      dialog.showModal();
+      input?.focus();
+    },
+  );
+
+  // A phone's keyboard takes the lower part of the screen: the sheet sits
+  // above it, so the field and the chosen row stay in view.
+  onSettled(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const place = () => {
+      if (!dialog) return;
+      const bottom = Math.max(
+        0,
+        window.innerHeight - viewport.height - viewport.offsetTop,
+      );
+      dialog.style.setProperty("--palette-viewport", `${viewport.height}px`);
+      dialog.style.setProperty("--palette-keyboard", `${bottom}px`);
+    };
+    place();
+    viewport.addEventListener("resize", place);
+    viewport.addEventListener("scroll", place);
+    return () => {
+      viewport.removeEventListener("resize", place);
+      viewport.removeEventListener("scroll", place);
+    };
+  });
+
+  const close = () => dialog?.close();
+
+  const show = (at: number) => {
+    setIndex(at);
+    document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" });
+  };
+
+  const openActions = (row: Row) => {
+    if (row.kind === "step" && row.id)
+      reset({ kind: "step", id: row.id, label: row.label });
+    else if (row.target && (row.kind === "action" || row.kind === "all"))
+      reset({ kind: "actions", noun: row.target });
+    input?.focus();
+  };
+
+  const say = (line: string) => {
+    // The same reason twice is still read: the region changes first.
+    setAnnounced("");
+    queueMicrotask(() => setAnnounced(line));
+  };
+
+  const run = (id: ActionId, target: Target) => {
+    const entry = actionEntry(id);
+    if (!entry) return;
+    close();
+    props.record(id, target);
+    entry.run(props.ctx, target);
+  };
+
+  const choose = (row: Row | undefined) => {
+    if (!row) return;
+    if (row.kind === "more") {
+      const group = row.group;
+      if (group) setExpanded((open) => new Set([...open, group]));
+      return;
+    }
+    if (row.kind === "step" || row.kind === "all") {
+      openActions(row);
+      return;
+    }
+    if (!row.id || !row.target) return;
+    if (row.state.kind !== "ready") {
+      const fix = fixOf(props.ctx, row.state);
+      if (fix) run(fix.entry.id, fix.target);
+      else say(row.state.reason);
+      return;
+    }
+    run(row.id, row.target);
+  };
+
+  const back = () => {
+    reset({ kind: "search" });
+    input?.focus();
+  };
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    const count = rows().length;
+    const row = current();
+    switch (event.key) {
+      case "Enter":
+        event.preventDefault();
+        choose(row);
+        return;
+      case "ArrowDown":
+      case "ArrowUp":
+        if (!count) return;
+        event.preventDefault();
+        show(
+          (currentIndex() + (event.key === "ArrowDown" ? 1 : -1) + count) %
+            count,
+        );
+        return;
+      case "ArrowRight":
+      case "Tab": {
+        const atEnd = !input || input.selectionStart === input.value.length;
+        if (
+          event.shiftKey ||
+          !row?.noun ||
+          (event.key === "ArrowRight" && !atEnd)
+        )
+          return;
+        event.preventDefault();
+        openActions(row);
+        return;
+      }
+      case "ArrowLeft":
+      case "Backspace":
+        if (view().kind === "search" || query()) return;
+        event.preventDefault();
+        back();
+        return;
+    }
+  };
+
+  const fix = () => {
+    const row = current();
+    return row ? fixOf(props.ctx, row.state) : undefined;
+  };
+  const reason = () => {
+    const state = current()?.state;
+    return state && state.kind !== "ready" ? state.reason : undefined;
+  };
+  const empty = () => rows().length === 0;
+
+  return (
+    <dialog
+      id={props.id}
+      class="command-palette"
+      aria-labelledby={labelId}
+      data-phone={phone() ? "" : undefined}
+      ref={(element) => (dialog = element)}
+      onClose={() => props.onClose()}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div class="command-palette-body">
+        <div class="palette-grab" aria-hidden="true" />
+        <div class="command-palette-heading">
+          <h2 id={labelId}>{shell.title}</h2>
+          <button type="button" class="ov-button quiet" onClick={close}>
+            {shell.close}
+          </button>
+        </div>
+        <Show when={view().kind !== "search"}>
+          <div class="palette-crumbs">
+            <button type="button" class="quiet palette-back" onClick={back}>
+              <ChevronLeft />
+              {text.back}
+            </button>
+            <span class="palette-crumb">{viewTitle(props.ctx, view())} ›</span>
+          </div>
+        </Show>
+        <div class="palette-field">
+          <SearchIcon />
+          <input
+            ref={(element) => (input = element)}
+            type="text"
+            role="combobox"
+            aria-label={shell.search}
+            aria-controls={resultsId}
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              current() ? optionId(currentIndex()) : undefined
+            }
+            aria-describedby={reason() ? reasonId : undefined}
+            placeholder={text.placeholder}
+            autocomplete="off"
+            enterkeyhint="go"
+            spellcheck={false}
+            onInput={(event) => {
+              setQuery(event.currentTarget.value);
+              setExpanded(new Set<GroupId>());
+              setIndex(0);
+              if (results) results.scrollTop = 0;
+            }}
+            onKeyDown={onKey}
+          />
+          <kbd class="palette-esc" aria-hidden="true" data-keys="Esc" />
+        </div>
+        <Show when={view().kind === "search"}>
+          <div
+            class="palette-scopes"
+            role="group"
+            aria-label={text.scopes.label}
+          >
+            <For each={scopes}>
+              {(each) => (
+                <button
+                  type="button"
+                  class="palette-scope"
+                  aria-pressed={scope() === each ? "true" : "false"}
+                  onClick={() => {
+                    setScope(each);
+                    setExpanded(new Set<GroupId>());
+                    setIndex(0);
+                    input?.focus();
+                  }}
+                >
+                  {text.scopes[each]}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+        <div
+          class="command-palette-results"
+          role="listbox"
+          id={resultsId}
+          aria-label={shell.title}
+          ref={(element) => (results = element)}
+        >
+          <For each={groups()}>
+            {(group) => {
+              const headingId = createUniqueId();
+              return (
+                <div
+                  role="group"
+                  class="palette-group"
+                  aria-labelledby={group.title ? headingId : undefined}
+                  data-group={group.id}
+                >
+                  <Show when={group.title}>
+                    <div class="palette-group-title" id={headingId}>
+                      {group.title}
+                    </div>
+                  </Show>
+                  <For each={group.rows}>
+                    {(row) => {
+                      const at = () => positions().get(row) ?? -1;
+                      return (
+                        <PaletteRow
+                          row={row}
+                          id={optionId(at())}
+                          selected={at() === currentIndex()}
+                          platform={props.ctx.platform}
+                          hints={!phone()}
+                          onChoose={() => {
+                            setIndex(at());
+                            choose(row);
+                            if (dialog?.open) input?.focus();
+                          }}
+                          onHover={() => setIndex(at())}
+                          onActions={() => openActions(row)}
+                        />
+                      );
+                    }}
+                  </For>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+        <Show when={empty() && query().trim()}>
+          <p class="muted palette-status" role="status">
+            {text.nothing(query().trim())}
+          </p>
+        </Show>
+        <Show
+          when={
+            !query().trim() && view().kind === "search" && scope() === "all"
+          }
+        >
+          <p class="muted palette-hint">{text.hint}</p>
+        </Show>
+        <Show
+          when={reason()}
+          fallback={
+            <div class="palette-foot" aria-hidden="true">
+              <Show
+                when={view().kind === "search"}
+                fallback={
+                  <>
+                    <span>
+                      <kbd data-keys="←" />
+                      {text.footer.back}
+                    </span>
+                    <span>
+                      <kbd data-keys="Enter" />
+                      {text.footer.open}
+                    </span>
+                  </>
+                }
+              >
+                <span>
+                  <kbd data-keys="↑" />
+                  <kbd data-keys="↓" />
+                  {text.footer.select}
+                </span>
+                <span>
+                  <kbd data-keys="Enter" />
+                  {text.footer.open}
+                </span>
+                <span>
+                  <kbd data-keys="→" />
+                  <kbd data-keys="Tab" />
+                  {text.footer.actions}
+                </span>
+              </Show>
+              <span>
+                <kbd data-keys="Esc" />
+                {text.footer.close}
+              </span>
+            </div>
+          }
+        >
+          {(why) => (
+            <div class="palette-foot palette-why">
+              <span id={reasonId}>{why()}</span>
+              <Show when={fix()}>
+                {(found) => (
+                  <button
+                    type="button"
+                    class="primary palette-fix"
+                    onClick={() => run(found().entry.id, found().target)}
+                  >
+                    <kbd data-keys="Enter" aria-hidden="true" />
+                    {found().label}
+                  </button>
+                )}
+              </Show>
+            </div>
+          )}
+        </Show>
+        <p class="visually-hidden" role="status" aria-live="polite">
+          {announced()}
+        </p>
+      </div>
+    </dialog>
+  );
+}

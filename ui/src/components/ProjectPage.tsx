@@ -8,10 +8,10 @@ import {
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { focusWhen, projectHosts, type ProjectHost } from "../actions/hosts";
 import {
   ProjectTerminals,
   createProjectTerminals,
-  type TerminalCommands,
 } from "../core/ProjectTerminals";
 import {
   ProjectRunButton,
@@ -33,7 +33,7 @@ import {
   type Project,
 } from "../data/projects-source";
 import { desktopWindow } from "../desktop";
-import { folderName } from "../format";
+import { folderName, isRendered } from "../format";
 import { hasDemoMeetings } from "../meetings/demo";
 import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
@@ -70,7 +70,6 @@ export function ProjectPage(props: {
   project: Project;
   active: boolean;
   navigation: Navigation;
-  registerTerminalCommands(commands: TerminalCommands): () => void;
 }) {
   const projectId = props.project.id;
   // On the real source the Worktree and Settings tabs act through the core.
@@ -230,32 +229,42 @@ export function ProjectPage(props: {
       openTerminal,
       () => !single(),
     );
-  if (terminals) {
-    const commands: TerminalCommands = {
-      available: () =>
-        !props.project.sandbox &&
-        props.project.state === "ok" &&
-        !terminals.busy(),
-      launch(program) {
-        tabs.select("terminals");
-        terminals.launch(program);
-        onSettled(() =>
-          document
-            .querySelector<HTMLElement>(".project-terminals h4")
-            ?.focus({ preventScroll: true }),
-        );
-      },
-    };
-    createEffect(
-      () => props.active,
-      (active) => {
-        if (active) return props.registerTerminalCommands(commands);
-      },
-    );
-  }
+  // ADE-281: the palette opens an agent where the project shows it: its row
+  // on «Агенты», or «Обзор» in single-agent mode.
+  let article: HTMLElement | undefined;
+  const host: ProjectHost = {
+    visible: () => Boolean(article && isRendered(article)),
+    openRole(roleId) {
+      if (single()) {
+        tabs.select("overview");
+        return;
+      }
+      tabs.select("agents");
+      if (!roster) {
+        requestAnimationFrame(() => openTeam?.({ kind: "agent", id: roleId }));
+        return;
+      }
+      const tab = roster
+        .terminals()
+        .find((terminal) => terminal.agent?.role_id === roleId);
+      const waiting = roster.waiting().find((role) => role.id === roleId);
+      const selector = tab
+        ? `[data-opener="roster:${CSS.escape(tab.id)}"]`
+        : waiting
+          ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
+          : null;
+      if (selector)
+        focusWhen(() => article?.querySelector<HTMLElement>(selector));
+    },
+  };
+  onSettled(() => projectHosts.register(projectId, host));
 
   return (
-    <article class="project-page" aria-labelledby="project-title">
+    <article
+      class="project-page"
+      aria-labelledby="project-title"
+      ref={(element) => (article = element)}
+    >
       <BackButton onBack={props.navigation.back} />
       <ProjectHeader
         project={props.project}
