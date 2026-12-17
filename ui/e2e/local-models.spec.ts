@@ -986,6 +986,11 @@ for (const viewport of sizes) {
     await expect(row("qwen3:4b").getByText("Подойдёт")).toBeVisible();
     await expect(row("qwen2.5-coder:7b").getByText("Впритык")).toBeVisible();
     await expect(row("qwen3:8b").getByText("Не хватит памяти")).toBeVisible();
+    await expect(
+      row("qwen3:8b").getByText("Около 7 ГБ ОЗУ или 6,5 ГБ видеопамяти", {
+        exact: true,
+      }),
+    ).toBeVisible();
     await expect(download("qwen3:8b")).toBeEnabled();
     await capture(page, info, "ru-connected", "Локальные модели");
     await row("qwen3:8b").evaluate((item) =>
@@ -1062,6 +1067,16 @@ for (const viewport of sizes) {
     await expect(library).toBeHidden();
     await pageBody.locator(".local-models-library > summary").click();
     await expect(library).toBeVisible();
+    await expect(
+      library
+        .getByRole("listitem")
+        .filter({
+          has: page.getByRole("link", { name: "qwen3:8b", exact: true }),
+        })
+        .getByText("About 7 GB of RAM or 6.5 GB of GPU memory", {
+          exact: true,
+        }),
+    ).toBeVisible();
     await capture(page, info, "en-connected", "Local models");
   });
   for (const language of ["ru", "en"] as const) {
