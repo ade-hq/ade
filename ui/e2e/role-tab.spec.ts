@@ -773,12 +773,16 @@ for (const width of [390, 1024, 1200, 1440]) {
             exact: true,
           }),
         ).toHaveCount(1);
-        const actionRow = header.locator(".role-tab-actions");
+        const actionRow = header.locator(
+          ".role-tab-actions, .role-tab-header > .terminals-bar",
+        );
         const buttons = order.map((label) =>
           actionRow.getByRole("button", { name: label, exact: true }),
         );
         for (const button of buttons) await expect(button).toBeVisible();
         await expect(actionRow.getByRole("button")).toHaveCount(order.length);
+        await expect(buttons[0]!).toHaveClass("quiet");
+        await expect(buttons[0]!.locator("svg:visible")).toHaveCount(0);
         const positions = await Promise.all(
           buttons.map(async (button) => (await button.boundingBox())!.x),
         );

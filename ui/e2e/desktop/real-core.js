@@ -2567,7 +2567,7 @@
       const panel = terminalPanel();
       const bounds = panel.getBoundingClientRect();
       const controls = all(
-        ".terminal-head .terminals-bar > button, .terminal-head .more-menu > button, .terminal-head .terminal-tab, .terminal-head .terminal-end",
+        ".terminal-head .terminals-bar > button, .terminal-head .more-menu > button, .terminal-head .terminal-tab, .terminal-head .role-tab-lead button",
         panel,
       ).filter((control) => control.getClientRects().length);
       for (const control of controls) {
