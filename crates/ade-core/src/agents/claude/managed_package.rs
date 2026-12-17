@@ -14,6 +14,8 @@ use crate::{
 
 use super::launch::detect_version;
 
+const QUALIFIED_VERSION: &str = include_str!("../../../runtime/claude-managed-version.txt");
+
 fn pin() -> Option<NpmPackage<'static>> {
     let native = match (host_os(), std::env::consts::ARCH) {
         (HostOs::Linux, "x86_64") => "@anthropic-ai/claude-code-linux-x64",
@@ -22,7 +24,7 @@ fn pin() -> Option<NpmPackage<'static>> {
     };
     Some(NpmPackage {
         runtime: "claude-code",
-        version: include_str!("../../../runtime/claude-managed-version.txt").trim(),
+        version: QUALIFIED_VERSION.trim(),
         name: "@anthropic-ai/claude-code",
         native,
         executable: Path::new("package/claude"),
@@ -61,24 +63,35 @@ pub(super) fn launch_program(
         .cached_npm(&pin)
         .map_err(package_error)?;
     let version = detect_version(&service.platform, &program, cwd, env);
-    if version
-        .as_deref()
-        .and_then(|value| value.split_whitespace().next())
-        != Some(pin.version)
-    {
-        return Err(package_error(Failure::Unqualified));
-    }
+    check_launch_version(version.as_deref())?;
     Ok((program, version))
+}
+
+pub(crate) fn check_launch_version(version: Option<&str>) -> Result<(), Error<ErrorCode>> {
+    let installed = version.and_then(|value| value.split_whitespace().next());
+    if installed != Some(QUALIFIED_VERSION.trim()) {
+        return Err(client_version_error(installed));
+    }
+    Ok(())
+}
+
+fn client_version_error(installed: Option<&str>) -> Error<ErrorCode> {
+    error(
+        ErrorCode::Unsupported,
+        "This Claude Code build has not been qualified for managed dialogue",
+        false,
+        json!({
+            "what": "managed_dialogue",
+            "reason": "client_version",
+            "installed_version": installed,
+            "supported_version": QUALIFIED_VERSION.trim(),
+        }),
+    )
 }
 
 fn package_error(failure: Failure) -> Error<ErrorCode> {
     if failure == Failure::Unqualified {
-        return error(
-            ErrorCode::Unsupported,
-            "This Claude Code build has not been qualified for managed dialogue",
-            false,
-            json!({"what": "managed_dialogue", "reason": "client_version"}),
-        );
+        return client_version_error(None);
     }
     error(
         ErrorCode::Unavailable,
