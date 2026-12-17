@@ -1671,8 +1671,33 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
     assert_eq!(outcome(&decision), NEON);
     assert_eq!(
         reasons(&decision, "claude-opus-5-5-high", AGY_1),
-        ["no_room"]
+        ["vendor_limit_reached", "no_room"]
     );
+
+    // At exactly 100% with the room limit at 100%, only the vendor's own limit stops the group.
+    full.windows[2] = window("Claude and GPT models.weekly", 10_080, 10.0, WEEK_RESET);
+    full.windows[0] = window("Gemini Models.weekly", 10_080, 100.0, WEEK_RESET);
+    full.windows[0].reached = false;
+    fixture.with(|store| {
+        store
+            .connection()
+            .execute(
+                "UPDATE account_readings SET reading = ?1 WHERE account_id = ?2",
+                [serde_json::to_string(&full).unwrap(), AGY_1.to_owned()],
+            )
+            .unwrap()
+    });
+    let mut roomy = inputs();
+    roomy.room_percent = 100;
+    let decision = decide(&fixture, Kind::Implementation, roomy);
+    assert_eq!(
+        blockers(&decision, NEON_XHIGH, AGY_1),
+        [Blocker {
+            reason: "vendor_limit_reached",
+            lifts: Lifts::At(WEEK_RESET),
+        }]
+    );
+    assert_eq!(outcome(&decision), "claude-opus-5-5-high agy-1");
 }
 
 #[test]
@@ -1898,6 +1923,17 @@ fn a_later_attempt_keeps_the_effort_and_tier_it_ran_at() {
     setup.table("implementation", json!(options));
     let first = recorded(&setup.decide());
     let policy = setup.policy.clone();
+    fn retiered(policy: &mut Value) {
+        policy["kinds"]["implementation"] = json!([
+            option("codex", SOL, 1, None),
+            option("codex", "gpt-6-luna", 2, Some("high")),
+        ]);
+    }
+    // A continuation after the edit keeps the tier the attempt ran at.
+    retiered(&mut setup.policy);
+    setup.request.intent = Intent::Continue(first.clone());
+    let resumed = recorded(&setup.decide());
+    assert_eq!(resumed.tier, Some(4));
     let mut later = |intent: Intent, edit: fn(&mut Value)| {
         setup.policy = policy.clone();
         edit(&mut setup.policy);
@@ -1908,12 +1944,6 @@ fn a_later_attempt_keeps_the_effort_and_tier_it_ran_at() {
         }
     };
     let lower = |policy: &mut Value| policy["owner"]["effort_ceiling"] = json!("low");
-    let retiered = |policy: &mut Value| {
-        policy["kinds"]["implementation"] = json!([
-            option("codex", SOL, 1, None),
-            option("codex", "gpt-6-luna", 2, Some("high")),
-        ]);
-    };
     assert_eq!(
         [
             later(Intent::Continue(first.clone()), |_| {}),
@@ -1921,12 +1951,14 @@ fn a_later_attempt_keeps_the_effort_and_tier_it_ran_at() {
             later(Intent::Retry(first.clone(), Failure::Env), lower),
             later(Intent::Retry(first.clone(), Failure::Model), |_| {}),
             later(Intent::Retry(first, Failure::Model), retiered),
+            later(Intent::Retry(resumed, Failure::Model), retiered),
         ],
         [
             "Some(Medium) Resume",
             "no_eligible_option",
             "Some(Low) New",
             "Some(High) New",
+            "no_stronger_option",
             "no_stronger_option",
         ]
     );
@@ -1972,12 +2004,46 @@ fn a_projection_ends_where_new_starts_end() {
             setup.history(id, &[(6, six_hours_ago)]);
         }
     }
+    // The primary pool is out. Codex 3, at 40% of its week, and Antigravity are the overflow.
+    fn overflowed(setup: &mut Setup, six_hours_ago: f64) {
+        setup.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2]);
+        setup.account(AGY_1).pool = Pool::Overflow;
+        setup.overflow(CODEX_3);
+        setup.used(CODEX_3, 40.0, 10.0);
+        setup.history(CODEX_3, &[(6, six_hours_ago)]);
+    }
+    fn cap(percent: u8) -> AccountPlanGate {
+        AccountPlanGate {
+            kind: LimitGateKind::OverflowMaximum,
+            limit_percent: Some(percent),
+            gate: AccountLimitGate {
+                state: LimitGateState::Under,
+                percent: Some(40),
+                window: Some("seven_day".into()),
+                resets_at: Some(timestamp(WEEK_RESET)),
+            },
+            vendor_percent: None,
+        }
+    }
     const DEMOTED: &str = NEON;
     check(rows! {
         "the high-risk margin, 67 hours away", Implementation, |s| {
             pace(s, 35.5); s.snapshot.room_percent = 100; s.request.risk = Some(Risk::High);
         } => DEMOTED;
         "the room limit, 67 hours away", Implementation, |s| pace(s, 35.5) => DEMOTED;
+        "the plan's weekly overflow maximum, 40 hours away", Implementation, |s| {
+            overflowed(s, 37.0); s.account(CODEX_3).gates = vec![cap(60)];
+        } => NEON;
+        "the policy's own overflow maximum, 40 hours away", Implementation, |s| {
+            overflowed(s, 37.0);
+            s.policy["projects"][PROJECT]["overflow"] = json!([
+                {"account_id": CODEX_3, "window": "seven_day", "max_used_pct": 60},
+                {"account_id": AGY_1, "window": "Gemini Models.weekly", "max_used_pct": 80},
+            ]);
+        } => NEON;
+        "a maximum the pace stays under", Implementation, |s| {
+            overflowed(s, 37.0); s.account(CODEX_3).gates = vec![cap(90)];
+        } => "gpt-6.2-sol codex-3";
         "the new worker room, 60 hours away", Implementation, |s| {
             pace(s, 37.0);
             for id in [CODEX_1, CODEX_2] { s.rule(id, json!({"new_worker_room_pct": 30})); }

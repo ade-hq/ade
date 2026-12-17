@@ -840,11 +840,15 @@ impl Pick<'_> {
         if self.risk == Risk::High && effort.is_some_and(|effort| effort < Effort::High) {
             reasons.push("effort_below_risk");
         }
+        // The tuple a later attempt follows keeps the tier it ran at, whatever the table says now.
+        let own = (self.request.prior()).filter(|prior| prior.tuple.runs(&tuple, effort));
+        let tier = own.map_or(Some(option.tier), |prior| prior.tier);
         let mut same_tier = false;
         if let Intent::Retry(prior, Failure::Model) = &self.request.intent {
             let before = prior.tuple.effective();
             let more_effort = before.is_some() && effort > before;
             match prior.tier {
+                _ if own.is_some() => reasons.push("not_stronger"),
                 Some(tier) if option.tier > tier => {}
                 Some(tier) if option.tier == tier && more_effort => same_tier = true,
                 _ => reasons.push("not_stronger"),
@@ -883,7 +887,7 @@ impl Pick<'_> {
             item: Candidate {
                 kind,
                 tuple,
-                tier: Some(option.tier),
+                tier,
                 effort,
                 launch_effort,
                 account_id: None,
@@ -1217,6 +1221,10 @@ impl Pick<'_> {
             past.peek()?;
             Some(Blocker::at(reason, latest(past.map(|(_, reset)| *reset))))
         };
+        if !(account.gates.iter()).any(|gate| gate.kind == LimitGateKind::VendorLimit) {
+            // The launch gate's rule, over the windows of the model's group.
+            blockers.extend(over("vendor_limit_reached", &|used| used >= 100.0));
+        }
         let room = f64::from(self.snapshot.room_percent);
         blockers.extend(over("no_room", &|used| used > room));
         let qualified = !windows.is_empty()
@@ -1258,21 +1266,33 @@ impl Pick<'_> {
         Some(Blocker::at("burst_cap", ends[over]))
     }
 
-    /// The vendor use at which new starts on the account end. A project share is not projected,
-    /// because it moves with the other projects' use.
-    fn stop(&self, account: &PlanAccount) -> f64 {
+    /// The vendor use in a window at which new starts on the account end: an overflow maximum
+    /// counts in its own window. A project share is not projected, because it moves with the
+    /// other projects' use.
+    fn stop(&self, account: &PlanAccount, gates: &[AccountPlanGate], window: &str) -> f64 {
         let rule = self.policy.account_rule(&account.id);
         let start =
             100_u8.saturating_sub(rule.reserve_pct.saturating_add(rule.new_worker_room_pct));
         let margin = (self.risk == Risk::High).then_some(HIGH_RISK_PERCENT);
+        let maxima = (gates.iter())
+            .filter(|gate| gate.kind == LimitGateKind::OverflowMaximum)
+            .filter(|gate| gate.gate.window.as_deref() == Some(window))
+            .map(|gate| gate.limit_percent);
         let stops = [Some(self.snapshot.room_percent), account.ceiling, margin];
-        f64::from(stops.into_iter().flatten().fold(start, u8::min))
+        f64::from(
+            stops
+                .into_iter()
+                .chain(maxima)
+                .flatten()
+                .fold(start, u8::min),
+        )
     }
 
     /// When a window at its rate since `samples[0]` reaches the stop before its own reset.
     fn projected(
         &self,
         account: &PlanAccount,
+        gates: &[AccountPlanGate],
         window: &AccountLimitWindow,
         samples: &[(i64, f64)],
     ) -> Option<Pace> {
@@ -1281,7 +1301,8 @@ impl Pick<'_> {
         if at <= from || per_ms <= 0.0 {
             return None;
         }
-        let stops_at = at + ((self.stop(account) - used).max(0.0) / per_ms).ceil() as i64;
+        let stop = self.stop(account, gates, &window.name);
+        let stops_at = at + ((stop - used).max(0.0) / per_ms).ceil() as i64;
         reset(window)
             .is_some_and(|reset| stops_at < reset)
             .then(|| Pace {
@@ -1310,7 +1331,7 @@ impl Pick<'_> {
                         let first = samples.iter().rposition(|(at, _)| {
                             (PACE_SPAN_MS..=PACE_SPAN_MS + forecast::MAX_GAP).contains(&(now - at))
                         })?;
-                        self.projected(account, window, &samples[first..])
+                        self.projected(account, &item.gates, window, &samples[first..])
                     })
                     .min_by_key(|pace| pace.stops_at)
             })
@@ -1370,7 +1391,7 @@ impl Pick<'_> {
         let pace = reading
             .windows
             .iter()
-            .filter_map(|window| self.projected(account, window, &cycle(window)))
+            .filter_map(|window| self.projected(account, &account.gates, window, &cycle(window)))
             .min_by_key(|pace| pace.stops_at)?;
         (pace.stops_at < next_reset_at).then(|| Reserve {
             pace,
