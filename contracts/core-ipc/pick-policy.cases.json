@@ -38,6 +38,11 @@
       }
     },
     {
+      "name": "another order of risks is another policy",
+      "same_revision": false,
+      "set": { "/kinds/research/2/risk": ["medium", "low"] }
+    },
+    {
       "name": "another order is another policy",
       "same_revision": false,
       "set": {

@@ -373,13 +373,17 @@ fn reasons(decision: &Decision, model: &str, account: &str) -> Vec<&'static str>
 type Case = (&'static str, Kind, fn(&mut Setup), &'static str);
 
 fn check(cases: &[Case]) {
+    let mut wrong = Vec::new();
     for (name, kind, edit, expected) in cases {
         let mut setup = Setup::new(*kind);
         edit(&mut setup);
         let decision = setup.decide();
-        assert_eq!(outcome(&decision), *expected, "{name}");
         assert_eq!(decision, setup.decide(), "{name}: not deterministic");
+        if outcome(&decision) != *expected {
+            wrong.push(format!("{name}: {}, not {expected}", outcome(&decision)));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // Policy.
@@ -2451,4 +2455,340 @@ fn a_review_reads_its_authors_from_the_task_journal() {
     fixture.project(REVIEWER, 0, false);
     let crossed = fixture.with(|store| Snapshot::read(store, review(REVIEWER, AUTHOR)));
     assert!(crossed.is_err(), "a task of another project");
+}
+
+// Findings of the first review.
+
+const HOSTED_OPUS: &str = "claude-opus-5-5-high";
+
+#[test]
+fn an_unverified_billing_route_is_never_picked() {
+    let fixture = Fixture::new();
+    fixture.project(PROJECT, 0, false);
+    add_account(&fixture, CODEX_1, AccountClient::Codex, 10.0, 10.0);
+    add_account(&fixture, CODEX_2, AccountClient::Codex, 10.0, 10.0);
+    add_account(&fixture, AGY_1, AccountClient::Antigravity, 10.0, 10.0);
+    save_plan(&fixture, 0, managed_plan(&[CODEX_1, CODEX_2, AGY_1], &[]));
+    let row = fixture
+        .with(|store| store.account(CODEX_1))
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        row.canonical.as_path().join("config.toml"),
+        "model_provider = \"custom\"\n",
+    )
+    .unwrap();
+    let decision = decide(&fixture, Kind::Implementation, inputs());
+    assert_eq!(
+        (
+            reasons(&decision, SOL, CODEX_1),
+            reasons(&decision, NEON_XHIGH, AGY_1),
+            outcome(&decision),
+        ),
+        (
+            vec!["billing_unverified"],
+            vec!["billing_unverified"],
+            "gpt-6.2-sol codex-2".to_owned(),
+        )
+    );
+}
+
+#[test]
+fn a_model_no_adapter_reports_is_never_picked() {
+    let mut setup = Setup::new(Kind::Implementation);
+    setup.policy["kinds"]["implementation"][0]["model"] = json!("gpt-6.2-soul");
+    let decision = setup.decide();
+    assert_eq!(outcome(&decision), "gemini-4-neon-xhigh agy-1");
+    assert_eq!(
+        reasons(&decision, "gpt-6.2-soul", CODEX_1),
+        ["model_unsupported"]
+    );
+}
+
+#[test]
+fn the_owner_s_limits_read_every_model_group() {
+    let mut used = reading(AccountClient::Antigravity, NOW, 10.0, 10.0);
+    used.windows[2] = window("Claude and GPT models.weekly", 10_080, 60.0, WEEK_RESET);
+    let used = serde_json::to_string(&used).unwrap();
+    let gated = |ceiling: Option<u8>, plan: AccountPlan| {
+        let fixture = Fixture::new();
+        fixture.project(PROJECT, 0, false);
+        add_account(&fixture, AGY_1, AccountClient::Antigravity, 10.0, 10.0);
+        fixture.with(|store| {
+            let store = store.connection();
+            store
+                .execute("UPDATE account_readings SET reading = ?1", [&used])
+                .unwrap();
+            store
+                .execute("UPDATE accounts SET limit_ceiling_percent = ?1", [ceiling])
+                .unwrap();
+        });
+        save_plan(&fixture, 0, plan);
+        let decision = decide(&fixture, Kind::Implementation, inputs());
+        [NEON_XHIGH, HOSTED_OPUS].map(|model| reasons(&decision, model, AGY_1))
+    };
+    let mut share = managed_plan(&[AGY_1], &[]);
+    share.allowed[0].limit_share_percent = Some(50);
+    let mut overflow = managed_plan(&[], &[AGY_1]);
+    overflow.overflow[0].maximum = Some(OverflowMaximum {
+        window: "Gemini Models.weekly".into(),
+        max_percent: 40,
+    });
+    let mut setup = Setup::new(Kind::Implementation);
+    setup.account(AGY_1).pool = Pool::Overflow;
+    setup.hold(&[CLAUDE_1, CLAUDE_2, CODEX_1, CODEX_2]);
+    setup.policy["projects"][PROJECT]["overflow"] =
+        json!([{"account_id": AGY_1, "window": "Gemini Models.weekly", "max_used_pct": 40}]);
+    let decision = setup.decide();
+    assert_eq!(
+        [
+            gated(Some(50), managed_plan(&[AGY_1], &[])),
+            gated(None, share),
+            gated(None, overflow),
+            [NEON_XHIGH, HOSTED_OPUS].map(|model| reasons(&decision, model, AGY_1)),
+        ],
+        [
+            [vec!["ceiling_reached"], vec!["ceiling_reached"]],
+            [vec!["share_reached"], vec!["share_reached"]],
+            [vec![], vec![]],
+            [vec![], vec![]],
+        ]
+    );
+}
+
+/// The prior of a later attempt, as the first decision recorded it.
+fn recorded(decision: &Decision) -> Prior {
+    let Outcome::Selected(pick) = &decision.outcome else {
+        panic!("expected a pick, got {}", outcome(decision));
+    };
+    Prior {
+        kind: decision.kind,
+        risk: decision.risk,
+        needs: decision.needs,
+        tuple: pick.tuple.clone(),
+        tier: pick.tier,
+        account_id: pick.account_id.clone(),
+        session_verified: true,
+    }
+}
+
+#[test]
+fn a_later_attempt_keeps_the_effort_and_tier_it_ran_at() {
+    let mut setup = Setup::new(Kind::Implementation);
+    setup.policy["fallback_kind"] = json!("implementation");
+    setup.policy["kinds"]["implementation"] = json!([
+        {"client": "codex", "model": SOL, "tier": 4, "effort": null},
+        {"client": "codex", "model": SOL, "tier": 4, "effort": "high"},
+    ]);
+    let first = recorded(&setup.decide());
+    let policy = setup.policy.clone();
+    let mut later = |intent: Intent, edit: fn(&mut Value)| {
+        setup.policy = policy.clone();
+        edit(&mut setup.policy);
+        setup.request.intent = intent;
+        match setup.decide().outcome {
+            Outcome::Selected(pick) => format!("{:?} {:?}", pick.launch_effort, pick.session),
+            Outcome::Refused { code, .. } => code.to_owned(),
+        }
+    };
+    let lower = |policy: &mut Value| policy["owner"]["effort_ceiling"] = json!("low");
+    let retiered = |policy: &mut Value| {
+        policy["kinds"]["implementation"] = json!([
+            {"client": "codex", "model": SOL, "tier": 1, "effort": null},
+            {"client": "codex", "model": "gpt-6-luna", "tier": 2, "effort": "high"},
+        ]);
+    };
+    assert_eq!(
+        [
+            later(Intent::Continue(first.clone()), |_| {}),
+            later(Intent::Continue(first.clone()), lower),
+            later(Intent::Retry(first.clone(), Failure::Env), lower),
+            later(Intent::Retry(first.clone(), Failure::Model), |_| {}),
+            later(Intent::Retry(first, Failure::Model), retiered),
+        ],
+        [
+            "Some(Medium) Resume",
+            "no_eligible_option",
+            "Some(Low) New",
+            "Some(High) New",
+            "no_stronger_option",
+        ]
+    );
+}
+
+#[test]
+fn a_fresh_overflow_start_waits_for_the_whole_primary_pool() {
+    use Kind::Implementation;
+    const PRIMARY: &str = "gpt-6.2-sol codex-1";
+    fn overflowed(setup: &mut Setup) -> Prior {
+        setup.overflow(CODEX_3);
+        prior(sol(), 4, CODEX_3)
+    }
+    check(&[
+        (
+            "a corrected brief",
+            Implementation,
+            |setup| setup.request.intent = Intent::Retry(overflowed(setup), Failure::Brief),
+            PRIMARY,
+        ),
+        (
+            "an unverified continuation",
+            Implementation,
+            |setup| {
+                let mut prior = overflowed(setup);
+                prior.session_verified = false;
+                setup.request.intent = Intent::Continue(prior);
+            },
+            PRIMARY,
+        ),
+        (
+            "an override only the overflow pool can run",
+            Implementation,
+            |setup| {
+                setup.account(CLAUDE_2).pool = Pool::Overflow;
+                setup.hold(&[CLAUDE_1]);
+                setup.request.intent = Intent::Override {
+                    tuple: opus(),
+                    account_id: None,
+                    exception: None,
+                };
+            },
+            "refused no_eligible_option",
+        ),
+    ]);
+}
+
+#[test]
+fn a_projection_ends_where_new_starts_end() {
+    use Kind::Implementation;
+    // Both accounts are at 40% of a week that resets in 72 hours.
+    fn pace(setup: &mut Setup, six_hours_ago: f64) {
+        for id in [CODEX_1, CODEX_2] {
+            setup.used(id, 40.0, 10.0);
+            setup.history(id, &[(6, six_hours_ago)]);
+        }
+    }
+    const DEMOTED: &str = "gemini-4-neon-xhigh agy-1";
+    check(&[
+        (
+            "the high-risk margin, 67 hours away",
+            Implementation,
+            |setup| {
+                pace(setup, 35.5);
+                setup.snapshot.room_percent = 100;
+                setup.request.risk = Some(Risk::High);
+            },
+            DEMOTED,
+        ),
+        (
+            "the room limit, 67 hours away",
+            Implementation,
+            |setup| pace(setup, 35.5),
+            DEMOTED,
+        ),
+        (
+            "the new worker room, 60 hours away",
+            Implementation,
+            |setup| {
+                pace(setup, 37.0);
+                for id in [CODEX_1, CODEX_2] {
+                    setup.policy["account_rules"][id] = json!({"new_worker_room_pct": 30});
+                }
+            },
+            DEMOTED,
+        ),
+    ]);
+}
+
+#[test]
+fn the_claude_reserve_counts_startable_accounts_and_moves_hosted_claude() {
+    use Kind::Critical;
+    fn scarce(setup: &mut Setup) {
+        setup.used(CLAUDE_1, 60.0, 10.0);
+        setup.history(CLAUDE_1, &[(13, 20.0)]);
+        setup.used(CLAUDE_2, 95.0, 10.0);
+    }
+    check(&[
+        (
+            "another account at its burst cap",
+            Critical,
+            |setup| {
+                scarce(setup);
+                let mut capped = account(QWEN_1, AccountClient::ClaudeCode, Pool::Primary);
+                capped.starts = vec![
+                    RecentStart {
+                        at: NOW,
+                        pending: false,
+                    };
+                    8
+                ];
+                setup.snapshot.accounts.push(capped);
+            },
+            "gpt-6.2-sol codex-1",
+        ),
+        (
+            "a Claude model of another client",
+            Critical,
+            |setup| {
+                scarce(setup);
+                setup.policy["kinds"]["critical"] = json!([
+                    {"client": "antigravity", "model": HOSTED_OPUS, "tier": 4, "effort": null},
+                    {"client": "codex", "model": SOL, "tier": 4, "effort": "high"},
+                ]);
+            },
+            "gpt-6.2-sol codex-1",
+        ),
+    ]);
+}
+
+#[test]
+fn a_review_needs_an_open_task_an_offered_subject_and_a_round() {
+    let fixture = Fixture::new();
+    fixture.project(PROJECT, 0, false);
+    add_account(&fixture, CODEX_1, AccountClient::Codex, 10.0, 10.0);
+    save_plan(&fixture, 0, managed_plan(&[CODEX_1], &[]));
+    execute(
+        &fixture,
+        &format!(
+            "INSERT INTO tasks (id, project_id, key, title, kind, state, last_step, created_by,
+               created_at, opened_at, updated_at, max_review_rounds)
+             VALUES ('{TASK}', '{PROJECT}', 'T-1', 'Task', 'implementation', 'open', 'pm',
+               '{{\"kind\":\"owner\"}}', 0, 0, 0, 1);
+             INSERT INTO task_assignments (id, task_id, role_id, purpose, attempt, by_actor,
+               started_at, ended_at)
+             VALUES ('first', '{TASK}', '{AUTHOR}', 'work', 1, '{{\"kind\":\"core\"}}', 1, 2);
+             INSERT INTO assignment_generations (assignment_id, terminal_id, generation, client,
+               model, vendors, started_at)
+             VALUES ('first', 't1', 1, 'claude_code', '{OPUS}', '[\"anthropic\"]', 1);"
+        ),
+    );
+    let review = |change: &str| {
+        execute(&fixture, change);
+        let mut inputs = inputs();
+        inputs.review = Some(ReviewInput {
+            task_id: TASK.into(),
+            reviewer: holder(REVIEWER),
+            same_maker_approved: false,
+            excluded_makers: Vec::new(),
+        });
+        outcome(&decide(&fixture, Kind::Review, inputs))
+    };
+    assert_eq!(
+        [
+            review(""),
+            review("UPDATE tasks SET head = 'aaaa'"),
+            review(&format!(
+                "INSERT INTO review_receipts (id, task_id, assignment_id, round, subject, by_actor,
+                   vendors, author_vendors, verdict, report_id, at)
+                 VALUES ('r1', '{TASK}', 'first', 1, '{{}}', '{{}}', '[]', '[]', 'changes', 'x', 5)"
+            )),
+            review("DELETE FROM review_receipts; UPDATE tasks SET state = 'closed'"),
+        ],
+        [
+            "refused review_subject_required",
+            "gpt-6.2-sol codex-1",
+            "refused round_limit",
+            "refused task_closed",
+        ]
+    );
 }
