@@ -1313,6 +1313,7 @@ const outputLabels = {
 const linkTarget = "https://destination.example/guide";
 const setupTarget = "https://destination.example/setup";
 const bareTarget = "https://destination.example/run";
+const inlineExample = "`[Example](https://destination.example/example)`";
 const hostTarget = "http://127.0.0.1:8800/guide";
 const literalHtml = "<strong data-fixture-html>Raw HTML</strong>";
 const unsafeLink = "[Unsafe](javascript:void(0))";
@@ -1362,8 +1363,8 @@ function outputDialogue(): Line[] {
             command,
             "```",
             `Here's the [Guide](${linkTarget}) when it's ready.`,
-            `Open "[Setup](${setupTarget})" or ${bareTarget}.`,
-            `Local preview: ${hostTarget}`,
+            `Open "[Setup](${setupTarget})" or «${bareTarget}».`,
+            `Local preview: \`${hostTarget}\`. Example: ${inlineExample}`,
             `${literalHtml} ${unsafeLink}`,
             "```sh",
             partialCommand,
@@ -1632,6 +1633,7 @@ for (const locale of ["ru", "en"] as const) {
       await expect(reply).toContainText(literalHtml);
       await expect(reply.locator("[data-fixture-html]")).toHaveCount(0);
       await expect(reply).toContainText(unsafeLink);
+      await expect(reply).toContainText(inlineExample);
       const inline = reply.getByRole("link", { name: "Guide", exact: true });
       await expect(reply.getByRole("link")).toHaveCount(phone ? 3 : 4);
       await expect(

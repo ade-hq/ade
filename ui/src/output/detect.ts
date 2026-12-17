@@ -70,13 +70,14 @@ const markdownLink =
 const bareLink = /https?:\/\/[^\s<>"'`]+/;
 const terminalText =
   /(?:`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+')(?::\d+){0,2}|[^\s<>"'`()[\]{},;=|]+/;
-const inlineCode = /`[^`\r\n]+`/;
+const inlineCode = /`([^`\r\n]+)`/;
+const replyBareLink = /https?:\/\/[^\s<>"'`«»“”‘’]+/;
 const tokens = new RegExp(
   `${markdownLink.source}|${bareLink.source}|${terminalText.source}`,
   "giu",
 );
 const replyLinks = new RegExp(
-  `${markdownLink.source}|${bareLink.source}|${inlineCode.source}`,
+  `${markdownLink.source}|${replyBareLink.source}|${inlineCode.source}`,
   "giu",
 );
 
@@ -112,19 +113,20 @@ export function detectOutput(
     const slice = source.slice(start, end);
     if (options.reply) {
       for (const match of slice.matchAll(replyLinks)) {
-        const [token, label, destination] = match;
+        const [token, label, destination, code] = match;
         const from = start + match.index;
         if (label && (source[from - 1] === "!" || source[from - 1] === "\\"))
           continue;
         const value =
-          destination ?? (webStart.test(token) ? trimUrl(token) : "");
+          destination ?? code ?? (webStart.test(token) ? trimUrl(token) : "");
         if (!value) continue;
+        if (code && !webTarget(code)) continue;
         actions.push({
           kind: "link",
           value,
           label: label ?? value,
           start: from,
-          end: from + (destination ? token.length : value.length),
+          end: from + (destination || code ? token.length : value.length),
         });
       }
       return;
