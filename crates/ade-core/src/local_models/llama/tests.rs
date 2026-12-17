@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 
-use ade_platform::{HostOs, PlatformConfig, host_os};
-use flate2::{Compression, write::GzEncoder};
+use ade_platform::PlatformConfig;
+use flate2::{Compression, Crc, write::GzEncoder};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt},
     net::TcpListener as AsyncListener,
@@ -11,7 +11,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::{local_models::Registry, runtime_packages::InstallPhase, wire::local_models::Action};
+use crate::{
+    local_models::Registry,
+    runtime_packages::{InstallPhase, Qualification},
+    wire::local_models::Action,
+};
 
 const MODEL: &str = "Fixture model";
 const FIRST: &str = "fixture-00001-of-00002.gguf";
@@ -20,27 +24,35 @@ const SECOND: &str = "fixture-00002-of-00002.gguf";
 #[test]
 #[ignore = "launched as the supervised llama-server fixture"]
 fn serve_fixture() {
-    let args: Vec<String> = std::env::var("LLAMA_FIXTURE_ARGS")
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let args = std::env::var("LLAMA_FIXTURE_ARGS").ok();
     let values = |flag: &str| {
-        let index = args.iter().position(|arg| arg == flag).unwrap();
-        args[index + 1].as_str()
+        if let Some(args) = &args {
+            let mut args = args.lines();
+            assert!(args.any(|arg| arg == flag));
+            args.next().unwrap().to_owned()
+        } else {
+            std::env::var(format!("LLAMA_FIXTURE_{flag}")).unwrap()
+        }
     };
     assert_eq!(values("--host"), "127.0.0.1");
     assert_eq!(values("--alias"), MODEL);
     assert_eq!(values("--ctx-size"), "4096");
-    assert!(args.iter().any(|arg| arg == "--no-webui"));
-    let model_path = Path::new(values("--model"));
+    let webui_disabled = match &args {
+        Some(args) => args.lines().any(|arg| arg == "--no-webui"),
+        None => std::env::var_os("LLAMA_FIXTURE_--no-webui").is_some(),
+    };
+    assert!(webui_disabled);
+    let model_arg = values("--model");
+    let model_path = Path::new(&model_arg);
     assert!(model_path.ends_with(FIRST));
     assert_eq!(std::fs::read(model_path).unwrap(), b"fixture first");
     assert_eq!(
         std::fs::read(model_path.with_file_name(SECOND)).unwrap(),
         b"fixture second"
     );
-    assert!(Path::new("fixture/libmodel.so").is_file());
+    if host_os() != HostOs::Windows {
+        assert!(Path::new("fixture/libmodel.so").is_file());
+    }
 
     let build = std::env::var("LLAMA_FIXTURE_BUILD").unwrap();
     let auth = format!("Bearer {}", std::env::var("LLAMA_API_KEY").unwrap());
@@ -134,8 +146,58 @@ async fn download_url(path: &str, body: Vec<u8>, pause: bool) -> url::Url {
 
 async fn package(version: &str, advertised: &str) -> PackagePin {
     let bin = std::env::current_exe().unwrap();
-    let bin = bin.to_str().unwrap().replace('\'', "'\\''");
     let test = concat!(module_path!(), "::serve_fixture").trim_start_matches("ade_core::");
+    let bin = bin.to_str().unwrap();
+    let (archive, archive_name, executable) = if host_os() == HostOs::Windows {
+        let executable = "fixture/llama-server.cmd";
+        let bin = bin.replace('%', "%%");
+        let script = format!(
+            r#"@echo off
+setlocal DisableDelayedExpansion
+set "LLAMA_FIXTURE_BUILD={advertised}"
+:args
+if "%~1"=="" goto run
+if "%~1"=="--no-webui" (
+  set "LLAMA_FIXTURE_--no-webui=1"
+) else (
+  set "LLAMA_FIXTURE_%~1=%~2"
+  shift
+)
+shift
+goto args
+:run
+"{bin}" --exact "{test}" --ignored
+exit /b %errorlevel%
+"#
+        )
+        .replace('\n', "\r\n");
+        (
+            zip_fixture(executable, script.as_bytes()),
+            "fixture.zip",
+            executable,
+        )
+    } else {
+        (
+            tar_fixture(bin, test, advertised),
+            "fixture.tar.gz",
+            "fixture/llama-server",
+        )
+    };
+    PackagePin {
+        runtime: LLAMA_SLOT.into(),
+        version: version.into(),
+        os: host_os(),
+        arch: std::env::consts::ARCH.into(),
+        sha256: Sha256::digest(&archive).into(),
+        download_bytes: archive.len() as u64,
+        url: download_url(archive_name, archive, false).await,
+        unpacked_limit: 64 * 1024,
+        executable: executable.into(),
+    }
+}
+
+fn tar_fixture(bin: &str, test: &str, advertised: &str) -> Vec<u8> {
+    let bin = bin.replace('\'', "'\\''");
     let script = format!(
         "#!/bin/sh\nexport LLAMA_FIXTURE_BUILD='{advertised}'\nLLAMA_FIXTURE_ARGS=$(printf '%s\\n' \"$@\")\nexport LLAMA_FIXTURE_ARGS\nexec '{bin}' --exact '{test}' --ignored\n"
     );
@@ -158,18 +220,41 @@ async fn package(version: &str, advertised: &str) -> PackagePin {
         header.set_size(0);
         archive.append_link(&mut header, name, target).unwrap();
     }
-    let archive = archive.into_inner().unwrap().finish().unwrap();
-    PackagePin {
-        runtime: LLAMA_SLOT.into(),
-        version: version.into(),
-        os: host_os(),
-        arch: std::env::consts::ARCH.into(),
-        sha256: Sha256::digest(&archive).into(),
-        download_bytes: archive.len() as u64,
-        url: download_url("fixture.tar.gz", archive, false).await,
-        unpacked_limit: 64 * 1024,
-        executable: "fixture/llama-server".into(),
-    }
+    archive.into_inner().unwrap().finish().unwrap()
+}
+
+fn zip_fixture(name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut crc = Crc::new();
+    crc.update(bytes);
+    let name_len = u16::try_from(name.len()).unwrap();
+    let size = u32::try_from(bytes.len()).unwrap();
+    let mut zip = Vec::new();
+    let write_metadata = |zip: &mut Vec<u8>| {
+        for value in [crc.sum(), size, size] {
+            zip.extend(value.to_le_bytes());
+        }
+        zip.extend(name_len.to_le_bytes());
+    };
+    zip.extend(0x0403_4b50u32.to_le_bytes());
+    zip.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    write_metadata(&mut zip);
+    zip.extend(0u16.to_le_bytes()); // extra data length
+    zip.extend(name.as_bytes());
+    zip.extend(bytes);
+
+    let central_offset = u32::try_from(zip.len()).unwrap();
+    zip.extend(0x0201_4b50u32.to_le_bytes());
+    zip.extend([20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    write_metadata(&mut zip);
+    zip.extend([0u8; 16]); // lengths, flags, attributes and local header offset
+    zip.extend(name.as_bytes());
+    let central_size = u32::try_from(zip.len()).unwrap() - central_offset;
+    zip.extend(0x0605_4b50u32.to_le_bytes());
+    zip.extend([0, 0, 0, 0, 1, 0, 1, 0]); // one entry on one disk
+    zip.extend(central_size.to_le_bytes());
+    zip.extend(central_offset.to_le_bytes());
+    zip.extend(0u16.to_le_bytes()); // comment length
+    zip
 }
 
 async fn weights(pause: bool, bad_digest: bool) -> &'static [Profile] {
@@ -252,7 +337,7 @@ fn running(view: &LlamaView, version: &str) -> bool {
 
 #[tokio::test]
 async fn install_start_stop_restart_after_crash_and_rollback() {
-    if host_os() == HostOs::Windows {
+    if Store::qualification() == Qualification::Unqualified {
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -345,7 +430,7 @@ async fn install_start_stop_restart_after_crash_and_rollback() {
 
 #[tokio::test]
 async fn cancel_or_bad_shard_never_publishes_partial_weights() {
-    if host_os() == HostOs::Windows {
+    if Store::qualification() == Qualification::Unqualified {
         return;
     }
     let root = tempfile::tempdir().unwrap();

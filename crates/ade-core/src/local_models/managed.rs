@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
 use crate::runtime_packages::{
-    Failure, InstallJob, InstallPhase, InstallProgress, PackagePin, ProcessState, StartPackage,
-    Store, Supervisor,
+    Failure, InstallJob, InstallPhase, InstallProgress, PackagePin, ProcessState, Qualification,
+    StartPackage, Store, Supervisor,
 };
 
 use super::{Ollama, State, busy};
@@ -23,18 +23,34 @@ pub(super) const LLAMA_SLOT: &str = "llama-server";
 const LLAMA_VERSION: &str = "b13361";
 const LLAMA_LINUX_SHA256: &str = "8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274";
 const LLAMA_MACOS_SHA256: &str = "37b5ee4943c0beba867aa256c050c895eaf85ba7c238afbe09a3bf4e75568dc9";
+const LLAMA_WINDOWS_SHA256: &str =
+    "1f5697de2e5a40aedc7ac3397603e1ff48babf8ee0e9fdabbb48155e68ba30dd";
 
 pub(super) fn llama_pin() -> Option<PackagePin> {
+    if Store::qualification() == Qualification::Unqualified {
+        return None;
+    }
     let os = host_os();
     let arch = std::env::consts::ARCH;
     let (asset, sha256, download_bytes, unpacked_bytes) = match (os, arch) {
         (HostOs::Linux, "x86_64") => (
-            "ubuntu-vulkan-x64",
+            "ubuntu-vulkan-x64.tar.gz",
             LLAMA_LINUX_SHA256,
             28_895_798,
             75_991_040,
         ),
-        (HostOs::Macos, "aarch64") => ("macos-arm64", LLAMA_MACOS_SHA256, 17_622_670, 45_673_472),
+        (HostOs::Macos, "aarch64") => (
+            "macos-arm64.tar.gz",
+            LLAMA_MACOS_SHA256,
+            17_622_670,
+            45_673_472,
+        ),
+        (HostOs::Windows, "x86_64") => (
+            "win-cpu-x64.zip",
+            LLAMA_WINDOWS_SHA256,
+            27_350_584,
+            71_751_965,
+        ),
         _ => return None,
     };
     Some(PackagePin {
@@ -43,7 +59,7 @@ pub(super) fn llama_pin() -> Option<PackagePin> {
         os,
         arch: arch.into(),
         url: format!(
-            "https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_VERSION}/llama-{LLAMA_VERSION}-bin-{asset}.tar.gz"
+            "https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_VERSION}/llama-{LLAMA_VERSION}-bin-{asset}"
         )
         .parse()
         .expect("reviewed llama.cpp URL"),
@@ -53,7 +69,11 @@ pub(super) fn llama_pin() -> Option<PackagePin> {
             .expect("SHA-256 length"),
         download_bytes,
         unpacked_limit: unpacked_bytes + INSTALL_MARGIN,
-        executable: format!("llama-{LLAMA_VERSION}/llama-server").into(),
+        executable: if os == HostOs::Windows {
+            "llama-server.exe".into()
+        } else {
+            format!("llama-{LLAMA_VERSION}/llama-server").into()
+        },
     })
 }
 

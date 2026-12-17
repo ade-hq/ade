@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use ade_platform::{Environment, Platform};
+use ade_platform::{Environment, HostOs, Platform, host_os};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
@@ -427,7 +427,13 @@ impl Loaded {
         let key = hex::encode(secret);
         let mut env = Environment::new();
         env.set("HOME", home.as_os_str());
-        env.set("PATH", "/usr/bin:/bin");
+        if host_os() == HostOs::Windows {
+            if let Some(root) = std::env::var_os("SystemRoot") {
+                env.set("SystemRoot", root);
+            }
+        } else {
+            env.set("PATH", "/usr/bin:/bin");
+        }
         env.set("LLAMA_API_KEY", &key);
         let mut args: Vec<OsString> = [
             "--host",

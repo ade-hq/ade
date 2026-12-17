@@ -30,6 +30,11 @@
           "file": "crates/ade-core/src/local_models/managed.rs",
           "pattern": "const LLAMA_MACOS_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
           "value": "37b5ee4943c0beba867aa256c050c895eaf85ba7c238afbe09a3bf4e75568dc9"
+        },
+        {
+          "file": "crates/ade-core/src/local_models/managed.rs",
+          "pattern": "const LLAMA_WINDOWS_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
+          "value": "1f5697de2e5a40aedc7ac3397603e1ff48babf8ee0e9fdabbb48155e68ba30dd"
         }
       ]
     },
