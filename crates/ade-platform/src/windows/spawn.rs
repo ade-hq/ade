@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
 };
 use windows_sys::Win32::Globalization::{CSTR_LESS_THAN, CompareStringOrdinal};
-use windows_sys::Win32::System::Console::HPCON;
+use windows_sys::Win32::System::Console::{HPCON, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -232,6 +232,20 @@ pub(super) fn create(
             .map_err(|e| PlatformError::io("attach the pseudoconsole", e))?;
             inherit = 0;
             handles = [std::ptr::null_mut(); 3];
+            // A child inherits its creator's "ignore Ctrl+C" state, and a process in that state
+            // runs no handler for the CTRL_C_EVENT the console raises for 0x03. Microsoft:
+            // https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler. This
+            // process can be in it without asking: the MSYS2 runtime behind Git Bash sets it before
+            // it starts a native program when it has no controlling terminal, and
+            // CREATE_NEW_PROCESS_GROUP sets it for the new process. `interrupt_foreground` is the
+            // byte 0x03 (1.6), so the state is cleared before every terminal child. The change
+            // holds for this process too: a Ctrl+C of its own console, if it has one, then reaches
+            // it as it would any console program. A failed call leaves the state as it was and
+            // does not stop the spawn.
+            // SAFETY: no handler routine is passed; the call only clears this process's flag.
+            unsafe {
+                SetConsoleCtrlHandler(None, 0);
+            }
         }
         ChildStdio::Pipes(three) => {
             handles = three;
