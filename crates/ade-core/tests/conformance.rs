@@ -587,6 +587,9 @@ fn response(example: &Example) -> Value {
         "control.schema.json#/$defs/session_end_response" => {
             round_trip::<Success<control::SessionResult>>(example)
         }
+        "control.schema.json#/$defs/adapter_compaction_context_response" => {
+            round_trip::<Success<control::CompactionContextResult>>(example)
+        }
         "control.schema.json#/$defs/role_set_control_response" => {
             round_trip::<Success<control::RoleResult>>(example)
         }

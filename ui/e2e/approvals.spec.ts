@@ -6,8 +6,9 @@
 // set and the project's mode; where role control is not offered none of it
 // shows and Settings says why in one sentence (3.3). Everything is reachable
 // by keyboard with a visible ring.
+import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import settingsRegistry from "../../crates/ade-core/src/settings/registry.json";
+import type { Session_setting_definition } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -89,6 +90,15 @@ for (const width of [390, 1024, 1200, 1440]) {
 
 /** Extend the control bridge for these three settings reads. */
 async function addCompactionSettingsReplies(page: Page) {
+  const settingsRegistry = JSON.parse(
+    readFileSync(
+      new URL(
+        "../../crates/ade-core/src/settings/registry.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  ) as Session_setting_definition[];
   const values = {
     compaction_rule_paths: ["docs/ROLE-RULES.md"],
     compaction_decisions_path: "docs/DECISIONS.md",
