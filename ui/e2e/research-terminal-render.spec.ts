@@ -185,27 +185,34 @@ function decodePng(png: Buffer) {
   const stride = width * channels;
   const rows = new Uint8Array(height * stride);
   const byte = (array: Uint8Array, index: number) => array[index] ?? 0;
+  // Checked once for the image below: an assertion per byte is a recorded
+  // step each, millions per screenshot, and ran the hosted shards out of time.
+  const unknownFilters = new Set<number>();
   for (let y = 0; y < height; y++) {
     const filter = byte(raw, y * (stride + 1));
+    if (filter > 4) unknownFilters.add(filter);
     for (let x = 0; x < stride; x++) {
       const value = byte(raw, y * (stride + 1) + 1 + x);
       const left = x >= channels ? byte(rows, y * stride + x - channels) : 0;
       const up = y > 0 ? byte(rows, (y - 1) * stride + x) : 0;
-      const corner =
-        x >= channels && y > 0
-          ? byte(rows, (y - 1) * stride + x - channels)
-          : 0;
-      const predicted = [
-        0,
-        left,
-        up,
-        (left + up) >> 1,
-        paeth(left, up, corner),
-      ][filter];
-      expect(predicted, `PNG filter ${filter}`).toBeDefined();
-      rows[y * stride + x] = (value + (predicted ?? 0)) & 255;
+      let predicted = 0;
+      if (filter === 1) predicted = left;
+      else if (filter === 2) predicted = up;
+      else if (filter === 3) predicted = (left + up) >> 1;
+      else if (filter === 4) {
+        const corner =
+          x >= channels && y > 0
+            ? byte(rows, (y - 1) * stride + x - channels)
+            : 0;
+        predicted = paeth(left, up, corner);
+      }
+      rows[y * stride + x] = (value + predicted) & 255;
     }
   }
+  expect(
+    { bytes: raw.length, unknownFilters: [...unknownFilters] },
+    "the screenshot's pixel data: one filter byte and a full row per line",
+  ).toEqual({ bytes: height * (stride + 1), unknownFilters: [] });
   return { width, height, channels, rows };
 }
 
