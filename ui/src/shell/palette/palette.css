@@ -417,3 +417,19 @@
     transform: translateY(2rem);
   }
 }
+
+/* A message outside a task, opened from the palette. */
+.found-mail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+
+.found-mail-text {
+  margin: 0;
+  max-block-size: 50dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

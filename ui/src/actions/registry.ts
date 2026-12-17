@@ -88,13 +88,30 @@ function projectOf(ctx: ActionContext, id: string) {
   return ctx.projects.find((project) => project.id === id);
 }
 
-/** A task or a message the core found for the current query. */
+/**
+ * A task, a message or an agent the core found for the current query, else
+ * a task or a message «Недавние» keeps.
+ */
 export function foundOf(
   ctx: ActionContext,
   kind: FoundItem["kind"],
   id: string,
 ): FoundItem | undefined {
-  return ctx.found.items.find((item) => item.kind === kind && item.id === id);
+  const named = (item: FoundItem) => item.kind === kind && item.id === id;
+  return ctx.found.items.find(named) ?? ctx.kept.find(named);
+}
+
+/** The found tasks or messages, then those «Недавние» keeps and the search did not give. */
+function foundItems(
+  ctx: ActionContext,
+  kind: "task" | "mail",
+): readonly FoundItem[] {
+  const found = ctx.found.items.filter((item) => item.kind === kind);
+  const ids = new Set(found.map((item) => item.id));
+  return [
+    ...found,
+    ...ctx.kept.filter((item) => item.kind === kind && !ids.has(item.id)),
+  ];
 }
 
 export function roleOf(ctx: ActionContext, id: string): RoleItem | undefined {
@@ -826,13 +843,11 @@ export const actionRegistry: readonly ActionEntry[] = [
     keywords: () => text.keywords.task,
     effect: "run",
     targets: (ctx) =>
-      ctx.found.items
-        .filter((item) => item.kind === "task")
-        .map((item) => ({
-          kind: "task",
-          projectId: item.projectId,
-          taskId: item.id,
-        })),
+      foundItems(ctx, "task").map((item) => ({
+        kind: "task",
+        projectId: item.projectId,
+        taskId: item.id,
+      })),
     state: (ctx, target) => {
       const item = foundOf(ctx, "task", target.taskId);
       const state = item?.state ?? "";
@@ -862,13 +877,11 @@ export const actionRegistry: readonly ActionEntry[] = [
     keywords: () => text.keywords.mail,
     effect: "run",
     targets: (ctx) =>
-      ctx.found.items
-        .filter((item) => item.kind === "mail")
-        .map((item) => ({
-          kind: "mail",
-          projectId: item.projectId,
-          mailId: item.id,
-        })),
+      foundItems(ctx, "mail").map((item) => ({
+        kind: "mail",
+        projectId: item.projectId,
+        mailId: item.id,
+      })),
     state: (ctx, target) => {
       const item = foundOf(ctx, "mail", target.mailId);
       const kind = item?.state ?? "";

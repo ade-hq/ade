@@ -105,6 +105,8 @@ interface Fixture {
   editor?: boolean;
   /** The core's answer for tasks and mail; `answer` with a core. */
   found?: Found;
+  /** The tasks and messages «Недавние» keeps. */
+  kept?: FoundItem[];
 }
 
 /** Bound and not yet confirmed, nothing bound, and a run going. */
@@ -360,6 +362,7 @@ function fixture(options: Fixture): {
     found:
       options.found ??
       (options.core ? answer : { query: "", status: "off", items: [] }),
+    kept: options.kept ?? [],
     do: effects,
   };
   return { ctx, calls };
@@ -1342,5 +1345,92 @@ describe("tasks and mail from the core (card B)", () => {
     expect(search(ctx, "лот").some((group) => group.id === "found")).toBe(
       false,
     );
+  });
+
+  it("ask to narrow the query when the core read the newest only", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      found: { ...answer, more: true },
+    });
+    const groups = search(ctx, "лот-41");
+    const note = groups.find((group) => group.id === "found");
+    expect(note?.rows.map((row) => [row.kind, row.label, row.state])).toEqual([
+      [
+        "note",
+        strings.actions.labels.foundMore,
+        { kind: "ready", detail: strings.actions.reasons.foundMore },
+      ],
+    ]);
+    expect(groups.at(-1)?.id).toBe("found");
+  });
+
+  it("put an agent the core found by its key first", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      found: {
+        query: "lead",
+        status: "ready",
+        items: [
+          item({
+            id: "lead",
+            kind: "role",
+            title: "Лид",
+            detail: "lead",
+            state: "running",
+          }),
+        ],
+      },
+    });
+    const groups = search(ctx, "lead");
+    expect(groups[0]?.id).toBe("agents");
+    expect(groups[0]?.rows[0]?.target).toEqual({
+      kind: "role",
+      projectId: "lotos",
+      roleId: "lead",
+    });
+  });
+
+  it("keep an opened task and message in «Недавние» without the query", () => {
+    setLanguage("ru");
+    flush();
+    const task = answer.items[0]!;
+    const mail = answer.items[2]!;
+    const list = [
+      {
+        id: "mail.open" as const,
+        target: { kind: "mail" as const, projectId: "lotos", mailId: "m1" },
+        at: 2,
+        item: mail,
+      },
+      {
+        id: "task.open" as const,
+        target: { kind: "task" as const, projectId: "lotos", taskId: "t41" },
+        at: 1,
+        item: task,
+      },
+    ];
+    expect(parseRecent(JSON.parse(JSON.stringify(list)))).toEqual(list);
+    const { ctx, calls } = fixture({
+      core: true,
+      connected: true,
+      found: { query: "", status: "idle", items: [] },
+      recent: list,
+      kept: [mail, task],
+    });
+    const recent = paletteGroups(ctx, "", "all", { kind: "search" }).find(
+      (group) => group.id === "recent",
+    );
+    expect(recent?.rows.map((row) => row.label)).toEqual([
+      "Готово к ревью",
+      "Перенести настройки",
+    ]);
+    actionEntry("task.open")?.run(ctx, list[1]!.target);
+    expect(calls).toEqual(['openTask ["lotos","ЛОТ-41"]']);
   });
 });
