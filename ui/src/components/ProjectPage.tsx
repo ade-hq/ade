@@ -97,7 +97,14 @@ export function ProjectPage(props: {
     tabs.select("terminals");
   };
   const run =
-    core && createProjectRun(core, projectId, () => props.active, openTerminal);
+    core &&
+    createProjectRun(
+      core,
+      projectId,
+      () => props.active,
+      openTerminal,
+      () => !single(),
+    );
   if (terminals) {
     const commands: TerminalCommands = {
       available: () =>
