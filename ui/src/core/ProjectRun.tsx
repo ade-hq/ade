@@ -257,10 +257,13 @@ export function ProjectRunButton(props: {
   const [confirmation, setConfirmation] = createSignal<Binding>();
   const [hint, setHint] = createSignal(false);
   const [pointerFocus, setPointerFocus] = createSignal(false);
+  const [resultDismissed, setResultDismissed] = createSignal(false);
   const titleId = createUniqueId();
   const hintId = createUniqueId();
+  const singleHintId = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
   let control: HTMLDivElement | undefined;
+  let runButton: HTMLButtonElement | undefined;
   let hintPanel: HTMLDivElement | undefined;
   createEffect(unbound, () => {
     setHint(false);
@@ -321,6 +324,18 @@ export function ProjectRunButton(props: {
     ]
       .filter(Boolean)
       .join(" · ");
+  createEffect(
+    () => {
+      const run = last();
+      return run && `${run.id}:${run.state}:${resultText(run)}`;
+    },
+    () => {
+      setResultDismissed(false);
+    },
+  );
+  createEffect(props.run.action.error, () => {
+    setResultDismissed(false);
+  });
   const output = (run: Run) => {
     const terminal =
       run.terminal_id && props.run.outputTerminal(run.terminal_id);
@@ -339,7 +354,10 @@ export function ProjectRunButton(props: {
           aria-disabled={
             unbound() || props.run.action.running() ? "true" : "false"
           }
-          aria-describedby={hintId}
+          aria-describedby={
+            unbound() && !showAskAgent() ? `${hintId} ${singleHintId}` : hintId
+          }
+          ref={(element) => (runButton = element)}
           onPointerDown={() => setPointerFocus(true)}
           onClick={() => {
             if (props.run.action.running()) return;
@@ -366,63 +384,77 @@ export function ProjectRunButton(props: {
           <span>{live() ? text.stop : (binding()?.label ?? text.start)}</span>
         </button>
       </div>
-      <Show when={last() || props.run.action.error()}>
-        <div class="run-summary" aria-live="polite">
-          <Show when={last()}>
-            {(run) => (
-              <>
-                <Show
-                  when={output(run())}
-                  fallback={
-                    <strong data-failed={run().state === "failed"}>
-                      {resultText(run())}
-                    </strong>
-                  }
-                >
-                  {(id) => (
-                    <a
-                      class="run-link"
-                      href={props.outputHref(id())}
-                      onClick={(event) => {
-                        if (
-                          event.altKey ||
-                          event.ctrlKey ||
-                          event.metaKey ||
-                          event.shiftKey
-                        )
-                          return;
-                        event.preventDefault();
-                        props.openTerminal(id());
-                      }}
-                    >
-                      {resultText(run())}
-                    </a>
-                  )}
-                </Show>
-                <Show when={run().state !== "succeeded" && run().finished_at}>
-                  {(at) => (
-                    <time datetime={new Date(at()).toISOString()}>
-                      {timestamp(at())}
-                    </time>
-                  )}
-                </Show>
-                <Show when={run().delivery === "offline"}>
-                  <button
-                    type="button"
-                    class="run-link"
-                    onClick={() => props.openAgent(run().recipient?.role_id)}
+      <div class="notice-region run-notice" aria-live="polite">
+        <Show when={!resultDismissed() && (last() || props.run.action.error())}>
+          <div class="notice run-summary">
+            <Show when={last()}>
+              {(run) => (
+                <>
+                  <Show
+                    when={output(run())}
+                    fallback={
+                      <strong data-failed={run().state === "failed"}>
+                        {resultText(run())}
+                      </strong>
+                    }
                   >
-                    {text.startAgent}
-                  </button>
-                </Show>
-              </>
-            )}
-          </Show>
-          <Show when={props.run.action.error()}>
-            {(error) => <ErrorMessage error={error()} lineOnly />}
-          </Show>
-        </div>
-      </Show>
+                    {(id) => (
+                      <a
+                        class="run-link"
+                        href={props.outputHref(id())}
+                        onClick={(event) => {
+                          if (
+                            event.altKey ||
+                            event.ctrlKey ||
+                            event.metaKey ||
+                            event.shiftKey
+                          )
+                            return;
+                          event.preventDefault();
+                          props.openTerminal(id());
+                        }}
+                      >
+                        {resultText(run())}
+                      </a>
+                    )}
+                  </Show>
+                  <Show when={run().state !== "succeeded" && run().finished_at}>
+                    {(at) => (
+                      <time datetime={new Date(at()).toISOString()}>
+                        {timestamp(at())}
+                      </time>
+                    )}
+                  </Show>
+                  <Show when={run().delivery === "offline"}>
+                    <button
+                      type="button"
+                      class="run-link"
+                      onClick={() => props.openAgent(run().recipient?.role_id)}
+                    >
+                      {text.startAgent}
+                    </button>
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={props.run.action.error()}>
+              {(error) => <ErrorMessage error={error()} lineOnly />}
+            </Show>
+            <button
+              type="button"
+              class="icon-button quiet"
+              aria-label={text.dismissResult}
+              onClick={() => {
+                setPointerFocus(true);
+                runButton?.focus({ preventScroll: true });
+                setResultDismissed(true);
+              }}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+        </Show>
+      </div>
       <div
         class="run-tooltip"
         data-unbound={unbound() ? "" : undefined}
@@ -432,6 +464,11 @@ export function ProjectRunButton(props: {
         <span id={hintId} role={showAskAgent() ? undefined : "tooltip"}>
           {binding()?.command ?? text.unbound}
         </span>
+        <Show when={unbound() && !showAskAgent()}>
+          <div id={singleHintId} class="run-tooltip-guidance">
+            {text.unboundSingle}
+          </div>
+        </Show>
         <Show when={showAskAgent()}>
           <button
             type="button"
