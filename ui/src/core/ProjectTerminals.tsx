@@ -20,7 +20,7 @@ import type {
 import { ClientMark } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
-import { PlusIcon } from "../shell/icons";
+import { ChevronDown, PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
 import {
   agentClients,
@@ -668,81 +668,128 @@ export function ProjectTerminals(props: {
     );
   };
 
+  // ADE-266: «Новый терминал» and the client launcher. With a terminal open
+  // they close the line that holds the tabs; before any, they are its row.
+  const newBar = () => (
+    <div class="terminals-bar">
+      <button
+        type="button"
+        class="quiet terminal-new"
+        title={text.create}
+        disabled={busy()}
+        onClick={() =>
+          props.controls.createShell((id) => {
+            if (props.open) setShellToFocus(id);
+          })
+        }
+      >
+        <PlusIcon />
+        <span class="terminal-new-label">{text.create}</span>
+      </button>
+      <MoreMenu label={text.withClient} icon={<ChevronDown />}>
+        <label for={checkout}>{text.checkout}</label>
+        <Dropdown
+          id={checkout}
+          class="terminal-checkout"
+          label={text.checkout}
+          value={props.controls.worktreeId()}
+          disabled={busy()}
+          options={[
+            { value: "", label: text.mainCheckout },
+            ...props.controls.worktrees().map((worktree) => ({
+              value: worktree.id,
+              label: worktree.path,
+            })),
+          ]}
+          onChange={(value) => props.controls.setWorktree(value)}
+        />
+        <For each={agentPrograms}>
+          {(program) => {
+            const hintId = createUniqueId();
+            return (
+              <button
+                type="button"
+                disabled={busy() || launchBlocked(program)}
+                aria-describedby={
+                  launchBlocked(program)
+                    ? lineId(agents[program].client)
+                    : launchHint(program)
+                      ? hintId
+                      : undefined
+                }
+                aria-label={launchName(program)}
+                onClick={() => props.controls.launch(program)}
+              >
+                <ClientMark client={agents[program].client} />
+                <span class="terminal-launch-text">
+                  {launchName(program)}
+                  {/* Named by its label. The line is its description:
+                      the account it uses or why it goes without (review
+                      2, N2), or the start list's line when it cannot
+                      start. */}
+                  <Show when={launchHint(program)}>
+                    {(hint) => (
+                      <span id={hintId} class="terminal-launch-hint">
+                        {hint()}
+                      </span>
+                    )}
+                  </Show>
+                </span>
+              </button>
+            );
+          }}
+        </For>
+      </MoreMenu>
+    </div>
+  );
+  /** The terminals as tabs; on a role's line they come first (ADE-266). */
+  const tabList = () => (
+    <div
+      class="terminal-tabs"
+      role="tablist"
+      aria-label={text.select}
+      ref={(element) => (tablist = element)}
+      onKeyDown={moveTab}
+    >
+      <For each={terminals()} keyed={(item) => item.id}>
+        {(item) => {
+          const selected = () => item().id === terminal()?.id;
+          const name = () => text.option(item().title, item().position);
+          return (
+            <button
+              type="button"
+              role="tab"
+              id={tabId(item().id)}
+              class="terminal-tab"
+              aria-selected={selected() ? "true" : "false"}
+              aria-controls={panelId}
+              tabindex={selected() ? 0 : -1}
+              data-terminal={item().id}
+              data-state={item().state}
+              onClick={() => props.controls.setChosen(item().id)}
+            >
+              <Show when={markOf(item())}>
+                {(client) => <ClientMark client={client()} />}
+              </Show>
+              <span class="terminal-tab-name" title={name()}>
+                {name()}
+                <UnreadMail shown={item().unread_mail} />
+              </span>
+            </button>
+          );
+        }}
+      </For>
+    </div>
+  );
+
   return (
     <section class="project-terminals" aria-labelledby={heading}>
-      <h4 id={heading} tabindex="-1">
+      {/* ADE-266: the selected project tab already names the page. */}
+      <h4 id={heading} class="visually-hidden" tabindex="-1">
         {text.projectTitle}
       </h4>
       <Show when={!props.sandbox}>
-        <div class="terminals-bar">
-          <button
-            type="button"
-            class="quiet terminal-new"
-            disabled={busy()}
-            onClick={() =>
-              props.controls.createShell((id) => {
-                if (props.open) setShellToFocus(id);
-              })
-            }
-          >
-            <PlusIcon />
-            {text.create}
-          </button>
-          <MoreMenu label={text.withClient}>
-            <label for={checkout}>{text.checkout}</label>
-            <Dropdown
-              id={checkout}
-              class="terminal-checkout"
-              label={text.checkout}
-              value={props.controls.worktreeId()}
-              disabled={busy()}
-              options={[
-                { value: "", label: text.mainCheckout },
-                ...props.controls.worktrees().map((worktree) => ({
-                  value: worktree.id,
-                  label: worktree.path,
-                })),
-              ]}
-              onChange={(value) => props.controls.setWorktree(value)}
-            />
-            <For each={agentPrograms}>
-              {(program) => {
-                const hintId = createUniqueId();
-                return (
-                  <button
-                    type="button"
-                    disabled={busy() || launchBlocked(program)}
-                    aria-describedby={
-                      launchBlocked(program)
-                        ? lineId(agents[program].client)
-                        : launchHint(program)
-                          ? hintId
-                          : undefined
-                    }
-                    aria-label={launchName(program)}
-                    onClick={() => props.controls.launch(program)}
-                  >
-                    <ClientMark client={agents[program].client} />
-                    <span class="terminal-launch-text">
-                      {launchName(program)}
-                      {/* Named by its label. The line is its description:
-                          the account it uses or why it goes without (review
-                          2, N2), or the start list's line when it cannot
-                          start. */}
-                      <Show when={launchHint(program)}>
-                        {(hint) => (
-                          <span id={hintId} class="terminal-launch-hint">
-                            {hint()}
-                          </span>
-                        )}
-                      </Show>
-                    </span>
-                  </button>
-                );
-              }}
-            </For>
-          </MoreMenu>
-        </div>
+        <Show when={!terminal()}>{newBar()}</Show>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
             <StartAccounts starts={starts.starts()} lineId={lineId} />
@@ -777,94 +824,8 @@ export function ProjectTerminals(props: {
       <Show
         when={props.sandbox}
         fallback={
-          <Show
-            when={terminal()}
-            fallback={
-              <Show when={client() && !action.running()}>
-                <p class="muted terminals-empty">
-                  {text.empty(props.agentTab)}
-                </p>
-              </Show>
-            }
-          >
-            <div class="terminal-tabs-row">
-              <div
-                class="terminal-tabs"
-                role="tablist"
-                aria-label={text.select}
-                ref={(element) => (tablist = element)}
-                onKeyDown={moveTab}
-              >
-                <For each={terminals()} keyed={(item) => item.id}>
-                  {(item) => {
-                    const selected = () => item().id === terminal()?.id;
-                    return (
-                      <button
-                        type="button"
-                        role="tab"
-                        id={tabId(item().id)}
-                        class="terminal-tab"
-                        aria-selected={selected() ? "true" : "false"}
-                        aria-controls={panelId}
-                        tabindex={selected() ? 0 : -1}
-                        data-terminal={item().id}
-                        data-state={item().state}
-                        onClick={() => props.controls.setChosen(item().id)}
-                      >
-                        <Show when={markOf(item())}>
-                          {(client) => <ClientMark client={client()} />}
-                        </Show>
-                        <span class="terminal-tab-name">
-                          {text.option(item().title, item().position)}
-                          <UnreadMail shown={item().unread_mail} />
-                        </span>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-              <div class="terminal-tab-actions">
-                <Show
-                  when={!terminal()?.agent && props.controls.accounts()}
-                  keyed
-                >
-                  {(accounts) => (
-                    <Show when={terminal()}>
-                      {(current) => (
-                        <TabAccountsMenu
-                          actions={accounts}
-                          terminal={current()}
-                          starts={starts.starts()}
-                          clients={agentClients}
-                        />
-                      )}
-                    </Show>
-                  )}
-                </Show>
-                <Show when={endedAgent()}>
-                  {(current) => (
-                    <button
-                      type="button"
-                      class="primary"
-                      disabled={busy()}
-                      onClick={() => props.controls.respawn(current())}
-                    >
-                      {text.respawn}
-                    </button>
-                  )}
-                </Show>
-                <Show when={!terminal()?.agent}>
-                  <button
-                    type="button"
-                    class="quiet"
-                    disabled={busy()}
-                    onClick={props.controls.close}
-                  >
-                    {text.close}
-                  </button>
-                </Show>
-              </div>
-            </div>
+          <Show when={!terminal() && client() && !action.running()}>
+            <p class="muted terminals-empty">{text.empty(props.agentTab)}</p>
           </Show>
         }
       >
@@ -897,7 +858,53 @@ export function ProjectTerminals(props: {
         aria-labelledby={
           !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
         }
+        data-role={isRole() ? "" : undefined}
+        data-managed={managed() ? "" : undefined}
       >
+        <Show when={!props.sandbox && terminal()}>
+          {newBar()}
+          <Show when={!terminal()?.agent}>
+            <div class="terminal-tabs-row">
+              {tabList()}
+              <div class="terminal-tab-actions">
+                <Show when={props.controls.accounts()} keyed>
+                  {(accounts) => (
+                    <Show when={terminal()}>
+                      {(current) => (
+                        <TabAccountsMenu
+                          actions={accounts}
+                          terminal={current()}
+                          starts={starts.starts()}
+                          clients={agentClients}
+                        />
+                      )}
+                    </Show>
+                  )}
+                </Show>
+                <Show when={endedAgent()}>
+                  {(current) => (
+                    <button
+                      type="button"
+                      class="primary"
+                      disabled={busy()}
+                      onClick={() => props.controls.respawn(current())}
+                    >
+                      {text.respawn}
+                    </button>
+                  )}
+                </Show>
+                <button
+                  type="button"
+                  class="quiet"
+                  disabled={busy()}
+                  onClick={props.controls.close}
+                >
+                  {text.close}
+                </button>
+              </div>
+            </div>
+          </Show>
+        </Show>
         <Show when={terminal()?.agent && terminal()?.id} keyed>
           {(id) => {
             const activeAtMount = terminal()!;
@@ -908,6 +915,7 @@ export function ProjectTerminals(props: {
                 sandbox={props.sandbox}
                 onDialog={props.sandbox || managed() ? undefined : showDialogue}
                 onScreen={managed() ? undefined : showScreen}
+                tabs={props.sandbox ? undefined : tabList}
               />
             );
           }}
@@ -944,9 +952,11 @@ export function ProjectTerminals(props: {
           data-managed={managed() ? "" : undefined}
           data-ended={stoppedRole() ? "" : undefined}
         >
+          {/* ADE-266: hidden while the dialogue has the room, so the shown
+              view fills the body. */}
           <div
             class="role-view-terminal"
-            hidden={managed()}
+            hidden={managed() || !terminalShown()}
             ref={(element) => (screenRegion = element)}
           >
             <Show

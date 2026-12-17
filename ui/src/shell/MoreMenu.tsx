@@ -109,6 +109,8 @@ export function MoreMenu(props: {
    * panel keeps `label`.
    */
   toggle?: JSX.Element;
+  /** The icon in place of «⋯»; `label` still names the button. */
+  icon?: JSX.Element;
   toggleRef?: (button: HTMLButtonElement) => void;
   children: JSX.Element;
 }) {
@@ -161,7 +163,7 @@ export function MoreMenu(props: {
         }}
         onClick={() => setOpen((shown) => !shown)}
       >
-        {props.toggle ?? <MoreIcon />}
+        {props.toggle ?? props.icon ?? <MoreIcon />}
       </button>
       <div
         id={id}

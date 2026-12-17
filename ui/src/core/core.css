@@ -271,12 +271,7 @@
   grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
   gap: var(--space-2);
-  margin-block-start: var(--space-5);
-}
-
-.project-terminals h4 {
-  margin: 0;
-  font-size: var(--text-md);
+  margin-block-start: var(--space-3);
 }
 
 .project-terminal-actions {
@@ -313,7 +308,52 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
+}
+
+.terminal-panel > .terminals-bar {
+  justify-content: flex-end;
+}
+
+/* ADE-266: with a terminal open, «Новый терминал» and its launcher close the
+   line that holds the tabs (the role's header or the tabs' own row); that
+   line keeps their room free. */
+@media (min-width: 44rem) {
+  .terminal-panel {
+    --terminals-bar-size: calc(2 * var(--touch-target) + var(--space-1));
+  }
+
+  .terminal-panel > .terminals-bar {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+  }
+
+  .terminal-panel:has(> .role-tab-header) > .terminals-bar {
+    inset-block-start: calc(var(--space-2) + 1px);
+    inset-inline-end: calc(var(--space-3) + 1px);
+  }
+
+  .terminal-panel:has(> .terminals-bar) > .terminal-tabs-row,
+  .terminal-panel:has(> .terminals-bar) > .role-tab-header > .role-tab-row {
+    padding-inline-end: calc(var(--terminals-bar-size) + var(--space-2));
+  }
+
+  .terminal-panel > .terminals-bar > .terminal-new {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .terminal-panel > .terminals-bar .terminal-new-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 /* Review B2: under each launch, the account it uses or why it goes without. */
@@ -347,8 +387,9 @@
 .terminal-tabs-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--space-1) var(--space-2);
+  min-block-size: var(--touch-target);
 }
 
 /* The terminals as chips, as the project's tabs (ADE-206). */
@@ -409,14 +450,25 @@
   white-space: nowrap;
 }
 
+/* ADE-266: the selected tab names the agent on its line, so it shows all of
+   the name; the others keep a tooltip. */
+.terminal-tab[aria-selected="true"] {
+  max-inline-size: 100%;
+}
+
+.terminal-tab[aria-selected="true"] .terminal-tab-name {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .terminal-tab-actions {
   display: flex;
   gap: var(--space-2);
   margin-inline-start: auto;
-  padding-block-end: var(--space-1);
 }
 
 .terminal-panel {
+  position: relative;
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
@@ -424,6 +476,49 @@
 
 .project-terminals .terminal-screen {
   block-size: clamp(18rem, calc(100dvh - 13rem), 64rem);
+}
+
+/* ADE-266: from 64rem the tab body has the window's height, and the agent's
+   screen and its dialogue fill what the header leaves, to the same bottom. */
+@media (min-width: 64rem) {
+  .project-panel-terminals:not([hidden]),
+  .project-panel-terminals > .project-terminals,
+  .project-terminals > .terminal-panel {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+
+  /* Neither the screen's lines nor the dialogue's messages size the row: it
+     takes the room the window leaves, at least 18rem. An ended session keeps
+     its stacked layout and its own heights. */
+  .terminal-panel > .role-view:not([data-ended]) {
+    flex: 1 1 0;
+    grid-template-rows: minmax(0, 1fr);
+    min-block-size: 18rem;
+  }
+
+  .terminal-panel
+    > .role-view:not([data-ended])
+    > .role-view-terminal:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+
+  .terminal-panel
+    > .role-view:not([data-ended])
+    > .role-view-terminal
+    > .terminal-display {
+    flex: 1 1 0;
+    grid-template-rows: minmax(0, 1fr);
+    min-block-size: 0;
+  }
+
+  .terminal-panel > .role-view:not([data-ended]) .terminal-screen {
+    block-size: auto;
+    min-block-size: 0;
+  }
 }
 
 /* Removal, its confirmation, progress and error take a whole row of the
@@ -741,6 +836,107 @@
   background: none;
   color: inherit;
   font: inherit;
+}
+
+/* ADE-266: on «Терминалы» the agent's header is one line: the terminal tabs,
+   the client and its state, the facts that fit, then the actions. What does
+   not fit wraps: many tabs take their own line, facts go under the state.
+   The token count and the set are in «⋯». */
+.role-tab-header[data-folded] {
+  padding: var(--space-2) var(--space-3);
+}
+
+.role-tab-header[data-folded] > .role-tab-row {
+  align-items: center;
+}
+
+.role-tab-header[data-folded] .terminal-tabs {
+  flex: 0 1 auto;
+}
+
+.role-tab-header[data-folded] .role-tab-who {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+.role-tab-header[data-folded] .role-tab-facts {
+  gap: var(--space-1) var(--space-2);
+  color: var(--text-muted);
+}
+
+.role-tab-header[data-folded] .role-tab-facts dt {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.role-tab-header[data-folded] .role-tab-facts > div + div::before {
+  content: "·";
+  color: var(--text-muted);
+}
+
+.role-tab-header[data-folded] .role-tab-facts dd {
+  white-space: nowrap;
+}
+
+.role-tab-header[data-folded] .role-tab-account {
+  min-inline-size: 0;
+  max-inline-size: 16rem;
+}
+
+.role-tab-header[data-folded] .role-tab-actions {
+  flex: none;
+}
+
+/* The line is short until the window is wide: «Диалог» keeps its icon and
+   its name for assistive technology and the tooltip. */
+@media (min-width: 44rem) and (max-width: 99.99rem) {
+  .role-tab-header[data-folded] .role-tab-dialog-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .role-tab-header[data-folded] .role-tab-dialog {
+    justify-content: center;
+    padding-inline: 0;
+  }
+}
+
+.role-tab-menu-facts {
+  display: grid;
+  gap: var(--space-1);
+  margin-block-start: var(--space-1);
+  padding: var(--space-2) var(--space-4) var(--space-1);
+  border-block-start: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.role-tab-menu-facts dl,
+.role-tab-menu-facts dd {
+  margin: 0;
+}
+
+.role-tab-menu-facts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.role-tab-menu-facts dd {
+  color: var(--text);
 }
 
 /* ADE-65 B1: a confirmed action that was not sent, because the agent was

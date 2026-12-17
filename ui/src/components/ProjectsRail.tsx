@@ -20,16 +20,37 @@ const text = strings.projects;
 const filterText = strings.shell.filter;
 const cardText = strings.shell.card;
 
+/**
+ * ADE-266 (a): how many of the project's terminals run, as its terminal tabs
+ * show them. A core page counts the live terminals it holds, so the header,
+ * the row and the agent's own tab agree; the demo keeps its summary.
+ */
+export function useRunning(): (project: Project) => number {
+  const core = useCore();
+  return (project) =>
+    core
+      ? core
+          .terminals(project.id)
+          .filter((terminal) => terminal.state === "running").length
+      : project.summary.terminals.running;
+}
+
 /** A project with a live terminal: the «Активные» filter and the green dot. */
-export function isActiveProject(project: Project): boolean {
-  return project.state === "ok" && project.summary.terminals.running > 0;
+export function isActiveProject(
+  project: Project,
+  running = project.summary.terminals.running,
+): boolean {
+  return project.state === "ok" && running > 0;
 }
 
 /** The row's dot: green when active, amber or red for a problem, grey otherwise. */
-function projectTone(project: Project): "active" | "idle" | "warn" | "danger" {
+function projectTone(
+  project: Project,
+  running: number,
+): "active" | "idle" | "warn" | "danger" {
   if (project.state === "not_a_repository") return "danger";
   if (project.state !== "ok") return "warn";
-  return isActiveProject(project) ? "active" : "idle";
+  return isActiveProject(project, running) ? "active" : "idle";
 }
 
 export function ProjectIcon(props: { name: string; large?: boolean }) {
@@ -42,29 +63,29 @@ export function ProjectIcon(props: { name: string; large?: boolean }) {
 
 /** The line under a project's name: a problem if there is one, else its worktrees and live terminals. */
 /** The state line's words: the worktrees and live terminals, or the problem. */
-export function projectStateText(project: Project): string {
+export function projectStateText(
+  project: Project,
+  running = project.summary.terminals.running,
+): string {
   if (project.state !== "ok") return text.state[project.state];
   const worktrees = text.worktreeCount(linkedWorktreeCount(project));
-  const running = project.summary.terminals.running;
   return running > 0
     ? `${worktrees} · ${text.runningTerminals(running)}`
     : worktrees;
 }
 
 export function ProjectStateLine(props: { project: Project }) {
+  const running = useRunning();
   return (
     <span
       class="state-line"
       data-state={props.project.state}
       data-active={
-        props.project.state === "ok" &&
-        props.project.summary.terminals.running > 0
-          ? ""
-          : undefined
+        isActiveProject(props.project, running(props.project)) ? "" : undefined
       }
     >
       <span class="state-dot" aria-hidden="true" />
-      <span>{projectStateText(props.project)}</span>
+      <span>{projectStateText(props.project, running(props.project))}</span>
     </span>
   );
 }
@@ -97,7 +118,9 @@ function ProjectLine(props: { project: Project }) {
                 {`${strings.accounts.clients[current().client]} `}
               </span>
               <span class="project-item-state">
-                {cardText.agentState[current().state]}
+                {current().firstMessage
+                  ? cardText.firstMessage
+                  : cardText.agentState[current().state]}
               </span>
             </>
           )}
@@ -114,7 +137,8 @@ function ProjectLine(props: { project: Project }) {
  */
 function ProjectCounts(props: { project: Project; id: string }) {
   const worktrees = () => linkedWorktreeCount(props.project);
-  const running = () => props.project.summary.terminals.running;
+  const count = useRunning();
+  const running = () => count(props.project);
   return (
     <Show
       when={props.project.state === "ok"}
@@ -165,6 +189,7 @@ function ProjectItem(props: {
   onOpen: (projectId: string) => void;
 }) {
   const core = useCore();
+  const running = useRunning();
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
   const rootLabelId = createUniqueId();
@@ -227,7 +252,7 @@ function ProjectItem(props: {
       </span>
       <span
         class="project-dot"
-        data-tone={projectTone(props.project)}
+        data-tone={projectTone(props.project, running(props.project))}
         aria-hidden="true"
       />
     </a>
@@ -268,6 +293,7 @@ export function ProjectsRail(props: {
   sandboxAction?: JSX.Element;
 }) {
   const core = useCore();
+  const running = useRunning();
   const creationsId = createUniqueId();
   // Creations not done (projects.md 2.6), until the owner dismisses them.
   const creations = () =>
@@ -278,14 +304,18 @@ export function ProjectsRail(props: {
   );
   const counts = createMemo((): Record<ProjectFilter, number> => ({
     all: props.projects.length,
-    active: props.projects.filter(isActiveProject).length,
+    active: props.projects.filter((project) =>
+      isActiveProject(project, running(project)),
+    ).length,
     // No project leaves the list yet (`project.remove` comes later).
     archive: 0,
   }));
   const shown = createMemo(() => {
     const current = filter();
     if (current === "archive") return [];
-    return current === "active" ? found().filter(isActiveProject) : found();
+    return current === "active"
+      ? found().filter((project) => isActiveProject(project, running(project)))
+      : found();
   });
 
   return (

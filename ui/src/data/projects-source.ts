@@ -49,6 +49,22 @@ export interface ProjectSummary {
 export interface ProjectAgent {
   client: Common_AccountClient;
   state: Common_AdapterState;
+  /** Running, with its session linked only after the first message (ADE-266). */
+  firstMessage?: true;
+}
+
+/**
+ * ADE-266 (after ADE-265): a running role whose client reports through hooks
+ * that run only with the first message. Until then its state is unknown and
+ * its session pending; every place that names the state says it the same way.
+ */
+export function awaitsFirstMessage(terminal: Common_Terminal): boolean {
+  const agent = terminal.agent;
+  return (
+    terminal.state === "running" &&
+    agent?.state === "unknown" &&
+    agent.session.verification === "pending"
+  );
 }
 
 export interface Project {
@@ -95,6 +111,7 @@ export function leadingAgent(
   return {
     client: agent.client,
     state: chosen.state === "lost" ? "unknown" : agent.state,
+    ...(awaitsFirstMessage(chosen) ? { firstMessage: true as const } : {}),
   };
 }
 

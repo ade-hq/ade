@@ -919,6 +919,8 @@ export const en = {
       moveFailed:
         "The move failed and the agent is stopped. Start it with Continue.",
       idle: "Idle",
+      /** ADE-266: running, its session not linked before the first message. */
+      firstMessage: "Waiting for the first message",
       state: {
         starting: "Starting",
         running: "Running",
@@ -987,6 +989,8 @@ export const en = {
     keyboardShell: "Ctrl+Shift+K sends Ctrl+K to the terminal.",
     output: {
       title: "Output actions",
+      /** ADE-266: the floating bar's short label. */
+      short: "Output",
       close: "Close",
       empty: "No copyable items in recent terminal output.",
       copyCommand: "Copy",
@@ -1098,8 +1102,6 @@ export const en = {
         missingManaged: `The ${appName} hooks are missing from this Codex home. Open the account's projection in Accounts and check whether hooks.json was handed over to ${appName}.`,
         approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks.`,
-        firstPrompt:
-          "The Codex session links after your first message in the terminal.",
         unreadable: "The hook file could not be checked for this Codex home.",
         stopped: `The role is stopped. Dialogue will appear after you start the role and ${appName} confirms its session. Talk to the agent in the terminal.`,
         launchShape: `${appName} could not recognise the Codex that ran. Install Codex from the official site or through npm, then restart the role.`,
@@ -1112,6 +1114,9 @@ export const en = {
         changed: "Codex setup changed. Check it again.",
         failed: "Codex setup could not be updated.",
         recheck: "Check again",
+        firstPrompt:
+          "The Codex session links after your first message in the terminal.",
+        firstPromptWhy: `Codex tells ${appName} about its session through hooks, and they run only with the first message. Until then the Dialogue stays empty and the agent is waiting for the first message. If the Dialogue does not appear after your message, check again.`,
       },
       reasons: {
         session_pending:
@@ -2755,6 +2760,7 @@ export const en = {
       tooltip: (name: string, path: string) => `${name}\n${path}`,
       noBranch: "no branch",
       noAgent: "no agent running",
+      firstMessage: "waiting for the first message",
       agentState: {
         starting: "starting",
         running: "working",

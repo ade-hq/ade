@@ -15,6 +15,7 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
+import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
   ChatIcon,
@@ -54,6 +55,7 @@ export function roleStateLabel(terminal: Common_Terminal): string {
   const agent = terminal.agent;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
+  if (awaitsFirstMessage(terminal)) return text.firstMessage;
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
     return text.idle;
   return text.state[agent.state];
@@ -135,8 +137,15 @@ export function RoleTabHeader(props: {
   onDialog?: () => void;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
+  /**
+   * ADE-266: the project's terminal tabs, drawn at the start of the header's
+   * line. The selected tab then names the agent, and the line holds only its
+   * client, state and facts; the rest of the facts are in «⋯».
+   */
+  tabs?: () => JSX.Element;
 }) {
   const heading = createUniqueId();
+  const folded = () => props.tabs !== undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
@@ -735,20 +744,51 @@ export function RoleTabHeader(props: {
   );
   const teamReason = createUniqueId();
 
+  const restoreNote = () => (
+    <Show when={restored()}>
+      {(entry) => <RestoreTabNote entry={entry()} />}
+    </Show>
+  );
+  /** Why the role waits, and a launch the client did not confirm. */
+  const roleNotes = () => (
+    <>
+      {/* ADE-75: why a ceiling or a project share holds the role. */}
+      <Show when={gateReason()}>
+        {(reason) => (
+          <p class="role-tab-gate" role="status">
+            {reason()}
+          </p>
+        )}
+      </Show>
+      <Show when={launch()}>
+        {(current) => (
+          <LaunchNotice
+            launch={current()}
+            title={props.terminal.title}
+            onOpen={props.onScreen}
+          />
+        )}
+      </Show>
+    </>
+  );
+  /** ADE-257: the managed Claude launch being prepared, or why it was refused. */
+  const versionNote = () => (
+    <ManagedLaunchNotice controls={props.controls} terminal={props.terminal} />
+  );
+
   return (
     <section
       class="role-tab-header"
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
+      data-folded={folded() ? "" : undefined}
     >
-      <Show when={restored()}>
-        {(entry) => <RestoreTabNote entry={entry()} />}
+      <Show when={!folded()}>
+        {restoreNote()}
+        {versionNote()}
       </Show>
-      <ManagedLaunchNotice
-        controls={props.controls}
-        terminal={props.terminal}
-      />
       <div class="role-tab-row">
+        {props.tabs?.()}
         <Show when={props.single}>
           <span class="role-tab-tile" aria-hidden="true">
             <ClientMark client={agent().client} />
@@ -756,10 +796,17 @@ export function RoleTabHeader(props: {
         </Show>
         <div class="role-tab-who">
           <div class="role-tab-title">
-            <h5 id={heading} title={props.terminal.title}>
+            {/* ADE-266: on the folded line the selected tab names the agent. */}
+            <h5
+              id={heading}
+              class={folded() ? "visually-hidden" : undefined}
+              title={props.terminal.title}
+            >
               {props.terminal.title}
             </h5>
-            <UnreadMail shown={props.terminal.unread_mail} />
+            <Show when={!folded()}>
+              <UnreadMail shown={props.terminal.unread_mail} />
+            </Show>
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
@@ -798,7 +845,7 @@ export function RoleTabHeader(props: {
                 </div>
               )}
             </Show>
-            <Show when={total()}>
+            <Show when={!folded() && total()}>
               {(value) => (
                 <div>
                   <dt>{text.usage}</dt>
@@ -807,25 +854,11 @@ export function RoleTabHeader(props: {
               )}
             </Show>
           </dl>
-          <Show when={control()}>
-            {(current) => <RoleControlLine control={current()} />}
-          </Show>
-          {/* ADE-75: why a ceiling or a project share holds the role. */}
-          <Show when={gateReason()}>
-            {(reason) => (
-              <p class="role-tab-gate" role="status">
-                {reason()}
-              </p>
-            )}
-          </Show>
-          <Show when={launch()}>
-            {(current) => (
-              <LaunchNotice
-                launch={current()}
-                title={props.terminal.title}
-                onOpen={props.onScreen}
-              />
-            )}
+          <Show when={!folded()}>
+            <Show when={control()}>
+              {(current) => <RoleControlLine control={current()} />}
+            </Show>
+            {roleNotes()}
           </Show>
         </div>
         <div
@@ -854,10 +887,11 @@ export function RoleTabHeader(props: {
               <button
                 type="button"
                 class="role-tab-dialog"
+                title={text.dialog}
                 onClick={() => open()()}
               >
                 <ChatIcon />
-                {text.dialog}
+                <span class="role-tab-dialog-label">{text.dialog}</span>
               </button>
             )}
           </Show>
@@ -928,9 +962,33 @@ export function RoleTabHeader(props: {
                 expanded={removing()}
               />
             </Show>
+            {/* ADE-266: what the folded line leaves out, under the actions so
+                a change in it never moves a row under the pointer. */}
+            <Show when={folded() && (control() || total())}>
+              <div class="role-tab-menu-facts">
+                <Show when={control()}>
+                  {(current) => <RoleControlLine control={current()} />}
+                </Show>
+                <Show when={total()}>
+                  {(value) => (
+                    <dl>
+                      <div>
+                        <dt>{text.usage}</dt>
+                        <dd>{value()}</dd>
+                      </div>
+                    </dl>
+                  )}
+                </Show>
+              </div>
+            </Show>
           </div>
         </div>
       </div>
+      <Show when={folded()}>
+        {restoreNote()}
+        {versionNote()}
+        {roleNotes()}
+      </Show>
       <Show when={limitNote()}>
         {(note) => (
           <div class="role-tab-limit">

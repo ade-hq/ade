@@ -19,6 +19,7 @@ import type {
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
 import { OutputActions } from "../output/OutputActions";
+import { ChevronRight } from "../shell/icons";
 import { detectOutput } from "../output/detect";
 import { language, strings } from "../strings";
 import { createDialogue } from "./reader";
@@ -265,99 +266,133 @@ function CodexSetup(props: {
       setBusy(false);
     }
   }
+  const setup = () => props.setup;
+  /** The installation problem, when the launch could not be recognised. */
+  const launchLine = () => {
+    const current = setup();
+    if (!current.launch_shape) return undefined;
+    if (current.launcher_selected) return copy.launcherSelected;
+    return current.launcher ? copy.launchShapeFound : copy.launchShape;
+  };
+  /** The hooks problem, when the profile needs one. */
+  const hooksLine = () => {
+    const current = setup();
+    if (current.state === "missing")
+      return current.hook_revision ? copy.missing : copy.missingManaged;
+    if (current.state === "approval_needed" || current.state === "unreadable")
+      return copy[current.state];
+    return undefined;
+  };
+  // ADE-266, after ADE-265: with the hooks approved and nothing else to fix,
+  // the running role only needs its first message to link the session.
+  const firstPrompt = () =>
+    !props.stopped && !hooksLine() && !setup().launch_shape;
+  /** The one line the notice shows: what to do now. */
+  const line = () =>
+    hooksLine() ??
+    launchLine() ??
+    (props.stopped ? copy.stopped : copy.firstPrompt);
+  /** Everything else, behind «Подробнее». */
+  const more = () =>
+    [
+      props.stopped
+        ? copy.stopped
+        : firstPrompt()
+          ? copy.firstPromptWhy
+          : text.reasons.session_pending,
+      hooksLine(),
+      setup().state === "approval_recorded" ? copy.approval_recorded : "",
+      launchLine(),
+      setup().launch_shape && !setup().launcher_selected ? copy.launchPath : "",
+    ].filter((entry): entry is string => Boolean(entry) && entry !== line());
+  const moreId = createUniqueId();
+  const [open, setOpen] = createSignal(false);
+  const recheck = () => (
+    <button
+      type="button"
+      class="quiet"
+      disabled={busy()}
+      onClick={() => {
+        setFailure(undefined);
+        props.retry();
+      }}
+    >
+      {copy.recheck}
+    </button>
+  );
+  // ADE-266: one short line with «Подробнее»; the rest of the explanation
+  // stays in the status, so a reader hears all of it.
   return (
     <div class="dialogue-status dialogue-setup">
-      <div role="status">
-        <p>
-          <Switch fallback={text.reasons.session_pending}>
-            <Match when={props.stopped}>{copy.stopped}</Match>
-            <Match
-              when={
-                props.setup.state === "approval_recorded" &&
-                !props.setup.launch_shape
-              }
-            >
-              {copy.firstPrompt}
-            </Match>
-          </Switch>
-        </p>
-        <p>
-          {props.setup.state === "missing" && !props.setup.hook_revision
-            ? copy.missingManaged
-            : copy[props.setup.state]}
-        </p>
-        <Show when={props.setup.launch_shape}>
-          <p>
-            {props.setup.launcher_selected
-              ? copy.launcherSelected
-              : props.setup.launcher
-                ? copy.launchShapeFound
-                : copy.launchShape}
-          </p>
-        </Show>
-      </div>
-      <Show when={props.setup.state === "unreadable"}>
-        <p>
-          <code>{props.setup.hooks_path}</code>
-        </p>
-      </Show>
-      <Show when={props.setup.launch_shape && !props.setup.launcher_selected}>
-        <details>
-          <summary>{copy.details}</summary>
-          <p>{copy.launchPath}</p>
-          <Show when={props.setup.launcher}>
-            {(path) => (
-              <p>
-                <code>{path()}</code>
-              </p>
-            )}
+      <div class="dialogue-notice" role="status">
+        <div class="dialogue-notice-line">
+          <p>{line()}</p>
+          <button
+            type="button"
+            class="quiet dialogue-notice-more"
+            aria-expanded={open() ? "true" : "false"}
+            aria-controls={moreId}
+            onClick={() => setOpen(!open())}
+          >
+            {copy.details}
+            <ChevronRight />
+          </button>
+        </div>
+        <div id={moreId} class="dialogue-notice-details" hidden={!open()}>
+          <For each={more()}>{(entry) => <p>{entry}</p>}</For>
+          <Show when={setup().state === "unreadable"}>
+            <p>
+              <code>{setup().hooks_path}</code>
+            </p>
           </Show>
-        </details>
-      </Show>
+          <Show when={setup().launch_shape && !setup().launcher_selected}>
+            <Show when={setup().launcher}>
+              {(path) => (
+                <p>
+                  <code>{path()}</code>
+                </p>
+              )}
+            </Show>
+          </Show>
+          <Show when={firstPrompt()}>{recheck()}</Show>
+        </div>
+      </div>
       <Show when={failure()}>
         {(kind) => <p role="alert">{copy[kind()]}</p>}
       </Show>
-      <div class="dialogue-setup-actions">
-        <Show when={props.setup.hook_revision}>
-          {(revision) => (
-            <button
-              type="button"
-              class="quiet"
-              disabled={busy() || failure() === "changed"}
-              onClick={() =>
-                void configure({ kind: "add_hooks", revision: revision() })
-              }
-            >
-              {copy.addHooks}
-            </button>
-          )}
-        </Show>
-        <Show when={props.setup.launcher}>
-          {(path) => (
-            <button
-              type="button"
-              class="quiet"
-              disabled={busy() || failure() === "changed"}
-              onClick={() =>
-                void configure({ kind: "use_launcher", path: path() })
-              }
-            >
-              {copy.useLauncher}
-            </button>
-          )}
-        </Show>
-        <button
-          type="button"
-          class="quiet"
-          disabled={busy()}
-          onClick={() => {
-            setFailure(undefined);
-            props.retry();
-          }}
-        >
-          {copy.recheck}
-        </button>
-      </div>
+      <Show when={!firstPrompt()}>
+        <div class="dialogue-setup-actions">
+          <Show when={setup().hook_revision}>
+            {(revision) => (
+              <button
+                type="button"
+                class="quiet"
+                disabled={busy() || failure() === "changed"}
+                onClick={() =>
+                  void configure({ kind: "add_hooks", revision: revision() })
+                }
+              >
+                {copy.addHooks}
+              </button>
+            )}
+          </Show>
+          <Show when={setup().launcher}>
+            {(path) => (
+              <button
+                type="button"
+                class="quiet"
+                disabled={busy() || failure() === "changed"}
+                onClick={() =>
+                  void configure({ kind: "use_launcher", path: path() })
+                }
+              >
+                {copy.useLauncher}
+              </button>
+            )}
+          </Show>
+          {recheck()}
+        </div>
+      </Show>
     </div>
   );
 }

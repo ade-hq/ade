@@ -911,6 +911,8 @@ export const ru: typeof en = {
       moveFailed:
         "Перенос не удался, агент остановлен. Запустите его кнопкой «Продолжить».",
       idle: "Простаивает",
+      /** ADE-266: running, its session not linked before the first message. */
+      firstMessage: "Ждёт первого сообщения",
       state: {
         starting: "Запускается",
         running: "Работает",
@@ -979,6 +981,8 @@ export const ru: typeof en = {
     keyboardShell: "Ctrl+Shift+K передаёт Ctrl+K в терминал.",
     output: {
       title: "Действия с выводом",
+      /** ADE-266: the floating bar's short label. */
+      short: "Вывод",
       close: "Закрыть",
       empty: "В недавнем выводе нет элементов для копирования.",
       copyCommand: "Копировать",
@@ -1090,8 +1094,6 @@ export const ru: typeof en = {
         missingManaged: `В этом профиле Codex нет нужных хуков ${appName}. Откройте проекцию аккаунта в разделе «Аккаунты» и проверьте, передан ли файл hooks.json под управление ${appName}.`,
         approval_needed: `Откройте /hooks в Codex с этим аккаунтом, включите и подтвердите хуки ${appName}. Затем запустите новую сессию роли.`,
         approval_recorded: `Codex сохранил подтверждение хуков ${appName}.`,
-        firstPrompt:
-          "Сессия Codex подключится после первого сообщения в терминале.",
         unreadable: "Не удалось проверить файл хуков этого профиля Codex.",
         stopped: `Роль остановлена. Диалог появится после запуска, когда ${appName} подтвердит сессию. Говорите с агентом в терминале.`,
         launchShape: `${appName} не узнал, какой Codex запущен. Установите Codex с официального сайта или через npm и запустите роль заново.`,
@@ -1104,6 +1106,9 @@ export const ru: typeof en = {
         changed: "Настройки Codex изменились. Проверьте их ещё раз.",
         failed: "Не удалось обновить настройки Codex.",
         recheck: "Проверить ещё раз",
+        firstPrompt:
+          "Сессия Codex подключится после первого сообщения в терминале.",
+        firstPromptWhy: `Codex сообщает ${appName} о своей сессии через хуки, а они срабатывают только с первым сообщением. До него Диалог пуст, а агент ждёт первого сообщения. Если после сообщения Диалог не появился, проверьте ещё раз.`,
       },
       reasons: {
         session_pending:
@@ -2767,6 +2772,7 @@ export const ru: typeof en = {
       tooltip: (name: string, path: string) => `${name}\n${path}`,
       noBranch: "без ветки",
       noAgent: "агент не запущен",
+      firstMessage: "ждёт первого сообщения",
       agentState: {
         starting: "запускается",
         running: "работает",

@@ -511,7 +511,10 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     );
   await capture("full-role-limit", ".role-tab-limit", { scroll: true });
   await selectCompanionTerminal(fixture.dialogueTerminal);
-  const roleTitle = await requireView(".role-tab-title h5");
+  // ADE-266: the selected tab names the role on its header's line.
+  const roleTitle = await requireView(
+    '.role-tab-header .terminal-tab[aria-selected="true"] .terminal-tab-name',
+  );
   if (
     roleTitle.getAttribute("title") !== text(roleTitle) ||
     roleTitle.scrollWidth > roleTitle.clientWidth + 1
