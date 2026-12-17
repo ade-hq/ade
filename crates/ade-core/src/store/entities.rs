@@ -291,6 +291,9 @@ pub(super) fn apply_changes(
                 super::accounts::clear_preferences(connection, id)?
             }
             Change::PutProject(record) => put_project(connection, record)?,
+            Change::SnapshotAccountPlan(project) => {
+                super::account_plan::snapshot_default(connection, project)?
+            }
             Change::PutTaskPolicy(project, policy) => {
                 super::tasks::put_policy(connection, project, policy)?
             }

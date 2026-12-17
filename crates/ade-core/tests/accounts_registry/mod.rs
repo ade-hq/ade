@@ -996,17 +996,17 @@ fn selection_fixture() -> SelectionFixture {
     let db = fx.db();
     let (project_id, role_id) = project_and_role(&db);
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 0, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 0, NULL)",
         params![project_id, account_id(&other_client)],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 1, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 1, NULL)",
         params![project_id, account_id(&project)],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 2, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 2, NULL)",
         params![project_id, account_id(&role)],
     )
     .unwrap();
@@ -1181,7 +1181,7 @@ fn removal_rejects_a_live_binding_and_clears_project_and_role_preferences() {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 0, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 0, NULL)",
         params![project, id],
     )
     .unwrap();

@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 24;
+pub(super) const SCHEMA_VERSION: u64 = 25;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -289,6 +289,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v22(&transaction)?;
     install_v23(&transaction)?;
     install_v24(&transaction)?;
+    install_v25(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -390,6 +391,7 @@ fn migrate_transaction(
         21 => install_v22(&transaction)?,
         22 => install_v23(&transaction)?,
         23 => install_v24(&transaction)?,
+        24 => install_v25(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -572,6 +574,11 @@ fn install_v23(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v24(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v24.sql"))?;
+    Ok(())
+}
+
+fn install_v25(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v25.sql"))?;
     Ok(())
 }
 
@@ -828,6 +835,11 @@ mod tests {
                     row.extend([Value::Integer(0), Value::Null, Value::Null]);
                 }
             }
+            if table == "project_accounts" {
+                for row in &mut rows {
+                    row.extend([Value::Null, Value::Null]);
+                }
+            }
             rows
         });
         let normalize = |value: &Value| match value {
@@ -931,6 +943,207 @@ mod tests {
             backup.to_str()
         );
         check_foreign_keys(&reread.connection).unwrap();
+    }
+
+    #[test]
+    fn version_25_preserves_legacy_settings_and_snapshots_managed_plans() {
+        use crate::{
+            store::{
+                Change,
+                account_plan::{
+                    AccountOverflowEntry, AccountPlan, AccountPlanMode, OverflowMaximum,
+                },
+            },
+            wire::accounts::{AccountClient, AccountSignIn},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let state = &paths.dirs().state;
+        paths.ensure_private_dir(state).unwrap();
+        let db = state.join(DATABASE);
+        paths.create_private_file(&db).unwrap();
+        let legacy = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        super::task_store_fixture::legacy_schema(&legacy, 16);
+        for install in [
+            install_v17,
+            install_v18,
+            install_v19,
+            install_v20,
+            install_v21,
+            install_v22,
+            install_v23,
+            install_v24,
+        ] {
+            install(&legacy).unwrap();
+        }
+        legacy.pragma_update(None, "user_version", 24).unwrap();
+        for id in ["first", "second", "fallback"] {
+            legacy.execute(
+                "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical,
+                 home_file_id, home_location, home_origin, projection, sign_in, created_at, updated_at)
+                 VALUES (?1, 'codex', ?1, 'subscription', ?1, ?1, '11:3', 'ade', 'created', 'none', ?2, 1, 1)",
+                params![id, serde_json::to_string(&AccountSignIn::default()).unwrap()],
+            ).unwrap();
+        }
+        legacy.execute_batch(
+            "INSERT INTO projects (id,key,name,path,canonical_path,common_dir,common_dir_file_id,file_id,state,added_at,updated_at)
+             VALUES ('p','project','Project','/project','/project','/project/.git','11:2','11:1','ok',1,1);
+             INSERT INTO project_account_settings (project_id, auto_move, limit_share_percent)
+             VALUES ('p',1,30);
+             INSERT INTO project_accounts (project_id, account_id, position, spend_cap)
+             VALUES ('p','second',0,NULL),('p','first',1,'{\"amount_minor\":1250,\"currency\":\"USD\",\"period\":\"month\"}');
+             INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
+             VALUES ('r','p','worker','Worker','codex','never_started',1,1);
+             INSERT INTO role_accounts (role_id,client,account_id) VALUES ('r','codex','first');"
+        ).unwrap();
+        drop(legacy);
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(paths, &guard).unwrap();
+        assert_eq!(store.status().unwrap().schema_version, Some(25));
+        let backup = PathBuf::from(store.status().unwrap().last_backup.unwrap());
+        assert!(matches!(
+            verify_backup(&backup, Some(24)).unwrap(),
+            Verdict::Valid
+        ));
+        let original = store.project_accounts("p").unwrap();
+        assert_eq!(original.limit_share_percent, Some(30));
+        assert!(original.auto_move);
+        assert_eq!(
+            original
+                .allowed
+                .iter()
+                .map(|entry| entry.account_id.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+        assert_eq!(
+            original.allowed[1].spend_cap.as_ref().unwrap().amount_minor,
+            1250
+        );
+        assert_eq!(
+            store
+                .role_account("r", AccountClient::Codex)
+                .unwrap()
+                .as_deref(),
+            Some("first")
+        );
+
+        let draft = store.project_account_plan("p").unwrap();
+        assert_eq!(draft.mode, AccountPlanMode::Legacy);
+        assert_eq!(draft.revision, 0);
+        assert!(
+            draft
+                .plan
+                .allowed
+                .iter()
+                .all(|row| row.limit_share_percent.is_none())
+        );
+        let mut plan = draft.adoption_draft();
+        assert!(plan.allowed.iter().all(
+            |row| row.limit_share_percent == Some(30) && row.five_hour_share_percent.is_none()
+        ));
+        plan.allowed[0].limit_share_percent = None;
+        plan.allowed[0].five_hour_share_percent = Some(0);
+        plan.overflow.push(AccountOverflowEntry {
+            account_id: "fallback".into(),
+            client: Some(AccountClient::Codex),
+            maximum: Some(OverflowMaximum {
+                window: "codex.secondary".into(),
+                max_percent: 90,
+            }),
+        });
+        let mut phone = Store::open(paths, &guard).unwrap();
+        assert_eq!(phone.project_account_plan("p").unwrap(), draft);
+        let saved = store
+            .replace_account_plan("p", draft.revision, plan.clone())
+            .unwrap();
+        assert_eq!(saved.mode, AccountPlanMode::Managed);
+        assert_eq!(saved.plan, plan);
+        assert_eq!(saved.legacy_policy, Some(original.clone()));
+        assert!(matches!(
+            phone.replace_account_plan("p", draft.revision, AccountPlan::default()),
+            Err(StoreError::AccountPlanConflict { revision }) if revision == saved.revision
+        ));
+        assert!(matches!(
+            store.replace_project_accounts(&original),
+            Err(StoreError::ManagedAccountPlan)
+        ));
+        let mut invalid = plan.clone();
+        invalid.overflow[0].account_id = "first".into();
+        assert!(
+            store
+                .replace_account_plan("p", saved.revision, invalid)
+                .is_err()
+        );
+        let mut invalid = plan.clone();
+        invalid.allowed[0].five_hour_share_percent = Some(101);
+        assert!(
+            store
+                .replace_account_plan("p", saved.revision, invalid)
+                .is_err()
+        );
+        let mut invalid = plan.clone();
+        invalid.overflow[0].client = Some(AccountClient::ClaudeCode);
+        assert!(
+            store
+                .replace_account_plan("p", saved.revision, invalid)
+                .is_err()
+        );
+        assert_eq!(store.project_account_plan("p").unwrap(), saved);
+
+        let defaults = store.default_account_plan().unwrap();
+        assert!(defaults.plan.is_none());
+        let mut template = plan;
+        template.auto_move = false;
+        template.allowed[1].limit_share_percent = Some(50);
+        let defaults = store
+            .set_default_account_plan(defaults.revision, Some(template.clone()))
+            .unwrap();
+        let mut project = store.project("p").unwrap().unwrap();
+        project.id = "q".into();
+        project.key = "next-project".into();
+        project.common_dir = paths.canonicalize(root.path()).unwrap();
+        store
+            .apply(&[
+                Change::PutProject(&project),
+                Change::SnapshotAccountPlan("q"),
+            ])
+            .unwrap();
+        assert_eq!(store.project_account_plan("q").unwrap().plan, template);
+        assert_eq!(
+            store.project_account_plan("p").unwrap().plan.allowed[1].limit_share_percent,
+            Some(30)
+        );
+
+        store
+            .set_default_account_plan(defaults.revision, None)
+            .unwrap();
+        let mut removed = store.account("first").unwrap().unwrap();
+        let mut replacement = removed.clone();
+        replacement.account.id = "replacement".into();
+        removed.removed_at = Some(2);
+        store
+            .apply(&[
+                Change::PutAccount(&removed),
+                Change::ClearAccountPreferences("first"),
+                Change::PutAccount(&replacement),
+            ])
+            .unwrap();
+        assert!(store.account("first").unwrap().is_none());
+        assert!(store.account("replacement").unwrap().is_some());
+        assert_eq!(store.project_account_plan("q").unwrap().plan, template);
+        assert_eq!(store.project_account_plan("p").unwrap(), saved);
+
+        let empty = store
+            .replace_account_plan("p", saved.revision, AccountPlan::default())
+            .unwrap();
+        assert_eq!(empty.mode, AccountPlanMode::Managed);
+        assert_eq!(empty.plan, AccountPlan::default());
+        assert_eq!(empty.legacy_policy, Some(original));
+        assert_eq!(phone.project_account_plan("p").unwrap(), empty);
     }
 
     #[test]

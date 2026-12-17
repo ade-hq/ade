@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub(crate) mod account_import;
+pub mod account_plan;
 mod accounts;
 mod arguments;
 #[cfg(feature = "write-census")]
@@ -78,6 +79,10 @@ pub enum StoreError {
     InvalidData(&'static str),
     InvalidOperationId,
     OperationNotRunning(Uuid),
+    AccountPlanConflict {
+        revision: u64,
+    },
+    ManagedAccountPlan,
 }
 
 impl std::fmt::Display for StoreError {
@@ -94,6 +99,15 @@ impl std::fmt::Display for StoreError {
             Self::InvalidData(reason) => formatter.write_str(reason),
             Self::InvalidOperationId => formatter.write_str("operation id must be a UUIDv7"),
             Self::OperationNotRunning(id) => write!(formatter, "operation {id} is not running"),
+            Self::AccountPlanConflict { revision } => {
+                write!(
+                    formatter,
+                    "account plan changed; reload revision {revision}"
+                )
+            }
+            Self::ManagedAccountPlan => {
+                formatter.write_str("legacy write to a managed account plan")
+            }
         }
     }
 }
@@ -108,6 +122,7 @@ impl std::error::Error for StoreError {
             Self::Io(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::InvalidData(_) | Self::InvalidOperationId | Self::OperationNotRunning(_) => None,
+            Self::AccountPlanConflict { .. } | Self::ManagedAccountPlan => None,
         }
     }
 }
@@ -353,6 +368,7 @@ pub enum Change<'a> {
     PutAccount(&'a AccountRecord),
     ClearAccountPreferences(&'a str),
     PutProject(&'a ProjectRecord),
+    SnapshotAccountPlan(&'a str),
     RemoveProjectRoles {
         project_id: &'a str,
         at: Millis,

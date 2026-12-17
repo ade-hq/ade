@@ -237,7 +237,21 @@ impl Service {
         principal: &Principal,
         settings: &AccountProjectSettings,
     ) -> Result<AccountProjectResult> {
-        let saved = self.account_project(store, &settings.project_id)?.settings;
+        validate_project(store, &settings.project_id)?;
+        if store
+            .has_managed_account_plan(&settings.project_id)
+            .map_err(store_error)?
+        {
+            return Err(error(
+                ErrorCode::Conflict,
+                "This project requires an account-plan client",
+                false,
+                json!({"state": "managed_account_plan"}),
+            ));
+        }
+        let saved = store
+            .project_accounts(&settings.project_id)
+            .map_err(store_error)?;
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {

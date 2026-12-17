@@ -192,6 +192,9 @@ fn register_as(
             });
         }
         if let Some(record) = &registered {
+            if record.kind != crate::wire::projects::CreationKind::Folder {
+                changes.push(Change::SnapshotAccountPlan(&project.id));
+            }
             changes.push(Change::PutCreation(record));
         }
         commit(&mut store, request, &project.id, result, &changes)?

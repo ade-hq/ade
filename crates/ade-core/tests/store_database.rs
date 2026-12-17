@@ -21,7 +21,7 @@ const TABLES: [&str; 6] = [
     "backups",
 ];
 const SCHEMA: &str = include_str!("../src/store/schema.sql");
-const EXPECTED_SCHEMA_VERSION: u64 = 24;
+const EXPECTED_SCHEMA_VERSION: u64 = 25;
 const LAST_BACKUP_VERSION: i64 = EXPECTED_SCHEMA_VERSION as i64 - 1;
 
 struct Fixture {

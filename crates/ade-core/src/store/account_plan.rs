@@ -1,0 +1,422 @@
+//! Managed account plan storage. The lifecycle must enforce the plan before
+//! negotiated clients can activate it.
+
+use std::collections::HashSet;
+
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Store, StoreError,
+    entities::{from_text, optional_json, read_many, read_one, to_json},
+};
+use crate::wire::accounts::{AccountClient, AccountProjectEntry, AccountProjectSettings};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AccountPlanMode {
+    #[default]
+    Legacy,
+    Managed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPlanEntry {
+    #[serde(flatten)]
+    pub account: AccountProjectEntry,
+    pub limit_share_percent: Option<u8>,
+    pub five_hour_share_percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverflowMaximum {
+    /// The exact normalized name from the account's vendor window.
+    pub window: String,
+    pub max_percent: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountOverflowEntry {
+    pub account_id: String,
+    pub client: Option<AccountClient>,
+    pub maximum: Option<OverflowMaximum>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPlan {
+    pub auto_move: bool,
+    pub allowed: Vec<AccountPlanEntry>,
+    #[serde(default)]
+    pub overflow: Vec<AccountOverflowEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAccountPlan {
+    pub mode: AccountPlanMode,
+    pub revision: u64,
+    pub plan: AccountPlan,
+    pub legacy_share_percent: Option<u8>,
+    pub legacy_policy: Option<AccountProjectSettings>,
+}
+
+impl ProjectAccountPlan {
+    /// Seed a draft with the legacy order, cap and switching setting. The
+    /// editor can review both windows before committing the managed plan.
+    pub fn adoption_draft(&self) -> AccountPlan {
+        let mut plan = self.plan.clone();
+        if self.mode == AccountPlanMode::Legacy {
+            for entry in &mut plan.allowed {
+                entry.limit_share_percent = self.legacy_share_percent;
+            }
+        }
+        plan
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultAccountPlan {
+    pub revision: u64,
+    pub plan: Option<AccountPlan>,
+}
+
+impl Store {
+    pub fn project_account_plan(&self, project: &str) -> Result<ProjectAccountPlan, StoreError> {
+        let tx = self.connection.unchecked_transaction()?;
+        let saved = read_project(&tx, project)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    /// Call under the authorized project write fence after feature negotiation.
+    pub fn replace_account_plan(
+        &mut self,
+        project: &str,
+        expected_revision: u64,
+        mut plan: AccountPlan,
+    ) -> Result<ProjectAccountPlan, StoreError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = read_project(&tx, project)?;
+        require_revision(expected_revision, saved.revision)?;
+        validate(&tx, &mut plan, Some(&saved.plan))?;
+        if saved.mode == AccountPlanMode::Managed && plan == saved.plan {
+            tx.commit()?;
+            return Ok(saved);
+        }
+        let legacy = saved.legacy_policy.or_else(|| {
+            (saved.mode == AccountPlanMode::Legacy).then(|| AccountProjectSettings {
+                project_id: project.into(),
+                auto_move: saved.plan.auto_move,
+                limit_share_percent: saved.legacy_share_percent,
+                allowed: saved
+                    .plan
+                    .allowed
+                    .into_iter()
+                    .map(|entry| entry.account)
+                    .collect(),
+            })
+        });
+        write_project(&tx, project, &plan, legacy.as_ref())?;
+        let stored = read_project(&tx, project)?;
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    pub fn default_account_plan(&self) -> Result<DefaultAccountPlan, StoreError> {
+        read_default(&self.connection)
+    }
+
+    /// Call under the authorized owner settings write fence.
+    pub fn set_default_account_plan(
+        &mut self,
+        expected_revision: u64,
+        mut plan: Option<AccountPlan>,
+    ) -> Result<DefaultAccountPlan, StoreError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = read_default(&tx)?;
+        require_revision(expected_revision, saved.revision)?;
+        if let Some(plan) = &mut plan {
+            validate(&tx, plan, saved.plan.as_ref())?;
+        }
+        if plan != saved.plan {
+            tx.execute(
+                "UPDATE account_plan_default SET revision = revision + 1, plan = ?1 WHERE singleton = 1",
+                [plan.as_ref().map(to_json).transpose()?],
+            )?;
+        }
+        let stored = read_default(&tx)?;
+        tx.commit()?;
+        Ok(stored)
+    }
+}
+
+pub(super) fn is_managed(connection: &Connection, project: &str) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_account_settings WHERE project_id = ?1 AND plan_mode = 'managed')",
+        [project],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn read_primary(
+    connection: &Connection,
+    project: &str,
+) -> Result<Vec<AccountPlanEntry>, StoreError> {
+    read_many(
+        connection,
+        "SELECT p.account_id, p.spend_cap, a.client, p.limit_share_percent, p.five_hour_share_percent
+         FROM project_accounts p JOIN accounts a ON a.id = p.account_id WHERE p.project_id = ?1
+         ORDER BY p.position, p.account_id",
+        [project],
+        |row| {
+            Ok(AccountPlanEntry {
+                account: AccountProjectEntry {
+                    account_id: row.get("account_id")?,
+                    client: Some(from_text(row, "client")?),
+                    spend_cap: optional_json(row, "spend_cap")?,
+                },
+                limit_share_percent: row.get("limit_share_percent")?,
+                five_hour_share_percent: row.get("five_hour_share_percent")?,
+            })
+        },
+    )
+}
+
+fn read_project(connection: &Connection, project: &str) -> Result<ProjectAccountPlan, StoreError> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1 AND removed_at IS NULL)",
+        [project],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Err(StoreError::InvalidData("unknown project"));
+    }
+    let (managed, revision, auto_move, legacy_share_percent, legacy_policy) = read_one(
+        connection,
+        "SELECT plan_mode = 'managed', revision, auto_move, limit_share_percent, legacy_policy
+         FROM project_account_settings WHERE project_id = ?1",
+        [project],
+        |row| {
+            Ok((
+                row.get::<_, bool>(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                optional_json(row, "legacy_policy")?,
+            ))
+        },
+    )?
+    .unwrap_or_default();
+    let overflow = read_many(
+        connection,
+        "SELECT p.account_id, a.client, p.max_percent, p.window
+         FROM project_account_overflow p JOIN accounts a ON a.id = p.account_id
+         WHERE p.project_id = ?1 ORDER BY p.position, p.account_id",
+        [project],
+        |row| {
+            let maximum = match row.get("max_percent")? {
+                Some(max_percent) => Some(OverflowMaximum {
+                    max_percent,
+                    window: row.get("window")?,
+                }),
+                None => None,
+            };
+            Ok(AccountOverflowEntry {
+                account_id: row.get("account_id")?,
+                client: Some(from_text(row, "client")?),
+                maximum,
+            })
+        },
+    )?;
+    Ok(ProjectAccountPlan {
+        mode: if managed {
+            AccountPlanMode::Managed
+        } else {
+            AccountPlanMode::Legacy
+        },
+        revision,
+        plan: AccountPlan {
+            auto_move,
+            allowed: read_primary(connection, project)?,
+            overflow,
+        },
+        legacy_share_percent,
+        legacy_policy,
+    })
+}
+
+fn read_default(connection: &Connection) -> Result<DefaultAccountPlan, StoreError> {
+    read_one(
+        connection,
+        "SELECT revision, plan FROM account_plan_default WHERE singleton = 1",
+        [],
+        |row| {
+            Ok(DefaultAccountPlan {
+                revision: row.get(0)?,
+                plan: optional_json(row, "plan")?,
+            })
+        },
+    )?
+    .ok_or(StoreError::InvalidData(
+        "missing default account plan settings",
+    ))
+}
+
+fn require_revision(expected: u64, revision: u64) -> Result<(), StoreError> {
+    if expected != revision {
+        return Err(StoreError::AccountPlanConflict { revision });
+    }
+    Ok(())
+}
+
+fn validate(
+    connection: &Connection,
+    plan: &mut AccountPlan,
+    saved: Option<&AccountPlan>,
+) -> Result<(), StoreError> {
+    let retained: HashSet<&str> = saved
+        .into_iter()
+        .flat_map(|plan| {
+            plan.allowed
+                .iter()
+                .map(|entry| entry.account.account_id.as_str())
+                .chain(plan.overflow.iter().map(|entry| entry.account_id.as_str()))
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    for entry in &mut plan.allowed {
+        check_percent(entry.limit_share_percent)?;
+        check_percent(entry.five_hour_share_percent)?;
+        entry.account.client = Some(validate_account(
+            connection,
+            &mut seen,
+            &retained,
+            &entry.account.account_id,
+            entry.account.client,
+        )?);
+    }
+    for entry in &mut plan.overflow {
+        if let Some(maximum) = &entry.maximum {
+            check_percent(Some(maximum.max_percent))?;
+            if maximum.window.is_empty()
+                || maximum.window.trim() != maximum.window
+                || maximum.window.chars().any(char::is_control)
+            {
+                return Err(StoreError::InvalidData("invalid overflow window"));
+            }
+        }
+        entry.client = Some(validate_account(
+            connection,
+            &mut seen,
+            &retained,
+            &entry.account_id,
+            entry.client,
+        )?);
+    }
+    Ok(())
+}
+
+fn check_percent(percent: Option<u8>) -> Result<(), StoreError> {
+    if percent.is_some_and(|percent| percent > 100) {
+        return Err(StoreError::InvalidData(
+            "account plan percentage must be between 0 and 100",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_account<'a>(
+    connection: &Connection,
+    seen: &mut HashSet<&'a str>,
+    retained: &HashSet<&str>,
+    id: &'a str,
+    expected_client: Option<AccountClient>,
+) -> Result<AccountClient, StoreError> {
+    if !seen.insert(id) {
+        return Err(StoreError::InvalidData("duplicate account in plan"));
+    }
+    let (client, removed) = read_one(
+        connection,
+        "SELECT client, removed_at IS NOT NULL FROM accounts WHERE id = ?1",
+        [id],
+        |row| Ok((from_text(row, "client")?, row.get::<_, bool>(1)?)),
+    )?
+    .ok_or(StoreError::InvalidData("unknown account in plan"))?;
+    if removed && !retained.contains(id) {
+        return Err(StoreError::InvalidData("removed account in plan"));
+    }
+    if expected_client.is_some_and(|expected| expected != client) {
+        return Err(StoreError::InvalidData("account plan client mismatch"));
+    }
+    Ok(client)
+}
+
+fn write_project(
+    connection: &Connection,
+    project: &str,
+    plan: &AccountPlan,
+    legacy: Option<&AccountProjectSettings>,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO project_account_settings (project_id, auto_move, plan_mode, revision, legacy_policy)
+         VALUES (?1, ?2, 'managed', 1, ?3)
+         ON CONFLICT (project_id) DO UPDATE SET auto_move = excluded.auto_move,
+         plan_mode = 'managed', revision = revision + 1, legacy_policy = excluded.legacy_policy",
+        params![project, plan.auto_move, legacy.map(to_json).transpose()?],
+    )?;
+    replace_primary(
+        connection,
+        project,
+        plan.allowed.iter().map(|entry| {
+            (
+                &entry.account,
+                entry.limit_share_percent,
+                entry.five_hour_share_percent,
+            )
+        }),
+    )?;
+    connection.execute(
+        "DELETE FROM project_account_overflow WHERE project_id = ?1",
+        [project],
+    )?;
+    for (position, entry) in (0_i64..).zip(&plan.overflow) {
+        connection.execute(
+            "INSERT INTO project_account_overflow (project_id, account_id, position, max_percent, window)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project, entry.account_id, position,
+                entry.maximum.as_ref().map(|maximum| maximum.max_percent),
+                entry.maximum.as_ref().map(|maximum| &maximum.window)],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn replace_primary<'a>(
+    connection: &Connection,
+    project: &str,
+    entries: impl Iterator<Item = (&'a AccountProjectEntry, Option<u8>, Option<u8>)>,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM project_accounts WHERE project_id = ?1",
+        [project],
+    )?;
+    for (position, (entry, weekly, five_hour)) in (0_i64..).zip(entries) {
+        connection.execute(
+            "INSERT INTO project_accounts
+             (project_id, account_id, position, spend_cap, limit_share_percent, five_hour_share_percent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![project, entry.account_id, position,
+                entry.spend_cap.as_ref().map(to_json).transpose()?, weekly, five_hour],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn snapshot_default(connection: &Connection, project: &str) -> Result<(), StoreError> {
+    if let Some(plan) = read_default(connection)?.plan {
+        write_project(connection, project, &plan, None)?;
+    }
+    Ok(())
+}

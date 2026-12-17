@@ -324,7 +324,7 @@ On both create and respawn, the core checks each binding separately. An unusable
 
 - Role: S2's role record keeps a saved account per client (`role_accounts`, section 7). An explicit role start or restart saves the chosen account for its client. A completed move also updates it (5.4), so the next start without an explicit choice uses the saved account.
 - Subscription: `Account.limit_ceiling_percent` is the maximum share of that subscription's limit ADE may use across projects. It accepts a whole number from 0 through 100, or `null` for no ceiling (the default). Owners set it with `account.update`. An omitted field leaves the ceiling as it was, and `null` clears it. A non-null ceiling requires a subscription. Changing the account to another kind clears its ceiling.
-- Project: `AccountProjectSettings` holds `auto_move` (5.1), `limit_share_percent`, and `allowed`, an ordered list of entries with `account_id` and `spend_cap`.
+- Legacy project policy: `AccountProjectSettings` holds `auto_move` (5.1), `limit_share_percent`, and `allowed`, an ordered list of entries with `account_id` and `spend_cap`.
   - The first allowed account of a client is the project's preferred account for rule 3 of 3.1.
   - The list is authoritative for automatic moves: they take targets from it and from nowhere else (5.3).
   - An empty list means no project preference or automatic move target. A launch continues to rule 4 when rules 1 and 2 name no account.
@@ -332,6 +332,10 @@ On both create and respawn, the core checks each binding separately. An unusable
   - `limit_share_percent` is the share of each subscription's limit this project may use. It accepts a whole number from 0 through 100, or `null` for all limits (the default). Omitting it on replacement has the same meaning as `null`. Projects can share a subscription and work in parallel, subject to the subscription ceiling and each project's own share (4.4).
   - `spend_cap` (`AccountSpendCap`: amount in minor units, ISO 4217 currency, period) is stored for S4, whose spend ledger will enforce it. Until then a cap bounds nothing, and no move lands on a metered or unknown-overage account (5.1).
   - `auto_move` defaults to `false`. Setting it to `true` enables moves onto verified non-metered targets after a verified limit prompt (5.1).
+
+Schema v25 adds managed plan storage under the [Account plan contract](account-plan.md#storage-and-compatibility). Each primary entry adds nullable weekly and five-hour shares. Overflow entries have a separate order and can carry an account-wide maximum for one normalized vendor window. The mode and revision cover both lists. Adoption preserves the legacy policy for rollback and leaves existing role preferences intact. A legacy write to a managed project returns a conflict. Removed account IDs stay in managed lists until edited.
+
+The optional global template is copied in the registration transaction when project creation initializes a repository or clones a new checkout. Adding an existing folder, restoring or relocating a project, and setting up a sandbox keep their own policies. The storage slice leaves managed edits and template configuration behind the core boundary until the negotiated interface and enforcement are available.
 
 ADE stores, shows and enforces the subscription ceiling and the project share (4.4): it refuses starts and stops running sessions at the end of their turn. Team shares will join them as another gate of 4.4.
 
