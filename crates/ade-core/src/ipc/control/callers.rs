@@ -365,6 +365,17 @@ pub(in crate::ipc) fn local(
 }
 
 impl Binding {
+    pub(in crate::ipc) fn admits_compaction(
+        &self,
+        args: &crate::wire::control::CompactionContextArgs,
+    ) -> bool {
+        self.generation
+            .as_ref()
+            .is_some_and(|(terminal, generation)| {
+                terminal == &args.terminal_id && *generation == args.generation
+            })
+    }
+
     pub(in crate::ipc) fn caller(
         &self,
         service: &Service,

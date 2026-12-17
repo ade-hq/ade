@@ -496,11 +496,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     role: (roleId) => store.roles().find((role) => role.id === roleId)?.control,
     roleTitle: (roleId) =>
       store.roles().find((role) => role.id === roleId)?.title,
-    async setRoleSet(roleId, set) {
-      await live().request(
-        "role.set_control",
-        { role_id: roleId, set },
-        ({ role }) => store.rememberRole(role),
+    localRoleSettings: () => client?.welcome.principal.kind === "owner",
+    standingRole: (roleId) =>
+      !!store.roles().find((role) => role.id === roleId)?.standing,
+    async setRoleControl(args) {
+      await live().request("role.set_control", args, ({ role }) =>
+        store.rememberRole(role),
       );
     },
     recovery: (roleId) =>

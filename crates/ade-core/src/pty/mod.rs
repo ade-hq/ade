@@ -388,6 +388,123 @@ impl Manager {
         ReportOutcome::Accepted
     }
 
+    pub(crate) fn compaction_context(
+        &self,
+        service: &Service,
+        args: &crate::wire::control::CompactionContextArgs,
+    ) -> Result<crate::wire::control::CompactionContextResult> {
+        use crate::{
+            claude::compaction,
+            wire::control::{
+                COMPACTION_OP, CompactionContextResult, CompactionEvent, CompactionStatus,
+            },
+        };
+        let refused = || {
+            error(
+                ErrorCode::PermissionDenied,
+                "The Claude compaction hook is unavailable",
+                false,
+                json!({"op": COMPACTION_OP, "reason": "outside_scope"}),
+            )
+        };
+        let (event, fields) = match (args.event, args.trigger, args.source) {
+            (CompactionEvent::PreCompact, Some(trigger), None) => (
+                "PreCompact",
+                json!({"trigger": trigger, "session_id": args.session_id}),
+            ),
+            (CompactionEvent::SessionStart, None, Some(source)) => (
+                "SessionStart",
+                json!({"source": source, "session_id": args.session_id}),
+            ),
+            _ => {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "Invalid Claude compaction event",
+                    false,
+                    json!({"pointer": "/args/event"}),
+                ));
+            }
+        };
+        let session = self.get(&args.terminal_id).ok_or_else(refused)?;
+        let _lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let process = session
+            .running()
+            .filter(|process| process.generation == args.generation)
+            .ok_or_else(refused)?;
+        let store = service.store_handle().ok_or_else(internal)?;
+        let mut store = store.lock().expect("store poisoned");
+        let row = store
+            .terminal(&args.terminal_id)
+            .map_err(|_| internal())?
+            .filter(|row| row.state == State::Running && row.generation == args.generation)
+            .ok_or_else(refused)?;
+        let mut state = store
+            .claude_generation(&row.id, row.generation)
+            .map_err(|_| internal())?
+            .filter(|state| {
+                state.compaction_hooks
+                    && state.binding.client == AccountClient::ClaudeCode
+                    && state.binding.session.verification == AdapterVerification::Verified
+                    && state.binding.session.id.as_deref() == Some(args.session_id.as_str())
+            })
+            .ok_or_else(refused)?;
+        let role = store
+            .role(&state.binding.role_id)
+            .map_err(|_| internal())?
+            .filter(|role| role.terminal_id.as_ref() == Some(&row.id))
+            .ok_or_else(refused)?;
+        let control = role
+            .control
+            .as_ref()
+            .filter(|control| {
+                control.idle_compaction && compaction::standing(control, role.standing.is_some())
+            })
+            .ok_or_else(refused)?;
+        let report = ReportArgs {
+            terminal_id: row.id.clone(),
+            generation: row.generation,
+            source: AdapterReportSource::ClaudeHook,
+            event: Some(event.into()),
+            payload_bytes: fields.to_string().len() as u64,
+            payload: fields.as_object().expect("hook fields").clone(),
+            truncated: false,
+            host: None,
+        };
+        let at = now();
+        if !state.report(&report, at) {
+            return Err(refused());
+        }
+        if args.event == CompactionEvent::PreCompact {
+            store.save_claude(&row.id, &state).map_err(|_| internal())?;
+            service.trace("compaction.keep.prepared");
+            return Ok(CompactionContextResult {
+                status: CompactionStatus::Prepared,
+                text: Some(compaction::KEEP.into()),
+            });
+        }
+        let project = store
+            .project(&role.project_id)
+            .map_err(|_| internal())?
+            .filter(|project| project.removed_at.is_none())
+            .ok_or_else(refused)?;
+        let settings = store
+            .compaction_settings(&role.project_id)
+            .map_err(|_| internal())?;
+        state.compaction_observed_at = Some(at);
+        state.compaction_reread = None;
+        store.save_claude(&row.id, &state).map_err(|_| internal())?;
+        let result = compaction::reread(project.canonical_path.as_path(), &settings, control);
+        state.compaction_reread = Some(result.status);
+        store.save_claude(&row.id, &state).map_err(|_| internal())?;
+        process.adapter_dirty.store(true, Ordering::Release);
+        service.trace(match result.status {
+            CompactionStatus::Prepared => "compaction.reread.prepared",
+            CompactionStatus::Partial => "compaction.reread.partial",
+            CompactionStatus::Unavailable => "compaction.reread.unavailable",
+        });
+        Ok(result)
+    }
+
     fn observe_claude_report(
         service: &Service,
         store: &mut Store,
@@ -431,7 +548,9 @@ impl Manager {
         }
         if state != before {
             store.save_claude(&report.terminal_id, &state)?;
-            if state.binding != before.binding {
+            if state.binding != before.binding
+                || state.context_used_percent != before.context_used_percent
+            {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
         }
@@ -539,6 +658,19 @@ impl Manager {
                 .as_ref()
                 .and_then(launch_state::exited)
         };
+        if role.client == AccountClient::ClaudeCode
+            && let Ok(Some(state)) = store.claude_generation(id, row.generation)
+            && state.binding.session.verification == AdapterVerification::Verified
+            && (state.context_used_percent.is_some() || state.compaction_observed_at.is_some())
+        {
+            control.compaction = Some(crate::wire::control::CompactionEvidence {
+                context_used_percent: state.context_used_percent,
+                observed_at: state
+                    .compaction_observed_at
+                    .map(crate::supervisor::timestamp),
+                reread: state.compaction_reread,
+            });
+        }
     }
 
     fn live_handover(&self, role: &mut crate::wire::agents::AdapterRole) {

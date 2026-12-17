@@ -6,7 +6,11 @@ import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { createAction, ErrorMessage } from "../core/parts";
 import { useControlActions } from "../core/ApprovalRows";
-import { ProjectConsents, ProjectMode } from "../core/ProjectControl";
+import {
+  ProjectCompaction,
+  ProjectConsents,
+  ProjectMode,
+} from "../core/ProjectControl";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { showPlaceholderControls } from "../shell/placeholder-controls";
@@ -136,6 +140,9 @@ export function SettingsTab(props: {
         {(actions) => (
           <ProjectMode project={props.project} actions={actions()} />
         )}
+      </Show>
+      <Show when={props.core && control()?.localRoleSettings()}>
+        <ProjectCompaction projectId={props.project.id} core={props.core!} />
       </Show>
       {/* S3-T6: the merge policy, on the core and on demo data alike. */}
       <MergePolicySettings projectId={props.project.id} open={props.open} />

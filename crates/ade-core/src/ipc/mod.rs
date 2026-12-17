@@ -746,6 +746,9 @@ pub(crate) async fn connection(
     if features.control {
         service.hub.enable_control(id);
     }
+    if principal.kind == PrincipalKind::Owner {
+        service.hub.enable_local_owner(id);
+    }
     if features.tasks {
         service.hub.enable_tasks(id);
     }

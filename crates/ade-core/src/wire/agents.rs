@@ -215,6 +215,17 @@ pub struct AdapterRole {
     pub recovery: Option<RoleRecovery>,
 }
 
+impl AdapterRole {
+    pub(crate) fn filter_control(&mut self, control: bool, local_owner: bool) {
+        if !control {
+            self.control = None;
+        } else if !local_owner && let Some(control) = &mut self.control {
+            control.restart_path = None;
+            control.corrections_path = None;
+        }
+    }
+}
+
 wire_enum!(RecoveryAuthority {
     None,
     Ade,

@@ -13,6 +13,7 @@ use super::{
 };
 
 pub const FEATURE: &str = "control";
+pub(crate) const COMPACTION_OP: &str = "adapter.compaction_context";
 
 pub(crate) const PHONE_OPS: &[&str] = &[
     "control.approval.list",
@@ -205,6 +206,23 @@ wire_struct!(ControlRole {
     started_by: ControlStartedBy,
     keep: Option<ControlKeep>,
     launch: Option<ControlLaunch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    idle_compaction: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restart_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corrections_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compaction: Option<CompactionEvidence>,
+});
+
+wire_struct!(CompactionEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_used_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reread: Option<CompactionStatus>,
 });
 
 impl ControlRole {
@@ -214,6 +232,10 @@ impl ControlRole {
             started_by: ControlStartedBy::Owner,
             keep: None,
             launch: None,
+            idle_compaction: false,
+            restart_path: None,
+            corrections_path: None,
+            compaction: None,
         }
     }
 }
@@ -366,7 +388,41 @@ wire_struct!(SessionUpdated {
 });
 wire_struct!(SetControlArgs {
     role_id: Uuid7,
-    set: ControlSet
+    #[serde(skip_serializing_if = "Option::is_none")]
+    set: Option<ControlSet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_compaction: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    corrections_path: Option<String>,
+});
+wire_enum!(CompactionStatus {
+    Prepared,
+    Partial,
+    Unavailable
+});
+wire_enum!(CompactionTrigger { Auto, Manual });
+wire_enum!(CompactionSource { Compact });
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompactionEvent {
+    PreCompact,
+    SessionStart,
+}
+wire_struct!(CompactionContextArgs {
+    terminal_id: Uuid7,
+    generation: u64,
+    session_id: String,
+    event: CompactionEvent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger: Option<CompactionTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<CompactionSource>,
+});
+wire_struct!(CompactionContextResult {
+    status: CompactionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 });
 wire_struct!(RoleResult { role: AdapterRole });
 wire_struct!(KeepArgs {
@@ -456,8 +512,37 @@ pub(crate) fn strip_result(result: &mut super::JsonObject) {
     }
 }
 
-pub(crate) fn strip_operation(operation: &mut super::common::Operation) {
+pub(crate) fn filter_operation(
+    operation: &mut super::common::Operation,
+    control: bool,
+    local_owner: bool,
+) {
     if let super::common::OperationOutcome::Succeeded { result } = &mut operation.outcome {
-        strip_result(result);
+        if !control {
+            strip_result(result);
+        } else if !local_owner {
+            strip_compaction_paths(result);
+        }
+    }
+}
+
+pub(crate) fn strip_compaction_paths(result: &mut super::JsonObject) {
+    fn redact(role: &mut serde_json::Value) {
+        if let Some(control) = role
+            .get_mut("control")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            control.remove("restart_path");
+            control.remove("corrections_path");
+        }
+    }
+    if let Some(role) = result.get_mut("role") {
+        redact(role);
+    }
+    if let Some(roles) = result
+        .get_mut("roles")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        roles.iter_mut().for_each(redact);
     }
 }

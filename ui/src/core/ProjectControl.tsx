@@ -10,7 +10,11 @@ import {
   onSettled,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
-import type { ControlActions, Project } from "../data/projects-source";
+import type {
+  ControlActions,
+  CoreActions,
+  Project,
+} from "../data/projects-source";
 import type {
   Common_AdapterAgentMode,
   Common_ControlConsent,
@@ -19,10 +23,150 @@ import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
-import { ErrorMessage } from "./parts";
+import { createAction, ErrorMessage } from "./parts";
 import "./control.css";
 
 const text = strings.control;
+
+const compactionSettings = [
+  "compaction_records_directory",
+  "compaction_rule_paths",
+  "compaction_decisions_path",
+] as const;
+
+export function ProjectCompaction(props: {
+  projectId: string;
+  core: CoreActions;
+}) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <details
+      class="settings-section"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>{text.role.rereadAfterCompaction}</summary>
+      <Show when={open()}>
+        <For each={compactionSettings}>
+          {(id) => (
+            <CompactionSetting
+              id={id}
+              core={props.core}
+              projectId={props.projectId}
+            />
+          )}
+        </For>
+      </Show>
+    </details>
+  );
+}
+
+function CompactionSetting(props: {
+  id: (typeof compactionSettings)[number];
+  projectId: string;
+  core: CoreActions;
+}) {
+  const id = createUniqueId();
+  const action = createAction(props.core);
+  const notice = useNotice();
+  const [value, setValue] = createSignal<string | undefined>(undefined);
+  const list = () => props.id === "compaction_rule_paths";
+  const update = (value: unknown) => {
+    setValue(
+      Array.isArray(value)
+        ? value
+            .filter((path): path is string => typeof path === "string")
+            .join("\n")
+        : typeof value === "string"
+          ? value
+          : "",
+    );
+  };
+  const read = () =>
+    action.run(async () => {
+      const result = await props.core
+        .terminalClient()
+        ?.request("settings.get", {
+          id: props.id,
+          project_id: props.projectId,
+        });
+      if (result) update(result.value);
+    });
+  onSettled(() => {
+    void read();
+  });
+  const save = () =>
+    action.run(async () => {
+      const edited = value()?.trim() ?? "";
+      const result = await props.core
+        .terminalClient()
+        ?.request("settings.set", {
+          id: props.id,
+          project_id: props.projectId,
+          value: list()
+            ? edited
+                .split("\n")
+                .map((path) => path.trim())
+                .filter(Boolean)
+            : edited || null,
+        });
+      if (result) {
+        update(result.value);
+        notice.say(text.role.rereadSaved);
+      }
+    });
+  return (
+    <form
+      class="core-form compaction-project-field"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <label for={id}>{settingText(props.id, "label")}</label>
+      <span class="muted" id={`${id}-hint`}>
+        {settingText(props.id, "description")}
+      </span>
+      <Show
+        when={value() !== undefined}
+        fallback={
+          <button
+            type="button"
+            disabled={action.running()}
+            onClick={() => void read()}
+          >
+            {text.consents.retry}
+          </button>
+        }
+      >
+        <Show
+          when={list()}
+          fallback={
+            <input
+              id={id}
+              type="text"
+              aria-describedby={`${id}-hint`}
+              value={value() ?? ""}
+              onInput={(event) => setValue(event.currentTarget.value)}
+            />
+          }
+        >
+          <textarea
+            id={id}
+            aria-describedby={`${id}-hint`}
+            value={value() ?? ""}
+            onInput={(event) => setValue(event.currentTarget.value)}
+          />
+        </Show>
+        <button type="submit" disabled={action.running()}>
+          {text.role.save}
+        </button>
+      </Show>
+      <Show when={action.error()}>
+        {(failure) => <ErrorMessage error={failure()} />}
+      </Show>
+    </form>
+  );
+}
 
 /** «Режим проекта»: «Один агент» or «Команда». */
 export function ProjectMode(props: {

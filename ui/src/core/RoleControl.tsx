@@ -45,6 +45,10 @@ export function RoleControlLine(props: {
   id?: string;
 }) {
   const actions = useControlActions();
+  const contextUsage = () => {
+    const percent = props.control.compaction?.context_used_percent;
+    return percent === undefined ? undefined : text.contextUsed(percent);
+  };
   const started = () => {
     const by = props.control.started_by;
     if (by.kind === "owner") return text.startedBy.owner;
@@ -65,6 +69,7 @@ export function RoleControlLine(props: {
       <Show when={props.control.keep}>
         {(keep) => <span>{text.keep(keep().until)}</span>}
       </Show>
+      <Show when={contextUsage()}>{(label) => <span>{label()}</span>}</Show>
     </span>
   );
 }
@@ -114,13 +119,20 @@ export function RoleSetForm(props: {
   roleId: string;
   projectId: string;
   title: string;
-  current: Common_ControlSet;
+  current: Common_ControlRole;
   onClose: () => void;
 }) {
   const actions = useControlActions();
   const notice = useNotice();
   const fieldId = createUniqueId();
-  const [choice, setChoice] = createSignal<Common_ControlSet>(props.current);
+  const [choice, setChoice] = createSignal(props.current.set);
+  const [reread, setReread] = createSignal(
+    props.current.idle_compaction ?? false,
+  );
+  const [restart, setRestart] = createSignal(props.current.restart_path ?? "");
+  const [corrections, setCorrections] = createSignal(
+    props.current.corrections_path ?? "",
+  );
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let form: HTMLFormElement | undefined;
@@ -135,18 +147,47 @@ export function RoleSetForm(props: {
           : true,
     );
   };
+  const eligible = () =>
+    (choice() !== "worker" && choice() !== "reviewer") ||
+    actions()?.standingRole(props.roleId);
   const save = async () => {
     const control = actions();
     if (!control) return;
-    if (choice() === props.current) {
+    const setChanged = choice() !== props.current.set;
+    const rereadChanged =
+      eligible() && reread() !== !!props.current.idle_compaction;
+    const restartChanged =
+      eligible() &&
+      reread() &&
+      restart() !== (props.current.restart_path ?? "");
+    const correctionsChanged =
+      eligible() &&
+      reread() &&
+      corrections() !== (props.current.corrections_path ?? "");
+    if (
+      !setChanged &&
+      !rereadChanged &&
+      !restartChanged &&
+      !correctionsChanged
+    ) {
       props.onClose();
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      await control.setRoleSet(props.roleId, choice());
-      notice.say(text.setChanged(props.title, strings.control.sets[choice()]));
+      await control.setRoleControl({
+        role_id: props.roleId,
+        ...(setChanged && { set: choice() }),
+        ...(rereadChanged && { idle_compaction: reread() }),
+        ...(restartChanged && { restart_path: restart() }),
+        ...(correctionsChanged && { corrections_path: corrections() }),
+      });
+      notice.say(
+        setChanged
+          ? text.setChanged(props.title, strings.control.sets[choice()])
+          : text.rereadSaved,
+      );
       props.onClose();
     } catch (cause) {
       setError({ cause });
@@ -194,6 +235,38 @@ export function RoleSetForm(props: {
           onChange={setChoice}
         />
       </div>
+      <Show when={actions()?.localRoleSettings()}>
+        <label class="role-reread-toggle">
+          <input
+            type="checkbox"
+            checked={!!eligible() && reread()}
+            disabled={!eligible() || busy()}
+            onChange={(event) => setReread(event.currentTarget.checked)}
+          />
+          <span>{text.rereadAfterCompaction}</span>
+        </label>
+        <Show when={eligible() && reread()}>
+          <label class="single-agent-field">
+            <span>{text.restartPath}</span>
+            <input
+              type="text"
+              value={restart()}
+              required
+              onInput={(event) => setRestart(event.currentTarget.value)}
+            />
+          </label>
+          <label class="single-agent-field">
+            <span>{text.correctionsPath}</span>
+            <input
+              type="text"
+              value={corrections()}
+              required
+              onInput={(event) => setCorrections(event.currentTarget.value)}
+            />
+          </label>
+          <p class="role-reread-hint">{text.rereadHint}</p>
+        </Show>
+      </Show>
       <div class="approval-actions">
         <button type="submit" class="primary" disabled={busy()}>
           {text.save}

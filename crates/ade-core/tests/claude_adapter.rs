@@ -764,3 +764,495 @@ fn a_write_after_confirmed_idle_blocks_the_idle_stop() {
     assert!(state.confirmed_idle(Some(NOW)));
     assert!(!state.confirmed_idle(Some(NOW + 6001)));
 }
+
+mod compaction {
+    use std::{
+        io::Write,
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+            mpsc::channel,
+        },
+        time::Duration,
+    };
+
+    use ade_core::store::Store;
+    use ade_platform::{
+        BaseEnvironment, BoxFuture, EndpointAddress, InstanceGuard, IpcConnection, IpcListener,
+        IpcStream, LocalIpc, PlatformError, ShellInfo, Shells,
+        fake::{self, Event, FakeConfig},
+    };
+    use rusqlite::{Connection, params};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::service_helpers::{Core, hello};
+
+    // The fake endpoint connects as the fixture process by default. Substitute the
+    // actual fake Claude child's pid for the next connection, then use the real
+    // dispatcher and containment lookup.
+    struct PeerEndpoint {
+        delegate: Arc<dyn LocalIpc>,
+        next_pid: Arc<AtomicU32>,
+    }
+
+    struct PeerListener {
+        delegate: Box<dyn IpcListener>,
+        next_pid: Arc<AtomicU32>,
+    }
+
+    struct FixtureShells {
+        delegate: Arc<dyn Shells>,
+        bin: std::path::PathBuf,
+    }
+
+    impl Shells for FixtureShells {
+        fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+            let mut base = self.delegate.base_environment(refresh)?;
+            base.env.set("PATH", &self.bin);
+            Ok(base)
+        }
+
+        fn resolve_program(
+            &self,
+            name: &OsStr,
+            env: &Environment,
+        ) -> Result<std::path::PathBuf, PlatformError> {
+            self.delegate.resolve_program(name, env)
+        }
+
+        fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+            self.delegate.default_shell()
+        }
+
+        fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+            self.delegate.available()
+        }
+    }
+
+    impl LocalIpc for PeerEndpoint {
+        fn address(&self) -> Result<EndpointAddress, PlatformError> {
+            self.delegate.address()
+        }
+
+        fn bind(&self, guard: &InstanceGuard) -> Result<Box<dyn IpcListener>, PlatformError> {
+            Ok(Box::new(PeerListener {
+                delegate: self.delegate.bind(guard)?,
+                next_pid: self.next_pid.clone(),
+            }))
+        }
+
+        fn connect(
+            &self,
+            timeout: Duration,
+        ) -> BoxFuture<'_, Result<IpcConnection, PlatformError>> {
+            self.delegate.connect(timeout)
+        }
+    }
+
+    impl IpcListener for PeerListener {
+        fn accept(&mut self) -> BoxFuture<'_, Result<IpcConnection, PlatformError>> {
+            Box::pin(async {
+                let mut connection = self.delegate.accept().await?;
+                let pid = self.next_pid.swap(0, Ordering::SeqCst);
+                if pid != 0 {
+                    connection.peer.pid = Some(pid);
+                }
+                Ok(connection)
+            })
+        }
+    }
+
+    fn connect(core: &Core, features: Value) -> (Box<dyn IpcStream>, Value) {
+        let mut stream = core.connect();
+        let mut greeting = hello();
+        greeting["features"] = features;
+        greeting["auth"] = json!({"scheme":"peer"});
+        core.write(&mut *stream, &greeting);
+        let welcome = core.read(&mut *stream);
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        (stream, welcome)
+    }
+
+    fn ok(response: Value) -> Value {
+        assert_eq!(response["ok"], true, "{response}");
+        response["result"].clone()
+    }
+
+    fn args(terminal: &Value, event: &str, fields: Value) -> Value {
+        let mut args = json!({
+            "terminal_id": terminal["id"],
+            "generation": terminal["generation"],
+            "session_id": terminal["agent"]["session"]["id"],
+            "event": event,
+        });
+        args.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        args
+    }
+
+    #[test]
+    fn compaction_round_trip_is_generation_bound_and_writes_no_input() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
+        let owner_client = machine.another_instance();
+        let next_pid = Arc::new(AtomicU32::new(0));
+        platform.ipc = Arc::new(PeerEndpoint {
+            delegate: platform.ipc.clone(),
+            next_pid: next_pid.clone(),
+        });
+        let checkout = platform.paths.projects_root_default().join("compaction");
+        let git = checkout.join(".git");
+        fs::create_dir_all(&git).unwrap();
+        let checkout = checkout.canonicalize().unwrap();
+        let home = platform.paths.home().join(".claude");
+        fs::create_dir_all(home.join("projects/fixture")).unwrap();
+        let program = platform.paths.home().join("bin/claude");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "").unwrap();
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            bin: program.parent().unwrap().to_owned(),
+        });
+        let (pid_tx, pids) = channel();
+        let (input_tx, input) = channel();
+        let status_home = home.clone();
+        machine.register_program(
+            &program,
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process.write_out(b"2.1.345 (Claude Code)\n").unwrap();
+                } else if args == ["auth", "status"] {
+                    process
+                        .write_out(
+                            json!({
+                                "configDirectory":status_home,"authMethod":"claude.ai",
+                            })
+                            .to_string()
+                            .as_bytes(),
+                        )
+                        .unwrap();
+                } else {
+                    pid_tx.send(process.pid()).unwrap();
+                    loop {
+                        match process.next_event(true, Duration::from_millis(100)) {
+                            Ok(Event::Input(bytes)) => input_tx.send(bytes).unwrap(),
+                            Ok(Event::Signal(_)) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }),
+        );
+        let project = Uuid::now_v7().to_string();
+        let db_path = platform.paths.dirs().state.join("ade.sqlite3");
+        {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let _store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+            let db = Connection::open(&db_path).unwrap();
+            db.execute(
+                "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
+                 VALUES (?1,'compaction','Compaction',?2,?2,?3,?4,?5,'ok',1,1)",
+                params![project, checkout.to_str(), platform.paths.file_id(&checkout).unwrap().as_str(),
+                    git.to_str(), platform.paths.file_id(&git).unwrap().as_str()],
+            ).unwrap();
+        }
+        let mut core = Core::start(platform, owner_client);
+        let (mut owner, _) = connect(&core, json!(["agents", "accounts", "control"]));
+        core.wait_initialized(&mut *owner);
+        let mutation = |owner: &mut dyn IpcStream, op: &str, args: Value| {
+            core.write(
+                owner,
+                &json!({"t":"req","id":9,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            );
+            ok(core.read(owner))
+        };
+        let created = mutation(
+            &mut *owner,
+            "account.create",
+            json!({
+                "client":"claude_code","kind":"subscription","label":"Created",
+            }),
+        );
+        let created_home = Path::new(created["account"]["home"]["path"].as_str().unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(created_home.join("settings.json")).unwrap())
+                .unwrap(),
+            json!({"idleCompaction":true,"autoCompactWindow":400000}),
+        );
+        let registered = mutation(
+            &mut *owner,
+            "account.register",
+            json!({
+                "client":"claude_code","kind":"subscription","label":"Adopted","path":home,
+            }),
+        );
+        let started = mutation(
+            &mut *owner,
+            "agent.start",
+            json!({
+                "project_id":project, "role":{"key":"agent","title":"Fixture"},
+                "client":"claude_code","account_id":registered["account"]["id"],
+            }),
+        );
+        let pid = pids.recv_timeout(Duration::from_secs(4)).unwrap();
+        let role = &started["role"]["id"];
+        let terminal = &started["terminal"];
+        let pre = args(terminal, "PreCompact", json!({"trigger":"manual"}));
+        let compact = args(terminal, "SessionStart", json!({"source":"compact"}));
+        let db = Connection::open(db_path).unwrap();
+        db.busy_timeout(Duration::from_secs(4)).unwrap();
+        let evidence = || {
+            db.query_row(
+                "SELECT json_extract(launch,'$.adapter.compaction_observed_at'),
+                        json_extract(launch,'$.adapter.compaction_reread')
+                 FROM generations WHERE terminal_id=?1 AND n=1",
+                [terminal["id"].as_str().unwrap()],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let invoke = |connection: &mut dyn IpcStream, args: Value| {
+            core.request(connection, 10, "adapter.compaction_context", args)
+        };
+        next_pid.store(pid, Ordering::SeqCst);
+        let (mut no_control, _) = connect(&core, json!(["agents"]));
+        assert_eq!(invoke(&mut *no_control, pre.clone())["ok"], false);
+        assert_eq!(invoke(&mut *owner, compact.clone())["ok"], false);
+        next_pid.store(pid, Ordering::SeqCst);
+        let (mut peer, welcome) = connect(&core, json!(["agents", "accounts", "control"]));
+        assert_eq!(welcome["principal"]["kind"], "role");
+        assert!(welcome["grants"].as_array().unwrap().iter().any(|grant| {
+            grant["ops"] == json!(["adapter.compaction_context"])
+                && grant["scope"]["generation"] == terminal["generation"]
+        }));
+
+        let update = |owner: &mut dyn IpcStream, fields: Value| {
+            let mut update = json!({"role_id":role});
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            core.request(owner, 11, "role.set_control", update)
+        };
+        for (file, body) in [
+            ("CORRECTIONS.md", "Correction first"),
+            ("RESTART.md", "Restart head\nRestart tail"),
+            ("RULE.md", "Supplemental rule"),
+            ("DECISIONS.md", "Older decision\nNewer decision"),
+        ] {
+            fs::write(checkout.join(file), body).unwrap();
+        }
+        assert_eq!(
+            update(
+                &mut *owner,
+                json!({
+                    "idle_compaction":true,"restart_path":"../outside","corrections_path":"CORRECTIONS.md",
+                })
+            )["error"]["code"],
+            "invalid_argument"
+        );
+        assert_eq!(
+            update(&mut *peer, json!({"idle_compaction":true}))["ok"],
+            false
+        );
+        ok(update(
+            &mut *owner,
+            json!({
+                "idle_compaction":true,"restart_path":"RESTART.md","corrections_path":"CORRECTIONS.md",
+            }),
+        ));
+        for (id, value) in [
+            ("compaction_rule_paths", json!(["RULE.md"])),
+            ("compaction_decisions_path", json!("DECISIONS.md")),
+        ] {
+            ok(core.request(
+                &mut *owner,
+                12,
+                "settings.set",
+                json!({"id":id,"project_id":project,"value":value}),
+            ));
+        }
+        assert_eq!(invoke(&mut *peer, compact.clone())["ok"], false);
+        assert_eq!(evidence(), (None, None));
+
+        // Simulate a qualified launch overlay in the deterministic fixture.
+        db.execute(
+            "UPDATE generations SET launch=json_set(launch,'$.adapter.compaction_hooks',json('true'))
+             WHERE terminal_id=?1 AND n=1",
+            [terminal["id"].as_str().unwrap()],
+        ).unwrap();
+        assert_eq!(invoke(&mut *peer, compact.clone())["ok"], false);
+        let session = &terminal["agent"]["session"]["id"];
+        let mut report = |event: &str, source: &str, payload: Value| {
+            core.write(&mut *peer, &json!({
+            "t":"ntf","op":"adapter.report","args":{
+                "terminal_id":terminal["id"],"generation":1,"source":source,
+                "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false,
+            }
+        }))
+        };
+        report(
+            "SessionStart",
+            "claude_hook",
+            json!({"session_id":session,"source":"startup"}),
+        );
+
+        let mut foreign = compact.clone();
+        foreign["generation"] = json!(2);
+        assert_eq!(
+            invoke(&mut *peer, foreign)["error"]["details"]["reason"],
+            "outside_scope"
+        );
+        let mut wrong = compact.clone();
+        wrong["session_id"] = json!(OTHER);
+        assert_eq!(invoke(&mut *peer, wrong)["ok"], false);
+        for trigger in ["manual", "auto"] {
+            let keep = ok(invoke(
+                &mut *peer,
+                args(terminal, "PreCompact", json!({"trigger":trigger})),
+            ));
+            assert_eq!(keep["status"], "prepared");
+            let text = keep["text"].as_str().unwrap();
+            for fragment in [
+                "task and worktree",
+                "decisions and corrections",
+                "blockers",
+                "last check",
+                "next action",
+            ] {
+                assert!(text.contains(fragment));
+            }
+        }
+        assert_eq!(evidence(), (None, None));
+        let prepared = ok(invoke(&mut *peer, compact.clone()));
+        assert_eq!(prepared["status"], "prepared");
+        let text = prepared["text"].as_str().unwrap();
+        let offsets = [
+            "Correction first",
+            "Restart head",
+            "Restart tail",
+            "Supplemental rule",
+            "Newer decision",
+            "Older decision",
+        ]
+        .map(|part| text.find(part).unwrap());
+        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
+        let observed = evidence();
+        assert!(observed.0.is_some());
+        assert_eq!(observed.1.as_deref(), Some("prepared"));
+        let late = json!({"session_id": session, "context_window":{"used_percentage":90}});
+        core.write(
+            &mut *peer,
+            &json!({
+                "t":"ntf","op":"adapter.report","args":{
+                    "terminal_id":terminal["id"],"generation":1,"source":"claude_statusline",
+                    "payload_bytes":late.to_string().len(),"payload":late,"truncated":false
+                }
+            }),
+        );
+        assert_eq!(invoke(&mut *peer, pre)["ok"], true);
+        assert_eq!(evidence(), observed);
+
+        let outside = root.join("outside.md");
+        fs::write(&outside, "OUTSIDE MARKER").unwrap();
+        fs::remove_file(checkout.join("RULE.md")).unwrap();
+        ade_platform::fixture_fs::link_file(&outside, &checkout.join("RULE.md")).unwrap();
+        fs::write(
+            checkout.join("CORRECTIONS.md"),
+            format!("Correction first{}", "🧪".repeat(3200)),
+        )
+        .unwrap();
+        fs::write(
+            checkout.join("RESTART.md"),
+            format!("Restart head\n{}\nRestart tail", "x".repeat(16000)),
+        )
+        .unwrap();
+        let partial = ok(invoke(&mut *peer, compact.clone()));
+        assert_eq!(partial["status"], "partial");
+        let text = partial["text"].as_str().unwrap();
+        assert!(text.encode_utf16().count() <= 9_000);
+        assert!(text.contains("Restart head") && text.contains("Restart tail"));
+        assert!(text.contains("RULE.md") && text.contains("File unavailable."));
+        assert!(!text.contains("OUTSIDE MARKER"));
+
+        ok(update(&mut *owner, json!({"idle_compaction":false})));
+        assert_eq!(invoke(&mut *peer, compact)["ok"], false);
+        assert!(matches!(
+            input.recv_timeout(Duration::from_millis(1500)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        core.stop(&mut *owner);
+    }
+
+    #[test]
+    fn compaction_forwarder_discards_oversized_input() {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+            .args(["--ade-hook", "claude_hook", "PreCompact", "compact"])
+            .env("ADE_TERMINAL_ID", TERMINAL)
+            .env("ADE_GENERATION", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("fixtures/claude/compaction-hooks.json")).unwrap();
+        let payload = format!(
+            "{}{}",
+            fixture["pre_manual"],
+            " ".repeat(ade_core::wire::agents::MAX_REPORT_BYTES)
+        );
+        let _ = process.stdin.take().unwrap().write_all(payload.as_bytes());
+        let output = process.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn compaction_registration_uses_the_launch_overlay_for_each_home() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        for home in [None, Some(root.join("adopted")), Some(root.join("created"))] {
+            let mut account = account(root, Some("2.1.345"));
+            account.home = home.clone();
+            let mut launch = plan(root, &account, None, None);
+            assert!(
+                launch.settings.as_ref().unwrap()["hooks"]
+                    .get("PreCompact")
+                    .is_none()
+            );
+            launch
+                .install_compaction_hooks(Path::new(env!("CARGO_BIN_EXE_ade-core")))
+                .unwrap();
+            let overlay = launch.settings.unwrap();
+            assert_eq!(overlay["hooks"]["SessionStart"][1]["matcher"], "compact");
+            assert_eq!(overlay["hooks"]["PreCompact"][0]["matcher"], "auto|manual");
+            assert!(
+                overlay["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("SessionStart compact")
+            );
+            assert!(
+                overlay["hooks"]["PreCompact"][0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("PreCompact compact")
+            );
+            assert!(
+                !home
+                    .as_deref()
+                    .unwrap_or(root)
+                    .join("settings.json")
+                    .exists()
+            );
+        }
+    }
+}

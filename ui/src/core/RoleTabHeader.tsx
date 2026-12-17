@@ -1098,7 +1098,7 @@ export function RoleTabHeader(props: {
             roleId={props.terminal.agent!.role_id}
             projectId={props.controls.projectId()}
             title={props.terminal.title}
-            current={current().set}
+            current={current()}
             onClose={() => {
               setSetForm(false);
               onSettled(() => menuButton?.focus());

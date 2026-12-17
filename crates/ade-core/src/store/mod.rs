@@ -16,7 +16,7 @@ mod arguments;
 #[cfg(feature = "write-census")]
 mod census;
 mod claude;
-mod control;
+pub(crate) mod control;
 mod creations;
 mod database;
 mod entities;

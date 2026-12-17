@@ -438,6 +438,10 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
             started_by: from_json::<ControlStartedBy>(row, "started_by")?,
             keep: optional_json(row, "keep")?,
             launch: None,
+            idle_compaction: row.get("idle_compaction")?,
+            restart_path: row.get("restart_path")?,
+            corrections_path: row.get("corrections_path")?,
+            compaction: None,
         }),
         recovery: None,
     })

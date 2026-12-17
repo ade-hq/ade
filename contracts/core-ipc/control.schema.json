@@ -200,6 +200,28 @@
         }
       }
     },
+    "adapter_compaction_context_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "adapter.compaction_context"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/compaction_context_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "adapter_compaction_context_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/compaction_context_result"
+        }
+      }
+    },
     "role_set_control_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

@@ -50,6 +50,22 @@ pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// Open a canonical path and verify the opened handle against that path on Linux.
+pub fn open_regular_canonical(path: &Path) -> io::Result<File> {
+    let file = open_regular_nofollow(path)?;
+    #[cfg(target_os = "linux")]
+    let actual = {
+        use std::os::fd::AsRawFd;
+        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let actual = path.canonicalize()?;
+    if actual != path {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    Ok(file)
+}
+
 /// Prepares a path for SQLite's no-follow open. SQLite's Unix VFS also
 /// rejects directory symlinks. Resolve the parent and leave the final
 /// component for SQLite to check.

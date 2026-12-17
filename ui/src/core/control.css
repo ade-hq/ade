@@ -325,6 +325,34 @@
   gap: var(--space-3);
 }
 
+.role-reread-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.role-set-form input[type="text"] {
+  min-inline-size: 0;
+}
+
+.role-reread-hint {
+  margin: 0;
+}
+
+.compaction-project-field {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+
+.compaction-project-field :is(input, textarea) {
+  min-inline-size: 0;
+}
+
+.compaction-project-field button {
+  justify-self: start;
+}
+
 .role-set-head {
   display: flex;
   align-items: center;

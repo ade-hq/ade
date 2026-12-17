@@ -190,6 +190,15 @@ Bubblewrap (`bwrap`, LGPL-2.0-or-later) and the optional keyring helper `xdg-dbu
 
 ## 3. Reports from agent CLIs: the forwarder
 
+For a qualified Claude Code launch the synchronous compaction commands use
+`--ade-hook claude_hook <event> compact`. They validate the same capped stdin
+and request `adapter.compaction_context` over the local role-via-peer connection.
+The request carries only the generation, session, event and source or trigger.
+`PreCompact` prints the keep instructions. Compact `SessionStart` prints the
+additional-context JSON. The IPC exchange has a two-second deadline. Refusals,
+oversized input and unavailable control leave stdout empty. The request has no
+terminal input side effect. See [control 7.4](control.md#74-idle-compaction-and-reread-r7).
+
 Hooks and notification programs of the agent CLIs run a command and pass it JSON. ADE's command is its own core binary in a second mode, `ade-core --ade-hook <source> [<event>]`, dispatched by `main()` before it takes the instance lock, as `--ade-env-dump` is (core-ipc 1.1). `<source>` is `claude_hook`, `claude_statusline`, `codex_notify`, `qwen_hook` or `antigravity_hook`. For Claude Code the settings file of 4.1 registers each hook event with its own command line, so `<event>` (for example `Stop`) reaches the forwarder as an argument and does not depend on parsing the payload. Qwen Code's per-launch file (4.4) does the same with an argument list: `--ade-hook qwen_hook <event>`. Antigravity's per-launch files (4.5) pass `--ade-hook antigravity_hook <event>`, where `<event>` is a hook event or `statusline`, the status line's own command: for `statusline` the forwarder reads the payload, reports it with `event: "statusline"`, then runs the owner's chained command (`ADE_CHAIN_STATUSLINE`) with the same stdin and prints its output, as `claude_statusline` does. An Antigravity hook prints nothing, which the CLI reads as no decision [recorded, 4.5]. For Claude Code, ADE registers `SessionEnd` only for in-process session switches (`clear`, `resume`, `fork`, `background`). The PTY process exit ends the generation even when Claude delivers no hook.
 
 1. For Codex's `notify`, the last argument is the payload [cx-config-advanced "Notifications": "The script receives a single JSON argument"]. The preceding arguments after `codex_notify` carry the owner's notifier program and arguments, when configured. The forwarder starts that program first with the original payload argument, including when the ADE markers are missing or the payload cannot be parsed.

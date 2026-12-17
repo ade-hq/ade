@@ -584,5 +584,71 @@
     "restart_required": false,
     "guard": "none",
     "managed_in": "Project Settings > Skills and MCP (demo)"
+  },
+  {
+    "id": "compaction_rule_paths",
+    "section": "agents",
+    "scope": "project",
+    "kind": "path_list",
+    "default": [],
+    "allowed": null,
+    "label": {
+      "en": "Compaction rule files",
+      "ru": "Файлы правил после сжатия"
+    },
+    "description": {
+      "en": "One supplemental rule file per line, in the order to reread them.",
+      "ru": "По одному файлу дополнительных правил на строку, в порядке перечитывания."
+    },
+    "effect": {
+      "en": "Applies at the next compaction hook.",
+      "ru": "Применяется при следующем вызове хука сжатия."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
+    "id": "compaction_decisions_path",
+    "section": "agents",
+    "scope": "project",
+    "kind": "optional_path",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Compaction decisions file",
+      "ru": "Файл решений после сжатия"
+    },
+    "description": {
+      "en": "Markdown with the latest decisions. ADE reads it from the end.",
+      "ru": "Markdown с последними решениями. ADE читает файл с конца."
+    },
+    "effect": {
+      "en": "Applies at the next compaction hook.",
+      "ru": "Применяется при следующем вызове хука сжатия."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
+    "id": "compaction_records_directory",
+    "section": "agents",
+    "scope": "project",
+    "kind": "optional_path",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Compaction records directory",
+      "ru": "Папка записей для перечитывания"
+    },
+    "description": {
+      "en": "Approve an absolute records directory outside the checkout. Use absolute paths for files there.",
+      "ru": "Разрешить абсолютный путь к папке записей вне рабочей копии. Указывайте абсолютные пути к файлам в ней."
+    },
+    "effect": {
+      "en": "Applies at the next compaction hook.",
+      "ru": "Применяется при следующем вызове хука сжатия."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
   }
 ]
