@@ -1225,6 +1225,33 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(earlier).toBeHidden();
         }
         await expect.poll(() => tabFits(selected)).toBe(true);
+        const cutLabels = () =>
+          row.locator(".project-tab > span").evaluateAll((labels) => {
+            const row = labels[0]?.closest(".project-tabs");
+            if (!row) return [];
+            const box = row.getBoundingClientRect();
+            const { scrollPaddingLeft, scrollPaddingRight } =
+              getComputedStyle(row);
+            const left =
+              box.left +
+              (row.hasAttribute("data-more-start")
+                ? parseFloat(scrollPaddingLeft)
+                : 0);
+            const right =
+              box.right -
+              (row.hasAttribute("data-more-end")
+                ? parseFloat(scrollPaddingRight)
+                : 0);
+            return labels.flatMap((label) => {
+              const bounds = label.getBoundingClientRect();
+              return getComputedStyle(label).visibility === "visible" &&
+                (bounds.left < left - 1 || bounds.right > right + 1)
+                ? [label.textContent]
+                : [];
+            });
+          });
+        await expect.poll(cutLabels).toEqual([]);
+        await expect(selected.locator("span")).toBeVisible();
 
         if (width > 390) {
           await expect(page.locator(".shell > .rail")).toBeVisible();
@@ -1281,6 +1308,7 @@ for (const width of [390, 1024, 1200, 1440]) {
             .poll(() => row.evaluate((el) => el.scrollLeft))
             .toBeGreaterThan(before);
           await expect(earlier).toBeVisible();
+          await expect.poll(cutLabels).toEqual([]);
           await expect(selected).toHaveAttribute("aria-selected", "true");
         }
 
@@ -1330,7 +1358,7 @@ for (const width of [390, 1024, 1200, 1440]) {
 }
 
 for (const width of [390, 1440]) {
-  test(`role actions explain the lease at ${width}px`, async ({
+  test(`a leased role hides unavailable actions and starts a new session at ${width}px`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1339,13 +1367,12 @@ for (const width of [390, 1440]) {
       `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
-    const resume = header.getByRole("button", { name: "Продолжить" });
+    const menu = header.getByRole("group", { name: "Ещё действия" });
     // ADE-73: the header shows one action; the others are under «⋯».
     await header.getByRole("button", { name: "Ещё действия" }).click();
-    await expect(resume).toBeDisabled();
-    await expect(resume).toHaveAccessibleDescription(
-      "Сессия занята. adehq ещё не убедился, что прежний процесс агента завершён.",
-    );
+    await expect(
+      menu.getByRole("button", { name: "Перезапустить ту же сессию" }),
+    ).toHaveCount(0);
     await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
     await expect(
       header.getByText("Токены за запуск", { exact: true }),
@@ -1354,12 +1381,12 @@ for (const width of [390, 1440]) {
     await expect(
       header.getByRole("button", { name: "Заменить агента…" }),
     ).toBeEnabled();
+    await expect(menu.getByRole("button", { name: "Остановить" })).toHaveCount(
+      0,
+    );
     await expect(
-      header.getByRole("button", { name: "Остановить" }),
-    ).toBeDisabled();
-    await expect(
-      header.getByRole("button", { name: "Новая сессия" }),
-    ).toBeEnabled();
+      menu.getByRole("button", { name: "Новая сессия" }),
+    ).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Завершить терминал" }),
     ).toHaveCount(0);
@@ -1373,7 +1400,8 @@ for (const width of [390, 1440]) {
     });
 
     // ADE-183: «Запустить» starts a new session when Resume is unavailable.
-    await header
+    await page
+      .locator(".stopped-role")
       .getByRole("button", { name: "Запустить", exact: true })
       .click();
     await expect
@@ -1458,7 +1486,7 @@ test.describe("role menu during a state change", () => {
     },
     {
       name: "refuses Resume when it becomes unavailable under the pointer",
-      action: "Продолжить",
+      action: "Перезапустить ту же сессию",
       before: resumable,
       after: terminal,
       outcome: "disabled",
@@ -1484,7 +1512,9 @@ test.describe("role menu during a state change", () => {
           .getByRole("region", { name: "Агент", exact: true });
         const more = header.getByRole("button", { name: "Ещё действия" });
         const menu = header.getByRole("group", { name: "Ещё действия" });
-        const resume = menu.getByRole("button", { name: "Продолжить" });
+        const resume = menu.getByRole("button", {
+          name: "Перезапустить ту же сессию",
+        });
         const button = menu.getByRole("button", { name: scenario.action });
         const confirm = header.getByRole("group", {
           name: "Прервать работу агента?",
@@ -1505,9 +1535,7 @@ test.describe("role menu during a state change", () => {
         await page.evaluate(() => document.fonts.ready);
         await more.click();
         if (scenario.before === working) {
-          await expect(resume).toHaveAccessibleDescription(
-            "Сессия ещё не записана: Claude Code сохраняет её после первого сообщения.",
-          );
+          await expect(resume).toHaveCount(0);
         } else {
           await expect(resume).toBeEnabled();
         }
@@ -1527,17 +1555,13 @@ test.describe("role menu during a state change", () => {
             update(next);
           }, scenario.after);
           if (scenario.after === resumable) {
-            await expect(resume).toBeEnabled();
-            await expect(resume).toHaveAccessibleDescription("");
+            await expect(resume).toHaveCount(0);
           } else {
             await expect(header.locator(".role-tab-state")).toHaveAttribute(
               "data-state",
               "ended",
             );
-            await expect(resume).toBeDisabled();
-            await expect(resume).toHaveAccessibleDescription(
-              "Сессия занята. adehq ещё не убедился, что прежний процесс агента завершён.",
-            );
+            await expect(resume).toBeHidden();
           }
           // An outside scroll notification used to place a shorter panel again.
           await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
@@ -1657,23 +1681,24 @@ test.describe("starting a stopped role", () => {
         `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
-      const start = header.getByRole("button", {
+      const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
         exact: true,
       });
-      await expect(header.getByRole("button").first()).toHaveAccessibleName(
-        "Запустить",
-      );
+      await expect(start).toBeVisible();
+      await expect(
+        header.getByRole("button", { name: "Запустить", exact: true }),
+      ).toHaveCount(0);
       await expect(start).toBeEnabled();
       await expect(start).toHaveClass(/\bprimary\b/);
       await expect(header.locator(".role-tab-limit")).toHaveCount(0);
-      // Resume and New session stay under «⋯» as the two ways to start.
+      // Start resumes the session. The menu offers an explicitly new session.
       const more = header.getByRole("button", { name: "Ещё действия" });
       const menu = header.getByRole("group", { name: "Ещё действия" });
       await more.click();
       await expect(
-        menu.getByRole("button", { name: "Продолжить" }),
-      ).toBeEnabled();
+        menu.getByRole("button", { name: "Перезапустить ту же сессию" }),
+      ).toHaveCount(0);
       await expect(
         menu.getByRole("button", { name: "Новая сессия" }),
       ).toBeEnabled();
@@ -1722,13 +1747,14 @@ test.describe("starting a stopped role", () => {
       ).toBeVisible();
       // «Запустить» stays first and available, described by the fact alone:
       // with usage credits the account may still work (review 2, B1).
-      const start = header.getByRole("button", {
+      const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
         exact: true,
       });
-      await expect(header.getByRole("button").first()).toHaveAccessibleName(
-        "Запустить",
-      );
+      await expect(start).toBeVisible();
+      await expect(
+        header.getByRole("button", { name: "Запустить", exact: true }),
+      ).toHaveCount(0);
       await expect(start).toBeEnabled();
       await expect(start).toHaveAccessibleDescription(line);
       expect(
@@ -1827,13 +1853,14 @@ test.describe("starting a stopped role", () => {
       const line =
         "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
-      const start = header.getByRole("button", {
+      const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
         exact: true,
       });
-      await expect(header.getByRole("button").first()).toHaveAccessibleName(
-        "Запустить",
-      );
+      await expect(start).toBeVisible();
+      await expect(
+        header.getByRole("button", { name: "Запустить", exact: true }),
+      ).toHaveCount(0);
       await expect(start).toBeEnabled();
       await expect(start).toHaveAccessibleDescription(line);
 
@@ -1854,9 +1881,10 @@ test.describe("starting a stopped role", () => {
         "data-state",
         "ended",
       );
-      await expect(header.getByRole("button").first()).toHaveAccessibleName(
-        "Запустить",
-      );
+      await expect(start).toBeVisible();
+      await expect(
+        header.getByRole("button", { name: "Запустить", exact: true }),
+      ).toHaveCount(0);
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -2429,7 +2457,7 @@ test.describe("account move", () => {
   }
 
   for (const width of [390, 1440]) {
-    test(`a session that is not idle at the limit prompt cannot be moved, and says why at ${width}px`, async ({
+    test(`a session that is not idle at the limit prompt cannot be moved at ${width}px`, async ({
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -2450,10 +2478,7 @@ test.describe("account move", () => {
       await header.getByRole("button", { name: "Ещё действия" }).click();
       await expect(
         header.getByRole("button", { name: "Перенести на другой аккаунт" }),
-      ).toBeDisabled();
-      await expect(
-        header.getByText(/Сессия сама продолжит работу после сброса лимита/),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(`role-tab-move-waiting-${width}.png`),
@@ -2461,7 +2486,7 @@ test.describe("account move", () => {
       });
     });
 
-    test(`a session whose file is unavailable cannot be moved, and says why at ${width}px`, async ({
+    test(`a session whose file is unavailable cannot be moved at ${width}px`, async ({
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -2486,8 +2511,7 @@ test.describe("account move", () => {
       const move = header.getByRole("button", {
         name: "Перенести на другой аккаунт",
       });
-      await expect(move).toBeDisabled();
-      await expect(move).toHaveAccessibleDescription("Файл сессии недоступен.");
+      await expect(move).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(`role-tab-move-no-file-${width}.png`),
@@ -2734,10 +2758,7 @@ test.describe("account move", () => {
     const action = header.getByRole("button", {
       name: "Перенести на другой аккаунт",
     });
-    await expect(action).toBeDisabled();
-    await expect(action).toHaveAccessibleDescription(
-      "Нет другого аккаунта без доплаты за превышение лимита.",
-    );
+    await expect(action).toHaveCount(0);
   });
 
   test("a Qwen Code session that has not stopped at its quota cannot be moved", async ({
@@ -2764,10 +2785,7 @@ test.describe("account move", () => {
     const action = header.getByRole("button", {
       name: "Перенести на другой аккаунт",
     });
-    await expect(action).toBeDisabled();
-    await expect(action).toHaveAccessibleDescription(
-      "Доступно, когда сессия остановилась на лимите.",
-    );
+    await expect(action).toHaveCount(0);
   });
 
   test("a Codex session stopped at its limit can open the move dialog", async ({
@@ -2937,7 +2955,7 @@ for (const language of ["ru", "en"] as const) {
   test.describe(`the stopped role in ${language}`, () => {
     test.use({ timezoneId: "UTC" });
 
-    test("shows the stopped state and transcript at phone and desktop widths", async ({
+    test("keeps the role layout and transcript across running and stopped states", async ({
       page,
     }, info) => {
       const ru = language === "ru";
@@ -2956,7 +2974,36 @@ for (const language of ["ru", "en"] as const) {
         `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       );
       const panel = page.locator(".project-terminals");
-      const stopped = panel.getByText(
+      const header = panel.locator(".role-tab-header");
+      const menuName = ru ? "Ещё действия" : "More actions";
+      const more = header.getByRole("button", { name: menuName, exact: true });
+      const menu = header.getByRole("group", { name: menuName, exact: true });
+      const dialogue = panel.locator(".role-view-dialogue");
+      const terminalPane = panel.locator(".role-view-terminal");
+      const stoppedCard = terminalPane.locator(".stopped-role");
+      const startName = ru ? "Запустить" : "Start";
+      const showOutput = ru ? "Показать вывод" : "Show output";
+      const hideOutput = ru ? "Скрыть вывод" : "Hide output";
+      const running: Common_Terminal = {
+        ...terminal,
+        state: "running",
+        exit: null,
+        survivors: "none",
+        agent: {
+          ...terminal.agent!,
+          state: "running",
+          notes: [],
+          session: { ...terminal.agent!.session, resumable: true },
+        },
+      };
+      const changeState = (next: Common_Terminal) =>
+        page.evaluate((state) => {
+          const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          update(state);
+        }, next);
+      const stopped = stoppedCard.getByText(
         ru ? "Агент остановлен в 04:00" : "Agent stopped at 04:00",
         { exact: true },
       );
@@ -2969,27 +3016,135 @@ for (const language of ["ru", "en"] as const) {
           width,
           height: width === 390 ? 844 : 900,
         });
-        await expect(stopped).toBeVisible();
-        await expect(
-          panel.getByRole("button", {
-            name: ru ? "Запустить" : "Start",
-            exact: true,
-          }),
-        ).toBeVisible();
+        const tabletRails =
+          width === 1024
+            ? await page.addStyleTag({
+                content: `
+            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+            .sections { grid-row: 2; grid-column: 1; display: flex; }
+            .shell { grid-row: 2; grid-column: 2; }
+            .topbar-menu { display: none; }
+          `,
+              })
+            : undefined;
+        const base = `ade-289-${language}-${width}`;
+        const capture = (state: string) =>
+          shot(page, {
+            path: info.outputPath(`${base}-${state}.png`),
+            animations: "disabled",
+          });
         if (width !== 390) {
           await expect(
             page.getByRole("navigation", { name: ru ? "Проекты" : "Projects" }),
           ).toBeVisible();
         }
-        await expect(output).toHaveCount(0);
+        if (width > 390)
+          await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await changeState(running);
+        await expect(stoppedCard).toHaveCount(0);
+        await expect(terminalPane).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
-        await shot(page, {
-          path: info.outputPath(`ade-279-${language}-${width}-stopped.png`),
-          animations: "disabled",
+        await capture("running");
+        await more.click();
+        const remove = ru ? "Удалить роль" : "Remove role";
+        const stop = ru ? "Остановить" : "Stop";
+        const move = ru
+          ? "Перенести на другой аккаунт"
+          : "Move to another account";
+        const restart = ru
+          ? "Перезапустить ту же сессию"
+          : "Restart the same session";
+        await expect(
+          header.getByRole("button", { name: stop, exact: true }),
+        ).toBeEnabled();
+        await expect(
+          menu.getByRole("button", { name: stop, exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          menu.getByRole("button", { name: restart, exact: true }),
+        ).toBeEnabled();
+        await expect(
+          menu.getByRole("button", { name: move, exact: true }),
+        ).toHaveCount(0);
+        await expect(menu.getByRole("button").last()).toHaveAccessibleName(
+          remove,
+        );
+        await expect(menu.getByRole("button").last()).toHaveClass(/\bdanger\b/);
+        await capture("running-menu");
+        await more.click();
+
+        // Below the split breakpoint, measure Dialogue with its view selected.
+        if (width < 1120)
+          await header
+            .getByRole("button", {
+              name: ru ? "Диалог" : "Dialogue",
+              exact: true,
+            })
+            .click();
+        await expect(dialogue).toBeVisible();
+        const runningWidth = (await dialogue.boundingBox())!.width;
+
+        await changeState(terminal);
+        await expect(
+          header.getByRole("button", { name: stop, exact: true }),
+        ).toHaveCount(0);
+        await expect(dialogue).toBeVisible();
+        expect((await dialogue.boundingBox())!.width).toBeCloseTo(
+          runningWidth,
+          0,
+        );
+        if (width === 1024) {
+          const headerStart = header.getByRole("button", {
+            name: startName,
+            exact: true,
+          });
+          await expect(headerStart.locator(".role-action-label")).toHaveText(
+            startName,
+          );
+          await expect(headerStart.locator(".role-action-label")).toBeVisible();
+        }
+        if (width < 1120)
+          await panel
+            .locator(".role-views")
+            .getByRole("button")
+            .first()
+            .click();
+        await expect(stopped).toBeVisible();
+        const start = stoppedCard.getByRole("button", {
+          name: startName,
+          exact: true,
         });
-        await panel
-          .getByRole("button", { name: ru ? "Показать вывод" : "Show output" })
-          .click();
+        await expect(start).toBeEnabled();
+        await expect(start.locator(".role-action-label")).toHaveText(startName);
+        await expect(start.locator(".role-action-label")).toBeVisible();
+        await expect(
+          stoppedCard.getByRole("button", { name: showOutput }),
+        ).toBeEnabled();
+        await expect(
+          panel.getByRole("button", { name: startName, exact: true }),
+        ).toHaveCount(1);
+        await capture("stopped");
+
+        await more.click();
+        await expect(
+          menu.getByRole("button", { name: stop, exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          menu.getByRole("button", { name: move, exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          menu.getByRole("button", { name: restart, exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          menu.getByRole("button", { name: startName, exact: true }),
+        ).toHaveCount(0);
+        await expect(menu.getByRole("button").last()).toHaveAccessibleName(
+          remove,
+        );
+        await capture("stopped-menu");
+        await more.click();
+        await expect(output).toHaveCount(0);
+        await stoppedCard.getByRole("button", { name: showOutput }).click();
         await expect(output).toContainText("Full-screen output");
         await expect(output).toContainText("Earlier output");
         await expect(panel.locator(".xterm")).toHaveCount(0);
@@ -3001,6 +3156,9 @@ for (const language of ["ru", "en"] as const) {
           animations: "disabled",
         });
         if (width === 1024) {
+          await tabletRails?.evaluate((style) =>
+            style.parentNode?.removeChild(style),
+          );
           const name = ru ? "Меню" : "Menu";
           await page.getByRole("button", { name, exact: true }).click();
           await expect(
@@ -3012,10 +3170,69 @@ for (const language of ["ru", "en"] as const) {
           });
           await page.keyboard.press("Escape");
         }
-        await panel
-          .getByRole("button", { name: ru ? "Скрыть вывод" : "Hide output" })
-          .click();
+        await stoppedCard.getByRole("button", { name: hideOutput }).click();
       }
     });
+  });
+}
+
+for (const width of [390, 1024, 1200, 1440, 1974]) {
+  test(`replacement lists align below their fields at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal,
+      epoch,
+      at,
+      accounts: [subscription],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    const body = page.locator(".project-terminals .role-view");
+    await page.evaluate(() => document.fonts.ready);
+    const before = await body.boundingBox();
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header.getByRole("button", { name: "Заменить агента…" }).click();
+    const popover = header.getByRole("dialog", { name: "Заменить агента" });
+    await expect(popover).toBeVisible();
+    expect(await body.boundingBox()).toEqual(before);
+
+    for (const name of ["Клиент", "Аккаунт", "Модель", "Усилие"]) {
+      const field = popover.getByRole("combobox", { name, exact: true });
+      const list = popover.getByRole("listbox", { name, exact: true });
+      await field.click();
+      await expect(list).toBeVisible();
+      await expect
+        .poll(async () => {
+          const input = (await field.boundingBox())!;
+          const popup = (await list.boundingBox())!;
+          return Math.max(
+            Math.abs(popup.x - input.x),
+            Math.abs(popup.width - input.width),
+            Math.abs(popup.y - (input.y + input.height + 4)),
+          );
+        })
+        .toBeLessThanOrEqual(1);
+      await expect(
+        list.getByRole("option", { selected: true }),
+      ).toBeInViewport();
+      if (name === "Модель")
+        await shot(page, {
+          path: info.outputPath(`ade-289-ru-${width}-replacement-model.png`),
+          animations: "disabled",
+        });
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await expect(field).toBeFocused();
+    }
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(
+      header.getByRole("button", { name: "Ещё действия" }),
+    ).toBeFocused();
   });
 }

@@ -508,32 +508,26 @@
   }
 
   /* Neither the screen's lines nor the dialogue's messages size the row: it
-     takes the room the window leaves, at least 18rem. An ended session keeps
-     its stacked layout and its own heights. */
-  .terminal-panel > .role-view:not([data-ended]) {
+     takes the room the window leaves, at least 18rem. */
+  .terminal-panel > .role-view {
     flex: 1 1 0;
     grid-template-rows: minmax(0, 1fr);
     min-block-size: 18rem;
   }
 
-  .terminal-panel
-    > .role-view:not([data-ended])
-    > .role-view-terminal:not([hidden]) {
+  .terminal-panel > .role-view > .role-view-terminal:not([hidden]) {
     display: flex;
     flex-direction: column;
     min-block-size: 0;
   }
 
-  .terminal-panel
-    > .role-view:not([data-ended])
-    > .role-view-terminal
-    > .terminal-display {
+  .terminal-panel > .role-view > .role-view-terminal > .terminal-display {
     flex: 1 1 0;
     grid-template-rows: auto minmax(0, 1fr);
     min-block-size: 0;
   }
 
-  .terminal-panel > .role-view:not([data-ended]) .terminal-screen {
+  .terminal-panel > .role-view .terminal-screen {
     block-size: auto;
     min-block-size: 0;
   }
@@ -770,10 +764,7 @@
   border-color: var(--accent);
 }
 
-/* «⋯»: the role's other actions in a panel under the button; a disabled
-   one keeps its reason under its name. Fixed, placed inside the window by
-   placeUnder (MoreMenu.tsx), and scrolling inside when the window is short
-   (ADE-73 review 2, B2). */
+/* The role actions stay anchored to the overflow button. */
 .role-tab-menu {
   position: fixed;
   z-index: 35;
@@ -783,9 +774,7 @@
   overscroll-behavior: contain;
   display: grid;
   gap: 0.125rem;
-  inline-size: max-content;
-  min-inline-size: 14rem;
-  max-inline-size: min(22rem, calc(100vw - 2rem));
+  inline-size: min(19rem, calc(100vw - 1rem));
   padding: var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -803,6 +792,8 @@
 
 .role-tab-menu .role-tab-action > button {
   justify-content: flex-start;
+  gap: var(--space-2);
+  min-block-size: 2rem;
   inline-size: 100%;
   border-color: transparent;
   background: transparent;
@@ -811,29 +802,41 @@
   text-align: start;
 }
 
-.role-tab-menu .role-tab-action > small {
-  padding: 0 var(--space-4) var(--space-1);
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
+.role-menu-group + .role-menu-group {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-1);
 }
 
-/* The opening reason sizes the row. The live reason can clear or grow
-   without moving a button under the pointer. */
-.role-tab-menu .role-tab-action > small[data-opening-reason] {
-  position: relative;
-}
-
-.role-tab-menu small[data-opening-reason]::before {
-  content: attr(data-opening-reason);
-  display: block;
+.role-tab-menu .role-tab-action[data-unavailable] {
   visibility: hidden;
 }
 
-.role-tab-menu small[data-opening-reason] > span {
-  position: absolute;
-  inset: 0 var(--space-4) var(--space-1);
-  overflow: clip;
+.role-tab-menu .role-tab-action > button.danger {
+  color: var(--danger);
+}
+
+.role-tab-menu .role-tab-action > button .icon {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.role-replace-popover {
+  position: fixed;
+  z-index: 35;
+  inline-size: min(52rem, calc(100vw - 1rem));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+.role-replace-popover .role-tab-settings {
+  padding-block-start: 0;
+  border: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -889,7 +892,7 @@
   color: var(--text-muted);
 }
 
-.role-tab-header[data-folded] .role-tab-facts dt {
+.role-tab-header[data-folded] .role-tab-facts > :not(.role-tab-usage) dt {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -902,6 +905,10 @@
 .role-tab-header[data-folded] .role-tab-facts > div + div::before {
   content: "·";
   color: var(--text-muted);
+}
+
+.role-tab-header[data-folded] .role-tab-usage {
+  flex-wrap: wrap;
 }
 
 .role-tab-header[data-folded] .role-tab-facts dd {
@@ -920,12 +927,23 @@
 /* Keep each action in its column, including when another action is absent. */
 .terminal-head .role-tab-actions {
   display: grid;
-  grid-template-columns: minmax(0, 8rem) repeat(2, var(--touch-target));
+  grid-template-columns: minmax(max-content, 8rem) repeat(
+      2,
+      var(--touch-target)
+    );
   align-self: end;
   align-items: end;
   gap: var(--space-1);
   max-inline-size: 100%;
   flex: none;
+}
+
+.terminal-head .role-tab-actions:has(> .role-tab-lead:empty) {
+  grid-template-columns: 0 repeat(2, var(--touch-target));
+}
+
+.role-tab-action > button.primary .role-action-label {
+  white-space: nowrap;
 }
 
 .terminal-head .role-tab-actions > .role-tab-lead {
@@ -953,31 +971,6 @@
 .terminal-standalone {
   color: var(--text-muted);
   font-size: var(--text-sm);
-}
-
-.role-tab-menu-facts {
-  display: grid;
-  gap: var(--space-1);
-  margin-block-start: var(--space-1);
-  padding: var(--space-2) var(--space-4) var(--space-1);
-  border-block-start: 1px solid var(--border);
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-}
-
-.role-tab-menu-facts dl,
-.role-tab-menu-facts dd {
-  margin: 0;
-}
-
-.role-tab-menu-facts dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.role-tab-menu-facts dd {
-  color: var(--text);
 }
 
 /* ADE-65 B1: a confirmed action that was not sent, because the agent was
@@ -1035,7 +1028,8 @@
 }
 
 /* ADE-183: «Запустить» with its icon, as the project header's. */
-.role-tab-lead > .role-tab-action > button {
+.role-tab-lead > .role-tab-action > button,
+.stopped-role .role-tab-action > button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);

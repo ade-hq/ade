@@ -1356,9 +1356,7 @@ for (const width of [390, 1440]) {
     await more.click();
     await expect(
       header.getByRole("button", { name: "Заменить агента…", exact: true }),
-    ).toHaveAccessibleDescription(
-      "Идёт передача агента. Дождитесь её конца или остановите агента.",
-    );
+    ).toHaveCount(0);
     await more.click();
 
     for (const [phase, label, name, started] of [

@@ -827,6 +827,7 @@ export const en = {
     role: {
       title: "Agent",
       resume: "Resume",
+      restartSession: "Restart the same session",
       newSession: "New session",
       start: "Start",
       changeAccount: "Switch account",
@@ -4994,12 +4995,12 @@ export const en = {
       },
       openTab: "Open the tab",
       openTabLabel: (title: string) => `Open the tab “${title}”`,
-      changeSet: "Change the set",
-      setLabel: "The role's operation set",
+      changeSet: "Change role permissions",
       save: "Save",
       cancel: "Cancel",
       close: "Close",
-      setChanged: (title: string, set: string) => `“${title}”: set “${set}”.`,
+      setChanged: (title: string, set: string) =>
+        `“${title}” now has “${set}” permissions.`,
       rereadAfterCompaction: "Reread after compaction",
       contextUsed: (percent: number) => `Context ${percent}%`,
       restartPath: "Restart instructions file",

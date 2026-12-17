@@ -320,9 +320,10 @@
   }
 }
 
-.role-set-form {
+.role-set-form,
+.role-set-options {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-1);
 }
 
 .role-reread-toggle {
@@ -353,16 +354,29 @@
   justify-self: start;
 }
 
-.role-set-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
+.role-set-form {
+  padding: var(--space-1) var(--space-2) var(--space-2);
 }
 
-.role-set-head h5 {
+.role-set-options {
+  min-inline-size: 0;
   margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.role-set-options label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
   font-size: var(--text-sm);
+}
+
+.role-set-options small {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 
 /* «Восстановление» (recovery.md): the same form, with its switches in a

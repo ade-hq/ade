@@ -810,29 +810,25 @@ for (const width of widths) {
 
     const more = header.getByRole("button", { name: "Ещё действия" });
     await more.click();
-    await header.getByRole("button", { name: "Изменить набор" }).click();
-    const form = page.getByRole("form", { name: "Изменить набор" });
-    const field = form.getByRole("combobox", { name: "Набор операций роли" });
-    await expect(field).toBeFocused();
-    // Esc leaves the form and gives focus back to the menu button.
+    await header.getByRole("button", { name: "Изменить права роли" }).click();
+    const form = page.getByRole("form", { name: "Изменить права роли" });
+    const change = header.getByRole("button", { name: "Изменить права роли" });
+    await expect(form.getByRole("radio", { checked: true })).toBeFocused();
+    // Escape returns to the action and keeps the menu open.
     await page.keyboard.press("Escape");
     await expect(form).toHaveCount(0);
-    await expect(more).toBeFocused();
+    await expect(change).toBeFocused();
 
-    await more.click();
-    await header.getByRole("button", { name: "Изменить набор" }).click();
-    await captureRereadForm(
-      page,
-      form,
-      width,
-      info.outputPath(`role-set-form-${String(width)}.png`),
-    );
-    await form.getByRole("combobox", { name: "Набор операций роли" }).click();
+    await change.click();
     // A team project offers no `agent` set (6.2).
-    await expect(page.getByRole("option", { name: /^Один агент/ })).toHaveCount(
+    await expect(form.getByRole("radio", { name: /^Один агент/ })).toHaveCount(
       0,
     );
-    await page.getByRole("option", { name: /^Ревьюер/ }).click();
+    await form.getByRole("radio", { name: /^Ревьюер/ }).check();
+    await shot(form, {
+      path: info.outputPath(`role-set-form-${String(width)}.png`),
+      animations: "disabled",
+    });
     await form.getByRole("button", { name: "Сохранить" }).click();
     await expect(form).toHaveCount(0);
     await expect(header.locator(".role-control")).toHaveAttribute(
@@ -846,11 +842,14 @@ for (const width of widths) {
       },
     ]);
 
-    // × closes it too.
-    await more.click();
-    await header.getByRole("button", { name: "Изменить набор" }).click();
-    await form.getByRole("button", { name: "Закрыть" }).click();
+    await change.click();
+    await form.getByRole("button", { name: "Отмена" }).click();
     await expect(form).toHaveCount(0);
+    await expect(change).toBeFocused();
+    await expect(header.locator(".role-control")).toHaveAttribute(
+      "data-set",
+      "reviewer",
+    );
   });
 
   test(`a single agent's «Ждёт вас» answers its approvals at ${width}px`, async ({
@@ -1080,10 +1079,71 @@ for (const width of widths) {
       header.getByRole("group", { name: "Ещё действия" }),
     ).toBeVisible();
     await expect(
-      header.getByRole("button", { name: "Изменить набор" }),
+      header.getByRole("button", { name: "Изменить права роли" }),
     ).toHaveCount(0);
     await expect(header.locator(".role-control")).toHaveCount(0);
     await expect(header.locator("[data-launch]")).toHaveCount(0);
     expect(await controlRequests(page)).toEqual([]);
+  });
+}
+
+for (const language of ["ru", "en"] as const) {
+  test(`role permissions stay in the menu in ${language}`, async ({
+    page,
+  }, info) => {
+    const ru = language === "ru";
+    await page.addInitScript((locale) => {
+      localStorage.setItem("ade.ui.language.v1", locale);
+    }, language);
+    await open(
+      page,
+      390,
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const header = page.locator(".project-terminals .role-tab-header");
+    const menuName = ru ? "Ещё действия" : "More actions";
+    const more = header.getByRole("button", { name: menuName });
+    const menu = header.getByRole("group", { name: menuName });
+    const change = menu.getByRole("button", {
+      name: ru ? "Изменить права роли" : "Change role permissions",
+    });
+    for (const width of [390, 1024, 1200, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const tabletRails =
+        width === 1024
+          ? await page.addStyleTag({
+              content: `
+            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+            .sections { grid-row: 2; grid-column: 1; display: flex; }
+            .shell { grid-row: 2; grid-column: 2; }
+            .topbar-menu { display: none; }
+          `,
+            })
+          : undefined;
+      if (width > 390) {
+        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expect(page.locator(".shell > .rail")).toBeVisible();
+      }
+      await page.evaluate(() => document.fonts.ready);
+      const frame = page.locator(".role-view");
+      const before = await frame.boundingBox();
+      await more.click();
+      await change.click();
+      await expect(menu.getByRole("radio", { checked: true })).toBeFocused();
+      expect(await frame.boundingBox()).toEqual(before);
+      await noSideScroll(page, width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-289-${language}-${width}-permissions.png`),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      await expect(change).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(more).toBeFocused();
+      await tabletRails?.evaluate((style) =>
+        style.parentNode?.removeChild(style),
+      );
+    }
   });
 }

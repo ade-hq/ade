@@ -1,6 +1,4 @@
-/* S3-H5: «Заменить агента» (handover.md 5.4). Under the role tab's header,
-   at most 64rem wide: one column on a phone, the fields on the left and
-   «Что получит новый агент» on the right where the pane has room. */
+/* Replacement fields and handover preview. */
 .handover-panel {
   max-inline-size: 64rem;
   gap: var(--space-3);
@@ -13,16 +11,7 @@
   align-items: start;
 }
 
-/* Review B5: the columns follow the panel's own width, so the narrow agent
-   card of the single-agent page keeps one column. On a phone the panel is no
-   container: its pack is fixed over the whole window. */
-@media (min-width: 44rem) {
-  .handover-panel {
-    container-type: inline-size;
-  }
-}
-
-@container (min-width: 44rem) {
+@media (min-width: 46rem) {
   .handover-columns {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }

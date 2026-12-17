@@ -546,6 +546,7 @@ export function HandoverPanel(props: {
             <label for={ids.client}>{text.client}</label>
             <div class="client-select">
               <Dropdown
+                anchored
                 id={ids.client}
                 label={text.client}
                 value={client()}
@@ -558,6 +559,7 @@ export function HandoverPanel(props: {
             <div class="single-agent-field">
               <label for={ids.account}>{text.account}</label>
               <Dropdown
+                anchored
                 id={ids.account}
                 class="handover-account"
                 label={text.account}
@@ -573,7 +575,7 @@ export function HandoverPanel(props: {
                 options={modelOptions()}
                 model={model()}
                 effort={effort()}
-                popupAside
+                anchored
                 onModel={(value) => {
                   setModel(value);
                   setEffort("");
