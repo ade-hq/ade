@@ -480,6 +480,7 @@ impl LaunchPlan {
                 context_used_percent: None,
                 home,
                 codex_scoped_hooks: false,
+                codex_prompt_context_hook: false,
                 client_version: account.client_version.clone(),
                 confirmation: None,
                 clear_transcript_path: None,

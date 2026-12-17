@@ -31,13 +31,18 @@ pub(crate) const OPS: &[&str] = &[
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
-wire_struct!(PromptContextArgs {
-    terminal_id: Uuid7,
-    generation: u64,
-    session_id: String,
-});
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptContextArgs {
+    pub terminal_id: Uuid7,
+    pub generation: u64,
+    pub session_id: String,
+}
 
-wire_struct!(PromptContextResult { phone: bool });
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptContextResult {
+    pub phone: bool,
+}
 
 wire_enum!(AccountClient {
     ClaudeCode,

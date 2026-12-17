@@ -36,6 +36,8 @@ pub const EVENTS: [(&str, &str, &str); 2] = [
     ),
 ];
 pub const TIMEOUT_SEC: u64 = 5;
+const PROMPT_CONTEXT_EVENT: &str = "UserPromptSubmit";
+const PROMPT_CONTEXT_TRUST_LABEL: &str = "user_prompt_submit";
 const MODE: u32 = 0o644;
 static INSTALL: Mutex<()> = Mutex::new(());
 
@@ -266,7 +268,7 @@ pub(crate) fn session_flags(data: &Path) -> Vec<String> {
 
 /// The prompt hook is independent of the two Dialogue binding approvals.
 pub(crate) fn prompt_context_flags(data: &Path) -> [String; 2] {
-    let event = "UserPromptSubmit";
+    let event = PROMPT_CONTEXT_EVENT;
     let groups = json!([{"hooks": [{
         "type": "command",
         "command": command(data, event),
@@ -281,21 +283,7 @@ pub(crate) fn scoped_dialogue_setup(
     home: &Path,
     launch_shape: bool,
 ) -> CodexDialogueSetup {
-    // Matches config_toml_source_path and synthetic_layer_path in Codex's hook discovery.
-    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        r"C:\<session-flags>\config.toml"
-    } else {
-        "/<session-flags>/config.toml"
-    };
-    let approved = fs
-        .canonicalize(home)
-        .ok()
-        .and_then(|home| read_config(fs, &home))
-        .is_some_and(|table| {
-            EVENTS
-                .iter()
-                .all(|(_, _, label)| approval_recorded(&table, &format!("{source}:{label}:0:0")))
-        });
+    let approved = scoped_approvals_recorded(fs, home, EVENTS.map(|(_, _, label)| label));
     let state = if approved {
         CodexHookSetupState::ApprovalRecorded
     } else {
@@ -309,6 +297,44 @@ pub(crate) fn scoped_dialogue_setup(
         launcher: None,
         launcher_selected: false,
     }
+}
+
+pub(crate) fn scoped_role_setup(
+    fs: &dyn HomeFs,
+    home: &Path,
+    launch_shape: bool,
+    prompt_context: bool,
+    file_hooks_approved: impl FnOnce() -> bool,
+) -> CodexDialogueSetup {
+    let mut setup = scoped_dialogue_setup(fs, home, launch_shape);
+    if prompt_context && !scoped_approvals_recorded(fs, home, [PROMPT_CONTEXT_TRUST_LABEL]) {
+        setup.state = CodexHookSetupState::ApprovalNeeded;
+    } else if setup.state == CodexHookSetupState::ApprovalNeeded && file_hooks_approved() {
+        // Trusted file hooks can supply binding reports for this launch.
+        setup.state = CodexHookSetupState::ApprovalRecorded;
+    }
+    setup
+}
+
+fn scoped_approvals_recorded<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    labels: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    // Matches config_toml_source_path and synthetic_layer_path in Codex's hook discovery.
+    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
+    fs.canonicalize(home)
+        .ok()
+        .and_then(|home| read_config(fs, &home))
+        .is_some_and(|table| {
+            labels
+                .into_iter()
+                .all(|label| approval_recorded(&table, &format!("{source}:{label}:0:0")))
+        })
 }
 
 fn read_config(fs: &dyn HomeFs, canonical_home: &Path) -> Option<toml::Table> {

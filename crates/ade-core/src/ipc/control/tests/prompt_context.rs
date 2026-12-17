@@ -1,9 +1,13 @@
 use super::*;
 use crate::{
-    homes::codex_process::{ProcessStamp, Recorded},
+    homes::{
+        codex_hooks,
+        codex_process::{ProcessStamp, Recorded},
+        fs::StdFs,
+    },
     store::tasks::NewMail,
     wire::{
-        agents::{AccountClient, AdapterVerification, PROMPT_CONTEXT_OP},
+        agents::{AccountClient, AdapterVerification, CodexHookSetupState, PROMPT_CONTEXT_OP},
         tasks::{TaskActor, TaskMailDeliveryState, TaskMailKind, TaskMailSource, TaskMailbox},
     },
 };
@@ -101,7 +105,7 @@ async fn check_prompt_context(client: AccountClient) {
         adapter.binding.session.client = client;
         adapter.binding.session.id = Some(launch.session.clone());
         adapter.binding.session.verification = AdapterVerification::Verified;
-        adapter.codex_scoped_hooks = client == AccountClient::Codex;
+        adapter.codex_prompt_context_hook = client == AccountClient::Codex;
         store.save_claude(terminal, &adapter).unwrap();
         store.apply(&[Change::PutGeneration(&row)]).unwrap();
     }
@@ -199,4 +203,43 @@ async fn claude_prompt_hook_reads_recent_phone_context_without_terminal_input() 
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_prompt_hook_reads_recent_phone_context_without_terminal_input() {
     check_prompt_context(AccountClient::Codex).await;
+}
+
+#[test]
+fn codex_setup_requires_the_prompt_hook_approval_for_launches_that_carry_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(&home, "prompt-setup").unwrap();
+    let filesystem = StdFs::new(paths);
+    let config_path = home.join("config.toml");
+    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
+    let entry =
+        |label| format!("[hooks.state.'{source}:{label}:0:0']\ntrusted_hash = 'sha256:fixture'\n");
+    let bindings = entry("session_start") + &entry("permission_request");
+    fs::write(&config_path, &bindings).unwrap();
+    assert_eq!(
+        codex_hooks::scoped_role_setup(&filesystem, &home, false, false, || false).state,
+        CodexHookSetupState::ApprovalRecorded,
+    );
+    for file_approved in [false, true] {
+        assert_eq!(
+            codex_hooks::scoped_role_setup(&filesystem, &home, false, true, || file_approved).state,
+            CodexHookSetupState::ApprovalNeeded,
+        );
+    }
+    let all = bindings + &entry("user_prompt_submit");
+    fs::write(&config_path, &all).unwrap();
+    assert_eq!(
+        codex_hooks::scoped_role_setup(&filesystem, &home, false, true, || false).state,
+        CodexHookSetupState::ApprovalRecorded,
+    );
+    fs::write(&config_path, all + "enabled = false\n").unwrap();
+    assert_eq!(
+        codex_hooks::scoped_role_setup(&filesystem, &home, false, true, || true).state,
+        CodexHookSetupState::ApprovalNeeded,
+    );
 }
