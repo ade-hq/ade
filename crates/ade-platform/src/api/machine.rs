@@ -11,8 +11,8 @@ pub trait MachineLoadSource: Send + Sync {
         previous: Option<&ProcessTicks>,
     ) -> Result<ProcessSample, PlatformError>;
     /// Free and total bytes of the file system holding `path`, for space checks before a large
-    /// write. The default takes them from `read`; Windows answers this alone while its other
-    /// counters are `Unsupported`.
+    /// write. The default takes them from `read`. macOS and Windows answer this alone
+    /// while their other counters are `Unsupported`.
     fn disk_space(&self, path: &Path) -> Result<DiskSpace, PlatformError> {
         self.read(path).map(|counters| DiskSpace {
             available_bytes: counters.disk_available_bytes,

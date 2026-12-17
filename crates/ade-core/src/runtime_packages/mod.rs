@@ -14,9 +14,7 @@ use std::{
     sync::Arc,
 };
 
-use ade_platform::{
-    HostOs, MachineLoadSource, Paths, Platform, host_os, open_regular_nofollow,
-};
+use ade_platform::{HostOs, MachineLoadSource, Paths, Platform, host_os, open_regular_nofollow};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -258,11 +256,15 @@ impl Slot {
     }
 
     fn ensure_private_dir(&self, path: &Path) -> Result<(), Failure> {
-        self.paths.ensure_private_dir(path).map_err(|_| Failure::Storage)
+        self.paths
+            .ensure_private_dir(path)
+            .map_err(|_| Failure::Storage)
     }
 
     fn create_private_file(&self, path: &Path) -> Result<File, Failure> {
-        self.paths.create_private_file(path).map_err(|_| Failure::Storage)
+        self.paths
+            .create_private_file(path)
+            .map_err(|_| Failure::Storage)
     }
 }
 

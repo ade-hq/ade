@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CString, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::mem::MaybeUninit;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::portable::names::DESKTOP_EXE;
+use crate::unix::machine::disk_space;
 use crate::{
     BootId, Containment, CpuCounters, GpuMemory, InferenceMemory, MachineCounters,
     MachineLoadSource, PlatformError, ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
@@ -25,7 +25,7 @@ impl MachineLoadSource for LinuxMachineLoad {
         let stat = proc_file("/proc/stat")?;
         let meminfo = proc_file("/proc/meminfo")?;
         let load = proc_file("/proc/loadavg")?;
-        let (disk_available_bytes, disk_total_bytes) = disk_space(projects_root)
+        let disk = disk_space(projects_root)
             .map_err(|cause| PlatformError::io("read projects filesystem space", cause))?;
         let (cpu, ram_used_bytes, ram_total_bytes, load_1m_hundredths) =
             parse_proc(&stat, &meminfo, &load).ok_or_else(|| {
@@ -35,8 +35,8 @@ impl MachineLoadSource for LinuxMachineLoad {
             cpu,
             ram_used_bytes,
             ram_total_bytes,
-            disk_available_bytes,
-            disk_total_bytes,
+            disk_available_bytes: disk.available_bytes,
+            disk_total_bytes: disk.total_bytes,
             load_1m_hundredths,
         })
     }
@@ -379,22 +379,6 @@ fn mount_path(mut field: &[u8]) -> PathBuf {
         }
     }
     PathBuf::from(OsString::from_vec(path))
-}
-
-fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: path is NUL terminated and stat points to writable storage of the required size.
-    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: statvfs successfully initialized the structure.
-    let stat = unsafe { stat.assume_init() };
-    let bytes = |blocks| {
-        u64::try_from(u128::from(stat.f_frsize) * u128::from(blocks))
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
-    };
-    Ok((bytes(stat.f_bavail)?, bytes(stat.f_blocks)?))
 }
 
 #[cfg(test)]
