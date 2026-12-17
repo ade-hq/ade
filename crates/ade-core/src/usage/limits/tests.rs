@@ -1604,7 +1604,7 @@ fn quota_only_does_not_prove_a_share_and_metered_or_removed_accounts_stay_unavai
         managed_gate(projected(&after, "qwen", "project"), VendorLimit)
             .gate
             .state,
-        LimitGateState::Unknown
+        LimitGateState::None
     );
     assert_eq!(
         projected(&usage, "metered", "project").unavailable,
@@ -1617,4 +1617,62 @@ fn quota_only_does_not_prove_a_share_and_metered_or_removed_accounts_stay_unavai
         settings.plan_limits.unwrap()[2].unavailable,
         Some(AccountPlanUnavailable::Removed)
     );
+}
+
+#[test]
+fn qwen_without_a_reading_can_start_on_an_unlimited_primary_row() {
+    let fixture = Fixture::new();
+    fixture.project("unlimited", 1, false);
+    fixture.project("capped", 2, false);
+    fixture.account(AccountSpec::new("qwen", AccountClient::QwenCode, 1));
+    manage(
+        &fixture,
+        "unlimited",
+        vec![primary("qwen", None, None)],
+        vec![],
+    );
+    manage(
+        &fixture,
+        "capped",
+        vec![primary("qwen", Some(50), None)],
+        vec![],
+    );
+    fixture.with(|store| {
+        let row = store.account("qwen").unwrap().unwrap();
+        assert!(
+            gate::start_refusal(store, &row, Some("unlimited"), AS_OF, FRESH)
+                .unwrap()
+                .is_none()
+        );
+        let refusal = gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refusal.details["reason"], "share_unknown");
+        assert_eq!(
+            fixture.service.recovery_verdict(&row),
+            LimitVerdict::Unknown
+        );
+    });
+}
+
+#[test]
+fn qwen_without_a_reading_can_start_on_an_overflow_row_without_a_maximum() {
+    let fixture = Fixture::new();
+    fixture.project("unlimited", 1, false);
+    fixture.project("capped", 2, false);
+    fixture.account(AccountSpec::new("qwen", AccountClient::QwenCode, 1));
+    manage(&fixture, "unlimited", vec![], vec![overflow("qwen", None)]);
+    manage(&fixture, "capped", vec![], vec![overflow("qwen", Some(50))]);
+    fixture.with(|store| {
+        let row = store.account("qwen").unwrap().unwrap();
+        assert!(
+            gate::start_refusal(store, &row, Some("unlimited"), AS_OF, FRESH)
+                .unwrap()
+                .is_none()
+        );
+        let refusal = gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refusal.details["reason"], "overflow_maximum_unknown");
+    });
 }
