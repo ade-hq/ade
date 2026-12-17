@@ -31,23 +31,76 @@ import {
 
 const widths = [390, 1440] as const;
 
-for (const width of [1024, 1200]) {
-  test(`ADE-240 role settings at ${width}px`, async ({ page }, info) => {
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`compaction reread settings open in a popover at ${width}px`, async ({
+    page,
+  }, info) => {
     await open(
       page,
       width,
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
+    if (width === 1024) await showTabletRails(page);
+    if (width > 390) {
+      await expect(page.locator(".workspace > .sections")).toBeVisible();
+      await expect(page.locator(".shell > .rail")).toBeVisible();
+    }
     const header = page.locator(".project-terminals .role-tab-header");
-    await header.getByRole("button", { name: "Ещё действия" }).click();
-    await header.getByRole("button", { name: "Изменить набор" }).click();
-    const form = page.getByRole("form", { name: "Изменить набор" });
-    await captureRereadForm(
-      page,
-      form,
-      width,
-      info.outputPath(`role-set-form-${String(width)}.png`),
+    const more = header.getByRole("button", { name: "Ещё действия" });
+    const name = "Перечитывание после сжатия";
+    const compaction = header.getByRole("button", { name, exact: true });
+    await more.click();
+    await expect(compaction).toHaveCount(0);
+    await header.getByRole("button", { name: "Изменить права роли" }).click();
+    const permissions = header.getByRole("form", {
+      name: "Изменить права роли",
+    });
+    await permissions.getByRole("radio", { name: /^Лид/ }).check();
+    await permissions.getByRole("button", { name: "Сохранить" }).click();
+    await expect(compaction).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const headerHeight = await header.evaluate(
+      (element) => element.getBoundingClientRect().height,
     );
+    await compaction.click();
+
+    const dialog = header.getByRole("dialog", { name });
+    const form = dialog.getByRole("form", { name });
+    const reread = form.getByRole("checkbox", {
+      name: "Перечитывать после сжатия",
+    });
+    await expect(reread).toBeFocused();
+    await reread.check();
+    await form
+      .getByRole("textbox", { name: "Файл инструкций для продолжения" })
+      .fill("ops/lead/SESSION-STATE.md");
+    await form
+      .getByRole("textbox", { name: "Файл поправок" })
+      .fill("ops/lead/CORRECTIONS.md");
+    const checkboxBox = await reread.boundingBox();
+    const labelBox = await form
+      .getByText("Перечитывать после сжатия", { exact: true })
+      .boundingBox();
+    if (!checkboxBox || !labelBox)
+      throw new Error("The checkbox or its label is missing");
+    expect(labelBox.x).toBeGreaterThan(checkboxBox.x + checkboxBox.width);
+    expect(labelBox.y + labelBox.height / 2).toBeCloseTo(
+      checkboxBox.y + checkboxBox.height / 2,
+      0,
+    );
+    expect(
+      await header.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      ),
+    ).toBe(headerHeight);
+    await noSideScroll(page, width);
+    await shot(page, {
+      path: info.outputPath(`ade-289-compaction-${width}.png`),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(more).toBeFocused();
   });
 }
 
@@ -280,25 +333,15 @@ async function noSideScroll(page: Page, width: number) {
   ).toBeLessThanOrEqual(width);
 }
 
-async function captureRereadForm(
-  page: Page,
-  form: Locator,
-  width: number,
-  path: string,
-) {
-  await form.getByRole("combobox", { name: "Набор операций роли" }).click();
-  await page.getByRole("option", { name: /^Лид/ }).click();
-  await form
-    .getByRole("checkbox", { name: "Перечитывать после сжатия" })
-    .check();
-  await form
-    .getByRole("textbox", { name: "Файл инструкций для продолжения" })
-    .fill("ops/lead/SESSION-STATE.md");
-  await form
-    .getByRole("textbox", { name: "Файл поправок" })
-    .fill("ops/lead/CORRECTIONS.md");
-  await noSideScroll(page, width);
-  await shot(form, { path, animations: "disabled" });
+function showTabletRails(page: Page) {
+  return page.addStyleTag({
+    content: `
+      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+      .sections { grid-row: 2; grid-column: 1; display: flex; }
+      .shell { grid-row: 2; grid-column: 2; }
+      .topbar-menu { display: none; }
+    `,
+  });
 }
 
 /** The requests that change something, in the order the page sent them. */
@@ -1100,6 +1143,9 @@ test("a single agent has no alternative role permissions", async ({ page }) => {
     menu.getByRole("button", { name: "Восстановление" }),
   ).toBeVisible();
   await expect(
+    menu.getByRole("button", { name: "Перечитывание после сжатия" }),
+  ).toBeVisible();
+  await expect(
     menu.getByRole("button", { name: "Изменить права роли" }),
   ).toHaveCount(0);
 });
@@ -1127,16 +1173,7 @@ for (const language of ["ru", "en"] as const) {
     for (const width of [390, 1024, 1200, 1440]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       const tabletRails =
-        width === 1024
-          ? await page.addStyleTag({
-              content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-            })
-          : undefined;
+        width === 1024 ? await showTabletRails(page) : undefined;
       if (width > 390) {
         await expect(page.locator(".workspace > .sections")).toBeVisible();
         await expect(page.locator(".shell > .rail")).toBeVisible();

@@ -202,3 +202,146 @@ export function RoleSetOptions(props: {
     </form>
   );
 }
+
+export function useRoleCompaction(
+  roleId: () => string,
+  set: () => Common_ControlSet | undefined,
+) {
+  const actions = useControlActions();
+  return () => {
+    const control = actions();
+    const current = set();
+    return (
+      !!control?.localRoleSettings() &&
+      current !== undefined &&
+      ((current !== "worker" && current !== "reviewer") ||
+        control.standingRole(roleId()))
+    );
+  };
+}
+
+export function RoleCompactionForm(props: {
+  roleId: string;
+  current: Common_ControlRole;
+  onClose: () => void;
+}) {
+  const actions = useControlActions();
+  const notice = useNotice();
+  const eligible = useRoleCompaction(
+    () => props.roleId,
+    () => props.current.set,
+  );
+  const [reread, setReread] = createSignal(
+    props.current.idle_compaction ?? false,
+  );
+  const [restart, setRestart] = createSignal(props.current.restart_path ?? "");
+  const [corrections, setCorrections] = createSignal(
+    props.current.corrections_path ?? "",
+  );
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  let checkbox: HTMLInputElement | undefined;
+  onSettled(() => checkbox?.focus());
+
+  const save = async () => {
+    const control = actions();
+    if (!control || !eligible() || busy()) return;
+    const rereadChanged = reread() !== !!props.current.idle_compaction;
+    const restartChanged =
+      reread() && restart() !== (props.current.restart_path ?? "");
+    const correctionsChanged =
+      reread() && corrections() !== (props.current.corrections_path ?? "");
+    if (!rereadChanged && !restartChanged && !correctionsChanged) {
+      props.onClose();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await control.setRoleControl({
+        role_id: props.roleId,
+        ...(rereadChanged && { idle_compaction: reread() }),
+        ...(restartChanged && { restart_path: restart() }),
+        ...(correctionsChanged && { corrections_path: corrections() }),
+      });
+      notice.say(text.rereadSaved);
+      props.onClose();
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      class="core-form"
+      aria-label={text.compactionSettings}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        props.onClose();
+      }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <div class="role-set-head">
+        <h5>{text.compactionSettings}</h5>
+        <button
+          type="button"
+          class="icon-button quiet"
+          aria-label={text.close}
+          onClick={() => props.onClose()}
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <label class="role-reread-toggle">
+        <input
+          ref={(element) => (checkbox = element)}
+          type="checkbox"
+          checked={reread()}
+          disabled={!eligible() || busy()}
+          onChange={(event) => setReread(event.currentTarget.checked)}
+        />
+        <span>{text.rereadAfterCompaction}</span>
+      </label>
+      <Show when={eligible() && reread()}>
+        <label class="single-agent-field">
+          <span>{text.restartPath}</span>
+          <input
+            type="text"
+            value={restart()}
+            required
+            disabled={busy()}
+            onInput={(event) => setRestart(event.currentTarget.value)}
+          />
+        </label>
+        <label class="single-agent-field">
+          <span>{text.correctionsPath}</span>
+          <input
+            type="text"
+            value={corrections()}
+            required
+            disabled={busy()}
+            onInput={(event) => setCorrections(event.currentTarget.value)}
+          />
+        </label>
+        <p class="role-reread-hint">{text.rereadHint}</p>
+      </Show>
+      <div class="approval-actions">
+        <button type="submit" class="primary" disabled={busy() || !eligible()}>
+          {text.save}
+        </button>
+        <button type="button" class="quiet" onClick={() => props.onClose()}>
+          {text.cancel}
+        </button>
+      </div>
+      <Show when={error()}>
+        {(failure) => <ErrorMessage error={failure().cause} />}
+      </Show>
+    </form>
+  );
+}

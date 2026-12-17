@@ -986,6 +986,10 @@ export function ProjectTerminals(props: {
   };
   const standaloneHeader = (current: () => Common_Terminal) => {
     const heading = createUniqueId();
+    const shellName = () => {
+      const program = current().shell.program;
+      return program.split(/[\\/]/).at(-1) || program;
+    };
     const state = () => {
       const value = current().state;
       return value === "lost"
@@ -995,26 +999,36 @@ export function ProjectTerminals(props: {
           ];
     };
     return (
-      <section class="role-tab-header" data-folded="" aria-labelledby={heading}>
+      <section
+        class="role-tab-header"
+        data-folded=""
+        data-standalone=""
+        aria-labelledby={heading}
+      >
         <div class="role-tab-row">
           <div class="role-tab-who">
             <div class="role-tab-title">
-              <h5 class="visually-hidden" id={heading}>
+              <h5
+                class={detected() ? "visually-hidden" : "terminal-folder"}
+                id={heading}
+                title={detected() ? undefined : current().cwd}
+              >
                 {terminalName(current())}
               </h5>
               <Show when={detected()}>
                 {(mark) => (
-                  <>
-                    <ClientName client={mark()}>
-                      {clientNames[mark()]}
-                    </ClientName>
-                    <span class="role-tab-state" data-state={current().state}>
-                      {state()}
-                    </span>
-                    <span class="terminal-standalone">{text.standalone}</span>
-                  </>
+                  <ClientName client={mark()}>{clientNames[mark()]}</ClientName>
                 )}
               </Show>
+              <span class="role-tab-state" data-state={current().state}>
+                {state()}
+              </span>
+              <span
+                class="terminal-standalone"
+                title={detected() ? undefined : current().shell.program}
+              >
+                {detected() ? text.standalone : shellName()}
+              </span>
             </div>
             <Show when={detectedAccount()?.label}>
               {(label) => (

@@ -766,7 +766,8 @@ for (const width of [390, 1024, 1200, 1440]) {
       const close = ru ? "Завершить терминал" : "Close terminal";
       const dialogue = ru ? "Диалог" : "Dialogue";
       const standalone = ru ? "Вне роли проекта" : "Outside a project role";
-      let sharedPositions: number[] | undefined;
+      const running = ru ? "Работает" : "Running";
+      let launcherPositions: number[] | undefined;
       const cases = [
         [
           "role",
@@ -809,19 +810,27 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(actionRow.getByRole("button")).toHaveCount(order.length);
         await expect(buttons[0]!).toHaveClass("quiet");
         await expect(buttons[0]!.locator("svg:visible")).toHaveCount(0);
-        const positions = await Promise.all(
-          buttons.map(async (button) => (await button.boundingBox())!.x),
+        const bounds = await Promise.all(
+          buttons.map((button) => button.boundingBox()),
         );
+        const positions = bounds.map((box) => box!.x);
         expect(positions).toEqual([...positions].sort((a, b) => a - b));
-        const shared = [positions[0]!, ...positions.slice(-2)];
-        if (sharedPositions) expect(shared).toEqual(sharedPositions);
-        else sharedPositions = shared;
+        const positionsOfLaunchers = positions.slice(-2);
+        if (launcherPositions)
+          expect(positionsOfLaunchers).toEqual(launcherPositions);
+        else launcherPositions = positionsOfLaunchers;
+        if (kind !== "role") {
+          const gap = (index: number) =>
+            bounds[index + 1]!.x - (bounds[index]!.x + bounds[index]!.width);
+          const launcherGap = gap(bounds.length - 2);
+          for (let index = 0; index < bounds.length - 2; index++) {
+            expect(gap(index)).toBeCloseTo(launcherGap, 0);
+          }
+          await expect(header.locator(".role-tab-state")).toHaveText(running);
+        }
         if (kind === "detected") {
           await expect(header.locator(".role-tab-title")).toContainText(
             standalone,
-          );
-          await expect(header.locator(".role-tab-state")).toHaveText(
-            ru ? "Работает" : "Running",
           );
           await expect(header.locator(".role-tab-facts dt")).toHaveText(
             ru ? ["Аккаунт", "Лимит"] : ["Account", "Limit"],
@@ -851,6 +860,17 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(
             header.getByText(standalone, { exact: true }),
           ).toHaveCount(0);
+          if (kind === "shell") {
+            const folder = header.getByRole("heading", {
+              name: "Sample",
+              exact: true,
+            });
+            await expect(folder).toBeVisible();
+            await expect(folder).toHaveAttribute("title", shell.cwd);
+            await expect(
+              header.getByText("bash", { exact: true }),
+            ).toBeVisible();
+          }
         }
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
@@ -863,9 +883,15 @@ for (const width of [390, 1024, 1200, 1440]) {
           animations: "disabled",
         });
       }
+      const windowsTab = tabs.getByRole("tab", {
+        name: "Windows worktree · 4",
+        exact: true,
+      });
+      await windowsTab.click();
       await expect(
-        tabs.getByRole("tab", { name: "Windows worktree · 4", exact: true }),
+        header.getByRole("heading", { name: "Windows worktree", exact: true }),
       ).toBeVisible();
+      await expect(header.getByText("pwsh.exe", { exact: true })).toBeVisible();
       await expect(tabs.getByText(/user@host/)).toHaveCount(0);
 
       for (const [kind, name] of cases) {
