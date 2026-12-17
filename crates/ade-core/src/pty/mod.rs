@@ -495,7 +495,12 @@ impl Manager {
         state.compaction_observed_at = Some(at);
         state.compaction_reread = None;
         store.save_claude(&row.id, &state).map_err(|_| internal())?;
-        let result = compaction::reread(project.canonical_path.as_path(), &settings, control);
+        let result = compaction::reread(
+            service.platform.paths.as_ref(),
+            &project.canonical_path,
+            &settings,
+            control,
+        );
         state.compaction_reread = Some(result.status);
         store.save_claude(&row.id, &state).map_err(|_| internal())?;
         process.adapter_dirty.store(true, Ordering::Release);

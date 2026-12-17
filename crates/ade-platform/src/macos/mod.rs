@@ -9,6 +9,7 @@ mod lifetime;
 mod locale;
 mod machine;
 mod paths;
+pub(crate) use paths::path_for_file;
 mod process;
 mod pty;
 mod secrets;

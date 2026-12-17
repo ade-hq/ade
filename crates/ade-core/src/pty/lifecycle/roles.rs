@@ -201,7 +201,8 @@ impl Manager {
                             .compaction_settings(&role.project_id)
                             .map_err(store_failure)?;
                         crate::claude::compaction::validate(
-                            project.canonical_path.as_path(),
+                            service.platform.paths.as_ref(),
+                            &project.canonical_path,
                             &settings,
                             Some(control),
                         )

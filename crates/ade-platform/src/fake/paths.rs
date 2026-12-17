@@ -384,6 +384,11 @@ impl Paths for FakePaths {
     }
 
     fn bundled_exe(&self, name: &str) -> Result<PathBuf, PlatformError> {
+        if let Source::Fake(inst) = &self.source
+            && let Some(dir) = &inst.bundled_dir
+        {
+            return portable::bundled_exe_in(dir, name);
+        }
         portable::bundled_exe(name)
     }
 }
