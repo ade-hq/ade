@@ -379,6 +379,18 @@
   font-size: var(--text-xs);
 }
 
+.role-set-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.role-set-head h5 {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
 /* «Восстановление» (recovery.md): the same form, with its switches in a
    column and the state above them. */
 .role-recovery-form {
