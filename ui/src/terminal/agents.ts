@@ -1,6 +1,9 @@
 import { CoreError } from "../ipc/client";
 import type { Args } from "../ipc/wire";
-import type { Common_Terminal } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 
 export const agents = {
@@ -25,6 +28,14 @@ export const agentClients = agentPrograms.map(
   (program) => agents[program].client,
 );
 
+export const clientNames = {
+  claude_code: "Claude Code",
+  codex: "Codex",
+  qwen_code: "Qwen Code",
+  antigravity: "Antigravity CLI",
+  open_code2: "OpenCode 2",
+} satisfies Record<Common_AccountClient, string>;
+
 export function agentLaunchRequest(
   program: AgentProgram,
   projectId: string,
@@ -45,6 +56,43 @@ export function terminalAgent(terminal: Common_Terminal) {
   return agentPrograms.find(
     (program) =>
       program === executable && terminal.title_user === agents[program].title,
+  );
+}
+
+/** The executable for direct launches, or the client's PTY title in a shell. */
+export function terminalClient(terminal: Common_Terminal) {
+  const executable = terminal.shell.program
+    .split(/[\\/]/)
+    .at(-1)
+    ?.replace(/\.(exe|cmd|bat)$/i, "")
+    .toLowerCase();
+  const title = terminal.title_program
+    ?.trim()
+    .replace(/^[✳✶✻]\s*/u, "")
+    .toLowerCase();
+  const clients = {
+    claude: "claude_code",
+    codex: "codex",
+    qwen: "qwen_code",
+    agy: "antigravity",
+    opencode: "open_code2",
+  } as const;
+  for (const [program, client] of Object.entries(clients)) {
+    const name = clientNames[client].toLowerCase();
+    if (executable === program || title === name) return client;
+  }
+}
+
+export function terminalName(terminal: Common_Terminal): string {
+  if (terminal.agent) return terminal.title_user || terminal.title;
+  const client = terminalClient(terminal);
+  if (client) return clientNames[client];
+  const windows = /^(?:[a-z]:|\\\\)/i.test(terminal.cwd);
+  return (
+    terminal.cwd
+      .split(windows ? /[\\/]+/ : "/")
+      .filter(Boolean)
+      .at(-1) || terminal.cwd
   );
 }
 

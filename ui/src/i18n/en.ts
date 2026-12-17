@@ -988,6 +988,8 @@ export const en = {
     agentNotFound: (name: string) => `${name} was not found on PATH`,
     installAgent: "Installation instructions",
     close: "Close terminal",
+    closeShort: "Close",
+    standalone: "Outside a project role",
     closing: "Closing terminal…",
     select: "Active terminal",
     option: (title: string, position: number) => `${title} · ${position + 1}`,

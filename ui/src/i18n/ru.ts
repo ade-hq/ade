@@ -979,6 +979,8 @@ export const ru: typeof en = {
     agentNotFound: (name: string) => `${name} не найден в PATH`,
     installAgent: "Как установить",
     close: "Завершить терминал",
+    closeShort: "Завершить",
+    standalone: "Вне роли проекта",
     closing: "Завершаем терминал…",
     select: "Активный терминал",
     option: (title: string, position: number) => `${title} · ${position + 1}`,

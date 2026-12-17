@@ -14,6 +14,7 @@ import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
+import { clientNames } from "../terminal/agents";
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
@@ -73,13 +74,35 @@ function usageTotal(terminal: Common_Terminal): number {
     : 0;
 }
 
-const clients = {
-  claude_code: "Claude Code",
-  codex: "Codex",
-  qwen_code: "Qwen Code",
-  antigravity: "Antigravity CLI",
-  open_code2: "OpenCode 2",
-};
+export function accountLimitLabel(
+  account: Common_Account | undefined,
+  now: number,
+) {
+  const windows = account?.limits?.windows ?? [];
+  const usage = windows.flatMap((window) =>
+    !window.resets_at || Date.parse(window.resets_at) > now
+      ? (window.used_percent ?? [])
+      : [],
+  );
+  return usage.length
+    ? strings.overview.percent(Math.max(...usage))
+    : undefined;
+}
+
+export function TerminalDialogueButton(props: { open: () => void }) {
+  return (
+    <button
+      type="button"
+      class="role-tab-dialog"
+      title={text.dialog}
+      aria-label={text.dialog}
+      onClick={() => props.open()}
+    >
+      <ChatIcon />
+      <span class="role-tab-dialog-label">{text.dialog}</span>
+    </button>
+  );
+}
 
 /** ADE-266 (PM 12:04 b): the short cause of a package failure the core names. */
 const failureCauses: Readonly<
@@ -177,11 +200,12 @@ export function RoleTabHeader(props: {
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
   /**
-   * ADE-266: the header shares one line with the project's terminal tabs.
+   * The header sits in the same card as the project's terminal tabs.
    * The selected tab names the agent, and the line holds only its client,
    * state and facts; the rest of the facts are in «⋯».
    */
   folded?: boolean;
+  launchers?: JSX.Element;
   /**
    * ADE-266 B2: the short state of the notice the role's Dialogue blocks
    * on. It stands in for «Ждёт первого сообщения» or an unknown state, which
@@ -578,13 +602,7 @@ export function RoleTabHeader(props: {
   };
   const limit = () => {
     if (reachedLimit()) return text.limitReached;
-    const current = (readingAccount()?.limits?.windows ?? []).filter(
-      (window) => !window.resets_at || Date.parse(window.resets_at) > clock(),
-    );
-    const usage = current.flatMap((window) => window.used_percent ?? []);
-    return usage.length
-      ? strings.overview.percent(Math.max(...usage))
-      : undefined;
+    return accountLimitLabel(readingAccount(), clock());
   };
 
   // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». ADE-183:
@@ -716,13 +734,14 @@ export function RoleTabHeader(props: {
     () => menuPanel,
     { fixedWhileOpen: true },
   );
-  // A press outside the actions closes «⋯».
+  // A press outside «⋯» and its panel closes it.
   createEffect(menuOpen, (open) => {
     if (!open) return;
     const away = (event: PointerEvent) => {
       if (
         !(event.target instanceof Node) ||
-        !actionsBox?.contains(event.target)
+        (!menuButton?.contains(event.target) &&
+          !menuPanel?.contains(event.target))
       )
         setMenu(undefined);
     };
@@ -893,7 +912,7 @@ export function RoleTabHeader(props: {
             <ClientName client={agent().client}>
               {props.sandbox
                 ? strings.core.sandbox.client
-                : clients[agent().client]}
+                : clientNames[agent().client]}
             </ClientName>
             <span
               class="role-tab-state"
@@ -971,18 +990,7 @@ export function RoleTabHeader(props: {
             </Switch>
           </div>
           <Show when={props.onDialog}>
-            {(open) => (
-              <button
-                type="button"
-                class="role-tab-dialog"
-                title={text.dialog}
-                aria-label={text.dialog}
-                onClick={() => open()()}
-              >
-                <ChatIcon />
-                <span class="role-tab-dialog-label">{text.dialog}</span>
-              </button>
-            )}
+            {(open) => <TerminalDialogueButton open={open()} />}
           </Show>
           <button
             type="button"
@@ -1072,6 +1080,7 @@ export function RoleTabHeader(props: {
               </div>
             </Show>
           </div>
+          {props.launchers}
         </div>
       </div>
       <Show when={folded()}>

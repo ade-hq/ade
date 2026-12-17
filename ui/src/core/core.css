@@ -311,94 +311,36 @@
   gap: var(--space-1);
 }
 
-/* ADE-266: one line above the screen: the terminal tabs, then the selected
-   agent's header with «Новый терминал» and its launcher at the end. Review
-   B6: the two groups wrap whole, so long tab names move the header to a line
-   of its own instead of squeezing it. On a phone they stack, the
-   new-terminal controls first. */
+/* The tab list and the selected terminal's details share one card. */
 .terminal-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2) var(--space-3);
+  gap: var(--space-2);
   min-inline-size: 0;
-}
-
-.terminal-head[data-role] {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
 }
 
-.terminal-head-end {
+.terminal-head .terminals-bar {
   display: contents;
 }
 
-.terminal-head .terminals-bar {
-  order: -1;
-  justify-content: flex-end;
+.terminal-head .terminal-new,
+.terminal-head .role-tab-dialog {
+  justify-content: center;
+  padding-inline: 0;
 }
 
-@media (min-width: 44rem) {
-  .terminal-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-  }
-
-  .terminal-head > .terminal-tabs-row {
-    flex: 0 1 auto;
-    max-inline-size: 100%;
-    min-inline-size: 0;
-  }
-
-  .terminal-head:not([data-role]) > .terminal-tabs-row {
-    flex-grow: 1;
-  }
-
-  .terminal-head-end {
-    display: flex;
-    flex: 1 1 26rem;
-    align-items: flex-start;
-    justify-content: flex-end;
-    gap: var(--space-3);
-    min-inline-size: 0;
-  }
-
-  .terminal-head:not([data-role]) > .terminal-head-end {
-    flex: none;
-  }
-
-  .terminal-head-end > .role-tab-header {
-    flex: 1 1 auto;
-    min-inline-size: 0;
-  }
-
-  .terminal-head .terminals-bar {
-    order: 0;
-    flex: none;
-    flex-wrap: nowrap;
-  }
-
-  /* ADE-279: a stopped role's line runs under the whole header. */
-  .terminal-head > .stopped-role {
-    flex-basis: 100%;
-  }
-
-  .terminal-head .terminals-bar > .terminal-new {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .terminal-head .terminals-bar .terminal-new-label {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
+.terminal-head :is(.terminal-new-label, .role-tab-dialog-label) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* Review B2: under each launch, the account it uses or why it goes without. */
@@ -432,6 +374,7 @@
 .terminal-tabs-row {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-1) var(--space-2);
   min-block-size: var(--touch-target);
@@ -440,7 +383,7 @@
 /* The terminals as chips, as the project's tabs (ADE-206). */
 .terminal-tabs {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 8rem;
   flex-wrap: wrap;
   gap: 0.375rem;
   min-inline-size: 0;
@@ -465,7 +408,7 @@
   font-weight: 550;
 }
 
-.terminal-tab[aria-selected="true"] {
+.terminal-tab.is-active {
   background: var(--accent-gradient);
   background-clip: padding-box;
   color: var(--on-accent);
@@ -496,21 +439,24 @@
   white-space: nowrap;
 }
 
-/* ADE-266: the selected tab names the agent on its line, so it shows all of
-   the name; the others keep a tooltip. */
-.terminal-tab[aria-selected="true"] {
-  max-inline-size: 100%;
-}
-
-.terminal-tab[aria-selected="true"] .terminal-tab-name {
-  overflow-wrap: anywhere;
+.terminal-tab.is-active .terminal-tab-name {
   white-space: normal;
+  overflow-wrap: normal;
 }
 
-.terminal-tab-actions {
-  display: flex;
-  gap: var(--space-2);
-  margin-inline-start: auto;
+.terminal-tab:focus-visible,
+.terminal-head:has(
+    + .terminal-panel :is(.terminal-screen, .role-view-dialogue):focus-within
+  )
+  .terminal-tab.is-active {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+.project-terminals
+  .terminal-panel[role="tabpanel"]
+  .terminal-screen:focus-within {
+  outline: none;
 }
 
 .terminal-panel {
@@ -888,10 +834,8 @@
   font: inherit;
 }
 
-/* ADE-266: on «Терминалы» the agent's header shares the tabs' line (the
-   card is .terminal-head): the client and its state, the facts that fit,
-   then the actions. Facts that do not fit wrap under the state; the token
-   count and the set are in «⋯». */
+/* On «Терминалы», the outer card holds the tab list and this compact row.
+   Facts wrap below the state when they need room. */
 .role-tab-header[data-folded] {
   container: role-head / inline-size;
   padding: 0;
@@ -942,62 +886,50 @@
   max-inline-size: 16rem;
 }
 
-/* Review B12: the actions take their own row when the line is short, and
-   wrap there rather than run past a phone's edge. */
-.role-tab-header[data-folded] .role-tab-actions {
-  flex: 0 1 auto;
-  min-inline-size: 0;
-}
-
-/* Review B12: the stop icon stands in for «Остановить» only where the name
-   is hidden below. */
 .role-tab-action .role-action-short-icon {
   display: none;
 }
 
-/* Review B6: where the header's own line is short, «Остановить» and
-   «Запустить» keep their icon, and their name for assistive technology and
-   the tooltip, so the actions stay on the line. */
-@media (min-width: 44rem) {
-  @container role-head (max-width: 30rem) {
-    .role-tab-lead .role-action-short-icon {
-      display: block;
-    }
-
-    .role-tab-lead .role-action-label {
-      position: absolute;
-      inline-size: 1px;
-      block-size: 1px;
-      margin: -1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
-
-    .role-tab-lead > .role-tab-action > button {
-      justify-content: center;
-      padding-inline: 0;
-    }
-  }
+/* Keep each action in its column, including when another action is absent. */
+.terminal-head .role-tab-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 8rem) repeat(4, var(--touch-target));
+  gap: var(--space-1);
+  max-inline-size: 100%;
+  flex: none;
 }
 
-/* The line is short until the window is wide: «Диалог» keeps its icon and
-   its name for assistive technology and the tooltip. */
-@media (min-width: 44rem) and (max-width: 99.99rem) {
-  .role-tab-header[data-folded] .role-tab-dialog-label {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
+.terminal-head .role-tab-actions > .role-tab-lead {
+  grid-area: 1 / 1;
+}
 
-  .role-tab-header[data-folded] .role-tab-dialog {
-    justify-content: center;
-    padding-inline: 0;
-  }
+.terminal-head .role-tab-lead button {
+  inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.terminal-head .role-tab-actions > .role-tab-dialog {
+  grid-area: 1 / 2;
+}
+
+.terminal-head
+  .role-tab-actions
+  > :is(.role-tab-more, .terminal-standalone-menu) {
+  grid-area: 1 / 3;
+}
+
+.terminal-head .terminal-new {
+  grid-area: 1 / 4;
+}
+
+.terminal-head .terminals-bar > .more-menu {
+  grid-area: 1 / 5;
+}
+
+.terminal-standalone {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 
 .role-tab-menu-facts {

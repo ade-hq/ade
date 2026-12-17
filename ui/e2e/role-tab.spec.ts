@@ -105,6 +105,8 @@ function coreBridge({
   moveRefusal,
   failedMoveReads,
   extraTerminal,
+  extraTerminals,
+  standaloneDialogue,
   savedEffort,
   refuseRestart,
   relaunchRefusal,
@@ -125,6 +127,8 @@ function coreBridge({
   /** How many reads of the move fail before one is answered. */
   failedMoveReads?: number;
   extraTerminal?: Common_Terminal;
+  extraTerminals?: Common_Terminal[];
+  standaloneDialogue?: string;
   savedEffort?: string;
   refuseRestart?: boolean;
   /** The details of the `account_unusable` refusal `agent.relaunch` answers with. */
@@ -173,7 +177,11 @@ function coreBridge({
   // ADE-167: what the page saved as the project's accounts.
   const projectSets: unknown[] = [];
   let modelOptionsReads = 0;
-  const terminals = extraTerminal ? [terminal, extraTerminal] : [terminal];
+  const terminals = [
+    terminal,
+    ...(extraTerminal ? [extraTerminal] : []),
+    ...(extraTerminals ?? []),
+  ];
   let rejectRestart = refuseRestart;
   // The account move the page asked for last (accounts.md 5.4).
   let asked: { terminal_id: string; to_account_id: string } | undefined;
@@ -381,11 +389,29 @@ function coreBridge({
                   ],
                 });
                 break;
-              case "dialogue.read":
+              case "dialogue.read": {
+                const { terminal_id } = frame.args as { terminal_id: string };
+                if (
+                  terminal_id !== terminal.id &&
+                  terminal_id !== standaloneDialogue
+                ) {
+                  reply(frame.id, {
+                    state: "unavailable",
+                    client: "claude_code",
+                    reason: "session_pending",
+                  } satisfies Common_dialogue_read_result);
+                  break;
+                }
                 reply(frame.id, {
                   state: "available",
-                  client: terminal.agent?.client ?? "claude_code",
-                  session_id: terminal.agent?.session?.id ?? undefined,
+                  client:
+                    terminal_id === standaloneDialogue
+                      ? "claude_code"
+                      : (terminal.agent?.client ?? "claude_code"),
+                  session_id:
+                    terminal_id === standaloneDialogue
+                      ? "3fd1071a-625e-4952-adaa-31bedfa2bbc2"
+                      : (terminal.agent?.session?.id ?? undefined),
                   generation: terminal.generation,
                   items: [],
                   start: 0,
@@ -395,6 +421,7 @@ function coreBridge({
                   more: false,
                 } satisfies Common_dialogue_read_result);
                 break;
+              }
               case "account.project.get":
                 reply(frame.id, {
                   settings: projectSettings,
@@ -605,6 +632,214 @@ const subscription: Common_Account = {
   created_at: at,
   updated_at: at,
 };
+
+for (const width of [390, 1024, 1200, 1440]) {
+  for (const locale of ["ru", "en"] as const) {
+    test(`one terminal header at ${width}px in ${locale}`, async ({
+      page,
+    }, info) => {
+      const ru = locale === "ru";
+      const hasStandaloneDialogue = width !== 390;
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript((value) => {
+        localStorage.setItem("ade.ui.language.v1", value);
+      }, locale);
+
+      const role: Common_Terminal = {
+        ...terminal,
+        title: ru ? "Агент" : "Agent",
+        title_user: ru ? "Агент" : "Agent",
+        state: "running",
+        exit: null,
+        agent: { ...terminal.agent!, state: "running", notes: [] },
+      };
+      const shell: Common_Terminal = {
+        ...role,
+        id: "01a254bc-f780-7006-8006-5eed00000006",
+        position: 1,
+        shell: { program: "/bin/bash", args: [] },
+        cwd: "/projects/Sample/",
+        title: "user@host:~/projects/Sample",
+        title_program: "user@host:~/projects/Sample",
+        title_user: null,
+        accounts: undefined,
+        agent: undefined,
+      };
+      const detected: Common_Terminal = {
+        ...shell,
+        id: "01a254bc-f780-7007-8007-5eed00000007",
+        position: 2,
+        title: "✳ Claude Code",
+        title_program: "✳ Claude Code",
+        accounts: [
+          {
+            client: "claude_code",
+            account_id: accountId,
+            resolved_by: "project",
+          },
+        ],
+      };
+      const windows: Common_Terminal = {
+        ...shell,
+        id: "01a254bc-f780-7008-8008-5eed00000008",
+        position: 3,
+        cwd: "C:\\Projects\\Windows worktree\\",
+        shell: { program: "C:\\Program Files\\PowerShell\\pwsh.exe", args: [] },
+      };
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: role,
+        extraTerminals: [shell, detected, windows],
+        standaloneDialogue: hasStandaloneDialogue ? detected.id : undefined,
+        accounts: [
+          {
+            ...subscription,
+            limits: {
+              source: "claude_statusline",
+              read_at: at,
+              verdict: "room",
+              windows: [
+                {
+                  name: "session",
+                  used_percent: 36,
+                  resets_at: null,
+                  window_minutes: null,
+                  reached: false,
+                },
+              ],
+            },
+          },
+        ],
+        terminalSnapshot: "$ git status --short\r\n",
+        epoch,
+        at,
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      if (width === 1024) {
+        // Use the same two-rail layout as the desktop overflow capture.
+        await page.addStyleTag({
+          content: `
+          .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+          .sections { grid-row: 2; grid-column: 1; display: flex; }
+          .shell { grid-row: 2; grid-column: 2; }
+          .topbar-menu { display: none; }
+        `,
+        });
+      }
+      if (width > 390) {
+        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expect(page.locator(".shell > .rail")).toBeVisible();
+      }
+      const header = page.locator(".terminal-head");
+      const tabs = header.getByRole("tablist");
+      const launchers = [
+        ru ? "Новый терминал" : "New terminal",
+        ru ? "Терминал с агентом" : "Terminal with an agent",
+      ];
+      const close = ru ? "Завершить терминал" : "Close terminal";
+      const dialogue = ru ? "Диалог" : "Dialogue";
+      const standalone = ru ? "Вне роли проекта" : "Outside a project role";
+      let sharedPositions: number[] | undefined;
+      for (const [kind, name, order] of [
+        [
+          "role",
+          `${role.title} · 1`,
+          [
+            ru ? "Остановить" : "Stop",
+            dialogue,
+            ru ? "Ещё действия" : "More actions",
+            ...launchers,
+          ],
+        ],
+        ["shell", "Sample · 2", [close, ...launchers]],
+        [
+          "detected",
+          "Claude Code · 3",
+          [close, ...(hasStandaloneDialogue ? [dialogue] : []), ...launchers],
+        ],
+      ] as const) {
+        const tab = tabs.getByRole("tab", { name, exact: true });
+        await tab.click();
+        await expect(tab).toHaveClass(/\bis-active\b/);
+        await expect(header.locator(".terminal-tab.is-active")).toHaveCount(1);
+        await expect(
+          header.locator(".terminal-tabs-row > .tab-accounts-menu > button"),
+        ).toHaveText(ru ? "Аккаунты" : "Accounts");
+        await expect(
+          header.getByRole("button", {
+            name: ru ? "Аккаунты" : "Accounts",
+            exact: true,
+          }),
+        ).toHaveCount(1);
+        const actionRow = header.locator(".role-tab-actions");
+        const buttons = order.map((label) =>
+          actionRow.getByRole("button", { name: label, exact: true }),
+        );
+        for (const button of buttons) await expect(button).toBeVisible();
+        await expect(actionRow.getByRole("button")).toHaveCount(order.length);
+        const positions = await Promise.all(
+          buttons.map(async (button) => (await button.boundingBox())!.x),
+        );
+        expect(positions).toEqual([...positions].sort((a, b) => a - b));
+        const shared = [positions[0]!, ...positions.slice(-2)];
+        if (sharedPositions) expect(shared).toEqual(sharedPositions);
+        else sharedPositions = shared;
+        if (kind === "detected") {
+          await expect(header.locator(".role-tab-title")).toContainText(
+            standalone,
+          );
+          await expect(header.locator(".role-tab-state")).toHaveText(
+            ru ? "Работает" : "Running",
+          );
+          await expect(header.locator(".role-tab-facts dt")).toHaveText(
+            ru ? ["Аккаунт", "Лимит"] : ["Account", "Limit"],
+          );
+          await expect(header.locator(".role-tab-facts dd").first()).toHaveText(
+            subscription.label,
+          );
+          await expect(
+            header.locator(".role-tab-facts dd").last(),
+          ).toContainText("36");
+          if (hasStandaloneDialogue) {
+            await actionRow
+              .getByRole("button", { name: dialogue, exact: true })
+              .click();
+            await expect(
+              page.getByRole("region", { name: dialogue, exact: true }),
+            ).toBeVisible();
+            if (width <= 1024) {
+              await page
+                .locator(".role-views")
+                .getByRole("button")
+                .first()
+                .click();
+            }
+          }
+        } else {
+          await expect(
+            header.getByText(standalone, { exact: true }),
+          ).toHaveCount(0);
+        }
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(
+            `${info.project.name}-ade-288-${kind}-${width}-${locale}.png`,
+          ),
+          animations: "disabled",
+        });
+      }
+      await expect(
+        tabs.getByRole("tab", { name: "Windows worktree · 4", exact: true }),
+      ).toBeVisible();
+      await expect(tabs.getByText(/user@host/)).toHaveCount(0);
+    });
+  }
+}
 
 const projectAccountsWidths = [390, 1024, 1200, 1440];
 
