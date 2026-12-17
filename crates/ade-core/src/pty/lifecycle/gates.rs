@@ -184,8 +184,14 @@ impl Manager {
                 };
                 running = true;
                 gated |= match store.account(account) {
-                    Ok(Some(row)) => gate::checks(&store, &row, Some(&target.project), now())
-                        .is_ok_and(|checks| !checks.is_empty()),
+                    Ok(Some(row)) => gate::checks(
+                        &store,
+                        &row,
+                        Some(&target.project),
+                        now(),
+                        service.accounts.limits.fresh_ms,
+                    )
+                    .is_ok_and(|checks| !checks.is_empty()),
                     _ => false,
                 };
             }
@@ -278,9 +284,15 @@ impl Manager {
                 return Ok(None);
             };
             if target.client != AccountClient::Codex
-                || gate::checks(&store, &row, Some(&target.project), now())
-                    .map_err(store_failure)?
-                    .is_empty()
+                || gate::checks(
+                    &store,
+                    &row,
+                    Some(&target.project),
+                    now(),
+                    service.accounts.limits.fresh_ms,
+                )
+                .map_err(store_failure)?
+                .is_empty()
             {
                 return Ok(None);
             }
@@ -327,8 +339,14 @@ impl Manager {
             let Some(row) = store.account(&target.account).map_err(store_failure)? else {
                 return Ok(());
             };
-            let checks =
-                gate::checks(&store, &row, Some(&target.project), now()).map_err(store_failure)?;
+            let checks = gate::checks(
+                &store,
+                &row,
+                Some(&target.project),
+                now(),
+                service.accounts.limits.fresh_ms,
+            )
+            .map_err(store_failure)?;
             if checks.is_empty() {
                 return Ok(());
             }

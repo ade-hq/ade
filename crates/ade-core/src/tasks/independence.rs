@@ -149,6 +149,7 @@ pub(crate) struct Pool {
     exclusions: Vec<TaskSameMakerPoolItem>,
     available: Vec<TaskVendor>,
     principal: Principal,
+    fresh_ms: i64,
 }
 
 impl Pool {
@@ -215,6 +216,7 @@ impl Pool {
             exclusions,
             available,
             principal: principal.clone(),
+            fresh_ms: service.accounts.limits.fresh_ms,
         })
     }
 
@@ -256,11 +258,21 @@ impl Pool {
                 TaskSameMakerPoolItemReason::CeilingReached
                 | TaskSameMakerPoolItemReason::CeilingUnknown
                 | TaskSameMakerPoolItemReason::ShareReached
-                | TaskSameMakerPoolItemReason::ShareUnknown => {
-                    crate::accounts::gate::start_refusal(store, &row, Some(project), at)
-                        .map_err(|_| internal())?
-                        .map(account_refusal)
-                        .transpose()?
+                | TaskSameMakerPoolItemReason::ShareUnknown
+                | TaskSameMakerPoolItemReason::OverflowMaximumExceeded
+                | TaskSameMakerPoolItemReason::OverflowMaximumUnknown
+                | TaskSameMakerPoolItemReason::VendorLimitReached
+                | TaskSameMakerPoolItemReason::VendorLimitUnknown => {
+                    crate::accounts::gate::start_refusal(
+                        store,
+                        &row,
+                        Some(project),
+                        at,
+                        self.fresh_ms,
+                    )
+                    .map_err(|_| internal())?
+                    .map(account_refusal)
+                    .transpose()?
                 }
                 TaskSameMakerPoolItemReason::LimitReached => {
                     active_limit(row.account.limits.as_ref(), at)
@@ -336,6 +348,10 @@ fn account_refusal(
         Some("ceiling_unknown") => CeilingUnknown,
         Some("share_reached") => ShareReached,
         Some("share_unknown") => ShareUnknown,
+        Some("overflow_maximum_exceeded") => OverflowMaximumExceeded,
+        Some("overflow_maximum_unknown") => OverflowMaximumUnknown,
+        Some("vendor_limit_reached") => VendorLimitReached,
+        Some("vendor_limit_unknown") => VendorLimitUnknown,
         _ => return Err(refusal),
     };
     Ok((

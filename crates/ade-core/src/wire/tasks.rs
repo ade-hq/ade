@@ -885,6 +885,10 @@ wire_enum!(TaskSameMakerPoolItemReason {
     CeilingUnknown,
     ShareReached,
     ShareUnknown,
+    OverflowMaximumExceeded,
+    OverflowMaximumUnknown,
+    VendorLimitReached,
+    VendorLimitUnknown,
     LimitReached,
     NeedsApproval
 });

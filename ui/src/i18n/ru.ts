@@ -344,6 +344,11 @@ export const ru: typeof en = {
         "Проект дошёл до своей доли этой подписки: новые сессии на ней не запускаются до сброса лимита",
       share_unknown:
         "Расход аккаунта неизвестен, поэтому долю проекта не проверить: новые сессии на нём не запускаются",
+      overflow_maximum_exceeded:
+        "Аккаунт превысил порог для резервного списка.",
+      overflow_maximum_unknown: "Расход аккаунта в выбранном окне неизвестен.",
+      vendor_limit_reached: "Аккаунт исчерпал лимит подписки.",
+      vendor_limit_unknown: "Текущий лимит подписки неизвестен.",
     } as Partial<Record<string, string>>,
     unusableFix: {
       install: "Как установить клиент",
@@ -522,6 +527,8 @@ export const ru: typeof en = {
       reading_full: "У выбранного аккаунта нет запаса по лимиту.",
       ceiling_reached: "Выбранный аккаунт дошёл до своего потолка.",
       share_reached: "Проект израсходовал свою долю лимита этого аккаунта.",
+      overflow_maximum_exceeded:
+        "Выбранный аккаунт превысил порог для резервного списка.",
       unknown: "Продолжить сессию сейчас нельзя.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
@@ -4228,6 +4235,14 @@ export const ru: typeof en = {
           : `Доля проекта ${limit}% достигнута`,
       shareUnknown: (limit: number) =>
         `Доля проекта ${limit}%: расход неизвестен, новые сессии не запускаются`,
+      overflowExceeded: (limit: number, reset: string | null) =>
+        reset
+          ? `Порог ${limit}% для резервного списка превышен, сброс в ${moment(reset)}`
+          : `Порог ${limit}% для резервного списка превышен`,
+      vendorLimitReached: (reset: string | null) =>
+        reset
+          ? `Лимит подписки исчерпан, сброс в ${moment(reset)}`
+          : "Лимит подписки исчерпан",
       used: (percent: number, limit: number | null) =>
         limit == null
           ? `${percent}% лимитов аккаунта`

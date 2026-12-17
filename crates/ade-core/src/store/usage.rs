@@ -175,6 +175,24 @@ pub(crate) struct WeightRow {
 }
 
 impl Store {
+    /// The latest possible missing usage on this account as of a gate check.
+    /// An unreadable generation can have missing usage anywhere in its span.
+    pub(crate) fn account_usage_gap(
+        &self,
+        account: &str,
+        at: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT MAX(min(coalesce(g.ended_at, ?2), ?2))
+             FROM generations g
+             WHERE json_extract(g.launch, '$.account_id') = ?1 AND g.started_at <= ?2
+               AND EXISTS (SELECT 1 FROM json_each(g.launch, '$.adapter.binding.notes')
+                           WHERE value = 'usage_unreadable')",
+            params![account, at],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn usage(
         &self,
         args: &UsageArgs,
