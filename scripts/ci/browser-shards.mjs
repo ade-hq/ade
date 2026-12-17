@@ -40,7 +40,11 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const directory = process.argv[2];
+  // The aggregate already checked that both browser jobs were skipped as planned.
+  const plan =
+    process.env.GATE_JOB_PLAN && JSON.parse(process.env.GATE_JOB_PLAN);
   for (const browser of ["webkit", "chromium"]) {
+    if (plan?.skipped[`browser-${browser}`]) continue;
     const [first, second] = [1, 2].map((shard) =>
       JSON.parse(
         readFileSync(
