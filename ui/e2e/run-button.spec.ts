@@ -319,6 +319,9 @@ for (const locale of ["ru", "en"] as const) {
   const ru = locale === "ru";
   const label = ru ? "Сборка" : "Build";
   const run = ru ? "Запустить" : "Run";
+  const unboundHint = ru
+    ? "Агент ещё ничего не привязал"
+    : "An agent hasn’t bound a command yet";
   const binding: Projects_run_binding = {
     revision: "01a254bc-f780-7003-8001-82000000001a",
     label,
@@ -345,11 +348,7 @@ for (const locale of ["ru", "en"] as const) {
       await expect(control.getByRole("button", { name: run })).toBeDisabled();
       await control.hover();
       await expect(tooltip).toBeVisible();
-      await expect(tooltip).toHaveText(
-        ru
-          ? "Агент ещё ничего не привязал"
-          : "An agent hasn’t bound a command yet",
-      );
+      await expect(tooltip).toHaveText(unboundHint);
       if (width === 390) {
         const tabs = page.getByRole("tablist", {
           name: ru ? "Разделы проекта" : "Project tabs",
@@ -450,6 +449,16 @@ for (const locale of ["ru", "en"] as const) {
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("delivered");
 
+      await page.locator("#project-title").focus();
+      await page.keyboard.press("Tab");
+      await expect(bound).toBeFocused();
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toHaveText(binding.command);
+      await expect.poll(() => splitWords(page)).toEqual([]);
+      await capture("keyboard");
+      await page.keyboard.press("Tab");
+      await expect(tooltip).toBeHidden();
+
       await page.evaluate(() => window.adeRunFixture.display(undefined, true));
       await expect(status).toContainText(ru ? "Выполняется" : "Running");
       await control
@@ -461,4 +470,38 @@ for (const locale of ["ru", "en"] as const) {
         .toBe(1);
     });
   }
+
+  test.describe(`project Run touch in ${locale}`, () => {
+    test.use({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    test("tapping unbound Run shows the hint", async ({ page }, info) => {
+      await addCoreBridge(page, bridge, { project, binding, locale });
+      await page.goto(`/?project=${projectId}`);
+      const unbound = page
+        .locator(".run-control")
+        .getByRole("button", { name: run });
+      const tooltip = page.locator(".project-head-main .run-tooltip");
+      await expect(unbound).toBeDisabled();
+      expect(
+        await page.evaluate(() => matchMedia("(hover: none)").matches),
+      ).toBe(true);
+      await expect(tooltip).toBeHidden();
+
+      // The aria-disabled button still accepts a tap to explain why it is disabled.
+      await unbound.tap({ force: true });
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toHaveText(unboundHint);
+      await expect.poll(() => splitWords(page)).toEqual([]);
+      await shot(page, {
+        path: info.outputPath(`run-unbound-tap-${locale}-390.png`),
+      });
+
+      await unbound.tap({ force: true });
+      await expect(tooltip).toBeHidden();
+    });
+  });
 }
