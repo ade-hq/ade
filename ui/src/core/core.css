@@ -943,6 +943,15 @@
   --role-lead-width: 0px;
 }
 
+.terminal-head [data-standalone] .role-tab-who {
+  flex-basis: 45%;
+}
+
+.terminal-head [data-standalone] .role-tab-actions {
+  display: flex;
+  flex-wrap: nowrap;
+}
+
 .role-tab-action > button.primary .role-action-label {
   white-space: nowrap;
 }
@@ -972,6 +981,16 @@
 .terminal-standalone {
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+.role-tab-title .terminal-folder,
+.terminal-standalone[title] {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ADE-65 B1: a confirmed action that was not sent, because the agent was

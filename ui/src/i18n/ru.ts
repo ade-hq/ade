@@ -5062,6 +5062,7 @@ export const ru: typeof en = {
       cancel: "Отмена",
       close: "Закрыть",
       setChanged: (title: string, set: string) => `«${title}»: набор «${set}».`,
+      compactionSettings: "Перечитывание после сжатия",
       rereadAfterCompaction: "Перечитывать после сжатия",
       contextUsed: (percent: number) => `Контекст ${percent}%`,
       restartPath: "Файл инструкций для продолжения",

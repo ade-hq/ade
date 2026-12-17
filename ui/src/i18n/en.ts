@@ -5045,6 +5045,7 @@ export const en = {
       close: "Close",
       setChanged: (title: string, set: string) =>
         `“${title}” now has “${set}” permissions.`,
+      compactionSettings: "Compaction reread settings",
       rereadAfterCompaction: "Reread after compaction",
       contextUsed: (percent: number) => `Context ${percent}%`,
       restartPath: "Restart instructions file",

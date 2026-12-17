@@ -23,6 +23,7 @@ import {
   ChatIcon,
   ChevronRight,
   GearIcon,
+  MemoryIcon,
   MoreIcon,
   PlusIcon,
   ShieldIcon,
@@ -34,9 +35,11 @@ import {
 import { placeUnder } from "../shell/MoreMenu";
 import {
   LaunchNotice,
+  RoleCompactionForm,
   RoleControlLine,
   RoleSetOptions,
   unverifiedLaunch,
+  useRoleCompaction,
   useRoleControl,
   useRoleSets,
 } from "./RoleControl";
@@ -232,12 +235,30 @@ export function RoleTabHeader(props: {
   const control = useRoleControl(() => props.terminal.agent?.role_id);
   const roleSets = useRoleSets(() => props.controls.projectId());
   const canChangeSet = () => roleSets().some((set) => set !== control()?.set);
+  const canEditCompaction = useRoleCompaction(
+    () => props.terminal.agent!.role_id,
+    () => control()?.set,
+  );
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
-  const [panel, setPanel] = createSignal<"replace" | "move" | "recovery">();
+  const [panel, setPanel] = createSignal<
+    "replace" | "move" | "recovery" | "compaction"
+  >();
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
+  const optionsTitle = () => {
+    switch (panel()) {
+      case "replace":
+        return strings.handover.title;
+      case "move":
+        return text.moveAction;
+      case "compaction":
+        return strings.control.role.compactionSettings;
+      default:
+        return strings.control.recovery.title;
+    }
+  };
   let optionsForm: HTMLFormElement | undefined;
   const restored = () =>
     props.controls
@@ -699,9 +720,11 @@ export function RoleTabHeader(props: {
     }
     optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
-    if (kind !== "recovery") props.controls.clearHandoverError(agent().role_id);
     setPanel(kind);
-    if (kind !== "recovery") focusOptions(field);
+    if (kind === "replace" || kind === "move") {
+      props.controls.clearHandoverError(agent().role_id);
+      focusOptions(field);
+    }
   };
   /** «Заменить»: the session continued, or a new one with the pack. */
   const replace = (request: HandoverSubmit) => {
@@ -1173,6 +1196,13 @@ export function RoleTabHeader(props: {
                           />
                         </Show>
                       </Show>
+                      <Show when={canEditCompaction()}>
+                        <RoleAction
+                          label={strings.control.role.compactionSettings}
+                          icon={<MemoryIcon />}
+                          run={closeThen(() => toggleOptions("compaction"))}
+                        />
+                      </Show>
                       <RoleAction
                         label={strings.control.recovery.menu}
                         icon={<GearIcon />}
@@ -1225,15 +1255,18 @@ export function RoleTabHeader(props: {
           class="role-options-popover"
           data-wide={replacing() ? "" : undefined}
           role="dialog"
-          aria-label={
-            replacing()
-              ? strings.handover.title
-              : moving()
-                ? text.moveAction
-                : strings.control.recovery.title
-          }
+          aria-label={optionsTitle()}
         >
           <Switch>
+            <Match when={panel() === "compaction" && control()}>
+              {(current) => (
+                <RoleCompactionForm
+                  roleId={agent().role_id}
+                  current={current()}
+                  onClose={() => closeOptions()}
+                />
+              )}
+            </Match>
             <Match when={panel() === "recovery"}>
               <RecoveryForm
                 roleId={agent().role_id}
