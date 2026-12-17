@@ -88,9 +88,14 @@ function projectOf(ctx: ActionContext, id: string) {
   return ctx.projects.find((project) => project.id === id);
 }
 
+/** What «Недавние» keeps of a project that is still in the list (review B8). */
+function kept(ctx: ActionContext): readonly FoundItem[] {
+  return ctx.kept.filter((item) => projectOf(ctx, item.projectId));
+}
+
 /**
  * A task, a message or an agent the core found for the current query, else
- * a task or a message «Недавние» keeps.
+ * a task or a message «Недавние» keeps. The core's answer is the newer one.
  */
 export function foundOf(
   ctx: ActionContext,
@@ -98,7 +103,7 @@ export function foundOf(
   id: string,
 ): FoundItem | undefined {
   const named = (item: FoundItem) => item.kind === kind && item.id === id;
-  return ctx.found.items.find(named) ?? ctx.kept.find(named);
+  return ctx.found.items.find(named) ?? kept(ctx).find(named);
 }
 
 /** The found tasks or messages, then those «Недавние» keeps and the search did not give. */
@@ -110,7 +115,7 @@ function foundItems(
   const ids = new Set(found.map((item) => item.id));
   return [
     ...found,
-    ...ctx.kept.filter((item) => item.kind === kind && !ids.has(item.id)),
+    ...kept(ctx).filter((item) => item.kind === kind && !ids.has(item.id)),
   ];
 }
 

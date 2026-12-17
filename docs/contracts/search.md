@@ -47,6 +47,6 @@ Projects and roles are few, and every one of them is matched. Tasks and mail are
 
 A palette query never holds up the rest of the core. The read opens its own read-only connection to the store's file and reads one snapshot of it, so writes go on meanwhile (the store is in WAL mode); the core's store lock is held only while that connection opens. It runs on a blocking thread.
 
-Per query, the core reads at most 5 000 tasks and 5 000 messages. A kind it stopped in, at the limit or at that cap, is listed in `truncated`, and the palette then asks to narrow the query.
+Per query, the core reads at most 5 000 tasks and 5 000 messages. It stops reading a kind as soon as that kind's result is full. A kind it stopped in, at the limit or at the cap, is listed in `truncated`: more may match, though a full result may also hold every match. The palette then says that it searched the newest 5 000 tasks and messages; older ones are on each project's Tasks tab, and a task's exact key finds it at any age.
 
 `crates/ade-core/tests/search.rs` measures the read on hosted CI against 50 projects, 20 000 tasks and 100 000 messages and writes the times to the test log. Its bound, 30 s per read, only catches a large regression. Another test there shows that a message is sent while a search is held open.

@@ -53,8 +53,8 @@ pub(crate) fn fold(text: &str) -> String {
         .collect()
 }
 
-/// The tasks and the messages read per query, newest first: a query that finds less than its
-/// limit stops there and says the results may go on (`truncated`).
+/// The tasks and the messages read per query, newest first. A kind that stops at its limit or at
+/// this cap says that more may match (`truncated`).
 pub(crate) const SCAN_CAP: usize = 5_000;
 
 pub(crate) fn query(
@@ -137,7 +137,8 @@ const SLOW_FOR_TESTS: &str = "ade-test:slow-search";
 const SLOW_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Tasks or mail: a task whose key is the query, then the newest rows that match, up to `limit`
-/// and at most `SCAN_CAP` read, ranked among themselves. True when more may match.
+/// and at most `SCAN_CAP` read, ranked among themselves. The read stops as soon as the result is
+/// full. True when it stopped before the end, so more may match.
 fn newest(
     reader: &SearchReader,
     kind: SearchKind,
@@ -157,25 +158,26 @@ fn newest(
             }
         }
     }
+    if found.len() >= limit {
+        found.truncate(limit);
+        return Ok((found, true));
+    }
     let keyed: HashSet<String> = found.iter().map(|found| found.row.id.clone()).collect();
-    let mut more = reader.newest(kind, project, SCAN_CAP, &mut |row| {
+    let more = reader.newest(kind, project, SCAN_CAP, &mut |row| {
         if keyed.contains(&row.id) {
             return ControlFlow::Continue(());
         }
         let Some((rank, matched)) = query.rank(&row) else {
             return ControlFlow::Continue(());
         };
-        if found.len() >= limit {
-            return ControlFlow::Break(());
-        }
         found.push(Found { rank, matched, row });
-        ControlFlow::Continue(())
+        if found.len() >= limit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     })?;
     found.sort_by(order);
-    if found.len() > limit {
-        more = true;
-        found.truncate(limit);
-    }
     Ok((found, more))
 }
 

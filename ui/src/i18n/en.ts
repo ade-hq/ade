@@ -5682,7 +5682,7 @@ export const en = {
         "This version of adehq on the computer does not search tasks and mail.",
       foundFailed: "adehq did not answer the search. Try again.",
       foundMore:
-        "The search reads the newest tasks and mail only: narrow the query to find older ones.",
+        "A task's exact key finds it at any age. Older tasks and their messages are on each project's Tasks tab.",
     },
     labels: {
       settingsPage: (page: string) => `Settings › ${page}`,
@@ -5710,7 +5710,7 @@ export const en = {
       projectRunBound: (label: string) => `Run: ${label}`,
       projectRunStop: (label: string) => `Stop: ${label}`,
       foundOff: "Tasks and mail are not searched now",
-      foundMore: "There are more results",
+      foundMore: "Searching the newest 5,000 tasks and messages",
     },
     keywords: {
       project: ["project", "open"],

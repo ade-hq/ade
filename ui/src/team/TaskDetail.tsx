@@ -33,6 +33,7 @@ import {
   lastVerdict,
   openBlocking,
   outcomeLabel,
+  type MessageAsk,
 } from "./TaskParts";
 import type {
   CheckItem,
@@ -331,7 +332,7 @@ function firstAttention(session: TeamSession, task: Task): PartName {
 function TaskParts(props: {
   session: TeamSession;
   task: Task;
-  message?: string;
+  message?: MessageAsk;
   onOpenAgent: (agentId: string, opener: string) => void;
 }) {
   const phone = createPhone();
@@ -439,6 +440,7 @@ function TaskParts(props: {
               : null
           }
           open={first === "messages"}
+          reveal={props.message}
         >
           <MessagesBody
             session={props.session}
@@ -535,7 +537,7 @@ function TaskParts(props: {
 function TaskBody(props: {
   session: TeamSession;
   task: Task;
-  message?: string;
+  message?: MessageAsk;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
@@ -547,6 +549,17 @@ function TaskBody(props: {
   createEffect(
     () => props.task.id,
     (id) => props.session.openTask(id),
+  );
+  // A message opened from a search may be older than the thread's first read.
+  createEffect(
+    () => props.message,
+    (ask) => {
+      if (ask)
+        props.session.openTask(
+          untrack(() => props.task.id),
+          ask.id,
+        );
+    },
   );
   const solo = () =>
     Boolean(
@@ -668,7 +681,7 @@ export function TaskDetail(props: {
   session: TeamSession;
   taskId: string;
   /** A message of the task to show, opened from a search. */
-  message?: string;
+  message?: MessageAsk;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;

@@ -387,7 +387,8 @@ function foundNote(ctx: ActionContext): Group | undefined {
       },
     ],
   });
-  // The core read its newest tasks and mail only (docs/contracts/search.md).
+  // The core stopped reading tasks or mail at the limit or at its cap of the
+  // newest 5,000 (docs/contracts/search.md).
   if (status === "ready" && ctx.found.more)
     return note(text.labels.foundMore, {
       kind: "ready",

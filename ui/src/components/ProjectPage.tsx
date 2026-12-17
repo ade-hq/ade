@@ -8,7 +8,12 @@ import {
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { focusWhen, projectHosts, type ProjectHost } from "../actions/hosts";
+import {
+  focusWhen,
+  projectHosts,
+  whenTrue,
+  type ProjectHost,
+} from "../actions/hosts";
 import {
   ProjectTerminals,
   createProjectTerminals,
@@ -236,6 +241,23 @@ export function ProjectPage(props: {
   // ADE-281: the palette opens an agent where the project shows it: its row
   // on «Агенты», or «Обзор» in single-agent mode.
   let article: HTMLElement | undefined;
+  /**
+   * `then` once the roster knows the role: its read has answered, or the
+   * role is in it. A role the palette found may come before the roster's
+   * first read (review B7).
+   */
+  const whenRoleKnown = (roleId: string, then: () => void) => {
+    if (!roster) {
+      then();
+      return;
+    }
+    const known = () =>
+      roster.read().state !== "pending" ||
+      roster.waiting().some((role) => role.id === roleId) ||
+      roster.terminals().some((terminal) => terminal.agent?.role_id === roleId);
+    if (known()) then();
+    else whenTrue(known, then);
+  };
   const host: ProjectHost = {
     visible: () => Boolean(article && isRendered(article)),
     openTask(taskKey, messageId) {
@@ -259,24 +281,32 @@ export function ProjectPage(props: {
     // Review B1: a team role starts at once, as its row's «Запустить» does;
     // a single-agent project's agent opens its start form on «Обзор».
     startRole(roleId) {
-      const role = roster?.waiting().find((each) => each.id === roleId);
-      if (single() || !terminals || !roster || !role || terminals.busy()) {
+      if (single() || !terminals || !roster) {
         host.openRole(roleId);
         return;
       }
       tabs.select("agents");
-      startWaitingRole(terminals, role);
-      // The row becomes the agent's row once its tab comes.
-      focusWhen(() => {
-        const tab = roster
-          .terminals()
-          .find((terminal) => terminal.agent?.role_id === roleId);
-        return tab
-          ? article?.querySelector<HTMLElement>(
-              `[data-opener="roster:${CSS.escape(tab.id)}"]`,
-            )
-          : null;
-      }, 10000);
+      // Whether the role still waits is the roster's answer, not the
+      // palette's: it may have started meanwhile.
+      whenRoleKnown(roleId, () => {
+        const role = roster.waiting().find((each) => each.id === roleId);
+        if (!role || terminals.busy()) {
+          host.openRole(roleId);
+          return;
+        }
+        startWaitingRole(terminals, role);
+        // The row becomes the agent's row once its tab comes.
+        focusWhen(() => {
+          const tab = roster
+            .terminals()
+            .find((terminal) => terminal.agent?.role_id === roleId);
+          return tab
+            ? article?.querySelector<HTMLElement>(
+                `[data-opener="roster:${CSS.escape(tab.id)}"]`,
+              )
+            : null;
+        }, 10000);
+      });
     },
     openRole(roleId) {
       if (single()) {
@@ -288,17 +318,19 @@ export function ProjectPage(props: {
         requestAnimationFrame(() => openTeam?.({ kind: "agent", id: roleId }));
         return;
       }
-      const tab = roster
-        .terminals()
-        .find((terminal) => terminal.agent?.role_id === roleId);
-      const waiting = roster.waiting().find((role) => role.id === roleId);
-      const selector = tab
-        ? `[data-opener="roster:${CSS.escape(tab.id)}"]`
-        : waiting
-          ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
-          : null;
-      if (selector)
-        focusWhen(() => article?.querySelector<HTMLElement>(selector));
+      whenRoleKnown(roleId, () => {
+        const tab = roster
+          .terminals()
+          .find((terminal) => terminal.agent?.role_id === roleId);
+        const waiting = roster.waiting().find((role) => role.id === roleId);
+        const selector = tab
+          ? `[data-opener="roster:${CSS.escape(tab.id)}"]`
+          : waiting
+            ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
+            : null;
+        if (selector)
+          focusWhen(() => article?.querySelector<HTMLElement>(selector));
+      });
     },
   };
   onSettled(() => projectHosts.register(projectId, host));
