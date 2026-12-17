@@ -753,18 +753,23 @@ export function RoleTabHeader(props: {
       run={closeThen(guarded(text.newSession, (at) => relaunch(at, "new")))}
     />
   );
-  // ADE-266 (PM 12:04 a): while the dialogue's copy of Claude Code is not
-  // ready, «Запустить» starts the agent in the terminal, as the notice's link.
-  const managedFallback = () => {
-    const launch = props.controls.managedLaunchFor(props.terminal);
-    return launch && launch.state !== "preparing" ? launch : undefined;
-  };
+  // ADE-266 (PM 12:04 a, review B11): while the dialogue's copy of Claude
+  // Code is being fetched, or failed, or the version has no dialogue,
+  // «Запустить» starts the agent in the terminal, as the notice's link.
+  const managedFallback = () =>
+    props.controls.managedLaunchFor(props.terminal)?.run;
   const managedNoteId = createUniqueId();
   const startAction = () => (
     <RoleAction
       label={text.start}
       icon={<PlayIcon />}
-      reason={startsResume() ? resumeReason() : busyReason()}
+      reason={
+        managedFallback()
+          ? undefined
+          : startsResume()
+            ? resumeReason()
+            : busyReason()
+      }
       describedBy={
         [
           limitNote()?.describes ? limitNoteId : undefined,
@@ -776,7 +781,7 @@ export function RoleTabHeader(props: {
       run={closeThen(() => {
         const fallback = managedFallback();
         if (fallback) {
-          fallback.run();
+          fallback();
           return;
         }
         const session = startsResume() ? "resume" : "new";
@@ -801,7 +806,11 @@ export function RoleTabHeader(props: {
       label={stopLabel()}
       reason={stopReason()}
       openingReason={place === "menu" ? menu()?.stopReason : undefined}
-      icon={place === "lead" ? <StopIcon /> : undefined}
+      icon={
+        place === "lead" ? (
+          <StopIcon class="role-action-short-icon" />
+        ) : undefined
+      }
       run={closeThen(
         guarded(stopLabel(), (at) =>
           props.controls.mutateRole("agent.stop", {

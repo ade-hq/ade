@@ -942,8 +942,17 @@
   max-inline-size: 16rem;
 }
 
+/* Review B12: the actions take their own row when the line is short, and
+   wrap there rather than run past a phone's edge. */
 .role-tab-header[data-folded] .role-tab-actions {
-  flex: none;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+
+/* Review B12: the stop icon stands in for «Остановить» only where the name
+   is hidden below. */
+.role-tab-action .role-action-short-icon {
+  display: none;
 }
 
 /* Review B6: where the header's own line is short, «Остановить» and
@@ -951,6 +960,10 @@
    the tooltip, so the actions stay on the line. */
 @media (min-width: 44rem) {
   @container role-head (max-width: 30rem) {
+    .role-tab-lead .role-action-short-icon {
+      display: block;
+    }
+
     .role-tab-lead .role-action-label {
       position: absolute;
       inline-size: 1px;
