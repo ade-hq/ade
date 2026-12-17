@@ -30,6 +30,7 @@ import type { TeamSession } from "./session";
 import { NewBoardTask } from "./BoardTaskForm";
 import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
 import { TaskDetail } from "./TaskDetail";
+import type { MessageAsk } from "./TaskParts";
 import "./team.css";
 import "./board.css";
 import "./sprints.css";
@@ -200,10 +201,13 @@ function TabArea(props: {
     const current = view();
     return current.kind === "task" ? current.id : null;
   });
-  const message = () => {
+  // A new ask per opening of a message (TaskParts.MessageAsk).
+  const message = createMemo((): MessageAsk | undefined => {
     const current = view();
-    return current.kind === "task" ? current.message : undefined;
-  };
+    return current.kind === "task" && current.message
+      ? { id: current.message }
+      : undefined;
+  });
   // ADE-281: a task of the core opened here goes to the palette's «Недавние»,
   // once per opening.
   let visited: string | null = null;

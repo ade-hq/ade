@@ -7,6 +7,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -41,6 +42,14 @@ import type {
 const text = strings.team;
 const detail = text.task;
 
+/**
+ * A message of the task a search opened (ADE-281). Each opening is a new
+ * object, so the same message opened again is shown again.
+ */
+export interface MessageAsk {
+  id: string;
+}
+
 /** A phone's width: the task's parts fold to a line each. */
 export const PHONE_QUERY = "(max-width: 43.99rem)";
 
@@ -66,11 +75,19 @@ export function TaskPart(props: {
   badge?: { tone: Tone; label: string } | null;
   /** Open at first on a phone. */
   open: boolean;
+  /** Each new value opens the part, folded or not. */
+  reveal?: MessageAsk;
   children: JSX.Element;
 }) {
   const titleId = createUniqueId();
   const bodyId = createUniqueId();
   const [open, setOpen] = createSignal(props.open);
+  createEffect(
+    () => props.reveal,
+    (ask) => {
+      if (ask) setOpen(true);
+    },
+  );
   return (
     <section
       class={["team-card task-part", props.class]}
@@ -262,8 +279,8 @@ export function AnswerForm(props: {
 function ThreadItem(props: {
   session: TeamSession;
   message: TaskMessage;
-  /** The message a search opened: shown and focused once. */
-  found?: (element: HTMLElement) => void;
+  /** The message a search opened. */
+  found: boolean;
 }) {
   const label = () => deliveryLabel(props.message);
   const asks = () =>
@@ -279,7 +296,6 @@ function ThreadItem(props: {
       data-message={props.message.id}
       data-found={props.found ? "" : undefined}
       tabindex={props.found ? -1 : undefined}
-      ref={(element) => props.found?.(element)}
     >
       <p class="message-head">
         <span class="message-from">
@@ -417,20 +433,34 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
 export function MessagesBody(props: {
   session: TeamSession;
   task: Task;
-  /** The id of a message a search opened. */
-  found?: string;
+  /** A message a search opened. */
+  found?: MessageAsk;
 }) {
-  // The thread is drawn again as the task's record arrives; the found
-  // message is scrolled to and focused the first time only.
-  let shown = false;
-  const reveal = (element: HTMLElement) => {
-    if (shown) return;
-    shown = true;
-    requestAnimationFrame(() => {
-      element.scrollIntoView({ block: "center" });
-      element.focus({ preventScroll: true });
-    });
-  };
+  // Each opening is shown once, when its message is in the thread: an older
+  // one comes with a later read of the task's record.
+  let thread: HTMLOListElement | undefined;
+  let shown: MessageAsk | undefined;
+  createEffect(
+    () => {
+      const ask = props.found;
+      return ask && props.task.messages.some((each) => each.id === ask.id)
+        ? ask
+        : undefined;
+    },
+    (ask) => {
+      if (!ask || ask === shown) return;
+      shown = ask;
+      // After the part has opened and the thread is drawn.
+      requestAnimationFrame(() => {
+        const element = thread?.querySelector<HTMLElement>(
+          `[data-message="${CSS.escape(ask.id)}"]`,
+        );
+        if (!element) return;
+        element.scrollIntoView({ block: "center" });
+        element.focus({ preventScroll: true });
+      });
+    },
+  );
   const open = () =>
     props.task.status !== "merged" &&
     props.task.status !== "closed" &&
@@ -441,15 +471,17 @@ export function MessagesBody(props: {
         when={props.task.messages.length > 0}
         fallback={<p class="muted">{detail.messagesEmpty}</p>}
       >
-        <ol class="thread" aria-label={detail.messages}>
+        <ol
+          class="thread"
+          aria-label={detail.messages}
+          ref={(element) => (thread = element)}
+        >
           <For each={props.task.messages}>
             {(message) => (
               <ThreadItem
                 session={props.session}
                 message={message}
-                found={
-                  props.found && message.id === props.found ? reveal : undefined
-                }
+                found={props.found?.id === message.id}
               />
             )}
           </For>

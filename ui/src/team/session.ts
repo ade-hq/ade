@@ -105,8 +105,11 @@ export interface TeamSession {
   removeRole(agentId: string): void;
   /** The team comes from the core (`Team.live`). */
   live: boolean;
-  /** Read a task's whole record when it opens; the demo has it already. */
-  openTask(taskId: string): void;
+  /**
+   * Read a task's whole record when it opens; the demo has it already. With
+   * `message`, the thread reaches back to that message.
+   */
+  openTask(taskId: string, message?: string): void;
   /** A report's text, to read on tap; null when it is not kept. */
   report(reportId: string): Promise<string | null>;
   /** The owner's answer to a question an agent put to them. */
@@ -323,8 +326,8 @@ export function createTeamSession(
     notice: (agentId) => notices[agentId] ?? null,
     live: Boolean(initial.live),
 
-    openTask(taskId) {
-      link?.open(taskId);
+    openTask(taskId, message) {
+      link?.open(taskId, message);
     },
 
     report(reportId) {

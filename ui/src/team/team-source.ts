@@ -629,8 +629,11 @@ export interface TeamLink {
   sprints?: SprintActions;
   /** Changes from now on; returns the way to stop them. */
   watch(apply: (change: TeamChange) => void): () => void;
-  /** Read the whole record of a task opened on screen. */
-  open(taskId: string): void;
+  /**
+   * Read the whole record of a task opened on screen; with `message`, its
+   * thread reaches back to that message.
+   */
+  open(taskId: string, message?: string): void;
   /** The text of a report, to read on tap. */
   report(reportId: string): Promise<string | null>;
   answer(

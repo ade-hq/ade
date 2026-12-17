@@ -262,6 +262,8 @@ fn ranks_key_title_prefix_title_then_body_with_open_tasks_first() {
     let result = ok(&found);
     assert_eq!(ids(result, "task"), ["open"]);
     assert_eq!(result["hits"][0]["matched"], "key");
+    // The key's task fills the limit, so nothing else is read and more may match.
+    assert_eq!(result["truncated"], json!(["task"]));
 }
 
 #[test]
