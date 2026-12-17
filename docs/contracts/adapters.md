@@ -247,7 +247,7 @@ Hooks are switched off for the whole session when the owner's settings carry `"d
 
 ### 4.3 Model and effort are passed through
 
-The launch passes the owner's model and effort as written. An agent CLI that refuses them prints its error in the tab, and the role shows `ended` with that screen. The picker uses `account.model_options` (core-ipc 14.3) for the selected account. It puts the configured home default first when known and offers custom text under «Другая модель…». Codex choices come from the selected home's `models_cache.json` or its `model_catalog_json` override. For the other clients the core combines the S4 exact model IDs with home metadata where available. The core supplies general effort levels per client and uses model-specific Codex levels when its catalogue supplies them.
+The launch passes the owner's model and effort as written. An agent CLI that refuses them prints its error in the tab, and the role shows `ended` with that screen. The picker uses `account.model_options` (core-ipc 14.3) for the selected account. It puts the configured home default first when known and offers custom text under «Другая модель…». The ADE-290 draft in 14.3 defines account catalogue sources, refresh, cache and S4 price annotations. The core supplies general effort levels per client and uses model-specific levels when its catalogue supplies them. See [vendor catalogue research and stage 2 estimate](model-catalog-research.md).
 
 ### 4.4 Qwen Code
 
