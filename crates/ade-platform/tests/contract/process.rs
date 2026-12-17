@@ -8,7 +8,9 @@ use ade_platform::{
     UnitState,
 };
 
-use super::harness::{Env, SLACK, WAIT, describe_members, marker_pid, wait_marker, wait_until};
+#[cfg(not(windows))]
+use super::harness::describe_members;
+use super::harness::{Env, SLACK, WAIT, marker_pid, wait_marker, wait_until};
 
 const ALL: PipedStdio = PipedStdio {
     stdin: true,
@@ -110,6 +112,7 @@ pub fn tree_unit_after_root_exit(env: &Env) {
 pub fn tree_normal_end_session(env: &Env) {
     let child = env.spawn_piped(&["--exit", "0"], STDIN_ONLY);
     assert!(child.tree.wait(WAIT).expect("wait").is_some());
+    let root_exited = Instant::now();
     let unit = child.tree.unit().expect("unit");
     if session_mode(child.tree.as_ref()) {
         assert_eq!(
@@ -121,11 +124,151 @@ pub fn tree_normal_end_session(env: &Env) {
         assert_eq!(
             unit,
             UnitState::Empty,
-            "{}",
-            describe_members(child.tree.as_ref())
+            "root {:?}, exit {:?}, unit read {:?}, {}",
+            child.tree.identity(),
+            child.tree.try_wait(),
+            root_exited.elapsed(),
+            describe_normal_end(child.tree.as_ref())
         );
     }
     assert_eq!(unit.proves_empty(), !session_mode(child.tree.as_ref()));
+}
+
+fn describe_normal_end(tree: &dyn ProcessTree) -> String {
+    #[cfg(windows)]
+    {
+        windows_normal_end_details(tree)
+    }
+    #[cfg(not(windows))]
+    {
+        describe_members(tree)
+    }
+}
+
+#[cfg(windows)]
+fn windows_normal_end_details(tree: &dyn ProcessTree) -> String {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let Ok(members) = tree.members() else {
+        return "could not read members for Windows diagnostics".into();
+    };
+    let observed = Instant::now();
+    // SAFETY: a process-only snapshot takes no target process handle.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return format!(
+            "process snapshot failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    // SAFETY: the successful snapshot returned an owned handle and the entry is an output buffer.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    let mut details = Vec::new();
+    while found != 0 {
+        if let Some(member) = members
+            .processes
+            .iter()
+            .find(|p| p.pid == entry.th32ProcessID)
+        {
+            let name_end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..name_end]);
+            let parent = entry.th32ParentProcessID;
+            let query = windows_member_details(member, tree.identity(), observed);
+            details.push(format!(
+                "pid {}, snapshot image {name}, parent {parent}, {query}",
+                member.pid
+            ));
+        }
+        // SAFETY: the snapshot is still owned and the entry is initialized with its size.
+        found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
+    format!(
+        "members (complete: {}): {:?}, Windows snapshot matches: {details:?}",
+        members.complete, members.processes
+    )
+}
+
+#[cfg(windows)]
+fn windows_member_details(
+    member: &ade_platform::ProcessIdentity,
+    root: &ade_platform::ProcessIdentity,
+    observed: Instant,
+) -> String {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+        WaitForSingleObject,
+    };
+
+    // SAFETY: OpenProcess returns a new handle or null. No process memory read is needed.
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            member.pid,
+        )
+    };
+    if handle.is_null() {
+        return format!("open failed: {}", std::io::Error::last_os_error());
+    }
+    // SAFETY: the caller owns the handle returned by OpenProcess.
+    let _process = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut times: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle has limited query access and all four outputs are writable.
+    if unsafe { GetProcessTimes(handle, created, exited, kernel, user) } == 0 {
+        return format!(
+            "creation time query failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    if member.started.parse() != Ok(created) {
+        return format!("pid now has a different creation time: {created}");
+    }
+    let delta = root
+        .started
+        .parse::<u64>()
+        .ok()
+        .map(|root| (i128::from(created) - i128::from(root)) * 100);
+    let read_image = |flags| {
+        let mut buffer = vec![0u16; 32_768];
+        let mut len = buffer.len() as u32;
+        // SAFETY: the handle has limited query access and the buffer holds len units.
+        if unsafe { QueryFullProcessImageNameW(handle, flags, buffer.as_mut_ptr(), &mut len) } != 0
+        {
+            String::from_utf16_lossy(&buffer[..len as usize])
+        } else {
+            std::io::Error::last_os_error().to_string()
+        }
+    };
+    let win32 = read_image(PROCESS_NAME_WIN32);
+    let native = read_image(PROCESS_NAME_NATIVE);
+    // The failed assertion's message measures when the same member signals.
+    let remaining = ade_platform::MEMBERS_BOUND.saturating_sub(observed.elapsed());
+    // SAFETY: the process handle has synchronize access.
+    let wait = unsafe { WaitForSingleObject(handle, remaining.as_millis() as u32) };
+    let elapsed = observed.elapsed();
+    format!(
+        "created {created}, delta from root {delta:?} ns, Win32 image {win32}, native image {native}, signaled {} after {elapsed:?} of diagnostics (wait result {wait})",
+        wait == WAIT_OBJECT_0
+    )
 }
 
 pub fn tree_signal_map(env: &Env) {
