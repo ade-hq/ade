@@ -260,7 +260,9 @@ export function App(props: {
     Boolean(props.demo && props.demo !== "core") &&
     new URLSearchParams(location.search).get("terminal") === "demo";
   const [menuOpen, setMenuOpen] = createSignal(false);
-  const [paletteOpen, setPaletteOpen] = createSignal(false);
+  // Each press of Ctrl+K or the palette button asks the palette to open.
+  const [paletteAsked, setPaletteAsked] = createSignal(0);
+  const askPalette = () => setPaletteAsked((count) => count + 1);
   const menuId = createUniqueId();
   const paletteId = createUniqueId();
   const startWizard = () => {
@@ -342,7 +344,7 @@ export function App(props: {
       event.stopPropagation();
       if (shortcut === "palette") {
         if (open) (open as HTMLDialogElement).close();
-        else setPaletteOpen(true);
+        else askPalette();
         return;
       }
       if (open) (open as HTMLDialogElement).close();
@@ -485,7 +487,7 @@ export function App(props: {
         <TopBar
           platform={platform}
           paletteId={paletteId}
-          onPalette={() => setPaletteOpen(true)}
+          onPalette={askPalette}
           menuId={menuId}
           menuOpen={menuOpen()}
           onMenu={() => setMenuOpen(true)}
@@ -503,10 +505,9 @@ export function App(props: {
         />
         <Palette
           id={paletteId}
-          open={paletteOpen()}
+          asked={paletteAsked()}
           ctx={palette.ctx}
           onShow={palette.refresh}
-          onClose={() => setPaletteOpen(false)}
           record={palette.record}
         />
         <SectionsRail
