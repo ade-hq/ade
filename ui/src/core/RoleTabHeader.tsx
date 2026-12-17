@@ -520,11 +520,17 @@ export function RoleTabHeader(props: {
   const accountPanel = (): "move" | "replace" =>
     moveReason() ? "replace" : "move";
   const replaceAccountId = createUniqueId();
+  /** Why «Сменить аккаунт…» replaces the agent instead of moving the session. */
+  const accountHint = () => {
+    const why = moveReason();
+    return why && !busyReason() ? text.moveFallback(why) : undefined;
+  };
   const [menu, setMenu] = createSignal<{
     lead: ReturnType<typeof lead>;
     busyReason?: string;
     resumeReason?: string;
     stopReason?: string;
+    accountHint: string;
   }>();
   const menuOpen = () => menu() !== undefined;
   // Keep the action strip and the menu's rows in the same places until close.
@@ -598,6 +604,7 @@ export function RoleTabHeader(props: {
             busyReason: busyReason(),
             resumeReason: resumeReason(),
             stopReason: stopReason(),
+            accountHint: accountHint() ?? "",
           },
     );
   };
@@ -983,12 +990,8 @@ export function RoleTabHeader(props: {
                 label={strings.actions.labels.roleAccount}
                 reason={busyReason()}
                 openingReason={menu()?.busyReason}
-                hint={(() => {
-                  const why = moveReason();
-                  return why && !busyReason()
-                    ? text.moveFallback(why)
-                    : undefined;
-                })()}
+                hint={accountHint()}
+                openingHint={menu()?.accountHint}
                 run={changeAccount}
                 expanded={panel() === accountPanel()}
               />
@@ -1321,10 +1324,17 @@ export function RoleAction(props: {
   describedBy?: string;
   /** Said under an action that can run, and read as its description. */
   hint?: string;
+  /**
+   * The hint when the menu opened (empty for none): it sets the row's height
+   * until close, so the rows below stay put; a hint that comes after is not
+   * drawn until the menu opens again.
+   */
+  openingHint?: string;
 }) {
   const reason = createUniqueId();
   const hint = createUniqueId();
-  const hinted = () => !props.reason && Boolean(props.hint);
+  const hinted = () =>
+    !props.reason && Boolean(props.hint) && props.openingHint !== "";
   const description = () =>
     [
       props.reason ? reason : undefined,
@@ -1363,9 +1373,9 @@ export function RoleAction(props: {
           <span id={reason}>{props.reason}</span>
         </small>
       </Show>
-      <Show when={hinted()}>
-        <small>
-          <span id={hint}>{props.hint}</span>
+      <Show when={hinted() || props.openingHint}>
+        <small data-opening-reason={props.openingHint || undefined}>
+          <span id={hint}>{hinted() ? props.hint : ""}</span>
         </small>
       </Show>
     </div>
