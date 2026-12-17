@@ -228,9 +228,7 @@ impl Slot {
     }
 
     fn package_dir(&self, package: &Package) -> PathBuf {
-        self.path
-            .join("packages")
-            .join(package.directory.to_string())
+        package_dir(&self.path, package)
     }
 
     fn save(&self, name: &str, data: &impl Serialize) -> Result<(), Failure> {
@@ -268,6 +266,10 @@ impl Slot {
             .create_private_file(path)
             .map_err(|_| Failure::Storage)
     }
+}
+
+fn package_dir(slot: &Path, package: &Package) -> PathBuf {
+    slot.join("packages").join(package.directory.to_string())
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {

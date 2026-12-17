@@ -318,6 +318,14 @@ impl Manager {
         store: &SharedStore,
         entry: &RestoreRole,
     ) -> Result<RestoreOutcome> {
+        if entry.client == AccountClient::ClaudeCode {
+            crate::pty::managed::prepare_inherited(
+                service,
+                store,
+                &entry.terminal_id,
+                entry.generation,
+            )?;
+        }
         let operations = self.project_role_operations(&entry.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let (mut role, row, location, project, resume) = {

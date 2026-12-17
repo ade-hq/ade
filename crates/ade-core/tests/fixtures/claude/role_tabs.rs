@@ -423,6 +423,92 @@ fn a_role_launch_requires_a_registered_account() {
     assert_eq!(ok(fixture.read("role.list", json!({})))["roles"], json!([]));
 }
 
+#[cfg(feature = "test-loopback")]
+#[test]
+fn a_slow_managed_claude_registry_does_not_block_stopping_another_role() {
+    use ade_core::supervisor::run_with_claude_registry;
+    use ade_platform::{HostOs, host_os};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    if host_os() != HostOs::Linux || !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let registry = format!("http://{}/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let mut fixture = Fixture::with_core(
+        FakeContainment::Cgroup,
+        None,
+        |_| {},
+        None,
+        |platform, machine, _| {
+            Core::start_with(platform, machine.another_instance(), move |platform| {
+                run_with_claude_registry(platform, registry)
+            })
+        },
+    );
+    ok(fixture.read(
+        "project.set_agent_mode",
+        json!({"project_id":fixture.project,"mode":"team"}),
+    ));
+    fixture.account();
+    let running = fixture.start();
+    let mut starting = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    fixture.core.write(&mut *starting, &greeting);
+    assert_eq!(
+        fixture.core.read(&mut *starting)["features"],
+        greeting["features"]
+    );
+    fixture.core.write(
+        &mut *starting,
+        &json!({"t":"req","id":11,"op":"agent.start","op_id":Uuid::now_v7(),"args":{
+            "project_id":fixture.project,"client":"claude_code","managed":true,
+            "role":{"key":"worker","title":"Managed Claude"},
+        }}),
+    );
+    let mut registry_request = fixture.core.runtime.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        tokio::time::timeout(BOUND, async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            assert!(stream.read_line(&mut line).await.unwrap() > 0);
+            assert!(
+                line.starts_with("GET /@anthropic-ai%2fclaude-code/"),
+                "{line}"
+            );
+            loop {
+                line.clear();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            stream.into_inner()
+        })
+        .await
+        .expect("managed start reached the fixture registry")
+    });
+
+    // Withhold the registry response until a separate request stops the running role.
+    // With the old lock order, the bounded IPC read in Fixture::write times out.
+    let stopped = ok(fixture.write("agent.stop", target(&running)));
+    assert_eq!(stopped["terminal"]["state"], "exited");
+    fixture.core.runtime.block_on(async {
+        registry_request
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let details = failed(fixture.core.read(&mut *starting), "unavailable", false);
+    assert_eq!(details["reason"], "package_unavailable");
+    assert_eq!(details["failure"]["code"], "download");
+}
+
 #[test]
 fn explicit_restart_account_becomes_the_next_launchs_role_preference() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
