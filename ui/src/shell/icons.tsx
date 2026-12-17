@@ -184,9 +184,9 @@ export function OpenIcon() {
 }
 
 /** ADE-266 B6: «Остановить» where the header line is short. */
-export function StopIcon() {
+export function StopIcon(props: { class?: string }) {
   return (
-    <Icon>
+    <Icon class={props.class}>
       <rect x="6.5" y="6.5" width="11" height="11" rx="1.5" />
     </Icon>
   );

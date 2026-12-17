@@ -214,7 +214,24 @@ export function createProjectTerminals(
       return;
     }
     const refusal = managedRefusal();
-    if (action.running()) return { state: "preparing" } as const;
+    if (action.running()) {
+      if (launch.op === "agent.start") return { state: "preparing" } as const;
+      // Review B11 (lead 12:1x): while the copy is being fetched, the role's
+      // «Запустить» starts it in the terminal at once. The core fetches the
+      // package before it takes the role, so the managed relaunch still in
+      // flight then fails on its generation, unseen. A new role has no
+      // «Запустить», and a second start could make a second role.
+      const relaunch = launch;
+      return {
+        state: "preparing",
+        run: () => {
+          action.abandon();
+          mutateRole(relaunch.op, { ...relaunch.args, managed: false }, () =>
+            setRoleView("terminal"),
+          );
+        },
+      } as const;
+    }
     if (!refusal) return;
     return {
       state: refusal.reason,

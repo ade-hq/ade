@@ -37,12 +37,19 @@ export interface Action {
     work: (track: (opId: string) => void) => Promise<unknown>,
   ): Promise<boolean>;
   clear(): void;
+  /**
+   * Leaves the running work to finish unseen: its end, its error and its
+   * phase no longer show, so another run can start (ADE-266 review B11).
+   */
+  abandon(): void;
 }
 
 export function createAction(core: CoreActions | undefined): Action {
   const [opId, setOpId] = createSignal<string | null>(null);
   const [running, setRunning] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  // A run started before the last `abandon` no longer touches the state.
+  let generation = 0;
   return {
     running,
     error: () => error()?.cause ?? null,
@@ -51,20 +58,28 @@ export function createAction(core: CoreActions | undefined): Action {
       return id ? (core?.phase(id) ?? null) : null;
     },
     async run(work) {
+      const mine = generation;
       setRunning(true);
       setError(null);
       setOpId(null);
       try {
-        await work((id) => setOpId(id));
+        await work((id) => {
+          if (mine === generation) setOpId(id);
+        });
         return true;
       } catch (cause) {
-        setError({ cause });
+        if (mine === generation) setError({ cause });
         return false;
       } finally {
-        setRunning(false);
+        if (mine === generation) setRunning(false);
       }
     },
     clear: () => setError(null),
+    abandon() {
+      generation += 1;
+      setRunning(false);
+      setOpId(null);
+    },
   };
 }
 

@@ -1137,7 +1137,9 @@ export const en = {
         changed: "Codex setup changed. Check it again.",
         failed: "Codex setup could not be updated.",
         recheck: "Check again",
-        firstPrompt: `${appName} does not see the session yet. Send Codex its first message.`,
+        // ADE-266 B6 (PM 12:36): two rows with «Подробнее» in the 18rem Dialogue.
+        firstPrompt:
+          "Write to Codex in the terminal, and the Dialogue connects.",
         firstPromptMissed: `The message went in, but ${appName} still does not see the session.`,
         firstPromptWhy: `The Codex session links after your first message in the terminal. Codex tells ${appName} about its session through hooks, which run only with the first message, so the Dialogue stays empty until then.`,
       },
