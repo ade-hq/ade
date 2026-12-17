@@ -15,9 +15,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use ade_platform::portable::names::WINDOWS_DEVICE_NAMES;
-
-use super::{ArchiveError, Links, Rule, target, write_links};
+use super::{ArchiveError, Links, Rule, target, windows_archive_component_ok, write_links};
 
 const END_SIGNATURE: u32 = 0x0605_4b50;
 const CENTRAL_SIGNATURE: u32 = 0x0201_4b50;
@@ -75,22 +73,6 @@ struct Entry {
     size: u64,
     offset: u64,
     kind: Kind,
-}
-
-/// One path component the archive may name on every OS: not empty, not `.` or `..`, no character
-/// Windows forbids or treats specially, no trailing dot or space, no device name.
-fn component_ok(part: &str) -> bool {
-    if part.is_empty() || part == "." || part == ".." || part.ends_with(['.', ' ']) {
-        return false;
-    }
-    if part
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
-    {
-        return false;
-    }
-    let stem = part.split('.').next().unwrap_or(part).to_ascii_lowercase();
-    !WINDOWS_DEVICE_NAMES.contains(&stem.trim_end())
 }
 
 /// A component as a case-insensitive file system compares it. Windows upcases each character and
@@ -155,7 +137,7 @@ fn entry_path(name: &str) -> Result<(PathBuf, bool), ArchiveError> {
         Some(body) => (body, true),
         None => (name, false),
     };
-    if body.is_empty() || !body.split('/').all(component_ok) {
+    if body.is_empty() || !body.split('/').all(windows_archive_component_ok) {
         return Err(bad("an entry's name is not a plain relative path"));
     }
     Ok((body.split('/').collect(), folder))

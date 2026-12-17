@@ -39,6 +39,7 @@ jobs:
             rust-toolchain.toml
             crates/ade-core/Cargo.toml
             crates/ade-core/src/homes/provision/archive.rs
+            crates/ade-core/src/homes/provision/archive
             crates/ade-core/src/runtime_packages/install.rs
             crates/ade-core/src/runtime_packages/mod.rs
             crates/ade-core/src/runtime_packages/strata.rs

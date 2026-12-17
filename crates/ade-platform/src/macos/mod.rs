@@ -7,6 +7,7 @@ mod launchd;
 mod libproc;
 mod lifetime;
 mod locale;
+mod machine;
 mod paths;
 mod process;
 mod pty;
@@ -33,7 +34,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
         reason: "no sandbox on macOS until S9 qualifies one (contract section 7)",
     });
     Ok(Platform {
-        machine_load: Arc::new(crate::api::machine::UnsupportedMachineLoad),
+        machine_load: Arc::new(machine::MacMachineLoad),
         network: Arc::new(crate::unix::network::UnixNetwork),
         pty,
         processes,

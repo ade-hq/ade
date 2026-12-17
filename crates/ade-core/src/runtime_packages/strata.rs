@@ -125,7 +125,9 @@ impl Profile {
                 CONTROL,
                 &control_name,
                 if windows {
-                    ArchiveFormat::Zip { links: Links::Refuse }
+                    ArchiveFormat::Zip {
+                        links: Links::Refuse,
+                    }
                 } else {
                     ArchiveFormat::TarGz {
                         internal_links: true,
@@ -332,8 +334,9 @@ impl StrataPackages {
             directory: uuid::Uuid::now_v7(),
         };
         stage_package(
+            &self.store,
             handle,
-            self.store.lock_package_slot(RUNTIME)?,
+            RUNTIME,
             archives,
             package,
             move |slot, root| {

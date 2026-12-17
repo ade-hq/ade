@@ -12,7 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use ade_platform::{HostOs, host_os};
+use ade_platform::{HostOs, host_os, portable::names::WINDOWS_DEVICE_NAMES};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256, Sha512};
 use tar::EntryType;
@@ -97,10 +97,14 @@ fn target(path: &Path, rule: &Rule<'_>) -> Result<Option<PathBuf>, ArchiveError>
     if parts.is_empty() {
         return Ok(None);
     }
-    let relative: PathBuf = parts.iter().collect();
-    if host_os() == HostOs::Windows && !valid_windows_archive_path(&relative) {
+    if host_os() == HostOs::Windows
+        && !parts
+            .iter()
+            .all(|part| part.to_str().is_some_and(windows_archive_component_ok))
+    {
         return Err(ArchiveError("a path uses an unsupported Windows name"));
     }
+    let relative: PathBuf = parts.iter().collect();
     if let Some(only) = rule.only {
         let text = relative.to_string_lossy().replace('\\', "/");
         if !only.contains(&text.as_str()) {
@@ -110,37 +114,29 @@ fn target(path: &Path, rule: &Rule<'_>) -> Result<Option<PathBuf>, ArchiveError>
     Ok(Some(relative))
 }
 
-pub(crate) fn valid_windows_archive_path(path: &Path) -> bool {
-    path.components().all(|component| {
-        let Some(name) = component.as_os_str().to_str() else {
-            return false;
-        };
-        if name.ends_with(['.', ' '])
-            || name
-                .chars()
-                .any(|ch| ch.is_ascii_control() || ":\\<>|\"?*".contains(ch))
-        {
-            return false;
-        }
-        let stem = name
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .trim_end()
-            .to_ascii_uppercase();
-        !matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) && !stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|suffix| {
-                matches!(
-                    suffix,
-                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-    })
+/// Whether an archive component is a plain name on Windows.
+fn windows_archive_component_ok(part: &str) -> bool {
+    if part.is_empty() || part == "." || part == ".." || part.ends_with(['.', ' ']) {
+        return false;
+    }
+    if part
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or(part)
+        .trim_end()
+        .to_ascii_lowercase();
+    !WINDOWS_DEVICE_NAMES.contains(&stem.as_str())
+        && !matches!(stem.as_str(), "conin$" | "conout$")
+        && !stem
+            .strip_prefix("com")
+            .or_else(|| stem.strip_prefix("lpt"))
+            .is_some_and(|suffix| matches!(suffix, "0" | "¹" | "²" | "³"))
 }
 
 /// Writes the files of `archive` below `dest` (which exists and is empty) and returns the paths it
