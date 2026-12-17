@@ -39,6 +39,7 @@ static PROFILES: LazyLock<Vec<Profile>> = LazyLock::new(|| {
     reviewed::CATALOGUE
         .models
         .iter()
+        .filter(|entry| entry.engine.as_deref() == Some("llama.cpp"))
         .filter_map(Profile::new)
         .collect()
 });

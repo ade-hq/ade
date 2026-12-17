@@ -199,7 +199,8 @@ export function LlamaModelActions(
                     props.act({ kind: "start", model: props.model })
                   }
                 >
-                  {runtime().process.state === "crashed"
+                  {runtime().process.state === "crashed" &&
+                  props.engine.loaded_model === props.model
                     ? llama.restart
                     : llama.start}
                 </button>
