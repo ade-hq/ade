@@ -197,9 +197,16 @@ export function ProjectPage(props: {
   let article: HTMLElement | undefined;
   const host: ProjectHost = {
     visible: () => Boolean(article && isRendered(article)),
-    openTask(taskKey) {
-      if (openTeam) openTeam({ kind: "task", id: taskKey });
-      else tabs.select("tasks");
+    openTask(taskKey, messageId) {
+      if (!openTeam) {
+        tabs.select("tasks");
+        return;
+      }
+      openTeam(
+        messageId
+          ? { kind: "task", id: taskKey, message: messageId }
+          : { kind: "task", id: taskKey },
+      );
     },
     busy: () => (terminals ? terminals.busy() : false),
     openEditor() {

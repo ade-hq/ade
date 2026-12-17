@@ -16,6 +16,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { visits } from "../actions/hosts";
 import { isRendered } from "../format";
 import { LimitsCard } from "../overview/LimitsCard";
 import { strings } from "../strings";
@@ -38,9 +39,13 @@ const text = strings.team;
 export type TeamTab = Extract<ProjectTab, "tasks" | "agents">;
 const teamTabs: readonly TeamTab[] = ["tasks", "agents"];
 
-/** A task or an agent another part of the page opens (the overview). */
+/**
+ * A task or an agent another part of the page opens (the overview, the
+ * palette); a task may open on one of its messages.
+ */
 export type TeamTarget =
-  { kind: "task"; id: string } | { kind: "agent"; id: string };
+  | { kind: "task"; id: string; message?: string }
+  | { kind: "agent"; id: string };
 
 type TeamView =
   | { kind: "board" }
@@ -195,6 +200,43 @@ function TabArea(props: {
     const current = view();
     return current.kind === "task" ? current.id : null;
   });
+  const message = () => {
+    const current = view();
+    return current.kind === "task" ? current.message : undefined;
+  };
+  // ADE-281: a task of the core opened here goes to the palette's «Недавние»,
+  // once per opening.
+  let visited: string | null = null;
+  createEffect(
+    () => {
+      const id = taskId();
+      return id ? (props.session.task(id) ?? null) : null;
+    },
+    (task) => {
+      if (!task) {
+        visited = null;
+        return;
+      }
+      if (!task.recordId || visited === task.id) return;
+      visited = task.id;
+      const state = task.board?.archived_at
+        ? "archived"
+        : task.status === "merged" || task.status === "closed"
+          ? "closed"
+          : "open";
+      visits.task?.({
+        kind: "task",
+        projectId: props.projectId,
+        id: task.recordId,
+        title: task.title,
+        detail: task.id,
+        state,
+        taskId: null,
+        taskKey: task.id,
+        roleId: null,
+      });
+    },
+  );
   const agentId = createMemo(() => {
     const current = view();
     return current.kind === "agent" ? current.id : null;
@@ -229,6 +271,7 @@ function TabArea(props: {
           <TaskDetail
             session={props.session}
             taskId={id}
+            message={message()}
             backLabel={backLabel()}
             onBack={() => props.nav.back(props.tab)}
             onOpenAgent={openAgent}

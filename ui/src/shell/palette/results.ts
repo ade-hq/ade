@@ -6,7 +6,6 @@ import {
   actionEntry,
   actionRegistry,
   applies,
-  foundOf,
   roleOf,
   sameTarget,
   stateOn,
@@ -334,24 +333,33 @@ function searchRows(ctx: ActionContext, query: string): Map<GroupId, Row[]> {
 }
 
 /**
- * The core already matched its tasks and mail for this query, on the body
- * too, where the label alone may not show it: a key equal to the query ranks
- * as an exact name, the rest below the palette's own matches. An answer to
- * another query adds nothing.
+ * The core already matched its tasks, mail and agents for this query, on a
+ * key or the body too, where the label alone may not show it: a key equal to
+ * the query ranks as an exact name, the rest below the palette's own
+ * matches. An answer to another query adds nothing.
  */
 function foundScore(ctx: ActionContext, target: Target, query: string): number {
-  if (target.kind !== "task" && target.kind !== "mail") return 0;
   if (fold(ctx.found.query.trim()) !== fold(query.trim())) return 0;
-  const id = target.kind === "task" ? target.taskId : target.mailId;
-  const item = foundOf(ctx, target.kind, id);
+  const named =
+    target.kind === "task"
+      ? { kind: "task", id: target.taskId }
+      : target.kind === "mail"
+        ? { kind: "mail", id: target.mailId }
+        : target.kind === "role" && target.roleId
+          ? { kind: "role", id: target.roleId }
+          : null;
+  if (!named) return 0;
+  const item = ctx.found.items.find(
+    (each) => each.kind === named.kind && each.id === named.id,
+  );
   if (!item) return 0;
   if (
-    item.kind === "task" &&
+    item.kind !== "mail" &&
     item.detail &&
     fold(item.detail) === fold(query).trim()
   )
     return 100;
-  return target.kind === "task" ? 30 : 25;
+  return item.kind === "mail" ? 25 : 30;
 }
 
 /** Why the core's tasks and mail are not among the results. */
@@ -362,25 +370,35 @@ function foundNote(ctx: ActionContext): Group | undefined {
     failed: text.reasons.foundFailed,
   } as const;
   const status = ctx.found.status;
-  if (status !== "offline" && status !== "unsupported" && status !== "failed")
-    return undefined;
-  return {
+  const note = (label: string, state: Row["state"]): Group => ({
     id: "found",
     title: text.groups.found,
     rows: [
       {
         key: "note:found",
         kind: "note",
-        label: text.labels.foundOff,
+        label,
         marks: [],
         chip: "",
-        state: { kind: "unavailable", reason: reasons[status] },
+        state,
         noun: false,
         client: null,
         score: 1,
       },
     ],
-  };
+  });
+  // The core read its newest tasks and mail only (docs/contracts/search.md).
+  if (status === "ready" && ctx.found.more)
+    return note(text.labels.foundMore, {
+      kind: "ready",
+      detail: text.reasons.foundMore,
+    });
+  if (status !== "offline" && status !== "unsupported" && status !== "failed")
+    return undefined;
+  return note(text.labels.foundOff, {
+    kind: "unavailable",
+    reason: reasons[status],
+  });
 }
 
 /** A project's or an agent's actions, in the registry's order. */

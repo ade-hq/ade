@@ -246,13 +246,22 @@ fn ranks_key_title_prefix_title_then_body_with_open_tasks_first() {
         .collect();
     assert_eq!(states, ["open", "closed", "archived", "open", "open"]);
 
+    // Tasks are read newest first and the read stops at the limit: the two newest matches,
+    // ranked between themselves. A task whose key is the query is found however old it is.
     let found = core.search(
         &mut *stream,
         json!({"text": "настройки", "kinds": ["task"], "limit": 2}),
     );
     let result = ok(&found);
-    assert_eq!(ids(result, "task"), ["open", "closed"]);
+    assert_eq!(ids(result, "task"), ["inside", "body"]);
     assert_eq!(result["truncated"], json!(["task"]));
+    let found = core.search(
+        &mut *stream,
+        json!({"text": "lot-4", "kinds": ["task"], "limit": 1}),
+    );
+    let result = ok(&found);
+    assert_eq!(ids(result, "task"), ["open"]);
+    assert_eq!(result["hits"][0]["matched"], "key");
 }
 
 #[test]
@@ -288,6 +297,50 @@ fn reports_kinds_the_connection_cannot_read_and_unknown_projects() {
     assert_eq!(missing["error"]["code"], "not_found", "{missing}");
     let blank = core.search(&mut *stream, json!({"text": "   "}));
     assert_eq!(blank["error"]["code"], "invalid_argument", "{blank}");
+}
+
+/// A palette query reads its own snapshot of the store: a message goes out while a search is
+/// held open (the loopback build holds this query for three seconds).
+#[cfg(feature = "test-loopback")]
+#[test]
+fn a_message_is_sent_while_a_search_runs() {
+    const PROJECT: &str = "0190a000-0000-7000-8000-000000000001";
+    const ROLE: &str = "0190a000-0000-7000-8000-000000000002";
+    let core = seeded(|db| {
+        project(db, PROJECT, "Лотос", "team");
+        role(db, ROLE, PROJECT, "lead", "Лид");
+    });
+    let mut searching = core.connect(&["agents", "tasks"]);
+    let mut sending = core.connect(&["agents", "tasks"]);
+    let started = Instant::now();
+    core.core.write(
+        &mut *searching,
+        &json!({"t": "req", "id": 9, "op": "search.query",
+                "args": {"text": "ade-test:slow-search"}}),
+    );
+    // Time for the search to take its snapshot. A send that came first would pass anyway, so a
+    // slow runner can only weaken this check, never fail it.
+    std::thread::sleep(Duration::from_millis(300));
+    core.core.write(
+        &mut *sending,
+        &json!({"t": "req", "id": 10, "op": "mail.send", "op_id": uuid::Uuid::now_v7(),
+                "args": {"project_id": PROJECT, "to": {"kind": "role", "role_id": ROLE},
+                         "text": "Пока идёт поиск"}}),
+    );
+    let sent = core
+        .core
+        .read_with_timeout(&mut *sending, Duration::from_secs(10));
+    let sent_after = started.elapsed();
+    assert_eq!(sent["ok"], true, "{sent}");
+    let found = core
+        .core
+        .read_with_timeout(&mut *searching, Duration::from_secs(30));
+    let found_after = started.elapsed();
+    assert_eq!(found["ok"], true, "{found}");
+    assert!(
+        found_after >= Duration::from_secs(3) && sent_after < Duration::from_secs(2),
+        "sent after {sent_after:?}, found after {found_after:?}"
+    );
 }
 
 /// The contract's large store: 50 projects, 20 000 tasks and 100 000 messages. The times go to

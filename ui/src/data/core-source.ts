@@ -32,6 +32,26 @@ import {
   type Worktree,
 } from "./projects-source";
 
+/**
+ * The id right after `id` in the core's order of message ids (lower-case
+ * hex UUIDs compared as text): `mail.list` lists the ids below `before`, so
+ * its first message is `id` itself. Null past the last id.
+ */
+export function nextId(id: string): string | null {
+  const hex = "0123456789abcdef";
+  const chars = [...id];
+  for (let at = chars.length - 1; at >= 0; at -= 1) {
+    const digit = hex.indexOf(chars[at] ?? "");
+    if (digit < 0) continue;
+    if (digit < 15) {
+      chars[at] = hex[digit + 1] ?? "";
+      return chars.join("");
+    }
+    chars[at] = "0";
+  }
+  return null;
+}
+
 export function toProject(project: Common_Project): Project {
   const { worktrees, terminals } = project.summary;
   return {
@@ -576,6 +596,16 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     localModels: () => live().request("local_models.get", {}),
     localModelsAction: (args) => live().request("local_models.action", args),
     search: (args) => live().request("search.query", args),
+    async mail(projectId, id) {
+      const before = nextId(id);
+      if (!before) return null;
+      const { messages } = await live().request("mail.list", {
+        project_id: projectId,
+        before,
+        limit: 1,
+      });
+      return messages.find((message) => message.id === id) ?? null;
+    },
     liveRoles,
     connection,
     coreState: () => store.core()?.core.state ?? null,

@@ -28,6 +28,7 @@ import { detectPlatform, shortcutOf } from "./actions/keys";
 import type { Surface } from "./actions/types";
 import { desktopWindow } from "./desktop";
 import { createPaletteContext } from "./shell/palette/live";
+import { FoundMail } from "./shell/palette/FoundMail";
 import { Palette } from "./shell/palette/Palette";
 import { TeamSourceContext } from "./team/team-source";
 import { NoticeProvider } from "./shell/notice";
@@ -513,6 +514,21 @@ export function App(props: {
           onQuery={palette.query}
           record={palette.record}
         />
+        <Show when={core}>
+          {(actions) => (
+            <FoundMail
+              item={palette.mail.shown()}
+              read={(projectId, id) => actions().mail(projectId, id)}
+              onClose={palette.mail.close}
+              onOpenAgent={(projectId, roleId) =>
+                palette.ctx.do.openRole(projectId, roleId)
+              }
+              onOpenProject={(projectId) =>
+                palette.ctx.do.openProject(projectId)
+              }
+            />
+          )}
+        </Show>
         <SectionsRail
           entries={sections.entries}
           current={sections.section()}

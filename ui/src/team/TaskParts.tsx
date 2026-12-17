@@ -259,7 +259,12 @@ export function AnswerForm(props: {
   );
 }
 
-function ThreadItem(props: { session: TeamSession; message: TaskMessage }) {
+function ThreadItem(props: {
+  session: TeamSession;
+  message: TaskMessage;
+  /** The message a search opened: shown and focused once. */
+  found?: (element: HTMLElement) => void;
+}) {
   const label = () => deliveryLabel(props.message);
   const asks = () =>
     props.message.kind === "question" &&
@@ -272,6 +277,9 @@ function ThreadItem(props: { session: TeamSession; message: TaskMessage }) {
       data-owner={props.message.from === "owner" ? "" : undefined}
       data-kind={props.message.kind}
       data-message={props.message.id}
+      data-found={props.found ? "" : undefined}
+      tabindex={props.found ? -1 : undefined}
+      ref={(element) => props.found?.(element)}
     >
       <p class="message-head">
         <span class="message-from">
@@ -406,7 +414,23 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
   );
 }
 
-export function MessagesBody(props: { session: TeamSession; task: Task }) {
+export function MessagesBody(props: {
+  session: TeamSession;
+  task: Task;
+  /** The id of a message a search opened. */
+  found?: string;
+}) {
+  // The thread is drawn again as the task's record arrives; the found
+  // message is scrolled to and focused the first time only.
+  let shown = false;
+  const reveal = (element: HTMLElement) => {
+    if (shown) return;
+    shown = true;
+    requestAnimationFrame(() => {
+      element.scrollIntoView({ block: "center" });
+      element.focus({ preventScroll: true });
+    });
+  };
   const open = () =>
     props.task.status !== "merged" &&
     props.task.status !== "closed" &&
@@ -420,7 +444,13 @@ export function MessagesBody(props: { session: TeamSession; task: Task }) {
         <ol class="thread" aria-label={detail.messages}>
           <For each={props.task.messages}>
             {(message) => (
-              <ThreadItem session={props.session} message={message} />
+              <ThreadItem
+                session={props.session}
+                message={message}
+                found={
+                  props.found && message.id === props.found ? reveal : undefined
+                }
+              />
             )}
           </For>
         </ol>
