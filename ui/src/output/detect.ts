@@ -84,6 +84,8 @@ export function detectOutput(
     terminal?: boolean;
     truncated?: boolean;
     links?: OutputLink[];
+    /** Return fence and explicit Markdown link spans for the reply renderer. */
+    markdownOnly?: boolean;
   } = {},
 ): OutputAction[] {
   const actions: OutputAction[] = [];
@@ -96,6 +98,22 @@ export function detectOutput(
 
   function prose(start: number, end: number) {
     const slice = source.slice(start, end);
+    if (options.markdownOnly) {
+      for (const match of slice.matchAll(tokens)) {
+        const [token, label, value] = match;
+        if (!label || !value) continue;
+        const from = start + match.index;
+        if (source[from - 1] === "!" || source[from - 1] === "\\") continue;
+        actions.push({
+          kind: "link",
+          value,
+          label,
+          start: from,
+          end: from + token.length,
+        });
+      }
+      return;
+    }
     const covered = (from: number, to: number) =>
       links.some((link) => from < link.end && to > link.start);
     const prompts: { start: number; end: number }[] = [];
@@ -159,7 +177,7 @@ export function detectOutput(
         : shell.test(opening.label)
           ? "command"
           : "code";
-      if (value.trim())
+      if (options.markdownOnly || value.trim())
         actions.push({
           kind,
           value,
@@ -182,7 +200,7 @@ export function detectOutput(
   }
   if (opening) {
     const value = source.slice(opening.body);
-    if (value.trim())
+    if (options.markdownOnly || value.trim())
       actions.push({
         kind: "partial",
         value,

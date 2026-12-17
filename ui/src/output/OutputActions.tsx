@@ -22,10 +22,11 @@ function copyLegacy(): boolean {
   }
 }
 
-function OutputRow(props: {
+export function OutputRow(props: {
   item: OutputAction;
   desktop: boolean;
   phone: boolean;
+  inline?: boolean;
   current?: (item: OutputAction) => boolean;
 }) {
   const item = props.item;
@@ -102,8 +103,8 @@ function OutputRow(props: {
     }
   };
 
-  return (
-    <li class="output-row" data-kind={item.kind}>
+  const content = (
+    <>
       <Show when={item.label && item.label !== item.value}>
         <span class="output-label" dir="auto">
           {item.label}
@@ -141,7 +142,7 @@ function OutputRow(props: {
           revealChoices();
         }}
       >
-        {item.value}
+        {props.inline ? <code>{item.value}</code> : item.value}
       </pre>
       <Show
         when={
@@ -172,37 +173,43 @@ function OutputRow(props: {
         >
           {copyLabel()}
         </button>
-        <Show when={url && !hostOnly()}>
-          <Show
-            when={props.desktop}
-            fallback={
-              <a
+        <Show when={hostOnly() ? undefined : url}>
+          {(target) => (
+            <Show
+              when={props.desktop || props.phone}
+              fallback={
+                <a
+                  class="quiet"
+                  href={target().href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => {
+                    if (!valid()) event.preventDefault();
+                  }}
+                >
+                  {text.openBrowser}
+                </a>
+              }
+            >
+              <button
                 class="quiet"
-                href={url?.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(event) => {
-                  if (!valid()) event.preventDefault();
+                type="button"
+                onClick={() => {
+                  if (!valid()) return;
+                  if (props.desktop) {
+                    setStatus(undefined);
+                    void invoke("open_output_url", {
+                      target: item.value,
+                    }).catch(() => setStatus("openFailed"));
+                  } else {
+                    window.open(target().href, "_blank", "noopener,noreferrer");
+                  }
                 }}
               >
-                {props.phone ? text.openPhone : text.openBrowser}
-              </a>
-            }
-          >
-            <button
-              class="quiet"
-              type="button"
-              onClick={() => {
-                if (!valid()) return;
-                setStatus(undefined);
-                void invoke("open_output_url", { target: item.value }).catch(
-                  () => setStatus("openFailed"),
-                );
-              }}
-            >
-              {text.openBrowser}
-            </button>
-          </Show>
+                {props.desktop ? text.openBrowser : text.openPhone}
+              </button>
+            </Show>
+          )}
         </Show>
       </div>
       <Show when={fallback()}>
@@ -221,6 +228,15 @@ function OutputRow(props: {
       <span class="output-status" role="status">
         <Show when={status()}>{text[status()!]}</Show>
       </span>
+    </>
+  );
+  return props.inline ? (
+    <div class="output-row" data-kind={item.kind}>
+      {content}
+    </div>
+  ) : (
+    <li class="output-row" data-kind={item.kind}>
+      {content}
     </li>
   );
 }

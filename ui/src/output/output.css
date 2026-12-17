@@ -66,14 +66,19 @@
   overflow-wrap: normal;
 }
 
+.output-value code {
+  font: inherit;
+}
+
 .output-buttons {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-.output-actions button,
-.output-actions a {
+.output-buttons button,
+.output-buttons a,
+.output-actions > header button {
   max-inline-size: 100%;
   min-block-size: 2rem;
   white-space: normal;
@@ -96,8 +101,9 @@
 }
 
 @media (max-width: 43.99rem), (pointer: coarse) {
-  .output-actions button,
-  .output-actions a,
+  .output-buttons button,
+  .output-buttons a,
+  .output-actions > header button,
   .terminal-toolbar .terminal-output-toggle {
     min-block-size: 44px;
   }

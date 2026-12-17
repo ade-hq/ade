@@ -8,7 +8,6 @@ import {
   Show,
   Switch,
   createEffect,
-  createMemo,
   createSignal,
   createUniqueId,
   onCleanup,
@@ -19,10 +18,10 @@ import type {
   Common_CodexDialogueSetup,
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
-import { OutputActions } from "../output/OutputActions";
 import { ChevronRight } from "../shell/icons";
-import { detectOutput } from "../output/detect";
 import { language, strings } from "../strings";
+import { createPhone } from "../team/TaskParts";
+import { AssistantReply } from "./AssistantReply";
 import { createDialogue } from "./reader";
 import type { Block, ToolBlock } from "./feed";
 import "./dialogue.css";
@@ -124,6 +123,7 @@ export function DialoguePane(props: {
   let scroller: HTMLDivElement | undefined;
   let anchor: { height: number; top: number } | undefined;
   const [unseen, setUnseen] = createSignal(false);
+  const phone = createPhone();
 
   const nearEnd = () =>
     !scroller ||
@@ -270,7 +270,7 @@ export function DialoguePane(props: {
                   <For each={feed.blocks()}>
                     {(block) => (
                       <li>
-                        <BlockView block={block} />
+                        <BlockView block={block} phone={phone()} />
                       </li>
                     )}
                   </For>
@@ -500,7 +500,7 @@ function CodexSetup(props: {
   );
 }
 
-function BlockView(props: { block: Block }) {
+function BlockView(props: { block: Block; phone: boolean }) {
   const block = props.block;
   return (
     <Switch>
@@ -517,15 +517,18 @@ function BlockView(props: { block: Block }) {
               </strong>
               <time>{clock(message().at)}</time>
             </header>
-            <p>{message().text}</p>
-            <Show when={message().truncated}>
-              <p class="muted">{text.truncated}</p>
-            </Show>
-            <Show when={message().role === "assistant"}>
-              <ReplyActions
+            <Show
+              when={message().role === "assistant"}
+              fallback={<p>{message().text}</p>}
+            >
+              <AssistantReply
                 body={message().text}
                 truncated={message().truncated}
+                phone={props.phone}
               />
+            </Show>
+            <Show when={message().truncated}>
+              <p class="muted">{text.truncated}</p>
             </Show>
           </article>
         )}
@@ -560,17 +563,6 @@ function BlockView(props: { block: Block }) {
         )}
       </Match>
     </Switch>
-  );
-}
-
-function ReplyActions(props: { body: string; truncated: boolean }) {
-  const items = createMemo(() =>
-    detectOutput(props.body, { truncated: props.truncated }),
-  );
-  return (
-    <Show when={items().length}>
-      <OutputActions items={items()} />
-    </Show>
   );
 }
 

@@ -1077,7 +1077,7 @@ for (const locale of ["ru", "en"] as const) {
       const terminalFallback = ru
         ? "Говорите с агентом в терминале."
         : "Talk to the agent in the terminal.";
-      await expect(status).toContainText(terminalFallback);
+      await expect(status).not.toContainText(terminalFallback);
       await expect(dialogue.getByRole("log")).toHaveCount(0);
       const setup = dialogue.getByRole("button", {
         name: ru
@@ -1086,8 +1086,8 @@ for (const locale of ["ru", "en"] as const) {
       });
       const launcher = dialogue.getByRole("button", {
         name: ru
-          ? "Использовать этот Codex в adehq"
-          : "Use this Codex in adehq",
+          ? "Использовать официальный Codex в adehq"
+          : "Use official Codex in adehq",
       });
       const details = dialogue.getByText(ru ? "Подробнее" : "Details", {
         exact: true,
@@ -1155,7 +1155,7 @@ for (const locale of ["ru", "en"] as const) {
       await expect(status).toContainText(
         ru ? "Codex сохранил подтверждение" : "Codex has saved an approval",
       );
-      await expect(status).toContainText(terminalFallback);
+      await expect(status).not.toContainText(terminalFallback);
       await expect(status).not.toContainText("/hooks");
       await expect(dialogue.getByRole("log")).toHaveCount(0);
       await shot(page, info, `codex-approved-stopped-${width}-${locale}`);
@@ -1311,9 +1311,13 @@ const outputLabels = {
 };
 
 const linkTarget = "https://destination.example/guide";
+const literalHtml = "<strong data-fixture-html>Raw HTML</strong>";
+const unsafeLink = "[Unsafe](javascript:void(0))";
+const request = `See [Guide](${linkTarget}) and ~/scratch/request.md:2`;
 const shellLine =
   "$ printf '%s' 'this command spans more than one terminal row'";
 const command = "printf '%s' 'with spaces'\ncat <<'END'\n\tline  \nEND";
+const partialCommand = "printf '%s' 'visible";
 const initialOutput = [
   shellLine,
   "./docs/build.md:3:2",
@@ -1334,7 +1338,7 @@ function outputDialogue(): Line[] {
           at,
           role: "user",
           truncated: false,
-          text: "See ~/scratch/request.md:2",
+          text: request,
         },
       ],
     },
@@ -1355,8 +1359,9 @@ function outputDialogue(): Line[] {
             command,
             "```",
             `Open [Guide](${linkTarget}) or view \`./docs/build.md:3:2\`.`,
+            `${literalHtml} ${unsafeLink}`,
             "```sh",
-            "printf '%s' 'visible",
+            partialCommand,
           ].join("\n"),
         },
       ],
@@ -1413,6 +1418,21 @@ for (const locale of ["ru", "en"] as const) {
           : initialOutput,
         phone,
       });
+      if (!phone) {
+        if (width === 1024) {
+          // Show the desktop rail beside the content for the reference capture.
+          await page.addStyleTag({
+            content: `
+              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+              .sections { grid-row: 2; grid-column: 1; display: flex; }
+              .shell { grid-row: 2; grid-column: 2; }
+              .topbar-menu { display: none; }
+            `,
+          });
+        }
+        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expect(page.locator("nav.rail .project-list")).toBeVisible();
+      }
       const terminal = page.locator(".role-view-terminal");
       await expect(terminal.locator(".terminal-screen")).toHaveAttribute(
         "data-attachment",
@@ -1435,7 +1455,7 @@ for (const locale of ["ru", "en"] as const) {
       ).toBeVisible();
       await actions.scrollIntoViewIfNeeded();
       if (phone) await guide.scrollIntoViewIfNeeded();
-      await shot(page, info, `ade-245-${locale}-${width}-terminal`);
+      await shot(page, info, `ade-249-${locale}-${width}-terminal`);
 
       const copyLink = guide.getByRole("button", {
         name: labels.link,
@@ -1486,9 +1506,7 @@ for (const locale of ["ru", "en"] as const) {
             ),
           ).toEqual([linkTarget]);
         }
-        const openLink = guide.getByRole("link", { name: labels.onPhone });
-        await expect(openLink).toHaveAttribute("rel", "noopener noreferrer");
-        await expect(openLink).toHaveAttribute("target", "_blank");
+        const openLink = guide.getByRole("button", { name: labels.onPhone });
         await page
           .context()
           .route(linkTarget, (route) =>
@@ -1498,12 +1516,14 @@ for (const locale of ["ru", "en"] as const) {
         await openLink.click();
         const popup = await popupPromise;
         await expect(popup).toHaveURL(linkTarget);
+        expect(await popup.evaluate(() => window.opener === null)).toBe(true);
+        expect(await popup.evaluate(() => document.referrer)).toBe("");
         await popup.close();
         await expect(
           actions
             .locator(".output-row")
             .filter({ hasText: "127.0.0.1" })
-            .getByRole("link"),
+            .getByRole("button", { name: labels.onPhone }),
         ).toHaveCount(0);
       } else {
         await guide
@@ -1583,27 +1603,58 @@ for (const locale of ["ru", "en"] as const) {
       }
       const dialogue = page.locator(".role-view-dialogue");
       const reply = dialogue.locator('[data-role="assistant"]');
-      const copy = reply.getByRole("button", {
+      const complete = reply.locator('[data-kind="command"]');
+      const partial = reply.locator('[data-kind="partial"]');
+      const copy = complete.getByRole("button", {
         name: labels.copy,
         exact: true,
       });
       await expect(copy).toBeVisible();
+      await expect
+        .poll(() => complete.locator("pre code").textContent())
+        .toBe(command);
+      await expect(partial.locator("pre code")).toHaveText(partialCommand);
+      const copyPartial = partial.getByRole("button", {
+        name: labels.partial,
+        exact: true,
+      });
+      await expect(copyPartial).toBeVisible();
+      await expect(dialogue.locator(".output-actions")).toHaveCount(0);
+      const userMessage = dialogue.locator('[data-role="user"]');
+      await expect(userMessage).toContainText(request);
+      await expect(userMessage.getByRole("link")).toHaveCount(0);
+      await expect(reply).not.toContainText("```");
+      await expect(reply).toContainText(literalHtml);
+      await expect(reply.locator("[data-fixture-html]")).toHaveCount(0);
+      await expect(reply).toContainText(unsafeLink);
+      const inline = reply.getByRole("link", { name: "Guide", exact: true });
+      await expect(reply.getByRole("link")).toHaveCount(1);
+      await expect(inline).toHaveAttribute("href", linkTarget);
+      await expect(inline).toHaveAttribute("rel", "noopener noreferrer");
       await expect(
-        reply.getByRole("button", { name: labels.path, exact: true }),
+        reply.getByText(`(${linkTarget})`, { exact: true }),
       ).toBeVisible();
-      await expect(
-        reply.getByRole("button", { name: labels.partial, exact: true }),
-      ).toBeVisible();
-      await expect(
-        dialogue.locator('[data-role="user"] .output-actions'),
-      ).toHaveCount(0);
-      await reply
-        .getByRole("region", { name: labels.actions })
-        .scrollIntoViewIfNeeded();
-      await shot(page, info, `ade-245-${locale}-${width}-dialogue`);
-      await copy.click();
+      await inline.scrollIntoViewIfNeeded();
+      await shot(page, info, `ade-249-${locale}-${width}-dialogue`);
       if (phone) {
-        await expect(reply.getByRole("textbox")).toHaveValue(command);
+        const popupPromise = page.context().waitForEvent("page");
+        await inline.click();
+        const popup = await popupPromise;
+        await expect(popup).toHaveURL(linkTarget);
+        await popup.close();
+      } else {
+        await inline.click();
+        expect(
+          await page.evaluate(
+            () => (window as unknown as OutputFixture).ADE_OUTPUT_OPENED,
+          ),
+        ).toEqual([{ target: linkTarget }, { target: linkTarget }]);
+      }
+      await copy.click();
+      await copyPartial.click();
+      if (phone) {
+        await expect(complete.getByRole("textbox")).toHaveValue(command);
+        await expect(partial.getByRole("textbox")).toHaveValue(partialCommand);
       } else {
         expect(
           await page.evaluate(
@@ -1611,8 +1662,8 @@ for (const locale of ["ru", "en"] as const) {
           ),
         ).toEqual(
           width === 1024 && locale === "en"
-            ? [linkTarget, "./docs/build.md:3:2", command]
-            : [linkTarget, command],
+            ? [linkTarget, "./docs/build.md:3:2", command, partialCommand]
+            : [linkTarget, command, partialCommand],
         );
       }
 

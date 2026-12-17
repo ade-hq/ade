@@ -318,6 +318,7 @@
 
 .dialogue-message {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   max-inline-size: 100%;
   padding: var(--space-2) var(--space-3);
@@ -343,11 +344,26 @@
   font-weight: 600;
 }
 
-.dialogue-message p {
+.dialogue-message p,
+.dialogue-reply {
   margin: 0;
   font-size: var(--text-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.dialogue-reply .output-row {
+  margin-block: var(--space-2);
+  white-space: normal;
+}
+
+.dialogue-reply a {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.dialogue-link-target {
+  color: var(--text-muted);
 }
 
 .dialogue-tool {
