@@ -31,8 +31,8 @@ use crate::{
     wire::{
         JsonObject,
         agents::{
-            AdapterReportSource, FEATURE, MAX_REPORT_BYTES, ReportArgs, ReportNotification,
-            ReportOp,
+            AdapterReportSource, FEATURE, MAX_REPORT_BYTES, PROMPT_CONTEXT_OP, PromptContextArgs,
+            PromptContextResult, ReportArgs, ReportNotification, ReportOp,
         },
         control::{self, CompactionContextArgs, CompactionContextResult, CompactionEvent},
         envelope::NotificationTag,
@@ -204,9 +204,16 @@ fn send_report(
         .enable_all()
         .build()
     {
-        runtime.block_on(async {
-            let _ = tokio::time::timeout(FORWARD_BOUND, forward(&report)).await;
-        });
+        let phone = runtime
+            .block_on(async { tokio::time::timeout(FORWARD_BOUND, forward(&report)).await })
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        if phone {
+            use std::io::Write;
+            let output = phone_hook_output();
+            let _ = writeln!(io::stdout().lock(), "{output}");
+        }
     }
 }
 
@@ -223,9 +230,60 @@ fn chain_statusline(command: OsString, mut payload: impl Read) {
     }
 }
 
-async fn forward(report: &ReportNotification) -> Option<()> {
+fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    if report.truncated
+        || !matches!(
+            report.source,
+            AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook
+        )
+        || report.event.as_deref() != Some("UserPromptSubmit")
+        || report.payload.get("hook_event_name")?.as_str()? != "UserPromptSubmit"
+        || report
+            .payload
+            .get("agent_id")
+            .is_some_and(|id| !id.is_null())
+    {
+        return None;
+    }
+    let session_id = report.payload.get("session_id")?.as_str()?;
+    uuid::Uuid::parse_str(session_id).ok()?;
+    Some(PromptContextArgs {
+        terminal_id: report.terminal_id.clone(),
+        generation: report.generation,
+        session_id: session_id.into(),
+    })
+}
+
+fn phone_hook_output() -> Value {
+    let guidance = crate::tasks::mail::PHONE_GUIDANCE;
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": format!("Recent owner mail came from a phone. For this reply, the owner may be on a phone. {guidance}")
+        }
+    })
+}
+
+async fn forward(report: &ReportNotification) -> Option<bool> {
     let mut wire = hook_connection(FEATURE).await?;
-    wire.send(&serde_json::to_string(report).ok()?).await.ok()?;
+    let prompt = prompt_context_args(&report.args);
+    // Claude's prompt report supplies lifecycle evidence. Codex's prompt hook
+    // only asks for context and does not produce an adapter state report.
+    if prompt.is_none() || report.args.source != AdapterReportSource::CodexHook {
+        wire.send(&serde_json::to_string(report).ok()?).await.ok()?;
+    }
+    if let Some(args) = prompt {
+        let mut answer = hook_reply(
+            &mut wire,
+            json!({"t": "req", "id": 1, "op": PROMPT_CONTEXT_OP, "args": args}),
+        )
+        .await?;
+        if answer["ok"] != true {
+            return None;
+        }
+        let result: PromptContextResult = serde_json::from_value(answer["result"].take()).ok()?;
+        return Some(result.phone);
+    }
     // The core handles a notification before it reads the connection's next frame, so the answer
     // to this request is the report's disposition: the forwarder, whose parent admits a Codex
     // report (homes.md 3.3), lives until the core is done with it.
@@ -234,7 +292,61 @@ async fn forward(report: &ReportNotification) -> Option<()> {
         json!({"t": "req", "id": 1, "op": "core.status", "args": {}}),
     )
     .await?;
-    Some(())
+    Some(false)
+}
+
+#[cfg(test)]
+mod prompt_context_tests {
+    use super::*;
+
+    #[test]
+    fn only_root_prompt_hooks_request_phone_context() {
+        let session = "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a";
+        for source in [
+            AdapterReportSource::ClaudeHook,
+            AdapterReportSource::CodexHook,
+        ] {
+            let mut report = ReportArgs {
+                terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
+                generation: 2,
+                source,
+                event: Some("UserPromptSubmit".into()),
+                payload: json!({"hook_event_name": "UserPromptSubmit", "session_id": session})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                payload_bytes: 100,
+                truncated: false,
+                host: None,
+            };
+            let args = prompt_context_args(&report).unwrap();
+            assert_eq!(args.terminal_id, report.terminal_id);
+            assert_eq!(args.generation, 2);
+            assert_eq!(args.session_id, session);
+            report.payload.insert("agent_id".into(), json!("subagent"));
+            assert!(prompt_context_args(&report).is_none());
+            report.payload.remove("agent_id");
+            report.event = Some("SessionStart".into());
+            assert!(prompt_context_args(&report).is_none());
+            report.event = Some("UserPromptSubmit".into());
+            report.truncated = true;
+            assert!(prompt_context_args(&report).is_none());
+        }
+    }
+
+    #[test]
+    fn phone_context_is_a_prompt_hook_output_without_a_decision() {
+        let output = phone_hook_output();
+        assert_eq!(output.as_object().unwrap().len(), 1);
+        let hook = &output["hookSpecificOutput"];
+        assert_eq!(hook["hookEventName"], "UserPromptSubmit");
+        assert!(
+            hook["additionalContext"]
+                .as_str()
+                .unwrap()
+                .contains("may be on a phone")
+        );
+    }
 }
 
 async fn hook_connection(feature: &str) -> Option<Local> {

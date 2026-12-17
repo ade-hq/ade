@@ -183,6 +183,9 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "agents.schema.json#/$defs/adapter_prompt_context_response" => {
+            round_trip::<Success<agents::PromptContextResult>>(example)
+        }
         "tasks.schema.json#/$defs/task_list_response" => {
             round_trip::<Success<tasks::TaskListResult>>(example)
         }

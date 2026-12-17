@@ -724,7 +724,8 @@ pub(crate) async fn connection(
                 .features
                 .iter()
                 .any(|feature| feature == crate::wire::terminals::SIZE_OWNER_FEATURE);
-            let (principal, binding) = auth.principal(&authenticating, &hello)?;
+            let (principal, mut binding) = auth.principal(&authenticating, &hello)?;
+            binding.peer_parent = peer_parent;
             let sandbox = sandbox && principal.kind == PrincipalKind::Owner;
             let mut welcome = welcome_with(&authenticating, &principal, requested);
             if matches!(principal.kind, PrincipalKind::Role | PrincipalKind::Cli) {

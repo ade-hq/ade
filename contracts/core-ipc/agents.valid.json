@@ -1,6 +1,9 @@
 {
   "$comment": "Agents feature conformance cases (core IPC section 13).",
   "cases": [
+    {"name":"adapter.prompt_context request","ref":"agents.schema.json#/$defs/adapter_prompt_context_request","message":{"t":"req","id":162,"op":"adapter.prompt_context","args":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","generation":2,"session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a"}}},
+    {"name":"adapter.prompt_context phone response","ref":"agents.schema.json#/$defs/adapter_prompt_context_response","message":{"t":"res","id":162,"ok":true,"ev":90,"result":{"phone":true}}},
+    {"name":"adapter.prompt_context no hint response","ref":"agents.schema.json#/$defs/adapter_prompt_context_response","message":{"t":"res","id":162,"ok":true,"ev":90,"result":{"phone":false}}},
     {"name":"dialogue.turn submit request","ref":"agents.schema.json#/$defs/dialogue_turn_request","message":{"t":"req","id":160,"op":"dialogue.turn","args":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","expect_generation":2,"action":{"kind":"submit","id":"1f799c76-62a4-4bdf-8005-2d18e62a4b06","text":"Compare the last two runs."}}}},
     {"name":"dialogue.turn status request without a receipt ID","ref":"agents.schema.json#/$defs/dialogue_turn_request","message":{"t":"req","id":161,"op":"dialogue.turn","args":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","expect_generation":2,"action":{"kind":"status"}}}},
     {"name":"dialogue.turn response with a queue receipt","ref":"agents.schema.json#/$defs/dialogue_turn_response","message":{"t":"res","id":160,"ok":true,"ev":90,"result":{"online":true,"queued":1,"current":null,"submission":{"id":"1f799c76-62a4-4bdf-8005-2d18e62a4b06","state":"queued","mail":false},"approval":null}}},

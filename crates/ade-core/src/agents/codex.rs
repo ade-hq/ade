@@ -221,7 +221,8 @@ impl LaunchPlan {
         if !version.is_some_and(supports_scoped_hooks) {
             return;
         }
-        let flags = codex_hooks::session_flags(data);
+        let mut flags = codex_hooks::session_flags(data);
+        flags.extend(codex_hooks::prompt_context_flags(data));
         self.spec.args.splice(0..0, flags.iter().map(Into::into));
         if let Some(recorded) = self.recorded["args"].as_array_mut() {
             recorded.splice(0..0, flags.into_iter().map(Into::into));

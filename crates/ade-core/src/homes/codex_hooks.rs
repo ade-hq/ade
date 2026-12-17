@@ -264,6 +264,18 @@ pub(crate) fn session_flags(data: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The prompt hook is independent of the two Dialogue binding approvals.
+pub(crate) fn prompt_context_flags(data: &Path) -> [String; 2] {
+    let event = "UserPromptSubmit";
+    let groups = json!([{"hooks": [{
+        "type": "command",
+        "command": command(data, event),
+        "timeout": TIMEOUT_SEC
+    }]}]);
+    let groups = toml::Value::try_from(groups).expect("ADE's hook groups are TOML-compatible");
+    ["-c".into(), format!("hooks.{event}={groups}")]
+}
+
 pub(crate) fn scoped_dialogue_setup(
     fs: &dyn HomeFs,
     home: &Path,

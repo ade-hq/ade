@@ -158,6 +158,28 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
 }
 
 impl Store {
+    /// Check the newest owner mail in this generation's recent window. Selecting the
+    /// row before interpreting its source lets computer and unknown supersede phone.
+    pub(crate) fn recent_owner_phone_mail(
+        &self,
+        project: &str,
+        role: &str,
+        since: Millis,
+        now: Millis,
+    ) -> Result<bool, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT coalesce(json_extract(from_actor, '$.owner_source') = 'phone', 0)
+             FROM messages WHERE project_id = ?1 AND to_role_id = ?2
+               AND sent_at >= ?3 AND sent_at <= ?4
+               AND json_extract(from_actor, '$.kind') = 'owner'
+             ORDER BY sent_at DESC, rowid DESC LIMIT 1",
+            params![project, role, since, now],
+            |row| Ok(row.get(0)?),
+        )?
+        .unwrap_or(false))
+    }
+
     pub(crate) fn mail(&self, id: &str) -> Result<Option<TaskMail>, StoreError> {
         read_one(
             &self.connection,

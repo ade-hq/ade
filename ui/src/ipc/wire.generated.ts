@@ -599,6 +599,17 @@ export type Wire = {
       result: Common_adapter_handover_confirm_result;
       idempotent: true;
     };
+    "adapter.prompt_context": {
+      args: {
+        terminal_id: Common_Uuid7;
+        generation: number;
+        session_id: string;
+      };
+      result: {
+        phone: boolean;
+      };
+      idempotent: false;
+    };
     "account.import.preview": {
       args: Accounts_import_preview_args;
       result: Accounts_import_preview_result;

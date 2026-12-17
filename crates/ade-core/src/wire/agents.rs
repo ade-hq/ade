@@ -13,6 +13,7 @@ use super::{
 
 pub const FEATURE: &str = "agents";
 pub const REPORT_OP: &str = "adapter.report";
+pub const PROMPT_CONTEXT_OP: &str = "adapter.prompt_context";
 pub(crate) const OPS: &[&str] = &[
     "agent.start",
     "agent.relaunch",
@@ -29,6 +30,14 @@ pub(crate) const OPS: &[&str] = &[
     "role.recovery.history",
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
+
+wire_struct!(PromptContextArgs {
+    terminal_id: Uuid7,
+    generation: u64,
+    session_id: String,
+});
+
+wire_struct!(PromptContextResult { phone: bool });
 
 wire_enum!(AccountClient {
     ClaudeCode,

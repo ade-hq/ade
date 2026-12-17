@@ -371,6 +371,35 @@
         }
       }
     },
+    "adapter_prompt_context_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "adapter.prompt_context" },
+        "args": {
+          "type": "object",
+          "required": ["terminal_id", "generation", "session_id"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "generation": { "type": "integer", "minimum": 1 },
+            "session_id": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "adapter_prompt_context_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["phone"],
+          "properties": { "phone": { "type": "boolean" } }
+        }
+      }
+    },
     "report_ntf": {
       "$ref": "envelope.schema.json#/$defs/ntf_base",
       "properties": {
