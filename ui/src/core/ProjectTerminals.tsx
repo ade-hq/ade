@@ -791,6 +791,7 @@ export function ProjectTerminals(props: {
         type="button"
         class="quiet terminal-new"
         title={text.create}
+        aria-label={text.create}
         disabled={busy()}
         onClick={() =>
           props.controls.createShell((id) => {
