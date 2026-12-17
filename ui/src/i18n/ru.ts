@@ -3203,7 +3203,7 @@ export const ru: typeof en = {
       confirmDownload: (model: string) => `Скачать ${model}?`,
       vramConsequence:
         "Для этой модели не хватит видеопамяти. Она может работать медленно на процессоре или не запуститься.",
-      downloadAnyway: "Всё равно скачать",
+      downloadAnyway: (size: string) => `Всё равно скачать ${size}`,
       unavailable: "Скачивание для llama-server недоступно на этом компьютере",
       transitions: {
         starting: "Запуск модели…",

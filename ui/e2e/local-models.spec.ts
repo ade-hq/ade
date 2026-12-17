@@ -555,8 +555,8 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   const name = english ? "Model catalogue" : "Каталог моделей";
   const rail = english ? "Local models" : "Локальные модели";
   const fit = english
-    ? "Needs 2 GPUs with 25.8 GB each"
-    : "Нужны 2 видеокарты по 25,8 ГБ";
+    ? "Needs 2 GPUs with 24 GB each"
+    : "Нужны 2 видеокарты по 24 ГБ";
   const catalogue = page.getByRole("region", { name, exact: true });
   const rows = catalogue.locator("#reviewed-model-list").getByRole("listitem");
   const excluded = catalogue.locator(".local-models-exclusions");
@@ -839,7 +839,7 @@ test("Simple engines opens for an install started before visiting Local models",
   await expect(engines).toHaveJSProperty("open", false);
 });
 
-test("reviewed catalogue explains fit on two GPUs in decimal units", async ({
+test("reviewed catalogue explains fit on two GPUs in vendor units", async ({
   page,
 }, info) => {
   await page.setViewportSize(sizes[0]);
@@ -866,10 +866,10 @@ test("reviewed catalogue explains fit on two GPUs in decimal units", async ({
   await page.goto("/?section=local-models");
   const catalogueRegion = page.getByRole("region", { name: "Каталог моделей" });
   await expect(
-    catalogueRegion.getByText("GPU 1 · свободно 25,6 ГБ из 25,8 ГБ"),
+    catalogueRegion.getByText("GPU 1 · свободно 23,8 ГБ из 24 ГБ"),
   ).toBeVisible();
   await expect(
-    catalogueRegion.getByText("GPU 2 · свободно 23 ГБ из 25,8 ГБ"),
+    catalogueRegion.getByText("GPU 2 · свободно 21,4 ГБ из 24 ГБ"),
   ).toBeVisible();
   const summaries = catalogueRegion.locator("#reviewed-model-list summary");
   const first = summaries.first();
@@ -981,7 +981,7 @@ for (const viewport of sizes) {
       row(tag).getByRole("button", { name: "Скачать", exact: true });
     await expect(modelList.getByText("Свободно ОЗУ · 6,4 ГБ")).toBeVisible();
     await expect(
-      modelList.getByText("Свободно видеопамяти · 5,4 ГБ"),
+      modelList.getByText("Свободно видеопамяти · 5 ГБ"),
     ).toBeVisible();
     await expect(row("qwen3:4b").getByText("Подойдёт")).toBeVisible();
     await expect(row("qwen2.5-coder:7b").getByText("Впритык")).toBeVisible();
@@ -1156,7 +1156,8 @@ for (const viewport of sizes) {
         name: ru ? "Отмена" : "Cancel",
       });
       const proceed = dialog.getByRole("button", {
-        name: ru ? "Всё равно скачать" : "Download anyway",
+        name: ru ? `Всё равно скачать ${total}` : `Download ${total} anyway`,
+        exact: true,
       });
       await otherDownload.focus();
       await expect(otherDownload).toBeFocused();

@@ -9,7 +9,12 @@ const number = {
   ru: new Intl.NumberFormat("ru", { maximumFractionDigits: 1 }),
 };
 
-export function formatLocalModelSize(bytes: number, language: Language) {
+export function formatDecimalSize(bytes: number, language: Language) {
   const unit = bytes >= 1e9 ? 3 : bytes >= 1e6 ? 2 : bytes >= 1e3 ? 1 : 0;
   return `${number[language].format(bytes / 1000 ** unit)}\u00a0${units[language][unit]}`;
+}
+
+export function formatVramSize(bytes: number, language: Language) {
+  const gib = bytes / 1024 ** 3;
+  return `${number[language].format(gib)}\u00a0${units[language][3]}`;
 }
