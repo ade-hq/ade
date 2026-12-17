@@ -5,18 +5,20 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::OwnedHandle;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
 };
+use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE,
-    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use super::job::Job;
@@ -242,7 +244,11 @@ impl Tree {
 
     /// The job's state (1.5.1): Empty only when `ActiveProcesses` reads 0. A process that has
     /// just ended can still count, and still be listed, for a moment; within the bound that is
-    /// waited out, so only a live member makes the unit Live.
+    /// waited out, so only a live member makes the unit Live. A console program that ADE gives no
+    /// console of its own (a piped child, started with `CREATE_NO_WINDOW`) gets a console host,
+    /// which Windows starts in the same job and which ends a moment after its last client. Live
+    /// console hosts alone are waited for in the same way: they count, and make the unit Live,
+    /// only if they still live at the bound.
     pub(super) fn unit(&self) -> UnitState {
         let deadline = Instant::now() + MEMBERS_BOUND;
         loop {
@@ -261,18 +267,27 @@ impl Tree {
                 };
             };
             let mut live = 0;
+            let mut hosts = 0;
             let mut unreadable = false;
             for pid in pids {
-                match member_identity(self.job.raw(), pid) {
-                    Ok(Some(_)) => live += 1,
+                match open_member(self.job.raw(), pid) {
+                    Ok(Some(process)) => {
+                        live += 1;
+                        if is_console_host(raw(&process)) {
+                            hosts += 1;
+                        }
+                    }
                     Ok(None) => {}
                     Err(_) => unreadable = true,
                 }
             }
-            if live != 0 {
+            if live > hosts {
                 return UnitState::Live { members: live };
             }
             if Instant::now() >= deadline {
+                if live != 0 {
+                    return UnitState::Live { members: live };
+                }
                 return UnitState::Unknown {
                     reason: if unreadable {
                         "a member of the job could not be opened"
@@ -669,6 +684,15 @@ pub(super) fn open_process(
 /// `job`: a listed member can end and its pid be reused between the list and the open, and that
 /// process is not the job's. None when it has ended, is gone, or is not in the job (1.5.2).
 pub(super) fn member_identity(job: HANDLE, pid: u32) -> io::Result<Option<ProcessIdentity>> {
+    match open_member(job, pid)? {
+        Some(process) => Ok(Some(identity(pid, creation_time(raw(&process))?))),
+        None => Ok(None),
+    }
+}
+
+/// `pid` from a job's list, opened with query access and checked as `member_identity` says:
+/// None when it has ended, is gone, or is not in `job`.
+fn open_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
     let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
         Ok(Some(process)) => process,
         Ok(None) => return Ok(None),
@@ -681,7 +705,37 @@ pub(super) fn member_identity(job: HANDLE, pid: u32) -> io::Result<Option<Proces
     if inside == 0 || signaled(raw(&process)) {
         return Ok(None);
     }
-    Ok(Some(identity(pid, creation_time(raw(&process))?)))
+    Ok(Some(process))
+}
+
+/// Whether `process` runs `<system directory>\conhost.exe`, the console host Windows starts for
+/// a console program that has no console to share. False when the path cannot be read, so such a
+/// process counts as any other member.
+fn is_console_host(process: HANDLE) -> bool {
+    static HOST: OnceLock<Option<Vec<u16>>> = OnceLock::new();
+    let Some(host) = HOST.get_or_init(|| spawn::system_file("conhost.exe").ok()) else {
+        return false;
+    };
+    let mut image = vec![0u16; 1024];
+    let mut len = image.len() as u32;
+    // SAFETY: a process handle with limited query access; the buffer holds `len` units.
+    if unsafe {
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, image.as_mut_ptr(), &mut len)
+    } == 0
+    {
+        return false;
+    }
+    // SAFETY: both slices are valid for the lengths passed; ordinal, case-insensitive, as file
+    // names compare.
+    unsafe {
+        CompareStringOrdinal(
+            image.as_ptr(),
+            len as i32,
+            host.as_ptr(),
+            host.len() as i32,
+            1,
+        ) == CSTR_EQUAL
+    }
 }
 
 /// The identity of `pid` while it runs; None once it has ended or no such process exists.
@@ -742,5 +796,63 @@ mod tests {
         job.terminate(1).expect("end the job");
         child.wait().expect("reap the child");
         assert_eq!(member_identity(job.raw(), pid).expect("query"), None);
+    }
+
+    /// A console program started as `spawn_piped` starts it (`CREATE_NO_WINDOW`, in its job from
+    /// creation) gets a console host inside that job, which `unit` waits for after the program
+    /// ends (1.5.1, "Unit empty"); `is_console_host` finds the host and not the program.
+    #[test]
+    fn piped_child_console_host_in_its_job() {
+        let job = Job::new().expect("a job");
+        let mut env = crate::Environment::new();
+        for (name, value) in std::env::vars_os() {
+            env.set(name, value);
+        }
+        let ping = spawn::system_file("ping.exe").expect("the system directory");
+        let spec = LaunchSpec {
+            program: std::path::PathBuf::from(String::from_utf16(&ping).expect("a UTF-16 path")),
+            args: vec!["-n".into(), "30".into(), "127.0.0.1".into()],
+            cwd: std::env::temp_dir(),
+            env,
+            tag: "console-host".into(),
+            sandbox: None,
+        };
+        let stdio = [
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+        ];
+        let started = spawn::create(
+            &spec,
+            &job,
+            ChildStdio::Pipes([raw(&stdio[0]), raw(&stdio[1]), raw(&stdio[2])]),
+        )
+        .expect("start the child");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (mut root_is_host, mut hosts) = (None, Vec::new());
+        while hosts.is_empty() && Instant::now() < deadline {
+            let (pids, _) = job.pids(deadline).expect("list the job");
+            for pid in pids {
+                if let Ok(Some(process)) = open_member(job.raw(), pid) {
+                    let host = is_console_host(raw(&process));
+                    if pid == started.pid {
+                        root_is_host = Some(host);
+                    } else if host {
+                        hosts.push(pid);
+                    }
+                }
+            }
+            thread::sleep(POLL);
+        }
+        job.terminate(1).expect("end the job");
+        assert_eq!(
+            root_is_host,
+            Some(false),
+            "the child is listed and is no host"
+        );
+        assert!(
+            !hosts.is_empty(),
+            "no console host in the piped child's job"
+        );
     }
 }

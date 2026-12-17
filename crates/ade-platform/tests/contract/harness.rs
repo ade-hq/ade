@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use ade_platform::fake::{self, FakeConfig, FakeContainment, FakeFaults, FakeHandle};
 use ade_platform::{
     Containment, Environment, IpcListener, LaunchSpec, OutputEnd, PipedChild, PipedStdio, Platform,
-    PlatformConfig, PlatformError, ProcessIdentity, PtyChild, PtyOutput, PtySize, Settled,
-    TraceEvent, TraceSink,
+    PlatformConfig, PlatformError, ProcessIdentity, ProcessTree, PtyChild, PtyOutput, PtySize,
+    Settled, TraceEvent, TraceSink,
 };
 
 /// Long enough for a loaded CI machine; every contract bound is shorter.
@@ -554,6 +554,87 @@ impl Env {
             None => false,
         }
     }
+}
+
+/// For a failure message: the tree's members as `members` lists them, each with its pid and, on
+/// Windows, its image and whether it still runs when described.
+pub fn describe_members(tree: &dyn ProcessTree) -> String {
+    match tree.members() {
+        Ok(members) => {
+            let each: Vec<String> = members
+                .processes
+                .iter()
+                .map(|p| describe_pid(p.pid))
+                .collect();
+            format!(
+                "members (complete: {}): [{}]",
+                members.complete,
+                each.join("; ")
+            )
+        }
+        Err(error) => format!("members could not be read: {error}"),
+    }
+}
+
+#[cfg(windows)]
+fn describe_pid(pid: u32) -> String {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{GetLastError, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
+    };
+
+    // SAFETY: plain arguments; a null handle is the call's failure.
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        // SAFETY: no arguments.
+        let error = unsafe { GetLastError() };
+        return format!("pid {pid}, not opened (error {error})");
+    }
+    // SAFETY: OpenProcess returned this handle to us.
+    let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut buffer = vec![0u16; 1024];
+    let mut len = buffer.len() as u32;
+    // SAFETY: a process handle with limited query access; the buffer holds `len` units.
+    let read = unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    let image = if read != 0 {
+        String::from_utf16_lossy(&buffer[..len as usize])
+    } else {
+        "image not read".to_owned()
+    };
+    // SAFETY: a zero-timeout wait on the handle opened above.
+    let state = if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT {
+        "running".to_owned()
+    } else {
+        let mut code = 0u32;
+        // SAFETY: the handle opened above and an output u32.
+        if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } != 0 {
+            format!("exited with code {code}")
+        } else {
+            "exited".to_owned()
+        }
+    };
+    format!("pid {pid}, {image}, {state}")
+}
+
+#[cfg(not(windows))]
+fn describe_pid(pid: u32) -> String {
+    format!("pid {pid}")
 }
 
 /// A core for the lifetime rows: the fixture in `--core-like` mode natively, another platform

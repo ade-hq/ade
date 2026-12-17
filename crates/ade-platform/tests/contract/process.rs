@@ -8,7 +8,7 @@ use ade_platform::{
     UnitState,
 };
 
-use super::harness::{Env, SLACK, WAIT, marker_pid, wait_marker, wait_until};
+use super::harness::{Env, SLACK, WAIT, describe_members, marker_pid, wait_marker, wait_until};
 
 const ALL: PipedStdio = PipedStdio {
     stdin: true,
@@ -118,7 +118,12 @@ pub fn tree_normal_end_session(env: &Env) {
             "session mode never proves Empty"
         );
     } else {
-        assert_eq!(unit, UnitState::Empty);
+        assert_eq!(
+            unit,
+            UnitState::Empty,
+            "{}",
+            describe_members(child.tree.as_ref())
+        );
     }
     assert_eq!(unit.proves_empty(), !session_mode(child.tree.as_ref()));
 }
