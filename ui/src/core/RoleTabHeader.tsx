@@ -803,9 +803,8 @@ export function RoleTabHeader(props: {
             >
               {props.terminal.title}
             </h5>
-            <Show when={!folded()}>
-              <UnreadMail shown={props.terminal.unread_mail} />
-            </Show>
+            {/* The agent's own region says it has mail, folded or not. */}
+            <UnreadMail shown={props.terminal.unread_mail} />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
