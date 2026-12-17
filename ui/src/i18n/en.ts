@@ -5063,6 +5063,12 @@ export const en = {
       rereadHint: "Applies after relaunch on a qualified Claude Code session.",
       rereadSaved: "Compaction reread settings saved.",
     },
+    projectCompaction: {
+      intro:
+        "After context is compacted, the agent rereads these files to remember the project rules.",
+      recordsFolder: "Team records folder if it’s outside the project",
+      chooseFolder: "Choose…",
+    },
     recovery: {
       menu: "Recovery",
       title: "Unattended recovery",

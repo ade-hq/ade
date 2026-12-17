@@ -104,45 +104,125 @@ for (const width of [390, 1024, 1200, 1440]) {
   });
 }
 
-for (const width of [390, 1024, 1200, 1440]) {
-  test(`ADE-240 compaction sources in project settings at ${width}px`, async ({
-    page,
-    browserName,
-  }, info) => {
-    test.skip(browserName !== "chromium", "one browser draws the comparison");
-    await addCompactionSettingsReplies(page);
-    await open(page, width, `/?project=${teamId}&tab=settings`);
-    const summary = page.getByText("Перечитывать после сжатия", {
-      exact: true,
+const compactionCopy = {
+  ru: {
+    summary: "Перечитывать после сжатия",
+    intro:
+      "После сжатия контекста агент заново прочитает эти файлы, чтобы не забыть правила проекта.",
+    rules: "Файлы правил после сжатия",
+    decisions: "Файл решений после сжатия",
+    records: "Папка с записями команды, если она лежит вне проекта",
+    choose: "Выбрать…",
+    save: "Сохранить",
+    saved: "Настройки перечитывания сохранены.",
+  },
+  en: {
+    summary: "Reread after compaction",
+    intro:
+      "After context is compacted, the agent rereads these files to remember the project rules.",
+    rules: "Compaction rule files",
+    decisions: "Compaction decisions file",
+    records: "Team records folder if it’s outside the project",
+    choose: "Choose…",
+    save: "Save",
+    saved: "Compaction reread settings saved.",
+  },
+};
+
+for (const locale of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`ADE-295 project compaction settings at ${width}px in ${locale}`, async ({
+      page,
+    }, info) => {
+      const desktop = width > 390;
+      const text = compactionCopy[locale];
+      await addCompactionSettingsReplies(page, locale, desktop);
+      await open(page, width, `/?project=${teamId}&tab=settings`);
+      if (width === 1024) await showTabletRails(page);
+      if (desktop) {
+        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expect(page.locator("#projects .project-list")).toBeVisible();
+      }
+
+      const summary = page.getByText(text.summary, { exact: true });
+      const section = page.locator("details").filter({ has: summary });
+      const rules = section.getByRole("textbox", { name: text.rules });
+      const decisions = section.getByRole("textbox", { name: text.decisions });
+      const records = section.getByRole("textbox", { name: text.records });
+      const choose = section.getByRole("button", { name: text.choose });
+      const save = section.getByRole("button", {
+        name: text.save,
+        exact: true,
+      });
+      await summary.click();
+      await expect(
+        section.getByText(text.intro, { exact: true }),
+      ).toBeVisible();
+      await expect(rules).toHaveValue("docs/ROLE-RULES.md");
+      await expect(decisions).toHaveValue("docs/DECISIONS.md");
+      await expect(records).toHaveValue("/projects/records");
+      await expect(save).toHaveCount(1);
+      await expect(save).toBeDisabled();
+      await noSideScroll(page, width);
+      await page.evaluate(() => document.fonts.ready);
+      if (!desktop) {
+        const box = await section.boundingBox();
+        expect(box?.height).toBeLessThanOrEqual(844);
+      }
+      await section.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-295-compaction-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+
+      const newRules = ["docs/TEAM.md", "docs/GUIDE.md"];
+      const newDecisions = "docs/LATEST.md";
+      const newRecords = "/projects/team-records";
+      if (desktop) {
+        await choose.click();
+        await expect(records).toHaveValue(newRecords);
+      } else {
+        await expect(choose).toHaveCount(0);
+        await records.fill(newRecords);
+      }
+      await rules.fill(newRules.join("\n"));
+      await decisions.fill(newDecisions);
+      await save.click();
+      await expect(
+        page.getByRole("status").getByText(text.saved),
+      ).toBeVisible();
+      const requests = await controlRequests(page);
+      expect(
+        requests.filter(
+          ({ op, args }) => op === "settings.set" && args.project_id === teamId,
+        ),
+      ).toEqual(
+        [
+          ["compaction_records_directory", newRecords],
+          ["compaction_rule_paths", newRules],
+          ["compaction_decisions_path", newDecisions],
+        ].map(([id, value]) => ({
+          op: "settings.set",
+          args: { id, value, project_id: teamId },
+        })),
+      );
+
+      await page.reload();
+      await summary.click();
+      await expect(records).toHaveValue(newRecords);
+      await expect(rules).toHaveValue(newRules.join("\n"));
+      await expect(decisions).toHaveValue(newDecisions);
+      await expect(save).toBeDisabled();
     });
-    await summary.click();
-    const section = page.locator("details").filter({ has: summary });
-    await expect(
-      section.getByRole("textbox", {
-        name: "Файлы правил после сжатия",
-      }),
-    ).toHaveValue("docs/ROLE-RULES.md");
-    await expect(
-      section.getByRole("textbox", {
-        name: "Файл решений после сжатия",
-      }),
-    ).toHaveValue("docs/DECISIONS.md");
-    await expect(
-      section.getByRole("textbox", {
-        name: "Папка записей для перечитывания",
-      }),
-    ).toHaveValue("/projects/records");
-    await noSideScroll(page, width);
-    await section.scrollIntoViewIfNeeded();
-    await shot(page, {
-      path: info.outputPath(`compaction-project-settings-${width}.png`),
-      animations: "disabled",
-    });
-  });
+  }
 }
 
-/** Extend the control bridge for these three settings reads. */
-async function addCompactionSettingsReplies(page: Page) {
+/** Extend the control bridge with project settings and the desktop picker. */
+async function addCompactionSettingsReplies(
+  page: Page,
+  locale: "ru" | "en",
+  desktop: boolean,
+) {
   const settingsRegistry = JSON.parse(
     readFileSync(
       new URL(
@@ -163,87 +243,122 @@ async function addCompactionSettingsReplies(page: Page) {
       ? []
       : [[setting.id, { setting, value, configured: true }] as const];
   });
-  await page.addInitScript((replies) => {
-    type Packet = { index: number; message: Uint8Array };
-    type Bridge = {
-      invoke(command: string, args: unknown): Promise<unknown>;
-      transformCallback(callback: (packet: Packet) => void): number;
-    };
-    const target = window as Window & { __TAURI_INTERNALS__?: Bridge };
-    const results = new Map(replies);
-    const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
-    const inFlight = new Map<number, (typeof replies)[number][1]>();
-
-    function extend(bridge: Bridge) {
-      const send = bridge.invoke.bind(bridge);
-      bridge.invoke = (command, args) => {
-        if (
-          command === "core_send" &&
-          args instanceof Uint8Array &&
-          args[0] === 0
-        ) {
-          const frame = JSON.parse(decoder.decode(args.subarray(1))) as {
-            id: number;
-            op: string;
-            args?: { id: string };
-          };
-          const result = frame.args && results.get(frame.args.id);
-          if (frame.op === "settings.get" && result !== undefined) {
-            inFlight.set(frame.id, result);
-          }
-        }
-        return send(command, args);
+  await page.addInitScript(
+    ({ replies, locale, desktop, projectId }) => {
+      type Packet = { index: number; message: Uint8Array };
+      type Bridge = {
+        invoke(command: string, args: unknown): Promise<unknown>;
+        transformCallback(callback: (packet: Packet) => void): number;
       };
-      const register = bridge.transformCallback.bind(bridge);
-      bridge.transformCallback = (callback) =>
-        register((packet) => {
-          if (packet.message?.[0] === 0 && inFlight.size > 0) {
-            const frame = JSON.parse(
-              decoder.decode(packet.message.subarray(1)),
-            ) as {
-              id: number;
-              t: string;
-              ev: number;
+      const target = window as Window & {
+        __TAURI_INTERNALS__?: Bridge;
+        ADE_CONTROL_REQUESTS?: { op: string; args: Record<string, unknown> }[];
+      };
+      const results = new Map(replies);
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      const inFlight = new Map<number, (typeof replies)[number][1]>();
+      localStorage.setItem("ade.ui.language.v1", locale);
+      if (desktop)
+        Reflect.set(window, "__ADE_DESKTOP__", { locale, ownFrame: false });
+
+      function extend(bridge: Bridge) {
+        const send = bridge.invoke.bind(bridge);
+        bridge.invoke = async (command, args) => {
+          if (desktop && command === "plugin:dialog|open") {
+            const { options } = args as {
+              options: { directory: boolean; multiple: boolean };
             };
-            const result = inFlight.get(frame.id);
-            if (frame.t === "res" && result !== undefined) {
-              inFlight.delete(frame.id);
-              const body = encoder.encode(
-                JSON.stringify({
-                  t: "res",
-                  id: frame.id,
-                  ev: frame.ev,
-                  ok: true,
-                  result,
-                }),
-              );
-              const message = new Uint8Array(body.length + 1);
-              message.set(body, 1);
-              callback({ ...packet, message });
-              return;
+            return options.directory && !options.multiple
+              ? "/projects/team-records"
+              : null;
+          }
+          if (
+            command === "core_send" &&
+            args instanceof Uint8Array &&
+            args[0] === 0
+          ) {
+            const frame = JSON.parse(decoder.decode(args.subarray(1))) as {
+              id: number;
+              op: string;
+              args?: { id: string; project_id?: string; value?: unknown };
+            };
+            const request = frame.args;
+            const result = request && results.get(request.id);
+            if (request?.project_id === projectId && result) {
+              const key = "ade295." + request.id;
+              if (frame.op === "settings.set") {
+                target.ADE_CONTROL_REQUESTS?.push({
+                  op: frame.op,
+                  args: request,
+                });
+                sessionStorage.setItem(key, JSON.stringify(request.value));
+              }
+              if (frame.op === "settings.get" || frame.op === "settings.set") {
+                const saved = sessionStorage.getItem(key);
+                inFlight.set(frame.id, {
+                  ...result,
+                  value:
+                    saved === null
+                      ? result.value
+                      : (JSON.parse(saved) as typeof result.value),
+                });
+              }
             }
           }
-          callback(packet);
-        });
-    }
-
-    if (target.__TAURI_INTERNALS__) {
-      extend(target.__TAURI_INTERNALS__);
-    } else {
-      Object.defineProperty(target, "__TAURI_INTERNALS__", {
-        configurable: true,
-        set(bridge: Bridge) {
-          extend(bridge);
-          Object.defineProperty(target, "__TAURI_INTERNALS__", {
-            configurable: true,
-            writable: true,
-            value: bridge,
+          return send(command, args);
+        };
+        const register = bridge.transformCallback.bind(bridge);
+        bridge.transformCallback = (callback) =>
+          register((packet) => {
+            if (packet.message?.[0] === 0 && inFlight.size > 0) {
+              const frame = JSON.parse(
+                decoder.decode(packet.message.subarray(1)),
+              ) as {
+                id: number;
+                t: string;
+                ev: number;
+              };
+              const result = inFlight.get(frame.id);
+              if (frame.t === "res" && result !== undefined) {
+                inFlight.delete(frame.id);
+                const body = encoder.encode(
+                  JSON.stringify({
+                    t: "res",
+                    id: frame.id,
+                    ev: frame.ev,
+                    ok: true,
+                    result,
+                  }),
+                );
+                const message = new Uint8Array(body.length + 1);
+                message.set(body, 1);
+                callback({ ...packet, message });
+                return;
+              }
+            }
+            callback(packet);
           });
-        },
-      });
-    }
-  }, replies);
+      }
+
+      if (target.__TAURI_INTERNALS__) {
+        extend(target.__TAURI_INTERNALS__);
+      } else {
+        Object.defineProperty(target, "__TAURI_INTERNALS__", {
+          configurable: true,
+          set(bridge: Bridge) {
+            extend(bridge);
+            Object.defineProperty(target, "__TAURI_INTERNALS__", {
+              configurable: true,
+              writable: true,
+              value: bridge,
+            });
+          },
+        });
+      }
+    },
+    { replies, locale, desktop, projectId: teamId },
+  );
 }
 
 for (const width of [390, 1024, 1200, 1440]) {
