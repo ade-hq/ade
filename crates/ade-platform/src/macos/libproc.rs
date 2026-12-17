@@ -58,6 +58,7 @@ impl ProcInfo {
             .pvi_cdir
             .vip_path
             .iter()
+            .flatten()
             .take_while(|&&byte| byte != 0)
             .map(|&byte| byte as u8)
             .collect();
