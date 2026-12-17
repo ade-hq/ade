@@ -32,6 +32,18 @@ export function createProjectRun(
   const [connection, setConnection] =
     createSignal<ReturnType<CoreActions["terminalClient"]>>();
   const action = createAction(core);
+  const bindAction = createAction(core);
+  const [bindFeedback, setBindFeedback] = createSignal<"sent" | "no_agent">();
+  let bindRequest: ReturnType<typeof prepareOperation<"mail.send">> | undefined;
+  createEffect(
+    () => state()?.binding?.revision,
+    () => {
+      bindAction.abandon();
+      bindAction.clear();
+      bindRequest = undefined;
+      setBindFeedback(undefined);
+    },
+  );
   let refreshCount = 0;
   async function refresh(client = connection()) {
     if (!client) return;
@@ -79,9 +91,55 @@ export function createProjectRun(
 
   return {
     action,
+    bindAction,
+    bindFeedback,
     state,
+    outputTerminal: (id: string) => core.terminal(id),
     available: () => connection() !== undefined && state() !== undefined,
     worktrees: () => core.worktrees(projectId) ?? [],
+    async askAgent() {
+      const client = connection();
+      if (
+        !client ||
+        state()?.binding ||
+        bindAction.running() ||
+        bindFeedback() === "sent"
+      )
+        return;
+      setBindFeedback(undefined);
+      await bindAction.run(async (track) => {
+        if (!bindRequest) {
+          const roles = await core.listRoles(projectId);
+          const recipient =
+            roles.find((role) => role.key === "pm") ??
+            roles.find((role) => role.control?.set === "pm") ??
+            roles.find((role) => role.key === "lead") ??
+            roles.find((role) => role.control?.set === "lead") ??
+            roles.find((role) => role.key === "agent");
+          if (connection() !== client || state()?.binding) return;
+          if (!recipient) {
+            setBindFeedback("no_agent");
+            return;
+          }
+          bindRequest = prepareOperation("mail.send", {
+            project_id: projectId,
+            to: { kind: "role", role_id: recipient.id },
+            kind: "note",
+            text: text.bindRequest,
+          });
+        }
+        const operation = bindRequest;
+        track(operation.opId);
+        try {
+          await operation.attempt(client);
+          if (bindRequest === operation) setBindFeedback("sent");
+        } catch (cause) {
+          if (cause instanceof CoreError && bindRequest === operation)
+            bindRequest = undefined;
+          throw cause;
+        }
+      });
+    },
     async start(binding: Binding, confirmed: boolean) {
       const client = connection();
       if (!client) return;
@@ -185,25 +243,44 @@ export function ProjectRunButton(props: {
   run: Controller;
   edit: () => void;
   openTerminal: (id: string) => void;
+  outputHref: (id: string) => string;
   openAgent: (id?: string) => void;
 }) {
   const binding = () => props.run.state()?.binding;
   const last = () => props.run.state()?.run;
   const live = () => last()?.state === "active";
+  const unbound = () => !binding() && !live();
   const [confirmation, setConfirmation] = createSignal<Binding>();
   const [hint, setHint] = createSignal(false);
   const [pointerFocus, setPointerFocus] = createSignal(false);
   const titleId = createUniqueId();
   const hintId = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
+  let control: HTMLDivElement | undefined;
+  let hintPanel: HTMLDivElement | undefined;
+  createEffect(unbound, () => {
+    setHint(false);
+  });
 
   // WebKit can match :focus-visible after a click or dialog focus restoration.
   onSettled(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") setPointerFocus(false);
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !control?.contains(event.target) &&
+        !hintPanel?.contains(event.target)
+      )
+        setHint(false);
+    };
     document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
   });
 
   function status(run: Run) {
@@ -211,7 +288,9 @@ export function ProjectRunButton(props: {
       case "active":
         return text.running;
       case "succeeded":
-        return text.succeeded;
+        return run.duration_ms === undefined
+          ? text.succeeded
+          : `${text.succeeded} · ${text.duration(Math.round(run.duration_ms / 1000))}`;
       case "stopped":
         return text.stopped;
       case "interrupted":
@@ -225,22 +304,38 @@ export function ProjectRunButton(props: {
         return text.failed;
     }
   }
+  const resultText = (run: Run) =>
+    [
+      status(run),
+      run.start_error ? text.startFailed : undefined,
+      run.signal,
+      run.exit_code !== null &&
+      run.state !== "stopped" &&
+      run.state !== "succeeded"
+        ? text.exitCode(run.exit_code)
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const output = (run: Run) => {
+    const terminal =
+      run.terminal_id && props.run.outputTerminal(run.terminal_id);
+    return terminal && terminal.state !== "closed" ? terminal.id : undefined;
+  };
   return (
     <>
       <div
         class="project-head-run run-control"
         data-pointer-focus={pointerFocus() ? "true" : "false"}
+        ref={(element) => (control = element)}
       >
         <button
           type="button"
           class="ov-button"
           aria-disabled={
-            (!binding() && !live()) || props.run.action.running()
-              ? "true"
-              : "false"
+            unbound() || props.run.action.running() ? "true" : "false"
           }
           aria-describedby={hintId}
-          onBlur={() => setHint(false)}
           onPointerDown={() => setPointerFocus(true)}
           onClick={() => {
             if (props.run.action.running()) return;
@@ -272,34 +367,39 @@ export function ProjectRunButton(props: {
           <Show when={last()}>
             {(run) => (
               <>
-                <strong data-failed={run().state === "failed"}>
-                  {status(run())}
-                </strong>
-                <Show when={run().start_error}>{text.startFailed}</Show>
-                <Show when={run().signal}>
-                  {(signal) => <span>{signal()}</span>}
-                </Show>
                 <Show
-                  when={run().exit_code !== null && run().state !== "stopped"}
+                  when={output(run())}
+                  fallback={
+                    <strong data-failed={run().state === "failed"}>
+                      {resultText(run())}
+                    </strong>
+                  }
                 >
-                  <span>{text.exitCode(run().exit_code ?? 0)}</span>
+                  {(id) => (
+                    <a
+                      class="run-link"
+                      href={props.outputHref(id())}
+                      onClick={(event) => {
+                        if (
+                          event.altKey ||
+                          event.ctrlKey ||
+                          event.metaKey ||
+                          event.shiftKey
+                        )
+                          return;
+                        event.preventDefault();
+                        props.openTerminal(id());
+                      }}
+                    >
+                      {resultText(run())}
+                    </a>
+                  )}
                 </Show>
-                <Show when={run().finished_at}>
+                <Show when={run().state !== "succeeded" && run().finished_at}>
                   {(at) => (
                     <time datetime={new Date(at()).toISOString()}>
                       {timestamp(at())}
                     </time>
-                  )}
-                </Show>
-                <Show when={run().terminal_id}>
-                  {(id) => (
-                    <button
-                      type="button"
-                      class="run-link"
-                      onClick={() => props.openTerminal(id())}
-                    >
-                      {text.output}
-                    </button>
                   )}
                 </Show>
                 <Show when={run().delivery === "offline"}>
@@ -319,14 +419,41 @@ export function ProjectRunButton(props: {
           </Show>
         </div>
       </Show>
-      <span
-        id={hintId}
-        role="tooltip"
+      <div
         class="run-tooltip"
-        data-open={!binding() && !live() && hint() ? "true" : "false"}
+        data-unbound={unbound() ? "" : undefined}
+        data-open={unbound() && hint() ? "true" : "false"}
+        ref={(element) => (hintPanel = element)}
       >
-        {binding()?.command ?? text.unbound}
-      </span>
+        <span id={hintId} role={unbound() ? undefined : "tooltip"}>
+          {binding()?.command ?? text.unbound}
+        </span>
+        <Show when={unbound()}>
+          <button
+            type="button"
+            class="run-link"
+            aria-disabled={
+              props.run.bindAction.running() ||
+              props.run.bindFeedback() === "sent"
+                ? "true"
+                : undefined
+            }
+            onClick={() => {
+              setHint(true);
+              void props.run.askAgent();
+            }}
+          >
+            {text.askAgent}
+          </button>
+          <span role="status">
+            {props.run.bindFeedback() === "sent" && text.bindRequested}
+            {props.run.bindFeedback() === "no_agent" && text.noBindAgent}
+          </span>
+          <Show when={props.run.bindAction.error()}>
+            {(error) => <ErrorMessage error={error()} lineOnly />}
+          </Show>
+        </Show>
+      </div>
       <dialog
         class="team-dialog project-run-dialog"
         aria-labelledby={titleId}
@@ -366,7 +493,7 @@ export function ProjectRunButton(props: {
                 </button>
                 <button
                   type="button"
-                  class="ov-button primary"
+                  class="primary"
                   onClick={() => {
                     const binding = snapshot();
                     dialog?.close();

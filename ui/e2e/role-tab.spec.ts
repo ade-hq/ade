@@ -2469,7 +2469,8 @@ test.describe("account move", () => {
       });
       await restart.getByRole("combobox", { name: "Модель" }).click();
       await restart
-        .getByRole("option", { name: "По умолчанию · Claude Opus 5.5" })
+        .getByRole("listbox", { name: "Модель" })
+        .getByRole("option", { name: "По умолчанию", exact: true })
         .click();
       await restart.getByRole("combobox", { name: "Усилие" }).click();
       await restart.getByRole("option", { name: "По умолчанию" }).click();
@@ -3304,6 +3305,18 @@ for (const language of ["ru", "en"] as const) {
             .first()
             .click();
         await expect(stopped).toBeVisible();
+        await expect
+          .poll(async () => {
+            const [pane, card] = await Promise.all([
+              terminalPane.boundingBox(),
+              stoppedCard.boundingBox(),
+            ]);
+            if (!pane || !card) return Number.POSITIVE_INFINITY;
+            return Math.abs(
+              card.y + card.height / 2 - (pane.y + pane.height / 2),
+            );
+          })
+          .toBeLessThanOrEqual(1);
         const start = stoppedCard.getByRole("button", {
           name: startName,
           exact: true,
@@ -3459,6 +3472,22 @@ for (const language of ["ru", "en"] as const) {
           await picker.click();
           const list = form.getByRole("listbox", { name });
           await expect(list).toBeVisible();
+          const opus = list.getByRole("option", { name: /^Claude Opus 5\.5/ });
+          await expect(opus).toHaveAttribute("aria-selected", "true");
+          await expect(
+            list.getByText(
+              ru ? /всегда последняя Opus/ : /always the latest Opus/,
+            ),
+          ).toHaveCount(1);
+          await expect(
+            list.getByText(/Claude Opus/, { exact: false }),
+          ).toHaveCount(1);
+          await expect(
+            list.getByRole("option", {
+              name: ru ? "По умолчанию" : "Default",
+              exact: true,
+            }),
+          ).toBeVisible();
           await expect
             .poll(async () => {
               const field = await picker.boundingBox();

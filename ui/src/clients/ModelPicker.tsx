@@ -12,7 +12,7 @@ import type { Args } from "../ipc/wire";
 import type { Common_account_model_options_result } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { modelName } from "./model-name";
+import { modelName, resolveClaudeAlias } from "./model-name";
 import "./model-picker.css";
 
 const text = strings.modelPicker;
@@ -258,11 +258,18 @@ export function ModelPicker(props: {
     const factor = Math.max(price, baseline) / Math.min(price, baseline);
     return text.priceDifference(price > baseline, factor);
   };
-  const current = () => models().find((item) => item.id === props.model);
+  const alias = createMemo(() =>
+    resolveClaudeAlias(
+      props.model,
+      models().map((item) => item.id),
+    ),
+  );
+  const selectedModel = () => alias()?.id ?? props.model;
+  const current = () => models().find((item) => item.id === selectedModel());
   const selection = () =>
-    editing() ? other : props.model ? listed(props.model) : "";
+    editing() ? other : props.model ? listed(selectedModel()) : "";
   const efforts = () => {
-    const selected = props.model || defaultModel();
+    const selected = selectedModel() || defaultModel();
     return (
       models().find((item) => item.id === selected)?.efforts ??
       options()?.efforts ??
@@ -283,6 +290,14 @@ export function ModelPicker(props: {
     props.onModel(custom ? "" : value.slice(6));
     if (custom) onSettled(() => input?.focus());
   };
+  const defaultLabel = () => {
+    const model = defaultModel();
+    const resolved = alias();
+    return model &&
+      !(resolved && (model === resolved.id || model === props.model))
+      ? text.namedDefault(modelName(model))
+      : text.default;
+  };
   return (
     <>
       <div class="single-agent-field">
@@ -298,18 +313,27 @@ export function ModelPicker(props: {
           options={[
             {
               value: "",
-              label: defaultModel()
-                ? text.namedDefault(modelName(defaultModel() ?? ""))
-                : text.default,
+              label: defaultLabel(),
               hint: priceHint(defaultModel() ?? "", defaultPrice()),
               description: defaultModel() ?? undefined,
             },
-            ...models().map((model) => ({
-              value: listed(model.id),
-              label: model.display_name ?? modelName(model.id),
-              hint: priceHint(model.id, model.output_micros_per_mtok),
-              description: model.id,
-            })),
+            ...models()
+              .filter((model) => !alias() || model.id !== props.model)
+              .map((model) => {
+                const resolved = alias();
+                const notes = [
+                  resolved?.id === model.id
+                    ? text.latestFamily(resolved.family)
+                    : undefined,
+                  priceHint(model.id, model.output_micros_per_mtok),
+                ];
+                return {
+                  value: listed(model.id),
+                  label: model.display_name ?? modelName(model.id),
+                  hint: notes.filter(Boolean).join(" · "),
+                  description: model.id,
+                };
+              }),
             ...(props.model && !editing() && !current()
               ? [
                   {

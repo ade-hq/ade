@@ -1,7 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { Result } from "../src/ipc/wire";
+import type { Args, Result } from "../src/ipc/wire";
 import type {
+  Common_AdapterRole,
   Common_Project,
+  Common_Terminal,
   Projects_run_binding,
 } from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -13,9 +15,16 @@ type Setup = FixtureBuild & {
   project: Common_Project;
   binding: Projects_run_binding;
   locale: Locale;
+  roles: Common_AdapterRole[];
+  terminalIds: [string, string];
 };
 
 const projectId = "01a254bc-f780-7001-8001-82000000001a";
+const failureTerminalId = "01a254bc-f780-7005-8001-82000000001a";
+const successTerminalId = "01a254bc-f780-7006-8001-82000000001a";
+const terminalIds: [string, string] = [failureTerminalId, successTerminalId];
+const pmId = "01a254bc-f780-7007-8001-82000000001a";
+const leadId = "01a254bc-f780-7008-8001-82000000001a";
 const project: Common_Project = {
   id: projectId,
   key: "reverie",
@@ -42,9 +51,11 @@ const project: Common_Project = {
 declare global {
   interface Window {
     adeRunFixture: {
-      display: (delivery?: Delivery, active?: boolean) => void;
+      display: (delivery?: Delivery | "success", active?: boolean) => void;
       starts: unknown[];
       stops: unknown[];
+      mail: Args<"mail.send">[];
+      attachments: string[];
     };
   }
 }
@@ -95,6 +106,35 @@ function bridge(setup: Setup) {
   const callbacks = new Map<number, (message: unknown) => void>();
   const subscriptions = new Set<number>();
   const snapshot: Snapshot = { binding: null, run: null };
+  const terminals: Common_Terminal[] = setup.terminalIds.map(
+    (id, position) => ({
+      id,
+      project_id: setup.project.id,
+      worktree_id: null,
+      cwd: setup.project.path,
+      shell: { program: "/bin/bash", args: [] },
+      title: setup.binding.label,
+      title_user: setup.binding.label,
+      title_program: null,
+      size: { cols: 80, rows: 24 },
+      state: "exited",
+      generation: 1,
+      process: null,
+      exit: {
+        reason: "exited",
+        status: { kind: "unix_code", code: position ? 0 : 1 },
+        forced: false,
+        at: setup.project.added_at,
+      },
+      survivors: "none",
+      output_epoch: epoch,
+      seq_head: 0,
+      attached: 0,
+      position,
+      created_at: setup.project.added_at,
+    }),
+  );
+  let stream = 0;
   let nextCallback = 0;
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
@@ -119,6 +159,7 @@ function bridge(setup: Setup) {
   };
   window.adeRunFixture = {
     display(delivery, active = false) {
+      const success = delivery === "success";
       snapshot.binding = {
         ...setup.binding,
         confirmed: Boolean(delivery) || active,
@@ -127,13 +168,18 @@ function bridge(setup: Setup) {
         delivery || active
           ? {
               id: "01a254bc-f780-7002-8001-82000000001a",
-              terminal_id: null,
-              state: active ? "active" : "failed",
-              exit_code: active ? null : 1,
+              terminal_id: success
+                ? setup.terminalIds[1]
+                : delivery === "delivered"
+                  ? setup.terminalIds[0]
+                  : null,
+              state: active ? "active" : success ? "succeeded" : "failed",
+              exit_code: active ? null : success ? 0 : 1,
               signal: null,
               start_error: null,
-              finished_at: active ? null : setup.binding.bound_at + 60000,
-              delivery: delivery ?? "none",
+              finished_at: active ? null : setup.binding.bound_at + 12000,
+              ...(success ? { duration_ms: 12000 } : {}),
+              delivery: success ? "none" : (delivery ?? "none"),
               recipient: setup.binding.bound_by,
             }
           : null;
@@ -141,6 +187,8 @@ function bridge(setup: Setup) {
     },
     starts: [],
     stops: [],
+    mail: [],
+    attachments: [],
   };
   Object.assign(window, {
     isTauri: true,
@@ -206,7 +254,7 @@ function bridge(setup: Setup) {
               snapshot: {
                 core: status,
                 projects: [setup.project],
-                terminals: [],
+                terminals,
                 operations: [],
                 worktrees: [],
               },
@@ -221,7 +269,34 @@ function bridge(setup: Setup) {
             reply({ projects: [setup.project] });
             break;
           case "terminal.list":
-            reply({ terminals: [] });
+            reply({ terminals });
+            break;
+          case "role.list":
+            reply({ roles: setup.roles });
+            break;
+          case "mail.send":
+            window.adeRunFixture.mail.push(data.args as Args<"mail.send">);
+            reply({ message: {} });
+            break;
+          case "terminal.attach": {
+            const terminal = terminals.find(
+              (terminal) => terminal.id === data.args.terminal_id,
+            )!;
+            window.adeRunFixture.attachments.push(terminal.id);
+            reply({
+              stream: ++stream,
+              mode: data.args.mode,
+              mode_used: "snapshot",
+              generation: terminal.generation,
+              state: terminal.state,
+              size: terminal.size,
+              output_epoch: epoch,
+              seq_head: 0,
+            });
+            break;
+          }
+          case "terminal.detach":
+            reply({});
             break;
           case "worktree.list":
             reply({ worktrees: [] });
@@ -293,7 +368,7 @@ async function openDesktopRails(page: Page, width: number) {
 async function splitWords(page: Page) {
   return page
     .locator(
-      ".run-summary, .project-tabs, .project-run-dialog .team-dialog-actions",
+      ".run-summary, .run-tooltip, .project-tabs, .project-run-dialog .team-dialog-actions",
     )
     .evaluateAll((regions) => {
       const split: string[] = [];
@@ -319,6 +394,7 @@ for (const locale of ["ru", "en"] as const) {
   const ru = locale === "ru";
   const label = ru ? "Сборка" : "Build";
   const run = ru ? "Запустить" : "Run";
+  const ask = ru ? "Попросить агента" : "Ask an agent";
   const unboundHint = ru
     ? "Агент ещё ничего не привязал"
     : "An agent hasn’t bound a command yet";
@@ -336,10 +412,34 @@ for (const locale of ["ru", "en"] as const) {
     terms: { cwd: project.path, shell: "/bin/bash" },
     confirmed: false,
   };
+  const role = (key: string, id: string): Common_AdapterRole => ({
+    key,
+    id,
+    title: key,
+    project_id: projectId,
+    client: "codex",
+    model: null,
+    effort: null,
+    worktree_id: null,
+    terminal_id: null,
+    session: null,
+    history: [],
+    state: "never_started",
+    created_at: project.added_at,
+    updated_at: project.added_at,
+    removed_at: null,
+  });
+  const roles = [role("lead", leadId), ...(ru ? [role("pm", pmId)] : [])];
   for (const width of [390, 1024, 1200, 1440]) {
     test(`project Run in ${locale} at ${width}px`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await addCoreBridge(page, bridge, { project, binding, locale });
+      await addCoreBridge(page, bridge, {
+        project,
+        binding,
+        locale,
+        roles,
+        terminalIds,
+      });
       await page.goto(`/?project=${projectId}`);
       await openDesktopRails(page, width);
       const control = page.locator(".run-control");
@@ -348,7 +448,9 @@ for (const locale of ["ru", "en"] as const) {
       await expect(control.getByRole("button", { name: run })).toBeDisabled();
       await control.hover();
       await expect(tooltip).toBeVisible();
-      await expect(tooltip).toHaveText(unboundHint);
+      await expect(
+        tooltip.getByText(unboundHint, { exact: true }),
+      ).toBeVisible();
       if (width === 390) {
         const tabs = page.getByRole("tablist", {
           name: ru ? "Разделы проекта" : "Project tabs",
@@ -371,6 +473,23 @@ for (const locale of ["ru", "en"] as const) {
         shot(page, {
           path: info.outputPath(`run-${state}-${locale}-${width}.png`),
         });
+      await expect(tooltip.getByRole("button", { name: ask })).toBeVisible();
+      await expect.poll(() => splitWords(page)).toEqual([]);
+      await capture("unbound");
+      await tooltip.getByRole("button", { name: ask }).click();
+      await expect(tooltip.getByRole("status")).toHaveText(
+        ru ? "Запрос отправлен." : "Request sent.",
+      );
+      await expect
+        .poll(() => page.evaluate(() => window.adeRunFixture.mail))
+        .toMatchObject([
+          {
+            project_id: projectId,
+            to: { kind: "role", role_id: ru ? pmId : leadId },
+            kind: "note",
+            text: expect.stringContaining("ade project run set"),
+          },
+        ]);
       await page.evaluate(() => window.adeRunFixture.display());
       const bound = control.getByRole("button", { name: label });
       await bound.hover();
@@ -398,10 +517,12 @@ for (const locale of ["ru", "en"] as const) {
       await expect(
         dialog.getByRole("button", { name: ru ? "Изменить" : "Edit" }),
       ).toBeVisible();
+      const confirmRun = dialog.getByRole("button", { name: run });
+      await expect(confirmRun).toHaveCSS("background-image", /gradient\(/);
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("confirm");
 
-      await dialog.getByRole("button", { name: run }).click();
+      await confirmRun.click();
       await expect(status).toContainText(
         ru ? "агент не запущен" : "when started",
       );
@@ -448,6 +569,37 @@ for (const locale of ["ru", "en"] as const) {
       await expect(tooltip).toBeHidden();
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("delivered");
+      const openOutput = async (name: string, id: string) => {
+        const result = status.getByRole("link", { name, exact: true });
+        await expect(result).toHaveAttribute(
+          "href",
+          new RegExp(`terminal=${id}$`),
+        );
+        await result.click();
+        await expect(
+          page.locator(`[role="tab"][data-terminal="${id}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+        await expect
+          .poll(() => page.evaluate(() => window.adeRunFixture.attachments))
+          .toContain(id);
+        await page
+          .getByRole("tab", { name: ru ? "Обзор" : "Overview", exact: true })
+          .click();
+      };
+      await openOutput(
+        ru
+          ? "Ошибка · передана Codex (Разработка) · код выхода 1"
+          : "Failed · sent to Codex (Development) · exit code 1",
+        failureTerminalId,
+      );
+      await page.evaluate(() => window.adeRunFixture.display("success"));
+      const success = ru ? "Успешно · 12 с" : "Succeeded · 12 s";
+      await expect(
+        status.getByRole("link", { name: success, exact: true }),
+      ).toBeVisible();
+      await expect.poll(() => splitWords(page)).toEqual([]);
+      await capture("success");
+      await openOutput(success, successTerminalId);
 
       await page.locator("#project-title").focus();
       await page.keyboard.press("Tab");
@@ -479,7 +631,13 @@ for (const locale of ["ru", "en"] as const) {
     });
 
     test("tapping unbound Run shows the hint", async ({ page }, info) => {
-      await addCoreBridge(page, bridge, { project, binding, locale });
+      await addCoreBridge(page, bridge, {
+        project,
+        binding,
+        locale,
+        roles,
+        terminalIds,
+      });
       await page.goto(`/?project=${projectId}`);
       const unbound = page
         .locator(".run-control")
@@ -494,7 +652,10 @@ for (const locale of ["ru", "en"] as const) {
       // The aria-disabled button still accepts a tap to explain why it is disabled.
       await unbound.tap({ force: true });
       await expect(tooltip).toBeVisible();
-      await expect(tooltip).toHaveText(unboundHint);
+      await expect(
+        tooltip.getByText(unboundHint, { exact: true }),
+      ).toBeVisible();
+      await expect(tooltip.getByRole("button", { name: ask })).toBeVisible();
       await expect.poll(() => splitWords(page)).toEqual([]);
       await shot(page, {
         path: info.outputPath(`run-unbound-tap-${locale}-390.png`),

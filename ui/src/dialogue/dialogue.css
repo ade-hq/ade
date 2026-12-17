@@ -64,6 +64,17 @@
   font-weight: 600;
 }
 
+.role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
+  align-content: center;
+  min-block-size: 18rem;
+}
+
+.role-view-terminal:not(:has(> .transcript-drawer)) > .stopped-role {
+  align-self: center;
+  justify-self: center;
+  margin-block: auto;
+}
+
 .terminal-transcript {
   min-inline-size: 0;
   color: var(--text-muted);

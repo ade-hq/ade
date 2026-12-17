@@ -292,11 +292,18 @@ pub(crate) fn show(service: &Service, store: &Store, id: &str) -> Result<JsonObj
             } else {
                 run.state
             };
-            Ok(json!({
+            let mut result = json!({
                 "id":run.id,"terminal_id":run.terminal_id,"state":state,"exit_code":run.exit_code,
                 "signal":run.signal,"finished_at":run.finished_at,"start_error":run.start_error,
                 "delivery":delivery,"recipient":run.recipient
-            }))
+            });
+            if state == State::Succeeded
+                && let (Some(terminal), Some(end)) = (&run.terminal_id, run.finished_at)
+                && let Some(generation) = store.generation(terminal, 1).map_err(|_| internal())?
+            {
+                result["duration_ms"] = json!(end.saturating_sub(generation.started_at).max(0));
+            }
+            Ok(result)
         })
         .transpose()?;
     Ok(object(json!({"binding":binding,"run":run})))

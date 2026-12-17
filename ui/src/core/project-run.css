@@ -22,7 +22,7 @@
 
 .run-control > .ov-button[aria-disabled="true"] {
   color: var(--text-muted);
-  cursor: default;
+  cursor: pointer;
 }
 
 .run-tooltip {
@@ -41,15 +41,38 @@
   box-shadow: var(--shadow-popover);
 }
 
+.run-tooltip[data-unbound] {
+  position: relative;
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.run-tooltip[data-unbound] > .run-link {
+  margin-inline-start: var(--space-2);
+}
+
+.run-tooltip > [role="status"]:not(:empty) {
+  display: block;
+  color: var(--text-muted);
+}
+
 .project-head-main:has(
     > .run-control[data-pointer-focus="false"] > button:focus-visible
   )
   > .run-tooltip,
+.run-tooltip:focus-within,
 .run-tooltip[data-open="true"] {
   display: block;
 }
 
 @media (hover: hover) {
+  .run-tooltip[data-unbound]::before {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--space-2)) 0 100%;
+  }
+
+  .run-tooltip[data-unbound]:hover,
   .project-head-main:has(> .run-control:hover) > .run-tooltip {
     display: block;
   }
@@ -79,7 +102,13 @@
   background: transparent;
   font: inherit;
   text-decoration: underline;
+  text-underline-offset: 0.15em;
   cursor: pointer;
+}
+
+.run-link[aria-disabled="true"] {
+  color: var(--text-muted);
+  cursor: default;
 }
 
 .project-run-dialog pre,
