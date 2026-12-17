@@ -10,7 +10,7 @@ on:
   # Main and full/**, no tags. A push to any other branch runs the quick lane
   # (quick.yml), which has no job named `gate`: a skipped required check counts
   # as passing. The ruleset counts a `gate` check of a push run only, so the
-  # full gate of a branch is a push of its head to full/<branch>
+  # full gate of a branch is a push of its head to full/queue-N/<branch>
   # (scripts/ci/full-gate.mjs).
   push:
     branches: [main, "full/**"]
@@ -41,9 +41,15 @@ permissions:
   contents: read
 
 concurrency:
-  # Full runs share one runner budget. GitHub's default single pending slot
-  # replaces older requests, so keep the explicit multi-run queue.
-  group: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'ade-full-gates' || format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}
+  # One active run in each of four queues. The launcher assigns a stable
+  # queue to the work branch and replaces only runs for that branch.
+  # Nightly and legacy full refs use queue 0; main and diagnostics are separate.
+  group: >-
+    ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-1/') && 'ade-full-gates-1' ||
+    github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-2/') && 'ade-full-gates-2' ||
+    github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-3/') && 'ade-full-gates-3' ||
+    (github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/'))) && 'ade-full-gates-0' ||
+    format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}
   queue: max
 
 # Every Rust job builds from scratch, so incremental state is not kept, and
@@ -139,7 +145,7 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{gate-jobs,quick-evidence}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,quick-evidence}.fixture.mjs
 
       - name: Install the Linux build libraries
         if: steps.lane.outputs.lane == 'full'

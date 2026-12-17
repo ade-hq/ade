@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { fullGateBranch } from "./full-gate-ref.mjs";
 
 const repo = "repos/ade-hq/ade";
 const workflow = ".github/workflows/gate.yml";
@@ -11,6 +12,15 @@ const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
 const jobsThePlanMaySkip =
   /^(?:Check Windows and macOS targets|Browser e2e \((?:WebKit|Chromium)\) shard [12]\/2|Build phone wasm and run phone e2e|Desktop smoke|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
+// GitHub uses the unexpanded job names when the job's if skips its matrix.
+const skippedMatrixNames = new Set([
+  "matrix.name",
+  "Desktop real-core e2e (${{ matrix.suite }})",
+  ...["WebKit", "Chromium"].map(
+    (engine) =>
+      `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/2', matrix.shard)) || '') }}`,
+  ),
+]);
 
 function isUnassignedMacOS(job, run) {
   return (
@@ -60,7 +70,9 @@ export function selectUnassignedMacOS(jobs, run) {
       (job.status === "completed" &&
         (job.conclusion === "success" ||
           // The dependent gate still checks whether each of these skips was planned.
-          (job.conclusion === "skipped" && jobsThePlanMaySkip.test(job.name)))),
+          (job.conclusion === "skipped" &&
+            (jobsThePlanMaySkip.test(job.name) ||
+              skippedMatrixNames.has(job.name))))),
   )
     ? macOS
     : undefined;
@@ -159,13 +171,13 @@ async function main() {
   if (!/^[1-9]\d*$/.test(runId))
     throw new Error("launcher did not return a run ID");
 
-  const fullBranch = `full/${branch}`;
+  const fullBranches = [fullGateBranch(branch), `full/${branch}`];
   function getRun() {
     const run = gh(`actions/runs/${runId}`);
     if (
       String(run.id) !== runId ||
       run.head_sha !== sha ||
-      run.head_branch !== fullBranch ||
+      !fullBranches.includes(run.head_branch) ||
       run.event !== "push" ||
       run.path !== workflow ||
       run.head_repository?.full_name !== "ade-hq/ade"
@@ -177,7 +189,7 @@ async function main() {
 
   let run = await waitForAttempt(getRun, 1);
   const job = retryableJob(run);
-  if (job && !sameHead(branch, fullBranch, sha, run)) {
+  if (job && !sameHead(branch, run.head_branch, sha, run)) {
     console.log(`Skipping macOS retry because run ${run.id} was superseded`);
   } else if (job) {
     const current = getRun();
