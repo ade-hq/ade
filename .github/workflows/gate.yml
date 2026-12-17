@@ -67,6 +67,11 @@ jobs:
       lane: ${{ steps.lane.outputs.lane }}
       green-run: ${{ steps.lane.outputs.green-run }}
       job: ${{ steps.lane.outputs.job }}
+      job-plan: ${{ steps.lane.outputs.job-plan }}
+      skip-browser: ${{ steps.lane.outputs.skip-browser }}
+      skip-phone: ${{ steps.lane.outputs.skip-phone }}
+      skip-desktop: ${{ steps.lane.outputs.skip-desktop }}
+      combined-cross: ${{ steps.lane.outputs.combined-cross }}
     steps:
       - &checkout-history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,6 +134,9 @@ jobs:
           node scripts/check-policy.mjs
           node scripts/check-inventory.mjs
 
+      - name: Prove the gate path map and required job results
+        run: node --test scripts/ci/fixtures/gate-jobs.fixture.mjs
+
       - name: Install the Linux build libraries
         if: steps.lane.outputs.lane == 'full'
         shell: bash
@@ -155,7 +163,7 @@ jobs:
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-browser != 'true') ||
       needs.plan.outputs.lane == 'shots-webkit' ||
       needs.plan.outputs.job == 'browser-webkit')
     runs-on: ubuntu-24.04
@@ -233,7 +241,7 @@ jobs:
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-browser != 'true') ||
       needs.plan.outputs.lane == 'shots' ||
       needs.plan.outputs.lane == 'shots-webkit' ||
       needs.plan.outputs.job == 'browser-chromium')
@@ -253,7 +261,7 @@ jobs:
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-phone != 'true') ||
       needs.plan.outputs.job == 'phone')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -343,8 +351,8 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *cargo-cache
 
-  # `npm run check` is check:source and check:targets; the two run side by
-  # side here.
+  # A counted full run shares setup and the web build across both checks.
+  # Dispatch can still diagnose source and cross-target checks separately.
   check:
     name: Check
     needs: plan
@@ -354,12 +362,16 @@ jobs:
       needs.plan.outputs.job == 'check')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      cross: ${{ steps.cross.outcome }}
     steps:
       - *checkout
       - *setup-node
-      - name: Install pinned Bun and the build libraries
+      - name: Install pinned Bun, build libraries and any cross toolchains
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build
+        env:
+          CROSS_TOOLS: ${{ needs.plan.outputs.combined-cross == 'true' && 'cross' || '' }}
+        run: bash scripts/ci/hosted-setup.sh bun build ${CROSS_TOOLS:+cross}
       - *restore-bun
       - *install
       - *restore-cargo
@@ -367,13 +379,17 @@ jobs:
         run: bun run check:source
       - name: Check the built UI as a stand publication would
         run: bash scripts/publish-stand.sh --check-bundle
+      - name: Check and lint the Windows GNU and both macOS targets
+        if: needs.plan.outputs.combined-cross == 'true'
+        id: cross
+        run: bun run check:targets
 
   cross:
     name: Check Windows and macOS targets
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.combined-cross != 'true') ||
       needs.plan.outputs.job == 'cross')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -397,7 +413,7 @@ jobs:
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-desktop != 'true') ||
       needs.plan.outputs.job == 'desktop-smoke')
     runs-on: ubuntu-24.04
     timeout-minutes: 24
@@ -433,7 +449,7 @@ jobs:
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-desktop != 'true') ||
       needs.plan.outputs.job == 'desktop-core')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -567,13 +583,12 @@ jobs:
             bun run test
             exit
           fi
-          # Keep this list in sync with the test script in package.json.
-          bun run test:ui
-          bun run build
+          # Check types and build web assets already wrote ui/dist on this runner.
+          time bun run test:ui
           result=0
-          bun run test:rust --no-fail-fast || result=1
-          bun run test:rust:loopback --no-fail-fast || result=1
-          bun run test:rust:desktop-e2e --no-fail-fast || result=1
+          time bun run test:rust --no-fail-fast || result=1
+          time bun run test:rust:loopback --no-fail-fast || result=1
+          time bun run test:rust:desktop-e2e --no-fail-fast || result=1
           exit "$result"
       # The job stays green on a report-only row, so its red tests are printed here.
       - name: Report the unit tests
@@ -615,51 +630,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require every job of the lane to pass
-        shell: bash
-        env:
-          LANE: ${{ needs.plan.outputs.lane }}
-          GREEN_RUN: ${{ needs.plan.outputs.green-run }}
-          PLAN: ${{ needs.plan.result }}
-          HISTORY: ${{ needs.history-and-dependencies.result }}
-          WEBKIT: ${{ needs.browser-webkit.result }}
-          CHROMIUM: ${{ needs.browser-chromium.result }}
-          PHONE: ${{ needs.phone.result }}
-          UNIT: ${{ needs.unit.result }}
-          CHECK: ${{ needs.check.result }}
-          CROSS: ${{ needs.cross.result }}
-          SMOKE: ${{ needs.desktop-smoke.result }}
-          CORE: ${{ needs.desktop-core.result }}
-          NATIVE: ${{ needs.native.result }}
-        run: |
-          builds=("$WEBKIT" "$CHROMIUM" "$PHONE" "$UNIT" "$CHECK" "$CROSS" "$SMOKE" "$CORE" "$NATIVE")
-          echo "lane: $LANE; plan: $PLAN; history: $HISTORY; builds and tests: ${builds[*]}"
-          [[ $PLAN == success ]]
-          case $LANE in
-            full)
-              [[ $HISTORY == success ]]
-              for result in "${builds[@]}"; do [[ $result == success ]]; done
-              ;;
-            docs)
-              [[ $HISTORY == success ]]
-              for result in "${builds[@]}"; do [[ $result == skipped ]]; done
-              ;;
-            green)
-              [[ $GREEN_RUN =~ ^[0-9]+$ && $HISTORY == skipped ]]
-              for result in "${builds[@]}"; do [[ $result == skipped ]]; done
-              echo "The gate already passed on this commit in run $GREEN_RUN"
-              ;;
-            *)
-              exit 1
-              ;;
-          esac
-
-      - name: Check out the browser shard verifier
-        if: needs.plan.outputs.lane == 'full'
+      - name: Check out the gate verifiers
         uses: *checkout-action
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Require every job of the lane to pass
+        env:
+          GATE_LANE: ${{ needs.plan.outputs.lane }}
+          GATE_GREEN_RUN: ${{ needs.plan.outputs.green-run }}
+          GATE_JOB_PLAN: ${{ needs.plan.outputs.job-plan }}
+          GATE_COMBINED_CROSS: ${{ needs.check.outputs.cross }}
+          GATE_JOB_RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/ci/gate-results.mjs
 
       - name: Download browser test selections
         if: needs.plan.outputs.lane == 'full'
@@ -670,4 +654,6 @@ jobs:
 
       - name: Require every browser test exactly once
         if: needs.plan.outputs.lane == 'full'
+        env:
+          GATE_JOB_PLAN: ${{ needs.plan.outputs.job-plan }}
         run: node scripts/ci/browser-shards.mjs "$RUNNER_TEMP/ade-browser-selections"

@@ -8,6 +8,7 @@ const docsOnly = (path) =>
   /^(?:docs\/.+\.md|[^/]+\.md|\.github\/ISSUE_TEMPLATE\/[^/]+)$/.test(path);
 const captureSpec = /^ui\/e2e\/(?:concept|research)-[^/]+\.spec\.ts$/;
 const conceptBranch = /-(?:design-concept|research)(-webkit)?$/;
+const integrationBranch = /(?:^|\/)int-ade-/;
 
 export const diagnosticJobs = [
   "browser-webkit",
@@ -21,6 +22,61 @@ export const diagnosticJobs = [
   "history-and-dependencies",
   "native",
 ];
+
+const browserJobs = ["browser-webkit", "browser-chromium"];
+const desktopJobs = ["desktop-smoke", "desktop-core"];
+const commonJobs = ["unit", "check", "native", "history-and-dependencies"];
+
+// The standalone browser server serves the Vite build without a Rust core.
+// The phone suite and desktop real-core suite start native code. Rust builds
+// embed ui/dist, so changes to the UI itself remain reachable from Rust jobs.
+const pathMap = [
+  {
+    matches: docsOnly,
+    jobs: ["history-and-dependencies"],
+  },
+  {
+    matches: (path) => /^ui\/e2e\/[^/]+\.spec\.ts$/.test(path),
+    jobs: [...commonJobs, ...browserJobs],
+  },
+  {
+    // The standalone browser fixtures also read JSON under ade-core.
+    matches: (path) => /^crates\/ade-core\/src\/.+\.rs$/.test(path),
+    jobs: [...commonJobs, "phone", ...desktopJobs],
+  },
+];
+
+export const pathMapVersion = 1;
+
+export function gateJobPlan({ event, ref }, { lane, paths }) {
+  const branch = ref.replace(/^refs\/heads\/(?:full\/)?/, "");
+  const skipped = {};
+  if (lane === "green") {
+    for (const job of diagnosticJobs)
+      skipped[job] = "exact-head gate already passed";
+  } else if (lane === "docs") {
+    for (const job of diagnosticJobs)
+      if (job !== "history-and-dependencies") skipped[job] = "docs-only change";
+  } else if (lane === "full") {
+    skipped.cross = "cross-target checks run in the Check job";
+    if (
+      event === "push" &&
+      branch !== "main" &&
+      !integrationBranch.test(branch)
+    ) {
+      const matches = paths?.map((path) =>
+        pathMap.find((rule) => rule.matches(path)),
+      );
+      if (matches?.length && matches.every(Boolean)) {
+        const reachable = new Set(matches.flatMap(({ jobs }) => jobs));
+        for (const job of [...browserJobs, ...desktopJobs, "phone"])
+          if (!reachable.has(job))
+            skipped[job] = `unreachable in path map v${pathMapVersion}`;
+      }
+    }
+  }
+  return { version: pathMapVersion, skipped };
+}
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" });
@@ -75,7 +131,7 @@ export function passedGate(jobs) {
   );
 }
 
-// Reuse a successful gate job on the exact head. A reduced run has no
+// Reuse a successful counted gate on the exact head. A screenshot run has no
 // successful job named gate, including when it runs on full/**.
 function greenElsewhere() {
   const {
@@ -180,9 +236,13 @@ export function chooseLane(
     }
   }
 
-  if (fullRef) return { lane: "full" };
-  if (paths.length && paths.every(docsOnly)) return { lane: "docs" };
-  return { lane: main ? "full" : "quick" };
+  if (
+    paths.length &&
+    paths.every(docsOnly) &&
+    !(fullRef && integrationBranch.test(workBranch))
+  )
+    return { lane: "docs", paths };
+  return { lane: fullRef || main ? "full" : "quick", paths };
 }
 
 if (
@@ -194,16 +254,21 @@ if (
     ref: process.env.GITHUB_REF || "",
     job: process.env.DIAGNOSTIC_JOB,
   };
-  const {
-    lane,
-    green = "",
-    job = "",
-  } = chooseLane(options, {
+  const result = chooseLane(options, {
     greenRun: greenElsewhere,
     mainChanges: () => changedSince(process.env.BEFORE),
     workChanges: branchChanges,
     labels: taskLabels,
   });
+  const { lane, green = "", job = "" } = result;
+  const plan = gateJobPlan(options, result);
+  const { skipped } = plan;
   console.log(`lane=${lane}\ngreen-run=${green}\njob=${job}`);
+  console.log(`job-plan=${JSON.stringify(plan)}`);
+  console.log(`skip-browser=${Boolean(skipped["browser-webkit"])}`);
+  console.log(`skip-phone=${Boolean(skipped.phone)}`);
+  console.log(`skip-desktop=${Boolean(skipped["desktop-core"])}`);
+  console.log(`combined-cross=${lane === "full"}`);
   console.error(`lane ${lane}${green ? ` (gate passed in run ${green})` : ""}`);
+  console.error(`Job plan ${JSON.stringify(plan)}`);
 }
