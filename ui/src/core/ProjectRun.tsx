@@ -2,6 +2,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
@@ -67,15 +68,15 @@ export function createProjectRun(
         const run = result.run;
         // The first snapshot is history. Delivery updates to one result also
         // leave its existing notice deadline and dismissal alone.
-        if (
+        if (!run || run.state === "active") {
+          dismissResult();
+        } else if (
           receivedSnapshot &&
-          (run?.id !== previous?.id || run?.state !== previous?.state)
+          (run.id !== previous?.id || previous.state === "active")
         ) {
           dismissResult();
-          if (run && run.state !== "active") {
-            setNoticeRunId(run.id);
-            noticeTimer = setTimeout(dismissResult, resultNoticeDuration);
-          }
+          setNoticeRunId(run.id);
+          noticeTimer = setTimeout(dismissResult, resultNoticeDuration);
         }
         receivedSnapshot = true;
         setState(result);
@@ -84,39 +85,41 @@ export function createProjectRun(
       // Keep the last view for a transient reconnect.
     }
   }
-  createEffect(
-    () => (active() ? core.terminalClient() : undefined),
-    (client) => {
-      if (!client?.welcome.features.includes("project_run")) {
-        setConnection(undefined);
-        return;
-      }
-      setConnection(client);
-      const cancel = client.onEvent((event) => {
-        if (!("ev" in event)) return;
-        switch (event.name) {
-          case "project.updated":
-            if (event.data?.project.id === projectId) void refresh(client);
-            break;
-          case "terminal.updated":
-          case "terminal.added":
-            if (event.data?.terminal.project_id === projectId)
-              void refresh(client);
-            break;
-          case "mail.updated":
-            if (event.data?.message.project_id === projectId)
-              void refresh(client);
-            break;
-        }
-      });
-      void refresh(client);
-      return () => {
-        cancel();
-        receivedSnapshot = false;
-        dismissResult();
-      };
-    },
+  // Project updates can reevaluate active() without changing the connection.
+  const activeClient = createMemo(() =>
+    active() ? core.terminalClient() : undefined,
   );
+  createEffect(activeClient, (client) => {
+    if (!client?.welcome.features.includes("project_run")) {
+      setConnection(undefined);
+      return;
+    }
+    setConnection(client);
+    const cancel = client.onEvent((event) => {
+      if (!("ev" in event)) return;
+      switch (event.name) {
+        case "project.updated":
+          if (event.data?.project.id === projectId) void refresh(client);
+          break;
+        case "terminal.updated":
+        case "terminal.added":
+          if (event.data?.terminal.project_id === projectId)
+            void refresh(client);
+          break;
+        case "mail.updated":
+          if (event.data?.message.project_id === projectId)
+            void refresh(client);
+          break;
+      }
+    });
+    void refresh(client);
+    return () => {
+      cancel();
+      refreshCount += 1;
+      receivedSnapshot = false;
+      dismissResult();
+    };
+  });
 
   return {
     action,

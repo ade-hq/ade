@@ -543,6 +543,7 @@ for (const locale of ["ru", "en"] as const) {
       await page.mouse.move(0, 0);
       await expect(tooltip).toBeHidden();
       await expect(status).toBeHidden();
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 30_000));
       const beforeRun = await tabTop();
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("confirm");
@@ -574,6 +575,12 @@ for (const locale of ["ru", "en"] as const) {
       expect(
         await page.evaluate(() => window.adeRunFixture.starts[1]),
       ).not.toHaveProperty("confirm");
+      await expect(status).toContainText(
+        ru ? "агент не запущен" : "when started",
+      );
+      // The next two project updates report delivery of the same failed run.
+      // They can change the message, but must leave the original deadline.
+      await page.clock.fastForward(5_000);
       await page.evaluate(() => window.adeRunFixture.display("queued"));
       await expect(status).toContainText(ru ? /в очереди/i : "queued");
       await capture("queued");
@@ -609,6 +616,7 @@ for (const locale of ["ru", "en"] as const) {
         await expect
           .poll(() => page.evaluate(() => window.adeRunFixture.attachments))
           .toContain(id);
+        await page.clock.runFor(32);
         await expect(terminalPanel).toBeVisible();
         await expect(status).toBeHidden();
       };
@@ -623,7 +631,7 @@ for (const locale of ["ru", "en"] as const) {
       );
       await overview.click();
       await expect(status).toBeVisible();
-      await page.clock.fastForward(10_000);
+      await page.clock.fastForward(5_000);
       await expect(status).toBeHidden();
       await expect(lastOutput).toBeVisible();
       await page.evaluate(() => window.adeRunFixture.display());
@@ -646,6 +654,7 @@ for (const locale of ["ru", "en"] as const) {
       await page.clock.fastForward(10_000);
       await expect(status).toBeHidden();
       await expect(lastOutput).toBeVisible();
+      await page.clock.resume();
 
       await page.locator("#project-title").focus();
       await page.keyboard.press("Tab");
