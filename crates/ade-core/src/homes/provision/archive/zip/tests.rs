@@ -56,6 +56,15 @@ impl Item {
         }
     }
 
+    /// Marks the name as UTF-8 (general-purpose bit 11), as archivers do for a name outside
+    /// ASCII.
+    fn utf8(self) -> Item {
+        Item {
+            flags: self.flags | UTF8_FLAG,
+            ..self
+        }
+    }
+
     fn compressed(&self) -> Vec<u8> {
         if self.method != DEFLATED {
             return self.data.clone();
@@ -454,14 +463,17 @@ fn refuses_names_that_differ_only_in_case() {
         ),
         (
             vec![
-                Item::stored("x/\u{c4}/a", b"1"),
-                Item::stored("x/\u{e4}/b", b"2"),
+                Item::stored("x/\u{c4}/a", b"1").utf8(),
+                Item::stored("x/\u{e4}/b", b"2").utf8(),
             ],
             "two names differ only in case",
         ),
         (
             // The Kelvin sign folds to `k` on macOS.
-            vec![Item::stored("\u{212a}", b"1"), Item::stored("k", b"2")],
+            vec![
+                Item::stored("\u{212a}", b"1").utf8(),
+                Item::stored("k", b"2"),
+            ],
             "two names differ only in case",
         ),
         (
