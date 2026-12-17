@@ -177,6 +177,7 @@ export function LlamaModelActions(
     !runtime().installed_version && !runtime().staged_version;
   const downloadBytes = () =>
     props.modelBytes + (engineMissing() ? runtime().download_bytes : 0);
+  const downloadSize = () => props.size(downloadBytes());
   // Core includes the engine bytes in both counters once the weights start.
   const linkedEngineBytes = () =>
     Math.max(
@@ -278,7 +279,7 @@ export function LlamaModelActions(
                 >
                   {progress()?.phase === "failed"
                     ? llama.retryInstall
-                    : `${text.download} · ${props.size(downloadBytes())}`}
+                    : `${text.download} · ${downloadSize()}`}
                 </button>
               </Match>
               <Match
@@ -403,7 +404,7 @@ export function LlamaModelActions(
                   disabled={props.disabled}
                   onClick={startDownload}
                 >
-                  {llama.downloadAnyway}
+                  {llama.downloadAnyway(downloadSize())}
                 </button>
               </div>
             </div>

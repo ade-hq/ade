@@ -3194,7 +3194,7 @@ export const en = {
       confirmDownload: (model: string) => `Download ${model}?`,
       vramConsequence:
         "There isn’t enough GPU memory for this model. It may run slowly on the CPU or fail to start.",
-      downloadAnyway: "Download anyway",
+      downloadAnyway: (size: string) => `Download ${size} anyway`,
       unavailable: "llama-server downloads are unavailable on this computer",
       transitions: {
         starting: "Starting model…",
