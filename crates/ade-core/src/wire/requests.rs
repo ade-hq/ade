@@ -5,8 +5,8 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, local_models, meetings, projects, remote, session, settings, sprints, tasks, telemetry,
-    terminals, usage, worktrees,
+    lan, local_models, meetings, projects, remote, search, session, settings, sprints, tasks,
+    telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +162,7 @@ requests! {
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     LocalModelsGet(Call<EmptyArgs>) => "local_models.get", "local_models", "get_request";
     LocalModelsAction(Call<local_models::Action>) => "local_models.action", "local_models", "action_request";
+    SearchQuery(Call<search::QueryArgs>) => "search.query", "search", "query_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
     CoreAutostart(Call<EmptyArgs>) => "core.autostart", "session", "autostart_request";
     CoreSetAutostart(Call<session::SetAutostartArgs>) => "core.set_autostart", "session", "set_autostart_request";

@@ -506,6 +506,7 @@ export function App(props: {
           open={paletteOpen()}
           ctx={palette.ctx}
           onShow={palette.refresh}
+          onQuery={palette.query}
           onClose={() => setPaletteOpen(false)}
           record={palette.record}
         />

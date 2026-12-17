@@ -6,6 +6,7 @@ import {
   actionEntry,
   actionRegistry,
   applies,
+  foundOf,
   roleOf,
   sameTarget,
   stateOn,
@@ -24,13 +25,15 @@ import { strings } from "../../strings";
 
 const text = strings.actions;
 
-export type Scope = "all" | "commands" | "projects" | "agents";
-export const scopes: readonly Scope[] = [
-  "all",
-  "commands",
-  "projects",
-  "agents",
-];
+export type Scope =
+  "all" | "commands" | "projects" | "agents" | "tasks" | "mail";
+
+/** The chips under the field: tasks and mail where a core searches them. */
+export function scopesOf(ctx: ActionContext): readonly Scope[] {
+  return ctx.core
+    ? ["all", "commands", "projects", "agents", "tasks", "mail"]
+    : ["all", "commands", "projects", "agents"];
+}
 
 export type View =
   | { kind: "search" }
@@ -45,6 +48,10 @@ export type GroupId =
   | "app"
   | "commands"
   | "agents"
+  | "tasks"
+  | "mail"
+  /** Why the core's tasks and mail are missing. */
+  | "found"
   | "projects"
   | "sections"
   | "settings"
@@ -57,7 +64,8 @@ export type GroupId =
 
 export interface Row {
   key: string;
-  kind: "action" | "step" | "more" | "all";
+  /** `note` says why something is missing and runs nothing. */
+  kind: "action" | "step" | "more" | "all" | "note";
   id?: ActionId;
   target?: Target;
   label: string;
@@ -231,6 +239,8 @@ function placeTargets(ctx: ActionContext, entry: ActionEntry): Target[] {
 function resultGroup(entry: ActionEntry): GroupId {
   if (entry.id === "project.open") return "projects";
   if (entry.id === "role.open") return "agents";
+  if (entry.id === "task.open") return "tasks";
+  if (entry.id === "mail.open") return "mail";
   if (entry.id === "nav.section") return "sections";
   if (entry.group === "settings") return "settings";
   return "commands";
@@ -239,6 +249,9 @@ function resultGroup(entry: ActionEntry): GroupId {
 const groupOrder: readonly GroupId[] = [
   "commands",
   "agents",
+  "tasks",
+  "mail",
+  "found",
   "projects",
   "sections",
   "settings",
@@ -248,6 +261,7 @@ function inScope(group: GroupId, scope: Scope): boolean {
   if (scope === "all") return true;
   if (scope === "commands")
     return group === "commands" || group === "sections" || group === "settings";
+  if (group === "found") return scope === "tasks" || scope === "mail";
   return group === scope;
 }
 
@@ -268,8 +282,13 @@ function searchRows(ctx: ActionContext, query: string): Map<GroupId, Row[]> {
       entry.target === "setting"
         ? entry.targets(ctx)
         : placeTargets(ctx, entry);
-    for (const target of placed)
-      add(group, actionRow(ctx, entry, target, query, { chip: true }));
+    for (const target of placed) {
+      const row = actionRow(ctx, entry, target, query, { chip: true });
+      add(group, {
+        ...row,
+        score: Math.max(row.score, foundScore(ctx, target, query)),
+      });
+    }
     // Nothing of the command's on screen: a step that lists its targets.
     // With one on screen the others are in their project's or agent's actions.
     if (!entry.step || placed.length > 0) continue;
@@ -279,6 +298,56 @@ function searchRows(ctx: ActionContext, query: string): Map<GroupId, Row[]> {
     for (const label of labels) add(group, stepRow(entry, query, label));
   }
   return groups;
+}
+
+/**
+ * The core already matched its tasks and mail for this query, on the body
+ * too, where the label alone may not show it: a key equal to the query ranks
+ * as an exact name, the rest below the palette's own matches. An answer to
+ * another query adds nothing.
+ */
+function foundScore(ctx: ActionContext, target: Target, query: string): number {
+  if (target.kind !== "task" && target.kind !== "mail") return 0;
+  if (fold(ctx.found.query.trim()) !== fold(query.trim())) return 0;
+  const id = target.kind === "task" ? target.taskId : target.mailId;
+  const item = foundOf(ctx, target.kind, id);
+  if (!item) return 0;
+  if (
+    item.kind === "task" &&
+    item.detail &&
+    fold(item.detail) === fold(query).trim()
+  )
+    return 100;
+  return target.kind === "task" ? 30 : 25;
+}
+
+/** Why the core's tasks and mail are not among the results. */
+function foundNote(ctx: ActionContext): Group | undefined {
+  const reasons = {
+    offline: text.reasons.foundOffline,
+    unsupported: text.reasons.foundUnsupported,
+    failed: text.reasons.foundFailed,
+  } as const;
+  const status = ctx.found.status;
+  if (status !== "offline" && status !== "unsupported" && status !== "failed")
+    return undefined;
+  return {
+    id: "found",
+    title: text.groups.found,
+    rows: [
+      {
+        key: "note:found",
+        kind: "note",
+        label: text.labels.foundOff,
+        marks: [],
+        chip: "",
+        state: { kind: "unavailable", reason: reasons[status] },
+        noun: false,
+        client: null,
+        score: 1,
+      },
+    ],
+  };
 }
 
 /** A project's or an agent's actions, in the registry's order. */
@@ -417,6 +486,9 @@ const titles: Record<GroupId, () => string> = {
   app: () => text.groups.app,
   commands: () => text.groups.commands,
   agents: () => text.groups.agents,
+  tasks: () => text.groups.tasks,
+  mail: () => text.groups.mail,
+  found: () => text.groups.found,
   projects: () => text.groups.projects,
   sections: () => text.groups.sections,
   settings: () => text.groups.settings,
@@ -438,6 +510,8 @@ function bySearch(
   expanded: ReadonlySet<GroupId>,
 ): Group[] {
   const found = searchRows(ctx, query);
+  const note = foundNote(ctx);
+  if (note) found.set("found", note.rows);
   const ordered = groupOrder
     .filter((id) => inScope(id, scope) && (found.get(id)?.length ?? 0) > 0)
     .map((id) => ({

@@ -21,6 +21,8 @@ export interface ProjectHost {
   visible(): boolean;
   /** The role's row on «Агенты», or a single-agent project's agent on «Обзор». */
   openRole(roleId: string): void;
+  /** The task, by its key, on «Задачи», with Back to the board. */
+  openTask(taskKey: string): void;
   /** One of the project's role or terminal operations waits for the core. */
   busy(): boolean;
   /**
