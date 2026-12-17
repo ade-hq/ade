@@ -27,6 +27,7 @@ export function createProjectRun(
   projectId: string,
   active: () => boolean,
   openTerminal: (id: string) => void,
+  canAskAgent: () => boolean,
 ) {
   const [state, setState] = createSignal<Snapshot>();
   const [connection, setConnection] =
@@ -93,6 +94,7 @@ export function createProjectRun(
     action,
     bindAction,
     bindFeedback,
+    canAskAgent,
     state,
     outputTerminal: (id: string) => core.terminal(id),
     available: () => connection() !== undefined && state() !== undefined,
@@ -101,6 +103,7 @@ export function createProjectRun(
       const client = connection();
       if (
         !client ||
+        !canAskAgent() ||
         state()?.binding ||
         bindAction.running() ||
         bindFeedback() === "sent"
@@ -114,9 +117,9 @@ export function createProjectRun(
             roles.find((role) => role.key === "pm") ??
             roles.find((role) => role.control?.set === "pm") ??
             roles.find((role) => role.key === "lead") ??
-            roles.find((role) => role.control?.set === "lead") ??
-            roles.find((role) => role.key === "agent");
-          if (connection() !== client || state()?.binding) return;
+            roles.find((role) => role.control?.set === "lead");
+          if (connection() !== client || !canAskAgent() || state()?.binding)
+            return;
           if (!recipient) {
             setBindFeedback("no_agent");
             return;
@@ -250,6 +253,7 @@ export function ProjectRunButton(props: {
   const last = () => props.run.state()?.run;
   const live = () => last()?.state === "active";
   const unbound = () => !binding() && !live();
+  const showAskAgent = () => unbound() && props.run.canAskAgent();
   const [confirmation, setConfirmation] = createSignal<Binding>();
   const [hint, setHint] = createSignal(false);
   const [pointerFocus, setPointerFocus] = createSignal(false);
@@ -425,10 +429,10 @@ export function ProjectRunButton(props: {
         data-open={unbound() && hint() ? "true" : "false"}
         ref={(element) => (hintPanel = element)}
       >
-        <span id={hintId} role={unbound() ? undefined : "tooltip"}>
+        <span id={hintId} role={showAskAgent() ? undefined : "tooltip"}>
           {binding()?.command ?? text.unbound}
         </span>
-        <Show when={unbound()}>
+        <Show when={showAskAgent()}>
           <button
             type="button"
             class="run-link"

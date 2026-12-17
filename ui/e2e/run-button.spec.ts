@@ -664,5 +664,29 @@ for (const locale of ["ru", "en"] as const) {
       await unbound.tap({ force: true });
       await expect(tooltip).toBeHidden();
     });
+
+    test("single-agent Run shows the unbound hint without an action", async ({
+      page,
+    }, info) => {
+      await addCoreBridge(page, bridge, {
+        project: { ...project, agent_mode: "single" },
+        binding,
+        locale,
+        roles: [role("agent", leadId)],
+        terminalIds,
+      });
+      await page.goto(`/?project=${projectId}`);
+      const unbound = page
+        .locator(".run-control")
+        .getByRole("button", { name: run });
+      const hint = page.locator(".run-tooltip");
+      await expect(unbound).toBeDisabled();
+      await unbound.tap({ force: true });
+      await expect(hint.getByRole("tooltip")).toHaveText(unboundHint);
+      await expect(hint.getByRole("button")).toHaveCount(0);
+      await shot(page, {
+        path: info.outputPath(`run-unbound-single-tap-${locale}-390.png`),
+      });
+    });
   });
 }
