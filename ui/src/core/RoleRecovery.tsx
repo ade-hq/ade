@@ -165,6 +165,7 @@ export function RecoveryForm(props: {
       <div class="single-agent-field">
         <label for={authorityId}>{text().authority}</label>
         <Dropdown
+          anchored
           id={authorityId}
           label={text().authority}
           value={authority()}
@@ -180,6 +181,7 @@ export function RecoveryForm(props: {
         <div class="single-agent-field">
           <label for={dutyId}>{text().dutyRole}</label>
           <Dropdown
+            anchored
             id={dutyId}
             label={text().dutyRole}
             value={duty()}
@@ -205,6 +207,7 @@ export function RecoveryForm(props: {
       <div class="single-agent-field">
         <label for={pmId}>{text().pm}</label>
         <Dropdown
+          anchored
           id={pmId}
           label={text().pm}
           value={pm()}

@@ -1087,6 +1087,23 @@ for (const width of widths) {
   });
 }
 
+test("a single agent has no alternative role permissions", async ({ page }) => {
+  await open(page, 390, `/?project=${singleId}`);
+  const header = page.locator(".project-panel-overview .role-tab-header");
+  await expect(header.locator(".role-control")).toHaveAttribute(
+    "data-set",
+    "agent",
+  );
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  const menu = header.getByRole("group", { name: "Ещё действия" });
+  await expect(
+    menu.getByRole("button", { name: "Восстановление" }),
+  ).toBeVisible();
+  await expect(
+    menu.getByRole("button", { name: "Изменить права роли" }),
+  ).toHaveCount(0);
+});
+
 for (const language of ["ru", "en"] as const) {
   test(`role permissions stay in the menu in ${language}`, async ({
     page,
@@ -1128,6 +1145,15 @@ for (const language of ["ru", "en"] as const) {
       const frame = page.locator(".role-view");
       const before = await frame.boundingBox();
       await more.click();
+      const icon = await change.locator("svg").boundingBox();
+      const label = await change.locator(".role-action-label").boundingBox();
+      if (!icon || !label)
+        throw new Error("The permissions row is missing its icon or label");
+      expect(label.x - (icon.x + icon.width)).toBeGreaterThan(0);
+      expect(label.y + label.height / 2).toBeCloseTo(
+        icon.y + icon.height / 2,
+        0,
+      );
       await change.click();
       await expect(menu.getByRole("radio", { checked: true })).toBeFocused();
       expect(await frame.boundingBox()).toEqual(before);

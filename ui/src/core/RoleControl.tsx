@@ -104,11 +104,21 @@ const sets: readonly Common_ControlSet[] = [
   "agent",
 ];
 
+export function useRoleSets(projectId: () => string) {
+  const actions = useControlActions();
+  return () => {
+    const mode = actions()?.agentMode(projectId());
+    if (mode === "single") return ["agent"] as const;
+    if (mode === "team") return sets.filter((set) => set !== "agent");
+    return sets;
+  };
+}
+
 export function RoleSetOptions(props: {
   roleId: string;
-  projectId: string;
   title: string;
   current: Common_ControlSet;
+  choices: readonly Common_ControlSet[];
   onClose: () => void;
 }) {
   const actions = useControlActions();
@@ -124,16 +134,6 @@ export function RoleSetOptions(props: {
       form?.querySelector<HTMLElement>("input")
     )?.focus(),
   );
-  const allowed = () => {
-    const mode = actions()?.agentMode(props.projectId);
-    return sets.filter((set) =>
-      mode === "single"
-        ? set === "agent"
-        : mode === "team"
-          ? set !== "agent"
-          : true,
-    );
-  };
   const save = async () => {
     const control = actions();
     if (!control) return;
@@ -170,7 +170,7 @@ export function RoleSetOptions(props: {
     >
       <fieldset class="role-set-options" disabled={busy()}>
         <legend class="visually-hidden">{text.changeSet}</legend>
-        <For each={allowed()}>
+        <For each={props.choices}>
           {(set) => (
             <label>
               <input

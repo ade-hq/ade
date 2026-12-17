@@ -38,6 +38,7 @@ import {
   RoleSetOptions,
   unverifiedLaunch,
   useRoleControl,
+  useRoleSets,
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
 import { strings } from "../strings";
@@ -229,11 +230,12 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const roleSets = useRoleSets(() => props.controls.projectId());
+  const canChangeSet = () => roleSets().some((set) => set !== control()?.set);
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
-  const [recoveryForm, setRecoveryForm] = createSignal(false);
-  // S3-H5: «Заменить агента…» (handover.md 5.1) and the move form.
-  const [panel, setPanel] = createSignal<"replace" | "move">();
+  const [panel, setPanel] = createSignal<"replace" | "move" | "recovery">();
+  const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
   let optionsForm: HTMLFormElement | undefined;
@@ -656,21 +658,26 @@ export function RoleTabHeader(props: {
     move: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
+  const canRestart = () =>
+    lead() === "stop" && !props.sandbox && !resumeReason();
+  const [pressingMenu, setPressingMenu] = createSignal(false);
   const closeMenu = () => {
     setSetForm(false);
     setMenu(undefined);
+    setPressingMenu(false);
   };
   const menuId = createUniqueId();
   let actionsBox: HTMLDivElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
   let menuPanel: HTMLDivElement | undefined;
-  let replacePanel: HTMLDivElement | undefined;
+  let optionsPanel: HTMLDivElement | undefined;
   let setButton: HTMLButtonElement | undefined;
   let optionsAnchor: HTMLElement | undefined;
   const closeOptions = (restoreFocus = true) => {
     setPanel(undefined);
     setPending(undefined);
-    if (restoreFocus) optionsAnchor?.focus();
+    if (restoreFocus)
+      (optionsAnchor?.isConnected ? optionsAnchor : menuButton)?.focus();
   };
   /** Focuses the field with `id`, else the options' first field. */
   const focusOptions = (id?: string) => {
@@ -682,7 +689,7 @@ export function RoleTabHeader(props: {
     );
   };
   const toggleOptions = (
-    kind: "replace" | "move",
+    kind: NonNullable<ReturnType<typeof panel>>,
     field?: string,
     anchor: HTMLElement | undefined = menuButton,
   ) => {
@@ -692,9 +699,9 @@ export function RoleTabHeader(props: {
     }
     optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
-    props.controls.clearHandoverError(agent().role_id);
+    if (kind !== "recovery") props.controls.clearHandoverError(agent().role_id);
     setPanel(kind);
-    focusOptions(field);
+    if (kind !== "recovery") focusOptions(field);
   };
   /** «Заменить»: the session continued, or a new one with the pack. */
   const replace = (request: HandoverSubmit) => {
@@ -724,7 +731,7 @@ export function RoleTabHeader(props: {
     else send(target());
   };
   const toggleMenu = () => {
-    if (panel()) {
+    if (optionsOpen()) {
       closeOptions();
       return;
     }
@@ -734,15 +741,26 @@ export function RoleTabHeader(props: {
     }
     const available = !busyReason();
     const running = lead() === "stop";
-    // Keep a row's slot until close if a live update makes it unavailable.
     setMenu({
-      resume: running && !props.sandbox && !resumeReason(),
+      resume: canRestart(),
       newSession:
         available && (running || startsResume()) && !managedFallback(),
       replace: available,
       move: !props.sandbox && !moveReason(),
     });
   };
+  // Session verification can finish while the menu is open. Add Restart
+  // when ready, and keep its slot for this opening if it becomes unavailable.
+  // While a pointer is down, keep the other actions under it in place.
+  createEffect(
+    () => menuOpen() && !pressingMenu() && canRestart(),
+    (showRestart) => {
+      if (showRestart)
+        setMenu((current) =>
+          current && !current.resume ? { ...current, resume: true } : current,
+        );
+    },
+  );
   placeUnder(
     menuOpen,
     () => menuButton,
@@ -750,19 +768,19 @@ export function RoleTabHeader(props: {
     { fixedWhileOpen: true },
   );
   placeUnder(
-    replacing,
+    optionsOpen,
     () => optionsAnchor,
-    () => replacePanel,
+    () => optionsPanel,
   );
 
-  createEffect(replacing, (open) => {
+  createEffect(optionsOpen, (open) => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
         !menuButton?.contains(event.target) &&
         !optionsAnchor?.contains(event.target) &&
-        !replacePanel?.contains(event.target)
+        !optionsPanel?.contains(event.target)
       )
         closeOptions(false);
     };
@@ -772,6 +790,7 @@ export function RoleTabHeader(props: {
 
   createEffect(menuOpen, (open) => {
     if (!open) return;
+    let releaseFrame: number | undefined;
     const away = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
@@ -780,8 +799,20 @@ export function RoleTabHeader(props: {
       )
         closeMenu();
     };
+    const release = (event: PointerEvent) => {
+      if (!event.isPrimary || !pressingMenu()) return;
+      // Let the click from this press finish before a live row can move it.
+      releaseFrame = requestAnimationFrame(() => setPressingMenu(false));
+    };
     document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame);
+      document.removeEventListener("pointerdown", away);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
   });
   const closeThen = (run: () => void) => () => {
     closeMenu();
@@ -1066,6 +1097,9 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
+            onPointerDown={(event) => {
+              if (event.isPrimary) setPressingMenu(true);
+            }}
           >
             <Show when={menu()?.resume || menu()?.newSession}>
               <div class="role-menu-group">
@@ -1073,7 +1107,7 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={text.restartSession}
                     icon={<RestartIcon />}
-                    unavailable={lead() !== "stop" || Boolean(resumeReason())}
+                    unavailable={!canRestart()}
                     run={closeThen(
                       guarded(text.restartSession, (at) =>
                         relaunch(at, "resume"),
@@ -1118,30 +1152,31 @@ export function RoleTabHeader(props: {
                 <Show when={!props.sandbox && control()}>
                   {(current) => (
                     <>
-                      <RoleAction
-                        label={strings.control.role.changeSet}
-                        icon={<ShieldIcon />}
-                        buttonRef={(button) => (setButton = button)}
-                        run={() => setSetForm(!setForm())}
-                        expanded={setForm()}
-                      />
-                      <Show when={setForm()}>
-                        <RoleSetOptions
-                          roleId={agent().role_id}
-                          projectId={props.controls.projectId()}
-                          title={props.terminal.title}
-                          current={current().set}
-                          onClose={() => {
-                            setSetForm(false);
-                            onSettled(() => setButton?.focus());
-                          }}
+                      <Show when={canChangeSet()}>
+                        <RoleAction
+                          label={strings.control.role.changeSet}
+                          icon={<ShieldIcon />}
+                          buttonRef={(button) => (setButton = button)}
+                          run={() => setSetForm(!setForm())}
+                          expanded={setForm()}
                         />
+                        <Show when={setForm()}>
+                          <RoleSetOptions
+                            roleId={agent().role_id}
+                            title={props.terminal.title}
+                            current={current().set}
+                            choices={roleSets()}
+                            onClose={() => {
+                              setSetForm(false);
+                              onSettled(() => setButton?.focus());
+                            }}
+                          />
+                        </Show>
                       </Show>
                       <RoleAction
                         label={strings.control.recovery.menu}
                         icon={<GearIcon />}
-                        run={closeThen(() => setRecoveryForm(!recoveryForm()))}
-                        expanded={recoveryForm()}
+                        run={closeThen(() => toggleOptions("recovery"))}
                       />
                     </>
                   )}
@@ -1184,131 +1219,143 @@ export function RoleTabHeader(props: {
           </div>
         )}
       </Show>
-      <Show when={recoveryForm() && control()}>
-        <RecoveryForm
-          roleId={props.terminal.agent!.role_id}
-          projectId={props.controls.projectId()}
-          title={props.terminal.title}
-          onClose={() => {
-            setRecoveryForm(false);
-            onSettled(() => menuButton?.focus());
-          }}
-        />
-      </Show>
-      <Show when={replacing()}>
+      <Show when={optionsOpen()}>
         <div
-          ref={(element) => (replacePanel = element)}
-          class="role-replace-popover"
+          ref={(element) => (optionsPanel = element)}
+          class="role-options-popover"
+          data-wide={replacing() ? "" : undefined}
           role="dialog"
-          aria-label={strings.handover.title}
+          aria-label={
+            replacing()
+              ? strings.handover.title
+              : moving()
+                ? text.moveAction
+                : strings.control.recovery.title
+          }
         >
-          <HandoverPanel
-            terminal={props.terminal}
-            controls={props.controls}
-            sandbox={props.sandbox}
-            blocked={inPanel(
-              () =>
-                busyReason() ??
-                (pending() ? strings.handover.asking : undefined),
-            )}
-            resumeReason={inPanel(resumeReason)}
-            currentAccount={currentAccount}
-            accountFieldId={replaceAccountId}
-            onClose={() => closeOptions()}
-            onSubmit={replace}
-            ref={(element) => (optionsForm = element)}
-          />
+          <Switch>
+            <Match when={panel() === "recovery"}>
+              <RecoveryForm
+                roleId={agent().role_id}
+                projectId={props.controls.projectId()}
+                title={props.terminal.title}
+                onClose={() => closeOptions()}
+              />
+            </Match>
+            <Match when={replacing()}>
+              <HandoverPanel
+                terminal={props.terminal}
+                controls={props.controls}
+                sandbox={props.sandbox}
+                blocked={inPanel(
+                  () =>
+                    busyReason() ??
+                    (pending() ? strings.handover.asking : undefined),
+                )}
+                resumeReason={inPanel(resumeReason)}
+                currentAccount={currentAccount}
+                accountFieldId={replaceAccountId}
+                onClose={() => closeOptions()}
+                onSubmit={replace}
+                ref={(element) => (optionsForm = element)}
+              />
+            </Match>
+            <Match when={moving()}>
+              <form
+                class="core-form role-tab-settings"
+                aria-label={text.moveAction}
+                ref={(element) => (optionsForm = element)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape" || event.defaultPrevented) return;
+                  event.preventDefault();
+                  closeOptions();
+                }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const to = moveChoice();
+                  if (!to) return;
+                  setFailedReads(0);
+                  guarded(text.moveApply, (at) =>
+                    props.controls.moveAccount(
+                      {
+                        terminal_id: props.terminal.id,
+                        expect_generation: at.expect_generation,
+                        to_account_id: to,
+                      },
+                      () => {
+                        if (moving()) closeOptions();
+                      },
+                      () => {
+                        if (moving()) focusOptions();
+                      },
+                    ),
+                  )();
+                }}
+              >
+                <div class="single-agent-start-head">
+                  <h5>
+                    <button
+                      type="button"
+                      class="role-options-title"
+                      aria-expanded="true"
+                      onClick={() => closeOptions()}
+                    >
+                      {text.moveAction}
+                    </button>
+                  </h5>
+                  <button
+                    type="button"
+                    class="icon-button quiet"
+                    title={text.closeOptions}
+                    aria-label={text.closeOptions}
+                    onClick={() => closeOptions()}
+                  >
+                    <span aria-hidden="true">×</span>
+                  </button>
+                </div>
+                <div class="single-agent-fields">
+                  <div class="single-agent-field">
+                    <label for={moveToId}>{text.moveTo}</label>
+                    <Dropdown
+                      anchored
+                      id={moveToId}
+                      label={text.moveTo}
+                      value={moveChoice()}
+                      options={moveTargets().map((account) => ({
+                        value: account.id,
+                        label: account.label,
+                      }))}
+                      disabled={props.controls.busy()}
+                      onChange={setMoveTo}
+                    />
+                  </div>
+                </div>
+                <Show when={movePreview()?.billing_route_verified !== true}>
+                  <p class="role-tab-notice" role="status">
+                    {text.moveBillingWarning}
+                  </p>
+                </Show>
+                <div class="core-form-actions">
+                  <button
+                    type="submit"
+                    class="primary"
+                    disabled={Boolean(pending() || moveReason())}
+                  >
+                    {text.moveApply}
+                  </button>
+                  <button
+                    type="button"
+                    class="quiet"
+                    onClick={() => closeOptions()}
+                  >
+                    {text.cancel}
+                  </button>
+                </div>
+              </form>
+            </Match>
+          </Switch>
           {confirmation()}
         </div>
-      </Show>
-      <Show when={moving()}>
-        <form
-          class="core-form role-tab-settings"
-          aria-label={text.moveAction}
-          ref={(element) => (optionsForm = element)}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || event.defaultPrevented) return;
-            event.preventDefault();
-            closeOptions();
-          }}
-          onSubmit={(event) => {
-            event.preventDefault();
-            const to = moveChoice();
-            if (!to) return;
-            setFailedReads(0);
-            guarded(text.moveApply, (at) =>
-              props.controls.moveAccount(
-                {
-                  terminal_id: props.terminal.id,
-                  expect_generation: at.expect_generation,
-                  to_account_id: to,
-                },
-                () => {
-                  if (moving()) closeOptions();
-                },
-                () => {
-                  if (moving()) focusOptions();
-                },
-              ),
-            )();
-          }}
-        >
-          <div class="single-agent-start-head">
-            <h5>
-              <button
-                type="button"
-                class="role-options-title"
-                aria-expanded="true"
-                onClick={() => closeOptions()}
-              >
-                {text.moveAction}
-              </button>
-            </h5>
-            <button
-              type="button"
-              class="icon-button quiet"
-              title={text.closeOptions}
-              aria-label={text.closeOptions}
-              onClick={() => closeOptions()}
-            >
-              <span aria-hidden="true">×</span>
-            </button>
-          </div>
-          <div class="single-agent-fields">
-            <div class="single-agent-field">
-              <label for={moveToId}>{text.moveTo}</label>
-              <Dropdown
-                anchored
-                id={moveToId}
-                label={text.moveTo}
-                value={moveChoice()}
-                options={moveTargets().map((account) => ({
-                  value: account.id,
-                  label: account.label,
-                }))}
-                disabled={props.controls.busy()}
-                onChange={setMoveTo}
-              />
-            </div>
-          </div>
-          <Show when={movePreview()?.billing_route_verified !== true}>
-            <p class="role-tab-notice" role="status">
-              {text.moveBillingWarning}
-            </p>
-          </Show>
-          <div class="core-form-actions">
-            <button
-              type="submit"
-              class="primary"
-              disabled={Boolean(pending() || moveReason())}
-            >
-              {text.moveApply}
-            </button>
-            <button type="button" class="quiet" onClick={() => closeOptions()}>
-              {text.cancel}
-            </button>
-          </div>
-        </form>
       </Show>
       <Show when={props.terminal.return_stop_pending}>
         <p class="role-tab-gate" role="status">
@@ -1356,7 +1403,7 @@ export function RoleTabHeader(props: {
           <ErrorMessage error={error()} texts={handoverErrorText} lineOnly />
         )}
       </Show>
-      <Show when={!replacing()}>{confirmation()}</Show>
+      <Show when={!optionsOpen()}>{confirmation()}</Show>
       <Show when={restarted()}>
         <p class="role-tab-notice" role="status">
           {text.restartedMeanwhile}

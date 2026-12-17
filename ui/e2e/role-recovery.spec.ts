@@ -103,10 +103,21 @@ for (const language of ["ru", "en"] as const) {
         await expect(page.locator("html")).toHaveAttribute("lang", language);
         const header = page.locator(".project-terminals .role-tab-header");
         const more = header.getByRole("button", { name: text.more });
+        const recovery = header.getByRole("button", { name: text.menu });
         await more.click();
-        await header.getByRole("button", { name: text.menu }).click();
-        const form = page.getByRole("form", { name: text.form });
+        await expect(recovery).toBeVisible();
+        const headerHeight = await header.evaluate(
+          (element) => element.getBoundingClientRect().height,
+        );
+        await recovery.click();
+        const dialog = header.getByRole("dialog", { name: text.form });
+        const form = dialog.getByRole("form", { name: text.form });
         await expect(form).toBeVisible();
+        expect(
+          await header.evaluate(
+            (element) => element.getBoundingClientRect().height,
+          ),
+        ).toBe(headerHeight);
         await expect(form.locator(".role-recovery-status")).toContainText(
           text.waiting,
         );
@@ -135,6 +146,9 @@ for (const language of ["ru", "en"] as const) {
           animations: "disabled",
         });
         if (width < 1200) {
+          await page.keyboard.press("Escape");
+          await expect(dialog).toHaveCount(0);
+          await expect(more).toBeFocused();
           await page.locator(".topbar-menu").click();
           await expect(page.locator("dialog.drawer[open]")).toBeVisible();
           await shot(page, {
@@ -145,10 +159,15 @@ for (const language of ["ru", "en"] as const) {
           });
           await page.keyboard.press("Escape");
           await expect(page.locator("dialog.drawer[open]")).toHaveCount(0);
+          await more.click();
+          await recovery.click();
+          await expect(crash).not.toBeChecked();
+          await crash.click();
         }
 
         await form.getByRole("button", { name: text.save }).click();
-        await expect(form).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
+        await expect(more).toBeFocused();
         const sent = (await controlRequests(page)).filter(
           ({ op }) => op === "role.recovery.set",
         );

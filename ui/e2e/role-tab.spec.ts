@@ -1469,6 +1469,40 @@ test.describe("role menu during a state change", () => {
       usage: terminal.agent!.usage,
     },
   };
+
+  test("Restart appears in an open menu when the session is ready", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: working,
+      epoch,
+      at,
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page
+      .getByRole("region", { name: "Агент проекта" })
+      .getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    const menu = header.getByRole("group", { name: "Ещё действия" });
+    const restart = menu.getByRole("button", {
+      name: "Перезапустить ту же сессию",
+    });
+    await expect(restart).toHaveCount(0);
+    await page.evaluate((next) => {
+      const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+        terminal: Common_Terminal,
+      ) => void;
+      update(next);
+    }, resumable);
+    await expect(restart).toBeEnabled();
+    await restart.click();
+    await expect(
+      header.getByRole("group", { name: "Прервать работу агента?" }),
+    ).toBeVisible();
+  });
+
   const scenarios = [
     {
       name: "asks before a new session while Resume becomes available",
@@ -2364,12 +2398,26 @@ test.describe("account move", () => {
       const header = page.getByRole("region", { name: "Агент", exact: true });
       // ADE-73: the header shows one action; the move is under «⋯».
       const more = header.getByRole("button", { name: "Ещё действия" });
+      const move = header.getByRole("button", {
+        name: "Перенести на другой аккаунт",
+      });
       await more.click();
-      await header
-        .getByRole("button", { name: "Перенести на другой аккаунт" })
-        .click();
+      await expect(move).toBeVisible();
+      const headerHeight = await header.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      );
+      await move.click();
+      const moveDialog = header.getByRole("dialog", {
+        name: "Перенести на другой аккаунт",
+      });
+      await expect(moveDialog).toBeVisible();
+      expect(
+        await header.evaluate(
+          (element) => element.getBoundingClientRect().height,
+        ),
+      ).toBe(headerHeight);
       // ADE-96: the app's dropdown names the first target.
-      const picker = header.getByRole("combobox", { name: "Аккаунт" });
+      const picker = moveDialog.getByRole("combobox", { name: "Аккаунт" });
       await expect(picker).toHaveText("Резервная подписка");
       await expect(
         header.getByText(/Перенос может повлечь расходы на API/),
