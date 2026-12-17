@@ -23,6 +23,11 @@
   text-align: start;
 }
 
+/* Keep the anchor's border box stable while it opens the popup. */
+.dropdown-button:not(:disabled):active {
+  transform: none;
+}
+
 .dropdown-button > .icon {
   inline-size: 1.125rem;
   block-size: 1.125rem;

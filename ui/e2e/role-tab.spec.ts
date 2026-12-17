@@ -3552,6 +3552,62 @@ for (const language of ["ru", "en"] as const) {
   }
 }
 
+test("keeps the model menu aligned after a held press", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "en");
+  });
+  await addCoreBridge(page, coreBridge, {
+    project,
+    terminal: {
+      ...terminal,
+      state: "running",
+      exit: null,
+      agent: { ...terminal.agent!, state: "waiting_input" },
+    },
+    epoch,
+    at,
+    accounts: [subscription],
+    catalogState: "built-in",
+  });
+  await page.goto(
+    `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+  );
+  await page.evaluate(() => document.fonts.ready);
+  const header = page.getByRole("region", {
+    name: terminal.title,
+    exact: true,
+  });
+  await header.getByRole("button", { name: "More actions" }).click();
+  await header.getByRole("button", { name: "Replace agent…" }).click();
+  const form = page.getByRole("form", { name: "Replace agent", exact: true });
+  const picker = form.getByRole("combobox", { name: "Model", exact: true });
+  const list = form.getByRole("listbox", { name: "Model", exact: true });
+
+  // Hold through the 160 ms button press transition before opening on release.
+  await picker.click({ delay: 200 });
+  await expect(list).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        const field = await picker.boundingBox();
+        const popup = await list.boundingBox();
+        if (!field || !popup) return Number.POSITIVE_INFINITY;
+        return Math.max(
+          Math.abs(field.x - popup.x),
+          Math.abs(field.width - popup.width),
+          Math.abs(field.y + field.height + 4 - popup.y),
+        );
+      },
+      { message: "held-press model menu geometry" },
+    )
+    .toBeLessThanOrEqual(1);
+  await shot(page, { path: info.outputPath("ade-301-en-1440-held-press.png") });
+});
+
 for (const width of [390, 1024, 1200, 1440, 1974]) {
   test(`replacement lists align below their fields at ${width}px`, async ({
     page,
