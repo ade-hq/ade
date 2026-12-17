@@ -425,7 +425,6 @@ export function RoleTabHeader(props: {
   const currentAccountLabel = () =>
     accounts().find((account) => account.id === currentAccount())?.label ??
     null;
-  const accountLabel = () => currentAccountLabel() ?? text.dash;
   const restoreLimitReason = () => {
     const reset = restoreLimit()?.resets_at;
     if (!reset && (restoreResumeAt() ?? 0) > clock())
@@ -905,11 +904,13 @@ export function RoleTabHeader(props: {
             </span>
           </div>
           <dl class="role-tab-facts">
-            <Show when={!props.sandbox}>
-              <div class="role-tab-account">
-                <dt>{text.account}</dt>
-                <dd title={accountLabel()}>{accountLabel()}</dd>
-              </div>
+            <Show when={!props.sandbox && currentAccountLabel()}>
+              {(account) => (
+                <div class="role-tab-account">
+                  <dt>{text.account}</dt>
+                  <dd title={account()}>{account()}</dd>
+                </div>
+              )}
             </Show>
             <div>
               <dt>{text.model}</dt>
@@ -975,6 +976,7 @@ export function RoleTabHeader(props: {
                 type="button"
                 class="role-tab-dialog"
                 title={text.dialog}
+                aria-label={text.dialog}
                 onClick={() => open()()}
               >
                 <ChatIcon />
@@ -986,6 +988,7 @@ export function RoleTabHeader(props: {
             type="button"
             class="icon-button role-tab-more"
             ref={(element) => (menuButton = element)}
+            title={text.more}
             aria-label={text.more}
             aria-expanded={menuOpen() ? "true" : "false"}
             aria-controls={menuId}
@@ -1180,6 +1183,7 @@ export function RoleTabHeader(props: {
             <button
               type="button"
               class="icon-button quiet"
+              title={text.closeOptions}
               aria-label={text.closeOptions}
               onClick={closeOptions}
             >
@@ -1402,6 +1406,7 @@ export function RoleAction(props: {
             ? (props.reason ?? (props.icon ? props.label : undefined))
             : undefined
         }
+        aria-label={props.compact && props.icon ? props.label : undefined}
         disabled={Boolean(props.reason)}
         aria-describedby={description()}
         aria-expanded={

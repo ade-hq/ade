@@ -1058,6 +1058,44 @@ for (const locale of ["ru", "en"] as const) {
         },
       });
       const title = ru ? "Диалог" : "Dialogue";
+      const header = page.locator(".terminal-head[data-role]");
+      const facts = header.locator(".role-tab-facts");
+      await expect(facts.locator("dd")).toHaveText([
+        "GPT-5.5",
+        ru ? "Высокое" : "High",
+      ]);
+      const separators = await facts
+        .locator(":scope > div")
+        .evaluateAll((rows) =>
+          rows.map((row) =>
+            getComputedStyle(row, "::before").content.includes("·"),
+          ),
+        );
+      expect(separators).toEqual([false, true]);
+
+      for (const name of [
+        title,
+        ru ? "Ещё действия" : "More actions",
+        ru ? "Новый терминал" : "New terminal",
+        ru ? "Терминал с агентом" : "Terminal with an agent",
+      ]) {
+        const button = header.getByRole("button", { name, exact: true });
+        await expect(button).toBeVisible();
+        await expect(button).toHaveAttribute("aria-label", name);
+        await expect(button).toHaveAttribute("title", name);
+      }
+      if (width >= 1200) {
+        await expect(
+          page.getByRole("navigation", { name: ru ? "Разделы" : "Sections" }),
+        ).toBeVisible();
+      }
+      if (width > 390) {
+        await expect(
+          page.getByRole("navigation", { name: ru ? "Проекты" : "Projects" }),
+        ).toBeVisible();
+      }
+      await shot(page, info, `ade-287-agent-header-${width}-${locale}`);
+
       if (width < 1120) {
         await page
           .getByRole("group", {
