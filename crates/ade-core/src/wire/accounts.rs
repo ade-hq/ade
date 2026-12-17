@@ -44,7 +44,6 @@ pub(crate) const OPS: &[&str] = &[
     "account.sign_in",
     "account.resolve",
     "account.model_options",
-    MODEL_CATALOG_REFRESH,
     "account.project.get",
     "account.project.set",
     "account.move",

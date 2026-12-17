@@ -35,6 +35,7 @@ use crate::{
 const MAX_MODELS: usize = 512;
 const STALE_MS: i64 = 300_000;
 const MIN_ATTEMPT: Duration = Duration::from_secs(30);
+const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Snapshot {
@@ -479,16 +480,26 @@ impl Service {
         ) {
             return Err(Why::AuthRequired);
         }
-        let version = self
-            .observed_client_version(AccountClient::Codex)
-            .ok_or(Why::Unsupported)?;
         let path = row.canonical.as_path().join("models_cache.json");
         if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
             return Err(Why::SourceFailed);
         }
         let raw = json(&path, false).ok_or(Why::InvalidCatalog)?;
+        if raw["client_version"].as_str().is_none() || raw["identity"].is_null() {
+            return Err(Why::Unsupported);
+        }
+        let version =
+            super::versions::verified(self, AccountClient::Codex, &env, CODEX_VERSION_BUDGET)
+                .ok_or(Why::Unsupported)?;
         let (snapshot, identity) = codex_snapshot(&raw, &version, row.account.kind, now())?;
         let binding = AccountBinding::from(row);
+        let store = self.store_handle().ok_or(Why::SourceFailed)?;
+        let store = store.lock().expect("store poisoned");
+        if !get(&store, &row.account.id)
+            .is_ok_and(|current| AccountBinding::from(&current) == binding)
+        {
+            return Err(Why::AuthRequired);
+        }
         let mut accepted = self
             .accounts
             .model_catalogs
