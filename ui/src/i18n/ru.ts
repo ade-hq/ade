@@ -4871,6 +4871,7 @@ export const ru: typeof en = {
       stillRunning: "Терминал ещё работает.",
       notReady: "Папка проекта недоступна.",
       noRecent: "Недавних пока нет.",
+      checkingClient: "Проверяю, установлен ли клиент.",
     },
     labels: {
       settingsPage: (page: string) => `Настройки › ${page}`,

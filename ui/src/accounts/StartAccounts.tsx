@@ -69,6 +69,26 @@ async function resolve(
 }
 
 /**
+ * Per client, what a new tab of the project gets, read now (the palette,
+ * ADE-281) and kept, so the project's start list shows the same answer.
+ */
+export async function readStarts(
+  actions: AccountActions,
+  projectId: string,
+  clients: readonly Common_AccountClient[],
+): Promise<readonly StartEntry[]> {
+  const stamp = [actions.list(), actions.projectRevision(projectId)] as const;
+  const entries = await Promise.all(
+    clients.map(async (client) => ({
+      client,
+      start: await resolve(actions, client, projectId),
+    })),
+  );
+  keptStarts.write(actions, projectId, stamp, entries);
+  return entries;
+}
+
+/**
  * Per client, what a new tab of the project gets, asked while `shown`. The
  * core looks for each client's program on every request, and the owner may
  * install or remove one at any time, so the answer is asked again whenever

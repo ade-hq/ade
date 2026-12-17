@@ -4,7 +4,11 @@ import {
   ProjectTerminals,
   createProjectTerminals,
 } from "../core/ProjectTerminals";
-import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
+import {
+  CoreRoster,
+  createCoreRoster,
+  startWaitingRole,
+} from "../core/CoreRoster";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
@@ -96,6 +100,29 @@ export function ProjectPage(props: {
   let article: HTMLElement | undefined;
   const host: ProjectHost = {
     visible: () => Boolean(article && isRendered(article)),
+    busy: () => (terminals ? terminals.busy() : false),
+    // Review B1: a team role starts at once, as its row's «Запустить» does;
+    // a single-agent project's agent opens its start form on «Обзор».
+    startRole(roleId) {
+      const role = roster?.waiting().find((each) => each.id === roleId);
+      if (single() || !terminals || !roster || !role || terminals.busy()) {
+        host.openRole(roleId);
+        return;
+      }
+      tabs.select("agents");
+      startWaitingRole(terminals, role);
+      // The row becomes the agent's row once its tab comes.
+      focusWhen(() => {
+        const tab = roster
+          .terminals()
+          .find((terminal) => terminal.agent?.role_id === roleId);
+        return tab
+          ? article?.querySelector<HTMLElement>(
+              `[data-opener="roster:${CSS.escape(tab.id)}"]`,
+            )
+          : null;
+      }, 10000);
+    },
     openRole(roleId) {
       if (single()) {
         tabs.select("overview");

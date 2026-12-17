@@ -21,6 +21,13 @@ export interface ProjectHost {
   visible(): boolean;
   /** The role's row on «Агенты», or a single-agent project's agent on «Обзор». */
   openRole(roleId: string): void;
+  /** One of the project's role or terminal operations waits for the core. */
+  busy(): boolean;
+  /**
+   * Starts a role that never started with its row's start action, unless an
+   * operation is running, and shows its row.
+   */
+  startRole(roleId: string): void;
 }
 
 /** A project's «Терминалы» while they are mounted. */
@@ -42,6 +49,19 @@ export interface TerminalsHost {
   current(): Common_Terminal | undefined;
   /** The project's role tab, where a single-agent project has one. */
   roleTab(): Common_Terminal | undefined;
+}
+
+/**
+ * Calls `then` once `ready` holds, frame by frame, or when `ms` pass;
+ * `then` checks again for itself.
+ */
+export function whenTrue(ready: () => boolean, then: () => void, ms = 5000) {
+  const until = performance.now() + ms;
+  const look = () => {
+    if (ready() || performance.now() > until) then();
+    else requestAnimationFrame(look);
+  };
+  look();
 }
 
 function createHosts<Host extends { visible(): boolean }>() {
