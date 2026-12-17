@@ -29,6 +29,30 @@ import {
 
 const widths = [390, 1440] as const;
 
+for (const width of [1024, 1200]) {
+  test(`ADE-240 role settings at ${width}px`, async ({ page }, info) => {
+    await open(
+      page,
+      width,
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const header = page.locator(".project-terminals .role-tab-header");
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header.getByRole("button", { name: "Изменить набор" }).click();
+    const form = page.getByRole("form", { name: "Изменить набор" });
+    await form.getByRole("combobox", { name: "Набор операций роли" }).click();
+    await page.getByRole("option", { name: /^Ревьюер/ }).click();
+    await expect(
+      form.getByRole("checkbox", { name: "Перечитывать после сжатия" }),
+    ).toBeVisible();
+    await noSideScroll(page, width);
+    await shot(form, {
+      path: info.outputPath(`role-set-form-${String(width)}.png`),
+      animations: "disabled",
+    });
+  });
+}
+
 for (const width of [390, 1024, 1200, 1440]) {
   test(`ADE-208 project settings at ${width}px`, async ({
     page,
