@@ -366,6 +366,29 @@
   color: var(--text-muted);
 }
 
+.dialogue-link-preview {
+  -webkit-touch-callout: none;
+}
+
+.dialogue-link-url {
+  display: none;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: var(--text-xs);
+}
+
+.dialogue-link-preview:focus-within .dialogue-link-url {
+  display: block;
+}
+
+@media (hover: hover) {
+  .dialogue-link-preview:hover .dialogue-link-url {
+    display: block;
+  }
+}
+
 .dialogue-tool {
   margin-inline-start: var(--space-4);
   border-inline-start: 2px solid var(--border);

@@ -1625,6 +1625,35 @@ for (const locale of ["ru", "en"] as const) {
         exact: true,
       });
       await expect(copyPartial).toBeVisible();
+      for (const [block, button, language, label] of [
+        [complete, copy, "bash", labels.copy],
+        [partial, copyPartial, "sh", labels.partial],
+      ] as const) {
+        await expect(button).toHaveAttribute("title", label);
+        await expect(button).toHaveAttribute("aria-label", label);
+        await expect(button.locator('svg[aria-hidden="true"]')).toBeVisible();
+        const header = block.locator(".output-code-header");
+        await expect(header.getByText(language, { exact: true })).toBeVisible();
+        await expect(header.getByRole("button", { name: label })).toBeVisible();
+        expect(
+          await block.evaluate((element) => {
+            const copy = element.querySelector(".output-code-copy")!;
+            const language = element.querySelector(
+              ".output-code-header .output-label",
+            )!;
+            const code = element.querySelector("pre")!;
+            const buttonBounds = copy.getBoundingClientRect();
+            const languageBounds = language.getBoundingClientRect();
+            const codeBounds = code.getBoundingClientRect();
+            return (
+              buttonBounds.width <= 32 &&
+              buttonBounds.right >= codeBounds.right - 1 &&
+              buttonBounds.left >= languageBounds.right &&
+              buttonBounds.bottom <= codeBounds.top
+            );
+          }),
+        ).toBe(true);
+      }
       await expect(dialogue.locator(".output-actions")).toHaveCount(0);
       const userMessage = dialogue.locator('[data-role="user"]');
       await expect(userMessage).toContainText(request);
@@ -1636,9 +1665,8 @@ for (const locale of ["ru", "en"] as const) {
       await expect(reply).toContainText(inlineExample);
       const inline = reply.getByRole("link", { name: "Guide", exact: true });
       await expect(reply.getByRole("link")).toHaveCount(phone ? 3 : 4);
-      await expect(
-        reply.getByRole("link", { name: "Setup", exact: true }),
-      ).toHaveAttribute("href", setupTarget);
+      const setup = reply.getByRole("link", { name: "Setup", exact: true });
+      await expect(setup).toHaveAttribute("href", setupTarget);
       await expect(
         reply.getByRole("link", { name: bareTarget, exact: true }),
       ).toHaveAttribute("href", bareTarget);
@@ -1656,12 +1684,53 @@ for (const locale of ["ru", "en"] as const) {
       }
       await expect(inline).toHaveAttribute("href", linkTarget);
       await expect(inline).toHaveAttribute("rel", "noopener noreferrer");
-      await expect(
-        reply.getByText(`(${linkTarget})`, { exact: true }),
-      ).toBeVisible();
+      for (const [label, target] of [
+        ["Guide", linkTarget],
+        ["Setup", setupTarget],
+      ] as const) {
+        const link = page.getByRole("link", { name: label, exact: true });
+        const preview = reply
+          .locator(".dialogue-link-preview")
+          .filter({ has: link });
+        await expect(preview).toHaveText(`${label} (destination.example)`, {
+          useInnerText: true,
+        });
+        await expect(preview.locator(".dialogue-link-url")).toBeHidden();
+        await expect(preview.getByRole("link")).toHaveAccessibleDescription(
+          target,
+        );
+      }
       await inline.scrollIntoViewIfNeeded();
-      await shot(page, info, `ade-249-${locale}-${width}-dialogue`);
+      await shot(page, info, `ade-291-${locale}-${width}-dialogue`);
+      const urlPreview = reply
+        .getByRole("tooltip")
+        .filter({ hasText: linkTarget });
+      if (!phone) {
+        await inline.hover();
+        await expect(urlPreview).toBeVisible();
+        await page.mouse.move(0, 0);
+        await expect(urlPreview).toBeHidden();
+      }
+      await inline.focus();
+      await expect(urlPreview).toHaveText(linkTarget);
+      await inline.evaluate((element) => element.blur());
+      await expect(urlPreview).toBeHidden();
       if (phone) {
+        await inline.dispatchEvent("pointerdown", { pointerType: "touch" });
+        await expect(inline).toBeFocused();
+        await expect(urlPreview).toBeVisible();
+        await inline.dispatchEvent("pointerup", { pointerType: "touch" });
+        const navigated = await inline.evaluate((element) =>
+          element.dispatchEvent(
+            new MouseEvent("click", {
+              bubbles: true,
+              cancelable: true,
+              detail: 1,
+            }),
+          ),
+        );
+        expect(navigated).toBe(false);
+        await inline.evaluate((element) => element.blur());
         const popupPromise = page.context().waitForEvent("page");
         await inline.click();
         const popup = await popupPromise;

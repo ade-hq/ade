@@ -7,6 +7,7 @@ import {
   flush,
   onCleanup,
 } from "solid-js";
+import { CopyIcon } from "../components/icons";
 import { strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import { onHost, webTarget, type OutputAction } from "./detect";
@@ -93,7 +94,7 @@ export function OutputRow(props: {
       case "text":
         return text.copyCommand;
       case "code":
-        return text.copyCode;
+        return props.inline ? text.copyCommand : text.copyCode;
       case "partial":
         return text.copyPartial;
       case "link":
@@ -103,12 +104,34 @@ export function OutputRow(props: {
     }
   };
 
+  const copyButton = () => (
+    <button
+      ref={(element) => (button = element)}
+      class={props.inline ? "icon-button output-code-copy" : "quiet"}
+      type="button"
+      title={props.inline ? copyLabel() : undefined}
+      aria-label={props.inline ? copyLabel() : undefined}
+      onClick={() => void copy()}
+    >
+      {props.inline ? <CopyIcon /> : copyLabel()}
+    </button>
+  );
+
+  const label = (
+    <Show when={item.label && item.label !== item.value}>
+      <span class="output-label" dir="auto">
+        {item.label}
+      </span>
+    </Show>
+  );
+
   const content = (
     <>
-      <Show when={item.label && item.label !== item.value}>
-        <span class="output-label" dir="auto">
-          {item.label}
-        </span>
+      <Show when={props.inline} fallback={label}>
+        <div class="output-code-header">
+          {label}
+          {copyButton()}
+        </div>
       </Show>
       <pre
         class="output-value"
@@ -164,54 +187,53 @@ export function OutputRow(props: {
           {url?.hostname}
         </span>
       </Show>
-      <div class="output-buttons">
-        <button
-          ref={(element) => (button = element)}
-          class="quiet"
-          type="button"
-          onClick={() => void copy()}
-        >
-          {copyLabel()}
-        </button>
-        <Show when={hostOnly() ? undefined : url}>
-          {(target) => (
-            <Show
-              when={props.desktop || props.phone}
-              fallback={
-                <a
+      <Show when={!props.inline}>
+        <div class="output-buttons">
+          {copyButton()}
+          <Show when={hostOnly() ? undefined : url}>
+            {(target) => (
+              <Show
+                when={props.desktop || props.phone}
+                fallback={
+                  <a
+                    class="quiet"
+                    href={target().href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(event) => {
+                      if (!valid()) event.preventDefault();
+                    }}
+                  >
+                    {text.openBrowser}
+                  </a>
+                }
+              >
+                <button
                   class="quiet"
-                  href={target().href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(event) => {
-                    if (!valid()) event.preventDefault();
+                  type="button"
+                  onClick={() => {
+                    if (!valid()) return;
+                    if (props.desktop) {
+                      setStatus(undefined);
+                      void invoke("open_output_url", {
+                        target: item.value,
+                      }).catch(() => setStatus("openFailed"));
+                    } else {
+                      window.open(
+                        target().href,
+                        "_blank",
+                        "noopener,noreferrer",
+                      );
+                    }
                   }}
                 >
-                  {text.openBrowser}
-                </a>
-              }
-            >
-              <button
-                class="quiet"
-                type="button"
-                onClick={() => {
-                  if (!valid()) return;
-                  if (props.desktop) {
-                    setStatus(undefined);
-                    void invoke("open_output_url", {
-                      target: item.value,
-                    }).catch(() => setStatus("openFailed"));
-                  } else {
-                    window.open(target().href, "_blank", "noopener,noreferrer");
-                  }
-                }}
-              >
-                {props.desktop ? text.openBrowser : text.openPhone}
-              </button>
-            </Show>
-          )}
-        </Show>
-      </div>
+                  {props.desktop ? text.openBrowser : text.openPhone}
+                </button>
+              </Show>
+            )}
+          </Show>
+        </div>
+      </Show>
       <Show when={fallback()}>
         <label id={fallbackLabel} class="output-label">
           {text.manualCopy}

@@ -70,6 +70,38 @@
   font: inherit;
 }
 
+.output-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.output-code-header .output-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.output-code-header .output-code-copy {
+  min-inline-size: 2rem;
+  min-block-size: 2rem;
+  border-radius: var(--radius);
+}
+
+.output-code-copy .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+@media (hover: hover) {
+  .output-code-copy:hover {
+    background: var(--surface-raised);
+    color: var(--text);
+  }
+}
+
 .output-buttons {
   display: flex;
   flex-wrap: wrap;

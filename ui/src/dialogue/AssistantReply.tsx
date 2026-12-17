@@ -1,5 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+} from "solid-js";
 import {
   detectOutput,
   onHost,
@@ -20,39 +27,105 @@ function ReplyLink(props: {
   if (!url) return <>{props.raw}</>;
 
   const hostOnly = !props.desktop && onHost(url);
+  const labelled =
+    props.item.label !== url.href && props.item.label !== props.item.value;
+  const previewId = labelled ? createUniqueId() : undefined;
   const [failed, setFailed] = createSignal(false);
+  let trigger!: HTMLElement;
+  let press: { x: number; y: number; timer: number } | undefined;
+  let held = false;
+
+  function cancelPress() {
+    if (press) window.clearTimeout(press.timer);
+    press = undefined;
+  }
+  onCleanup(cancelPress);
+
   return (
     <>
-      <Show when={!hostOnly} fallback={<span>{props.item.label}</span>}>
-        <a
-          href={url.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(event) => {
-            if (!props.desktop) return;
-            event.preventDefault();
-            setFailed(false);
-            void invoke("open_output_url", { target: props.item.value }).catch(
-              () => setFailed(true),
-            );
-          }}
-          onAuxClick={(event) => {
-            if (props.desktop) event.preventDefault();
-          }}
-        >
-          {props.item.label}
-        </a>
-      </Show>
-      <Show
-        when={
-          props.item.label !== url.href && props.item.label !== props.item.value
-        }
+      <span
+        class={labelled ? "dialogue-link-preview" : undefined}
+        onPointerDown={(event) => {
+          cancelPress();
+          held = false;
+          if (!labelled || event.pointerType !== "touch") return;
+          press = {
+            x: event.clientX,
+            y: event.clientY,
+            timer: window.setTimeout(() => {
+              cancelPress();
+              held = true;
+              trigger.focus({ preventScroll: true });
+            }, 500),
+          };
+        }}
+        onPointerMove={(event) => {
+          if (
+            press &&
+            Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10
+          )
+            cancelPress();
+        }}
+        onPointerUp={cancelPress}
+        onPointerCancel={cancelPress}
+        onPointerLeave={cancelPress}
+        onContextMenu={(event) => {
+          if (press || held) event.preventDefault();
+        }}
       >
-        {" "}
-        <bdi class="dialogue-link-target" dir="ltr">
-          ({url.href})
-        </bdi>
-      </Show>
+        <Show
+          when={!hostOnly}
+          fallback={
+            <span
+              ref={(element) => (trigger = element)}
+              tabindex={labelled ? 0 : undefined}
+              aria-describedby={previewId}
+            >
+              {props.item.label}
+            </span>
+          }
+        >
+          <a
+            ref={(element) => (trigger = element)}
+            href={url.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-describedby={previewId}
+            onClick={(event) => {
+              if (held && event.detail !== 0) {
+                held = false;
+                event.preventDefault();
+                return;
+              }
+              if (!props.desktop) return;
+              event.preventDefault();
+              setFailed(false);
+              void invoke("open_output_url", {
+                target: props.item.value,
+              }).catch(() => setFailed(true));
+            }}
+            onAuxClick={(event) => {
+              if (props.desktop) event.preventDefault();
+            }}
+          >
+            {props.item.label}
+          </a>
+        </Show>
+        <Show when={labelled}>
+          {" "}
+          <bdi class="dialogue-link-target" dir="ltr">
+            ({url.hostname})
+          </bdi>
+          <span
+            id={previewId}
+            class="dialogue-link-url"
+            role="tooltip"
+            dir="ltr"
+          >
+            {url.href}
+          </span>
+        </Show>
+      </span>
       <Show when={hostOnly}>
         {" "}
         <span class="output-label">{text.hostAddress}</span>
