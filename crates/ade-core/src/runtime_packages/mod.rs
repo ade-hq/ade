@@ -1,9 +1,10 @@
 //! Store and supervisor for packages selected by trusted core runtime adapters.
 
 mod install;
+mod npm;
 mod process;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod vllm;
 
 use std::{
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 pub use install::{InstallJob, InstallPhase, InstallProgress};
+pub(crate) use npm::NpmPackage;
 pub use process::{ProcessState, StartPackage, Supervisor};
 
 const INVENTORY: &str = "inventory.json";

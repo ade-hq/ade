@@ -43,7 +43,11 @@ import { createWide } from "../dialogue/wide";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
-import { RoleTabHeader, UnreadMail } from "./RoleTabHeader";
+import {
+  ManagedLaunchNotice,
+  RoleTabHeader,
+  UnreadMail,
+} from "./RoleTabHeader";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -103,6 +107,15 @@ function StoppedRole(props: {
   );
 }
 
+type ManagedLaunch =
+  | { op: "agent.start"; args: Args<"agent.start"> }
+  | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+
+type ManagedRefusal = {
+  reason: "client_version" | "package_unavailable";
+  resume: boolean;
+};
+
 export function createProjectTerminals(
   core: CoreActions,
   projectId: () => string,
@@ -122,10 +135,7 @@ export function createProjectTerminals(
     "creating" | "launching" | "closing" | "changingRole"
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
-  const [relaunchFailure, setRelaunchFailure] = createSignal<{
-    args: Args<"agent.relaunch">;
-    error: unknown;
-  }>();
+  const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
   const action = createAction(core);
   const client = () => core.terminalClient();
   // Read at once from what the core published: the checkout choice never
@@ -163,56 +173,59 @@ export function createProjectTerminals(
   const roleAvailable = () =>
     client()?.welcome.features.includes("agents") ?? false;
 
-  function managedVersionError() {
-    const failed = relaunchFailure();
+  function managedRefusal(): ManagedRefusal | undefined {
     const error = action.error();
-    if (
-      !failed ||
-      failed.error !== error ||
-      !(error instanceof CoreError) ||
-      error.code !== "unsupported"
-    )
-      return;
-    const { args } = failed;
+    if (!managedLaunch() || !(error instanceof CoreError)) return;
     const details = error.payload.details;
+    if (details.what !== "managed_dialogue") return;
+    const reason = details.reason;
     if (
-      details.what !== "managed_dialogue" ||
-      details.reason !== "client_version" ||
-      typeof details.supported_version !== "string"
+      (error.code === "unsupported" && reason === "client_version") ||
+      (error.code === "unavailable" && reason === "package_unavailable")
     )
+      return { reason, resume: details.terminal_resume_supported !== false };
+  }
+
+  function managedLaunchFor(tab?: Common_Terminal) {
+    const launch = managedLaunch();
+    if (!launch) return;
+    if (launch.op === "agent.start") {
+      if (tab) return;
+    } else if (
+      launch.args.role_id !== tab?.agent?.role_id ||
+      launch.args.expect_generation !== tab?.generation
+    ) {
       return;
+    }
+    const refusal = managedRefusal();
+    if (action.running()) return { state: "preparing" } as const;
+    if (!refusal) return;
     return {
-      installed:
-        typeof details.installed_version === "string"
-          ? details.installed_version
-          : null,
-      supported: details.supported_version,
-      args: {
-        role_id: args.role_id,
-        expect_generation: args.expect_generation,
-        session:
-          details.terminal_resume_supported === false ? "new" : args.session,
-        ...(args.account_id ? { account_id: args.account_id } : {}),
-        managed: false,
-      } satisfies Args<"agent.relaunch">,
-    };
+      state: refusal.reason,
+      startsNew:
+        launch.op === "agent.relaunch" &&
+        launch.args.session === "resume" &&
+        !refusal.resume,
+      run: () => {
+        if (launch.op === "agent.start") {
+          mutateRole(launch.op, { ...launch.args, managed: false });
+        } else {
+          mutateRole(
+            launch.op,
+            {
+              ...launch.args,
+              session: refusal.resume ? launch.args.session : "new",
+              managed: false,
+            },
+            () => setRoleView("terminal"),
+          );
+        }
+      },
+    } as const;
   }
 
-  function managedVersionFor(tab: Common_Terminal) {
-    const refusal = managedVersionError();
-    return refusal?.args.role_id === tab.agent?.role_id &&
-      refusal?.args.expect_generation === tab.generation
-      ? refusal
-      : undefined;
-  }
-
-  function runRoleInTerminal(tab: Common_Terminal) {
-    const refusal = managedVersionFor(tab);
-    if (refusal)
-      mutateRole("agent.relaunch", refusal.args, () => setRoleView("terminal"));
-  }
-
-  const operationError = () => (managedVersionError() ? null : action.error());
+  const managedPreparing = () => Boolean(managedLaunch()) && action.running();
+  const operationError = () => (managedRefusal() ? null : action.error());
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -225,19 +238,27 @@ export function createProjectTerminals(
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
-    setRelaunchFailure(undefined);
+    setManagedLaunch(undefined);
+    if (op === "agent.start" && "role" in args && args.managed) {
+      setManagedLaunch({ op, args });
+    } else if (
+      op === "agent.relaunch" &&
+      "session" in args &&
+      (args.managed ??
+        terminals().some(
+          (tab) =>
+            tab.agent?.role_id === args.role_id &&
+            tab.agent?.notes.includes("managed_dialogue"),
+        ))
+    ) {
+      setManagedLaunch({ op, args });
+    }
     setActivity("changingRole");
     void action
       .run(async (track) => {
         const operation = prepareOperation(op, args);
         track(operation.opId);
-        const result = await operation
-          .attempt(connected)
-          .catch((error: unknown) => {
-            if (op === "agent.relaunch" && "session" in args)
-              setRelaunchFailure({ args, error });
-            throw error;
-          });
+        const result = await operation.attempt(connected);
         if ("terminal" in result) setChosen(result.terminal.id);
         onSuccess?.(result);
       })
@@ -252,6 +273,7 @@ export function createProjectTerminals(
     onCreated?: (id: string) => void,
   ) {
     if (busy()) return;
+    setManagedLaunch(undefined);
     setAttemptedAgent(agent);
     setActivity(agent ? "launching" : "creating");
     void action.run(async (track) => {
@@ -396,6 +418,7 @@ export function createProjectTerminals(
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
+    setManagedLaunch(undefined);
     setActivity("changingRole");
     void action
       .run(async (track) => {
@@ -413,12 +436,14 @@ export function createProjectTerminals(
     const current = terminal();
     if (!current || busy()) return;
     setAttemptedAgent(undefined);
+    setManagedLaunch(undefined);
     setActivity("closing");
     void action.run((track) => core.closeTerminal(current, track));
   }
 
   function respawn(current: Common_Terminal) {
     if (busy()) return;
+    setManagedLaunch(undefined);
     setAttemptedAgent(terminalAgent(current));
     setActivity("launching");
     void action.run((track) => core.respawnTerminal(current, track));
@@ -441,8 +466,8 @@ export function createProjectTerminals(
     roleAvailable,
     roleTab,
     mutateRole,
-    managedVersionFor,
-    runRoleInTerminal,
+    managedLaunchFor,
+    managedPreparing,
     moveAccount,
     moved,
     setMoved,
@@ -724,7 +749,10 @@ export function ProjectTerminals(props: {
           </div>
         </Show>
       </Show>
-      <Progress action={action} what={text[props.controls.activity()]} />
+      <ManagedLaunchNotice controls={props.controls} />
+      <Show when={!props.controls.managedPreparing()}>
+        <Progress action={action} what={text[props.controls.activity()]} />
+      </Show>
       <Show when={props.controls.operationError()}>
         {(error) => (
           <Show

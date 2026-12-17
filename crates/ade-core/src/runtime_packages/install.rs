@@ -1,13 +1,13 @@
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use tokio::{runtime::Handle, sync::Notify};
 
 use crate::homes::provision::archive::{Links, Rule, extract_tgz_stream, extract_zip};
@@ -44,6 +44,20 @@ pub struct InstallJob {
 }
 
 impl InstallJob {
+    fn new(total_bytes: u64) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(InstallProgress {
+                phase: InstallPhase::Downloading,
+                downloaded_bytes: 0,
+                total_bytes,
+                failure: None,
+            })),
+            cancel: Arc::new(Notify::new()),
+            #[cfg(test)]
+            extraction_elapsed: Arc::default(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn extraction_elapsed(&self) -> Option<Duration> {
         *self.extraction_elapsed.lock().expect("extraction timing")
@@ -104,26 +118,19 @@ impl Store {
             return Err(Failure::InvalidPin);
         }
         let slot = self.lock(&pin.runtime)?;
-        let job = InstallJob {
-            state: Arc::new(Mutex::new(InstallProgress {
-                phase: InstallPhase::Downloading,
-                downloaded_bytes: 0,
-                total_bytes: pin.download_bytes,
-                failure: None,
-            })),
-            cancel: Arc::new(Notify::new()),
-            #[cfg(test)]
-            extraction_elapsed: Arc::default(),
+        let job = InstallJob::new(pin.download_bytes);
+        let artifact = Artifact {
+            version: pin.version,
+            url: pin.url,
+            integrity: Integrity::Sha256(pin.sha256),
+            download_limit: pin.download_bytes,
+            unpacked_limit: pin.unpacked_limit,
+            executable: pin.executable,
         };
         let worker = job.clone();
         let runtime = handle.clone();
         handle.spawn_blocking(move || {
-            let stage = slot.path.join("stage");
-            let result = remove_dir(&stage).map_err(Failure::from).and_then(|()| {
-                let result = install(&runtime, &slot, &stage, pin, transport, &worker);
-                let _ = remove_dir(&stage);
-                result
-            });
+            let result = install(&runtime, &slot, artifact, transport, &worker).map(|_| ());
             drop(slot);
             worker.finish(result);
         });
@@ -132,13 +139,13 @@ impl Store {
 }
 
 #[derive(Clone, Copy)]
-enum Transport {
+pub(super) enum Transport {
     Https,
     #[cfg(test)]
     LoopbackFixture,
 }
 
-fn download_transport(url: &url::Url) -> Option<Transport> {
+pub(super) fn download_transport(url: &url::Url) -> Option<Transport> {
     if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
         return None;
     }
@@ -152,14 +159,51 @@ fn download_transport(url: &url::Url) -> Option<Transport> {
     None
 }
 
+pub(super) struct Artifact {
+    pub version: String,
+    pub url: url::Url,
+    pub integrity: Integrity,
+    pub download_limit: u64,
+    pub unpacked_limit: u64,
+    pub executable: PathBuf,
+}
+
+pub(super) enum Integrity {
+    Sha256([u8; 32]),
+    NpmSha512([u8; 64]),
+}
+
 fn install(
     runtime: &Handle,
     slot: &Slot,
-    stage: &Path,
-    pin: PackagePin,
+    artifact: Artifact,
     transport: Transport,
     job: &InstallJob,
-) -> Result<(), Failure> {
+) -> Result<PathBuf, Failure> {
+    let stage = slot.path.join("stage");
+    remove_dir(&stage)?;
+    let result = install_into(runtime, slot, &stage, artifact, transport, job);
+    let _ = remove_dir(&stage);
+    result
+}
+
+pub(super) fn install_npm(
+    runtime: &Handle,
+    slot: &Slot,
+    artifact: Artifact,
+    transport: Transport,
+) -> Result<PathBuf, Failure> {
+    install(runtime, slot, artifact, transport, &InstallJob::new(0))
+}
+
+fn install_into(
+    runtime: &Handle,
+    slot: &Slot,
+    stage: &Path,
+    artifact: Artifact,
+    transport: Transport,
+    job: &InstallJob,
+) -> Result<PathBuf, Failure> {
     let mut inventory = slot.inventory()?;
     let packages = slot.path.join("packages");
     slot.paths
@@ -169,7 +213,9 @@ fn install(
     // may still reference after a power loss.
     slot.sync_dir(&slot.path)?;
     prune_packages(&packages, &inventory)?;
-    let required = pin.download_bytes.saturating_add(pin.unpacked_limit);
+    let required = artifact
+        .download_limit
+        .saturating_add(artifact.unpacked_limit);
     let available = slot
         .disk
         .disk_space(&slot.path)
@@ -190,15 +236,19 @@ fn install(
         .paths
         .create_private_file(&bundle)
         .map_err(|_| Failure::Storage)?;
-    let digest = runtime.block_on(async {
+    let (download_bytes, sha256, sha512) = runtime.block_on(async {
         tokio::select! {
             biased;
             () = job.cancel.notified() => Err(Failure::Cancelled),
-            result = download(&pin, transport, &mut file, job) => result,
+            result = download(&artifact, transport, &mut file, job) => result,
         }
     })?;
     job.phase(InstallPhase::Verifying)?;
-    if digest != pin.sha256 {
+    let verified = match artifact.integrity {
+        Integrity::Sha256(expected) => sha256 == expected,
+        Integrity::NpmSha512(expected) => sha512 == Some(expected),
+    };
+    if !verified {
         return Err(Failure::DigestMismatch);
     }
     drop(file);
@@ -206,10 +256,11 @@ fn install(
     job.phase(InstallPhase::Extracting)?;
     #[cfg(test)]
     let extraction_started = std::time::Instant::now();
-    let extracted = extract_bundle(
+    let extracted = extract_archive(
         CancellableReader(File::open(&bundle)?, job),
         &unpacked,
-        &pin,
+        &artifact.url,
+        artifact.unpacked_limit,
     );
     #[cfg(test)]
     {
@@ -218,43 +269,57 @@ fn install(
     }
     extracted?;
     fs::remove_file(bundle)?;
-    executable(&unpacked, &pin.executable).map_err(|_| Failure::InvalidArchive)?;
+    executable(&unpacked, &artifact.executable).map_err(|_| Failure::InvalidArchive)?;
     sync_tree(&unpacked, slot, job)?;
 
     let package = Package {
-        version: pin.version,
-        sha256: pin.sha256,
-        download_bytes: pin.download_bytes,
-        executable: pin.executable,
+        version: artifact.version,
+        sha256,
+        download_bytes,
+        executable: artifact.executable,
         directory: uuid::Uuid::now_v7(),
     };
     let destination = slot.package_dir(&package);
     job.phase(InstallPhase::Publishing)?;
     fs::rename(unpacked, &destination)?;
-    inventory.staged = Some(package);
+    let path = destination.join(&package.executable);
+    match artifact.integrity {
+        Integrity::Sha256(_) => inventory.staged = Some(package),
+        Integrity::NpmSha512(_) => inventory.previous = inventory.active.replace(package),
+    }
     let result = slot
         .sync_dir(&packages)
         .and_then(|()| slot.save(INVENTORY, &inventory));
     if result.is_err() {
         let _ = remove_dir(&destination);
     }
-    result
+    result.map(|()| path)
 }
 
+#[cfg(test)]
 pub(super) fn extract_bundle(
     archive: impl Read + Seek,
     dest: &Path,
     pin: &PackagePin,
 ) -> Result<(), Failure> {
+    extract_archive(archive, dest, &pin.url, pin.unpacked_limit)
+}
+
+fn extract_archive(
+    archive: impl Read + Seek,
+    dest: &Path,
+    url: &url::Url,
+    unpacked_limit: u64,
+) -> Result<(), Failure> {
     let rule = Rule {
         strip_first: false,
         only: None,
         links: Links::Refuse,
-        file_limit: pin.unpacked_limit,
-        total_limit: pin.unpacked_limit,
-        stream_limit: pin.unpacked_limit,
+        file_limit: unpacked_limit,
+        total_limit: unpacked_limit,
+        stream_limit: unpacked_limit,
     };
-    if pin.url.path().ends_with(".zip") {
+    if url.path().ends_with(".zip") {
         // The zip reader keeps the tar reader's rules (archive/zip.rs).
         return extract_zip(
             archive,
@@ -266,7 +331,7 @@ pub(super) fn extract_bundle(
         )
         .map_err(|_| Failure::InvalidArchive);
     }
-    if pin.url.path().ends_with(".tar.zst") {
+    if url.path().ends_with(".tar.zst") {
         let decoder = ruzstd::decoding::StreamingDecoder::new(archive)
             .map_err(|_| Failure::InvalidArchive)?;
         return crate::homes::provision::archive::extract_tar_stream(
@@ -307,20 +372,22 @@ fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), F
 }
 
 async fn download(
-    pin: &PackagePin,
+    artifact: &Artifact,
     transport: Transport,
     file: &mut File,
     job: &InstallJob,
-) -> Result<[u8; 32], Failure> {
+) -> Result<(u64, [u8; 32], Option<[u8; 64]>), Failure> {
     #[expect(deprecated, reason = "use ADE's existing ring TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let npm = matches!(artifact.integrity, Integrity::NpmSha512(_));
     let client = reqwest::Client::builder()
         .no_proxy()
         .retry(reqwest::retry::never())
         .https_only(matches!(transport, Transport::Https))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             let url = attempt.url();
-            if attempt.previous().len() >= 5
+            if npm
+                || attempt.previous().len() >= 5
                 || !matches!(download_transport(url), Some(Transport::Https))
             {
                 attempt.error("runtime package redirect refused")
@@ -330,39 +397,47 @@ async fn download(
         }))
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(30 * 60))
+        .timeout(Duration::from_secs(if npm { 5 * 60 } else { 30 * 60 }))
         .build()
         .map_err(|_| Failure::Download)?;
     let mut response = client
-        .get(pin.url.clone())
+        .get(artifact.url.clone())
         .send()
         .await
         .map_err(|_| Failure::Download)?;
     if response.status() != reqwest::StatusCode::OK
-        || response
-            .content_length()
-            .is_some_and(|bytes| bytes != pin.download_bytes)
+        || response.content_length().is_some_and(|bytes| {
+            bytes > artifact.download_limit || (!npm && bytes != artifact.download_limit)
+        })
     {
         return Err(Failure::Download);
     }
     let mut digest = Sha256::new();
+    let mut integrity = npm.then(Sha512::new);
     let mut received = 0u64;
     while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Download)? {
         received = received
             .checked_add(chunk.len() as u64)
-            .filter(|total| *total <= pin.download_bytes)
+            .filter(|total| *total <= artifact.download_limit)
             .ok_or(Failure::Download)?;
         file.write_all(&chunk)?;
         digest.update(&chunk);
+        if let Some(integrity) = &mut integrity {
+            integrity.update(&chunk);
+        }
         job.state
             .lock()
             .expect("runtime install progress")
             .downloaded_bytes = received;
     }
-    if received != pin.download_bytes {
+    if received == 0 || (!npm && received != artifact.download_limit) {
         return Err(Failure::Download);
     }
-    Ok(digest.finalize().into())
+    Ok((
+        received,
+        digest.finalize().into(),
+        integrity.map(|hash| hash.finalize().into()),
+    ))
 }
 
 pub(super) fn executable(folder: &Path, path: &Path) -> Result<std::path::PathBuf, Failure> {

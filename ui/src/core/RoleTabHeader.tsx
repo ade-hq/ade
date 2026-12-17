@@ -78,6 +78,53 @@ const clients = {
   open_code2: "OpenCode 2",
 };
 
+export function ManagedLaunchNotice(props: {
+  controls: ProjectTerminalActions;
+  terminal?: Common_Terminal;
+}) {
+  const composer = strings.terminal.dialogue.composer;
+  return (
+    <Show when={props.controls.managedLaunchFor(props.terminal)}>
+      {(launch) => {
+        const refusal = () => {
+          const current = launch();
+          return current.state === "preparing" ? undefined : current;
+        };
+        return (
+          <Show
+            when={refusal()}
+            fallback={
+              <p class="core-progress" role="status">
+                {composer.preparing}
+              </p>
+            }
+          >
+            {(failure) => (
+              <div class="role-tab-limit" role="alert">
+                <p>
+                  {failure().state === "package_unavailable"
+                    ? composer.fetchFailed
+                    : composer.versionMismatch}
+                </p>
+                <button
+                  class="primary"
+                  type="button"
+                  disabled={props.controls.busy()}
+                  onClick={() => failure().run()}
+                >
+                  {failure().startsNew
+                    ? composer.newInTerminal
+                    : composer.runInTerminal}
+                </button>
+              </div>
+            )}
+          </Show>
+        );
+      }}
+    </Show>
+  );
+}
+
 export function RoleTabHeader(props: {
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
@@ -697,28 +744,10 @@ export function RoleTabHeader(props: {
       <Show when={restored()}>
         {(entry) => <RestoreTabNote entry={entry()} />}
       </Show>
-      <Show when={props.controls.managedVersionFor(props.terminal)}>
-        {(version) => (
-          <div class="role-tab-limit" role="alert">
-            <p>
-              {strings.terminal.dialogue.composer.versionMismatch(
-                version().installed,
-                version().supported,
-              )}
-            </p>
-            <button
-              class="primary"
-              type="button"
-              disabled={props.controls.busy()}
-              onClick={() => props.controls.runRoleInTerminal(props.terminal)}
-            >
-              {version().args.session === "resume"
-                ? strings.terminal.dialogue.composer.runInTerminal
-                : strings.terminal.dialogue.composer.newInTerminal}
-            </button>
-          </div>
-        )}
-      </Show>
+      <ManagedLaunchNotice
+        controls={props.controls}
+        terminal={props.terminal}
+      />
       <div class="role-tab-row">
         <Show when={props.single}>
           <span class="role-tab-tile" aria-hidden="true">

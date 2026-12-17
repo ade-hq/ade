@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     agents::{
-        claude::{LaunchPlan, MIN_VERSION, version_at_least},
+        claude::LaunchPlan,
         managed::{Queue, conflict, queue_path},
     },
     ipc::{error, internal},
@@ -25,8 +25,6 @@ use crate::{
         common::{ErrorCode, Principal},
     },
 };
-
-const MANAGED_CLAUDE_VERSION: &str = "2.1.345";
 
 pub(super) fn launch_mode(
     service: &Service,
@@ -50,28 +48,9 @@ pub(super) fn launch_mode(
         .is_some_and(|old| old.binding.notes.contains(&AdapterNote::ManagedDialogue)))
 }
 
-pub(super) fn check_launch_version(
-    client: AccountClient,
-    client_version: Option<&str>,
-    replay: bool,
-) -> Result<()> {
+pub(super) fn check_launch_client(client: AccountClient, replay: bool) -> Result<()> {
     if client != AccountClient::ClaudeCode || replay {
         return Err(managed_unsupported());
-    }
-    let installed = client_version.and_then(|version| version.split_whitespace().next());
-    if installed != Some(MANAGED_CLAUDE_VERSION) {
-        return Err(error(
-            ErrorCode::Unsupported,
-            &format!("Managed dialogue requires Claude Code {MANAGED_CLAUDE_VERSION}"),
-            false,
-            json!({
-                "what": "managed_dialogue",
-                "reason": "client_version",
-                "installed_version": installed,
-                "supported_version": MANAGED_CLAUDE_VERSION,
-                "terminal_resume_supported": installed.is_some_and(|version| version_at_least(version, MIN_VERSION)),
-            }),
-        ));
     }
     Ok(())
 }
@@ -79,9 +58,7 @@ pub(super) fn check_launch_version(
 fn managed_unsupported() -> crate::wire::common::Error<ErrorCode> {
     error(
         ErrorCode::Unsupported,
-        &format!(
-            "Managed dialogue requires Claude Code {MANAGED_CLAUDE_VERSION} with hooks enabled"
-        ),
+        "Managed dialogue requires Claude Code with hooks enabled",
         false,
         json!({"what": "managed_dialogue"}),
     )
@@ -424,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_launch_refuses_the_wrong_client_version_hooks_and_trust() {
+    fn managed_launch_requires_claude_hooks_and_trust() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let (platform, _) = fake::platform(fake::FakeConfig::new(&root)).unwrap();
@@ -437,31 +414,12 @@ mod tests {
             (AccountClient::Codex, false),
             (AccountClient::ClaudeCode, true),
         ] {
-            let refused = check_launch_version(client, Some("2.1.345"), replay).unwrap_err();
+            let refused = check_launch_client(client, replay).unwrap_err();
             assert_eq!(refused.code, ErrorCode::Unsupported);
             assert_eq!(refused.details["what"], "managed_dialogue");
             assert!(refused.details.get("reason").is_none());
         }
-        for (detected, version, resume) in [
-            (Some("2.1.346 (Claude Code)"), Some("2.1.346"), true),
-            (Some("2.1.233"), Some("2.1.233"), false),
-            (None, None, false),
-        ] {
-            let refused =
-                check_launch_version(AccountClient::ClaudeCode, detected, false).unwrap_err();
-            assert_eq!(refused.code, ErrorCode::Unsupported);
-            assert_eq!(refused.details["what"], "managed_dialogue");
-            assert_eq!(refused.details["reason"], "client_version");
-            assert_eq!(refused.details["installed_version"], json!(version));
-            assert_eq!(refused.details["supported_version"], "2.1.345");
-            assert_eq!(refused.details["terminal_resume_supported"], resume);
-        }
-        check_launch_version(
-            AccountClient::ClaudeCode,
-            Some("2.1.345 (Claude Code)"),
-            false,
-        )
-        .unwrap();
+        check_launch_client(AccountClient::ClaudeCode, false).unwrap();
 
         let mut plan = claude_plan(&row, home);
         plan.settings = None;

@@ -78,6 +78,7 @@ function bridge({
   let current: Result<"dialogue.turn">["current"] = null;
   let approval: Result<"dialogue.turn">["approval"] = null;
   const relaunches: Args<"agent.relaunch">[] = [];
+  let managedReply: number | undefined;
   const submitted = new Map<
     string,
     NonNullable<Result<"dialogue.turn">["submission"]>
@@ -118,6 +119,15 @@ function bridge({
   Object.assign(window, {
     isTauri: true,
     ADE_MANAGED_RELAUNCHES: relaunches,
+    ADE_MANAGED_REFUSE(reason: "package_unavailable" | "client_version") {
+      if (managedReply === undefined) throw new Error("Missing managed launch");
+      failure(
+        managedReply,
+        reason === "client_version" ? "unsupported" : "unavailable",
+        { what: "managed_dialogue", reason },
+      );
+      managedReply = undefined;
+    },
     ADE_MANAGED_EXIT() {
       if (!terminal.agent) throw new Error("Missing Claude tab fixture");
       updateTerminal({
@@ -238,13 +248,7 @@ function bridge({
             const args = frame.args as Args<"agent.relaunch">;
             relaunches.push(args);
             if (args.managed !== false) {
-              failure(frame.id, "unsupported", {
-                what: "managed_dialogue",
-                reason: "client_version",
-                installed_version: "2.1.346",
-                supported_version: "2.1.345",
-                terminal_resume_supported: true,
-              });
+              managedReply = frame.id;
               break;
             }
             if (!terminal.agent) throw new Error("Missing Claude tab fixture");
@@ -402,23 +406,20 @@ for (const locale of ["ru", "en"] as const) {
         ).ADE_MANAGED_EXIT(),
       );
       const role = page.locator(".role-tab-header");
-      await role
-        .getByRole("button", {
-          name: locale === "ru" ? "Запустить" : "Start",
-          exact: true,
-        })
-        .click();
-      const refusal = role.getByRole("alert").filter({ hasText: "2.1.346" });
-      await expect(refusal).toContainText(
-        locale === "ru"
-          ? "Установлен Claude Code 2.1.346. Чтобы писать в диалоге, нужен Claude Code 2.1.345."
-          : "Claude Code 2.1.346 is installed. Writing in Dialogue requires Claude Code 2.1.345.",
-      );
-      const fallback = refusal.getByRole("button", {
-        name: locale === "ru" ? "Запустить в терминале" : "Run in terminal",
+      const start = role.getByRole("button", {
+        name: locale === "ru" ? "Запустить" : "Start",
+        exact: true,
       });
-      await expect(fallback).toBeEnabled();
-      await expect(refusal.getByRole("button")).toHaveCount(1);
+      const refuse = (reason: "package_unavailable" | "client_version") =>
+        page.evaluate(
+          (value) =>
+            (
+              window as unknown as {
+                ADE_MANAGED_REFUSE: (why: typeof value) => void;
+              }
+            ).ADE_MANAGED_REFUSE(value),
+          reason,
+        );
       const relaunches = () =>
         page.evaluate(
           () =>
@@ -428,8 +429,59 @@ for (const locale of ["ru", "en"] as const) {
               }
             ).ADE_MANAGED_RELAUNCHES,
         );
-      const [attempt] = await relaunches();
-      expect(await relaunches()).toHaveLength(1);
+      const capture = async (state: string) => {
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`managed-${state}-${locale}-${width}.png`),
+          animations: "disabled",
+        });
+      };
+      await start.click();
+      const preparing = role.getByRole("status").filter({
+        hasText:
+          locale === "ru"
+            ? "Готовим Claude Code для диалога"
+            : "Preparing Claude Code for Dialogue",
+      });
+      await expect(preparing).toBeVisible();
+      await preparing.scrollIntoViewIfNeeded();
+      await capture("fetch-in-progress");
+      await expect.poll(relaunches).toHaveLength(1);
+      await refuse("package_unavailable");
+      const fetchFailed = role.getByRole("alert").filter({
+        hasText:
+          locale === "ru"
+            ? "adehq не удалось загрузить или проверить свою копию Claude Code"
+            : "adehq could not download or verify its copy of Claude Code",
+      });
+      await expect(
+        fetchFailed.getByRole("button", {
+          name: locale === "ru" ? "Запустить в терминале" : "Run in terminal",
+        }),
+      ).toBeEnabled();
+      await fetchFailed.scrollIntoViewIfNeeded();
+      await capture("fetch-failed");
+      await start.click();
+      await expect(preparing).toBeVisible();
+      await expect.poll(relaunches).toHaveLength(2);
+      await refuse("client_version");
+      const refusal = role.getByRole("alert").filter({
+        hasText:
+          locale === "ru"
+            ? "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале."
+            : "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
+      });
+      await expect(refusal).toBeVisible();
+      const fallback = refusal.getByRole("button", {
+        name: locale === "ru" ? "Запустить в терминале" : "Run in terminal",
+      });
+      await expect(fallback).toBeEnabled();
+      await expect(refusal.getByRole("button")).toHaveCount(1);
+      const [first, attempt] = await relaunches();
+      expect(await relaunches()).toHaveLength(2);
+      expect(first).toEqual(attempt);
       expect(attempt?.session).toBe("resume");
       expect(attempt?.managed).toBeUndefined();
       await refusal.scrollIntoViewIfNeeded();
@@ -446,6 +498,7 @@ for (const locale of ["ru", "en"] as const) {
       await expect(refusal).toHaveCount(0);
       await expect(draft).toHaveCount(0);
       expect(await relaunches()).toEqual([
+        first,
         attempt,
         { ...attempt, managed: false },
       ]);
