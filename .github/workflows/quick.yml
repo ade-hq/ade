@@ -5,7 +5,7 @@ name: ADE quick
 # gate.yml has no branch-push trigger: GitHub counts a skipped required check as
 # passing, so a quick run must leave the required `gate` check missing, and
 # scripts/check-policy.mjs enforces that. The full gate of a branch is a push of
-# its head to full/<branch>, which gate.yml runs; scripts/ci/full-gate.mjs does
+# its head to a full/queue-N/<branch> ref; scripts/ci/full-gate.mjs does
 # it. The rules of gate.yml hold here too: GitHub-hosted runners, and only in
 # ade-hq/ade.
 on:

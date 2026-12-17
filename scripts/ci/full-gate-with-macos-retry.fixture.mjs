@@ -108,6 +108,36 @@ for (const [runId, macOSId] of [
       macOS,
     );
   });
+
+  test(`run ${runId}: retry with GitHub's unexpanded matrix names`, () => {
+    const matches = [
+      ["Unit tests", "matrix.name"],
+      ["Desktop real-core e2e", "Desktop real-core e2e (${{ matrix.suite }})"],
+      [
+        "Browser e2e (WebKit)",
+        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/2', matrix.shard)) || '') }}",
+      ],
+      [
+        "Browser e2e (Chromium)",
+        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/2', matrix.shard)) || '') }}",
+      ],
+    ];
+    let planned = jobs.filter(
+      (job) => job.name !== "Unit tests (loopback and desktop)",
+    );
+    for (const [name, skippedName] of matches) {
+      assert.ok(
+        planned.some((job) => job.name.startsWith(name)),
+        name,
+      );
+      planned = planned.map((job) =>
+        job.name.startsWith(name)
+          ? { ...job, name: skippedName, conclusion: "skipped" }
+          : job,
+      );
+      assert.equal(selectUnassignedMacOS(planned, attempt), macOS, skippedName);
+    }
+  });
 }
 
 test("cancelled runs have no pass or test-failure result", () => {

@@ -12,7 +12,7 @@ const workflow = parse(
     "utf8",
   ),
 );
-const fullRef = "refs/heads/full/worker/task";
+const fullRef = "refs/heads/full/queue-1/worker/task";
 const browser = ["browser-webkit", "browser-chromium"];
 const desktop = ["desktop-smoke", "desktop-core"];
 const full = diagnosticJobs.filter((job) => job !== "cross");
@@ -62,7 +62,7 @@ for (const [description, paths, expected, ref, event] of [
   ["unavailable or empty diff", [], full],
   ["UI and core combined", [...ui, ...core], full],
   ["main product push", core, full, "refs/heads/main"],
-  ["integration ref", core, full, "refs/heads/full/worker/int-ade-b16"],
+  ["integration ref", core, full, "refs/heads/full/queue-2/worker/int-ade-b16"],
   ["nightly", [], full, "refs/heads/main", "schedule"],
 ]) {
   test(description, () => {
@@ -95,12 +95,24 @@ test("no prerequisites can be omitted from the aggregate", () => {
   assert.deepEqual(workflow.jobs.gate.needs, ["plan", ...diagnosticJobs]);
 });
 
-test("counted pushes and the nightly gate use a queue with more than one waiting slot", () => {
+test("branch gates use four queues and main has a separate group", () => {
   assert.equal(workflow.concurrency.queue, "max");
   assert.equal(workflow.concurrency["cancel-in-progress"], undefined);
+  for (const queue of [1, 2, 3]) {
+    assert.ok(
+      workflow.concurrency.group.includes(
+        `startsWith(github.ref, 'refs/heads/full/queue-${queue}/') && 'ade-full-gates-${queue}'`,
+      ),
+    );
+  }
   assert.match(
     workflow.concurrency.group,
-    /github\.event_name == 'push'.*github\.event_name == 'schedule'.*'ade-full-gates'/,
+    /github\.event_name == 'schedule'.*startsWith\(github\.ref, 'refs\/heads\/full\/'\)\)\) && 'ade-full-gates-0'/,
+  );
+  assert.ok(
+    workflow.concurrency.group.includes(
+      "format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref",
+    ),
   );
 });
 

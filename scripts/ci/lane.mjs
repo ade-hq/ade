@@ -2,6 +2,7 @@
 // Selects the jobs for gate.yml and quick.yml and writes to GITHUB_OUTPUT.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { workBranchFromFull } from "./full-gate-ref.mjs";
 import { findReusableQuickRun } from "./quick-evidence.mjs";
 
 // LICENSE is read by Cargo and the licence checks.
@@ -56,7 +57,8 @@ const pathMap = [
 export const pathMapVersion = 1;
 
 export function gateJobPlan({ event, ref }, { lane, paths, quickRun = "" }) {
-  const branch = ref.replace(/^refs\/heads\/(?:full\/)?/, "");
+  const refBranch = ref.replace(/^refs\/heads\//, "");
+  const branch = workBranchFromFull(refBranch) ?? refBranch;
   const skipped = {};
   if (lane === "green") {
     for (const job of diagnosticJobs)
@@ -220,7 +222,7 @@ export function chooseLane(
 
   const branch = ref.replace(/^refs\/heads\//, "");
   const fullRef = branch.startsWith("full/");
-  const workBranch = fullRef ? branch.slice("full/".length) : branch;
+  const workBranch = workBranchFromFull(branch) ?? branch;
   if (!fullRef) {
     const green = greenRun();
     if (green) return { lane: "green", green };
@@ -270,14 +272,15 @@ if (
     labels: taskLabels,
   });
   const { lane, green = "", job = "" } = result;
-  const fullPush =
-    options.event === "push" && options.ref.startsWith("refs/heads/full/");
+  const workBranch = workBranchFromFull(
+    options.ref.replace(/^refs\/heads\//, ""),
+  );
   let quickRun = "";
-  if (lane === "full" && fullPush) {
+  if (lane === "full" && options.event === "push" && workBranch) {
     try {
       quickRun = findReusableQuickRun(gh, {
         repository: process.env.GITHUB_REPOSITORY,
-        branch: options.ref.slice("refs/heads/full/".length),
+        branch: workBranch,
         sha: process.env.GITHUB_SHA,
       });
     } catch {
