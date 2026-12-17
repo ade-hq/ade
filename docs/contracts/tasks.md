@@ -1052,11 +1052,11 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `mail.send` | 3.1 | 3.1 | 3.1 | 3.1 | 3.1 | no | no |
 | `mail.inbox`, `mail.ack` | S | S | S | S | S | S | no |
 | `event.wait` | P | P | P | P | P | P | no |
-
-In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
 | `review.submit` | O | O | no | O | O | no | no |
 | `review.resolve`, `review.verify_fix`, `review.allow_same_maker`, `merge.approve`, `merge.record` | H | H | no | no | no | no | no |
 | `task.policy.set` | no | no | no | no | no | no | no |
+
+In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
 
 - A session holds no `work` and no `review` (2.1), so O is always empty for it. With that, a session of the set `pm` or `lead` can do here all that a role of the set can. So a lead that still runs in another program can dispatch to workers and reviewers in ADE, wait for them, and merge, after the owner approved its session once (control 3.4).
 - `pm` and `lead` roles can hold `work` or `review` too, in a small team; O then applies to them as to a worker.
