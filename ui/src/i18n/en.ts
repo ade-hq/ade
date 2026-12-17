@@ -1329,6 +1329,7 @@ export const en = {
     exitCode: (code: number) => `exit code ${code}`,
     startAgent: "Start agent",
     dismissResult: "Dismiss run status",
+    openOutput: "Open last run output",
   },
   projectTabs: {
     label: "Project tabs",

@@ -1313,6 +1313,7 @@ export const ru: typeof en = {
     exitCode: (code: number) => `код выхода ${code}`,
     startAgent: "Запустить агента",
     dismissResult: "Скрыть результат запуска",
+    openOutput: "Открыть вывод последнего запуска",
   },
   projectTabs: {
     label: "Разделы проекта",
