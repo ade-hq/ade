@@ -348,6 +348,30 @@
   margin: 0;
 }
 
+.compaction-project > summary {
+  display: block;
+  cursor: pointer;
+}
+
+.compaction-project > summary::-webkit-details-marker {
+  display: none;
+}
+
+.compaction-project > summary > h4 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.compaction-project > summary .icon {
+  flex: none;
+}
+
+.compaction-project[open] > summary .icon {
+  transform: rotate(180deg);
+}
+
 .compaction-project-form > fieldset {
   display: grid;
   gap: var(--space-2);

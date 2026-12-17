@@ -14,7 +14,15 @@ export function formatDecimalSize(bytes: number, language: Language) {
   return `${number[language].format(bytes / 1000 ** unit)}\u00a0${units[language][unit]}`;
 }
 
-export function formatVramSize(bytes: number, language: Language) {
+export function formatVramSize(
+  bytes: number,
+  language: Language,
+  minimumFractionDigits = 0,
+) {
   const gib = bytes / 1024 ** 3;
-  return `${number[language].format(gib)}\u00a0${units[language][3]}`;
+  const amount = gib.toLocaleString(language, {
+    minimumFractionDigits,
+    maximumFractionDigits: 1,
+  });
+  return `${amount}\u00a0${units[language][3]}`;
 }
