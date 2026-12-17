@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  gateResultExitCode,
   isMacOSAcquisitionCancellation,
   selectUnassignedMacOS,
 } from "./full-gate-with-macos-retry.mjs";
@@ -91,7 +92,29 @@ for (const [runId, macOSId] of [
       );
     }
   });
+
+  test(`run ${runId}: recheck the aggregate when a skippable job was omitted`, () => {
+    const cross = jobs.find(
+      (job) => job.name === "Check Windows and macOS targets",
+    );
+    assert.ok(cross);
+    assert.equal(
+      selectUnassignedMacOS(
+        jobs.map((job) =>
+          job === cross ? { ...job, conclusion: "skipped" } : job,
+        ),
+        attempt,
+      ),
+      macOS,
+    );
+  });
 }
+
+test("cancelled runs have no pass or test-failure result", () => {
+  assert.equal(gateResultExitCode("success"), 0);
+  assert.equal(gateResultExitCode("failure"), 1);
+  assert.equal(gateResultExitCode("cancelled"), 2);
+});
 
 test("an assigned macOS job is ineligible even with an acquisition annotation", () => {
   const job = read("job-153281992432");

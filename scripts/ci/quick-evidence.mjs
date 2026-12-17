@@ -1,0 +1,69 @@
+const quickWorkflow = ".github/workflows/quick.yml";
+const requiredSteps = {
+  "Plan and quick checks": ["Format, lint, types and the policy checks"],
+  Check: [
+    "Run the source checks, the web build and Clippy",
+    "Check the built UI as a stand publication would",
+  ],
+  "Unit tests": [
+    "Run Vitest",
+    "Build web assets",
+    "Run Rust workspace tests",
+    "Prove the local-test guard",
+  ],
+  "Unit tests (loopback and desktop)": [
+    "Build web assets",
+    "Run Rust loopback and desktop tests",
+  ],
+  quick: ["Require the quick lane to pass"],
+};
+
+export function findReusableQuickRun(read, { repository, branch, sha }) {
+  const base = `repos/${repository}/actions`;
+  const query = `head_sha=${sha}&event=push&status=success&per_page=100`;
+  const { workflow_runs: runs } = read(
+    `${base}/workflows/quick.yml/runs?${query}`,
+  );
+  for (const run of runs) {
+    if (
+      !Number.isSafeInteger(run.id) ||
+      run.id < 1 ||
+      !Number.isSafeInteger(run.run_attempt) ||
+      run.run_attempt < 1 ||
+      run.head_sha !== sha ||
+      run.head_branch !== branch ||
+      run.head_repository?.full_name !== repository ||
+      run.path !== quickWorkflow ||
+      run.event !== "push" ||
+      run.status !== "completed" ||
+      run.conclusion !== "success"
+    )
+      continue;
+    const { jobs, total_count: total } = read(
+      `${base}/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
+    );
+    if (jobs.length !== total) continue;
+    if (
+      Object.entries(requiredSteps).every(([name, expected]) => {
+        const matches = jobs.filter((job) => job.name === name);
+        if (matches.length !== 1) return false;
+        const [job] = matches;
+        return (
+          job.run_id === run.id &&
+          job.run_attempt === run.run_attempt &&
+          job.head_sha === sha &&
+          job.status === "completed" &&
+          job.conclusion === "success" &&
+          expected.every((step) =>
+            job.steps?.some(
+              (actual) =>
+                actual.name === step && actual.conclusion === "success",
+            ),
+          )
+        );
+      })
+    )
+      return String(run.id);
+  }
+  return "";
+}

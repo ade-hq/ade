@@ -2,6 +2,7 @@
 // Selects the jobs for gate.yml and quick.yml and writes to GITHUB_OUTPUT.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { findReusableQuickRun } from "./quick-evidence.mjs";
 
 // LICENSE is read by Cargo and the licence checks.
 // The Rust grant-matrix tests embed the control and tasks contracts.
@@ -54,7 +55,7 @@ const pathMap = [
 
 export const pathMapVersion = 1;
 
-export function gateJobPlan({ event, ref }, { lane, paths }) {
+export function gateJobPlan({ event, ref }, { lane, paths, quickRun = "" }) {
   const branch = ref.replace(/^refs\/heads\/(?:full\/)?/, "");
   const skipped = {};
   if (lane === "green") {
@@ -65,6 +66,8 @@ export function gateJobPlan({ event, ref }, { lane, paths }) {
       if (job !== "history-and-dependencies") skipped[job] = "docs-only change";
   } else if (lane === "full") {
     skipped.cross = "cross-target checks run in the Check job";
+    if (quickRun)
+      skipped.unit = `Linux unit checks passed in quick run ${quickRun}`;
     if (
       event === "push" &&
       branch !== "main" &&
@@ -81,7 +84,7 @@ export function gateJobPlan({ event, ref }, { lane, paths }) {
       }
     }
   }
-  return { version: pathMapVersion, skipped };
+  return { version: pathMapVersion, skipped, quickRun };
 }
 
 function git(...args) {
@@ -267,7 +270,23 @@ if (
     labels: taskLabels,
   });
   const { lane, green = "", job = "" } = result;
-  const plan = gateJobPlan(options, result);
+  const fullPush =
+    options.event === "push" && options.ref.startsWith("refs/heads/full/");
+  let quickRun = "";
+  if (lane === "full" && fullPush) {
+    try {
+      quickRun = findReusableQuickRun(gh, {
+        repository: process.env.GITHUB_REPOSITORY,
+        branch: options.ref.slice("refs/heads/full/".length),
+        sha: process.env.GITHUB_SHA,
+      });
+    } catch {
+      console.error(
+        "Could not confirm an exact-head quick run; running all planned Linux checks",
+      );
+    }
+  }
+  const plan = gateJobPlan(options, { ...result, quickRun });
   const { skipped } = plan;
   console.log(`lane=${lane}\ngreen-run=${green}\njob=${job}`);
   console.log(`job-plan=${JSON.stringify(plan)}`);
@@ -275,6 +294,7 @@ if (
   console.log(`skip-phone=${Boolean(skipped.phone)}`);
   console.log(`skip-desktop=${Boolean(skipped["desktop-core"])}`);
   console.log(`combined-cross=${lane === "full"}`);
+  console.log(`reuse-quick=${Boolean(quickRun)}`);
   console.error(`lane ${lane}${green ? ` (gate passed in run ${green})` : ""}`);
   console.error(`Job plan ${JSON.stringify(plan)}`);
 }

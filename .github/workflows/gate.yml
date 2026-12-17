@@ -41,8 +41,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ade-gate-${{ github.event_name }}-${{ github.ref }}-${{ inputs.job || 'all' }}
-  cancel-in-progress: true
+  # Full runs share one runner budget. GitHub's default single pending slot
+  # replaces older requests, so keep the explicit multi-run queue.
+  group: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'ade-full-gates' || format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}
+  queue: max
 
 # Every Rust job builds from scratch, so incremental state is not kept, and
 # debug builds carry line tables only: backtraces still name file and line.
@@ -72,6 +74,7 @@ jobs:
       skip-phone: ${{ steps.lane.outputs.skip-phone }}
       skip-desktop: ${{ steps.lane.outputs.skip-desktop }}
       combined-cross: ${{ steps.lane.outputs.combined-cross }}
+      reuse-quick: ${{ steps.lane.outputs.reuse-quick }}
     steps:
       - &checkout-history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,6 +130,7 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
 
       - name: Format, lint, types and the policy checks
+        if: steps.lane.outputs.reuse-quick != 'true'
         run: |
           bun run format:check
           bun run lint
@@ -135,7 +139,7 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/gate-jobs.fixture.mjs
+        run: node --test scripts/ci/fixtures/{gate-jobs,quick-evidence}.fixture.mjs
 
       - name: Install the Linux build libraries
         if: steps.lane.outputs.lane == 'full'
@@ -301,7 +305,7 @@ jobs:
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
-      needs.plan.outputs.lane == 'full' ||
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.reuse-quick != 'true') ||
       needs.plan.outputs.job == 'unit')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -376,9 +380,14 @@ jobs:
       - *install
       - *restore-cargo
       - name: Run the source checks, the web build and Clippy
+        if: needs.plan.outputs.reuse-quick != 'true'
         run: bun run check:source
       - name: Check the built UI as a stand publication would
+        if: needs.plan.outputs.reuse-quick != 'true'
         run: bash scripts/publish-stand.sh --check-bundle
+      - name: Build web assets for the cross targets
+        if: needs.plan.outputs.reuse-quick == 'true'
+        run: bun run build
       - name: Check and lint the Windows GNU and both macOS targets
         if: needs.plan.outputs.combined-cross == 'true'
         id: cross
@@ -556,6 +565,34 @@ jobs:
       - *install
       - *save-bun
       - *restore-cargo
+      - name: Set up the macOS compiler cache
+        if: matrix.name == 'macOS' && runner.arch == 'ARM64'
+        id: sccache
+        run: |
+          release=sccache-v0.21.0-aarch64-apple-darwin
+          archive="$RUNNER_TEMP/$release.tar.gz"
+          digest=64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
+          if curl --fail --silent --show-error --location --retry 2 --max-time 30 \
+              --output "$archive" "https://github.com/mozilla/sccache/releases/download/v0.21.0/$release.tar.gz" &&
+            printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check &&
+            tar -xzf "$archive" -C "$RUNNER_TEMP" "$release/sccache"; then
+            {
+              printf 'RUSTC_WRAPPER=%s\n' "$RUNNER_TEMP/$release/sccache"
+              printf 'SCCACHE_DIR=%s\n' "$RUNNER_TEMP/ade-sccache"
+              printf 'SCCACHE_CACHE_SIZE=512M\nSCCACHE_IGNORE_SERVER_IO_ERROR=1\n'
+            } >> "$GITHUB_ENV"
+            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::macOS compiler cache setup unavailable. Using rustc directly.'
+          fi
+      - name: Restore macOS compiler outputs
+        if: steps.sccache.outputs.enabled == 'true'
+        id: macos-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-sccache
+          key: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - name: Check types and build web assets
         run: |
           bun run types
@@ -600,6 +637,18 @@ jobs:
           if [[ $OUTCOME != success ]]; then
             echo "::warning title=$ROW unit tests::$OUTCOME (report-only until its task lands)"
           fi
+      - name: Report macOS compiler cache statistics
+        if: ${{ !cancelled() && steps.sccache.outputs.enabled == 'true' }}
+        run: |
+          if ! "$RUSTC_WRAPPER" --show-stats; then
+            echo '::warning::macOS compiler cache statistics unavailable.'
+          fi
+      - name: Save macOS compiler outputs
+        if: steps.sccache.outputs.enabled == 'true' && steps.macos-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-sccache
+          key: ${{ steps.macos-cache.outputs.cache-primary-key }}
       - name: Save the Cargo download cache from main
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
