@@ -47,10 +47,10 @@ function fixOf(ctx: ActionContext, state: ActionState) {
 
 export function Palette(props: {
   id: string;
-  open: boolean;
+  /** Each new value asks the palette to open; 0 is no ask yet. */
+  asked: number;
   ctx: ActionContext;
   onShow: () => void;
-  onClose: () => void;
   record: (id: ActionId, target: Target) => void;
 }) {
   const labelId = createUniqueId();
@@ -64,8 +64,12 @@ export function Palette(props: {
   const [index, setIndex] = createSignal(0);
   const [announced, setAnnounced] = createSignal("");
   const phone = () => props.ctx.surface === "phone";
+  // Whether the dialog is open, kept with it: the dialog's close event comes
+  // after close() returns, so the dialog, not a flag that waits for that
+  // event, decides whether an ask opens it (review B15).
+  const [shown, setShown] = createSignal(false);
   const groups = createMemo(() =>
-    props.open
+    shown()
       ? paletteGroups(props.ctx, query(), scope(), view(), expanded())
       : [],
   );
@@ -93,11 +97,12 @@ export function Palette(props: {
   };
 
   createEffect(
-    () => props.open,
-    (open) => {
-      if (!open || !dialog || dialog.open) return;
+    () => props.asked,
+    (asked) => {
+      if (!asked || !dialog || dialog.open) return;
       setScope("all");
       reset({ kind: "search" });
+      setShown(true);
       props.onShow();
       dialog.showModal();
       input?.focus();
@@ -127,7 +132,10 @@ export function Palette(props: {
     };
   });
 
-  const close = () => dialog?.close();
+  const close = () => {
+    dialog?.close();
+    setShown(false);
+  };
 
   const show = (at: number) => {
     setIndex(at);
@@ -239,7 +247,11 @@ export function Palette(props: {
       aria-labelledby={labelId}
       data-phone={phone() ? "" : undefined}
       ref={(element) => (dialog = element)}
-      onClose={() => props.onClose()}
+      // A close event of an earlier closing can come after a new ask has
+      // opened the dialog again.
+      onClose={() => {
+        if (!dialog?.open) setShown(false);
+      }}
       onClick={(event) => {
         if (event.target === event.currentTarget) close();
       }}
