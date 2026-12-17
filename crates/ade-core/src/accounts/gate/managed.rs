@@ -122,7 +122,18 @@ pub(crate) fn evaluate(
     limits.push(projection(
         LimitGateKind::VendorLimit,
         Some(100),
-        vendor_limit(reading, &current.current, incomplete, at),
+        vendor_limit(
+            reading,
+            &current.current,
+            incomplete,
+            at,
+            account
+                .client
+                .definition()
+                .capabilities
+                .limit_probe
+                .is_some(),
+        ),
         None,
     ));
     match entry {
@@ -155,21 +166,21 @@ fn vendor_limit(
     windows: &[Current<'_>],
     incomplete: bool,
     at: i64,
+    can_probe: bool,
 ) -> AccountLimitGate {
-    // Qwen's quota error is positive exhaustion evidence until its reset.
-    // It cannot supply a share or prove room after the reset.
-    if let Some(reading) = reading.filter(|reading| reading.source == LimitSource::QwenQuotaError) {
-        let quota = super::windows(Some(reading), at);
-        let mut full = quota.current.iter().filter_map(full_window).peekable();
-        if full.peek().is_some() {
-            return lifting(full);
-        }
-        return gate(LimitGateState::Unknown);
-    }
+    let quota = reading
+        .filter(|reading| reading.source == LimitSource::QwenQuotaError)
+        .map(|reading| super::windows(Some(reading), at));
+    let windows = quota.as_ref().map_or(windows, |quota| &quota.current);
     let mut full = windows.iter().filter_map(full_window).peekable();
     if full.peek().is_some() {
+        // A Qwen quota error is positive exhaustion evidence until its reset.
         lifting(full)
-    } else if incomplete {
+    } else if !can_probe && (reading.is_none() || quota.is_some()) {
+        // Configured shares and maxima still require data. Unattended paths
+        // verify room separately.
+        gate(LimitGateState::None)
+    } else if incomplete || quota.is_some() {
         gate(LimitGateState::Unknown)
     } else {
         largest(
