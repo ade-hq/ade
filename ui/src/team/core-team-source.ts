@@ -72,6 +72,11 @@ const PAGES = 10;
 /** A task's journal and thread as read for its view. */
 const EVENTS = 500;
 const MAIL = 200;
+/**
+ * Older pages of a thread read to reach a message opened from a search:
+ * the search reads the newest 5,000 messages (docs/contracts/search.md).
+ */
+const MAIL_REACH = 25;
 /** Changes of one task within this time read its record once. */
 const SETTLE_MS = 250;
 /** Open work and review read for their holder's stop after a new connection. */
@@ -116,6 +121,8 @@ interface Feed {
   byKey: Map<string, string>;
   /** Tasks open on screen: their whole record stays fresh. */
   opened: Set<string>;
+  /** A message a task's thread reaches back to, by task id (ADE-281). */
+  reach: Map<string, string>;
   watchers: Set<Apply>;
   team: Promise<Team | null> | null;
   pending: Map<string, ReturnType<typeof setTimeout>>;
@@ -181,6 +188,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         byId: new Map(),
         byKey: new Map(),
         opened: new Set(),
+        reach: new Map(),
         watchers: new Set(),
         team: null,
         pending: new Map(),
@@ -426,14 +434,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       client
         .request("task.events", { task_id: id, limit: EVENTS })
         .catch(() => undefined),
-      client
-        .request("mail.list", {
-          project_id: feed.projectId,
-          task_id: id,
-          limit: MAIL,
-        })
-        .then((result) => result.messages)
-        .catch((): Common_TaskMail[] => []),
+      readThread(client, feed.projectId, id, feed.reach.get(id)).catch(
+        (): Common_TaskMail[] => [],
+      ),
       detail.state === "open" && (detail.head || detail.report_id)
         ? client
             .request("merge.check", {
@@ -460,6 +463,32 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     if (!journal) task.activity = undefined;
     feed.ended.set(id, task.holderEnded ?? null);
     return task;
+  }
+
+  /**
+   * A task's newest messages; with `reach`, older pages too until that
+   * message is in. Ids grow with time, so a page that ends below it has it.
+   */
+  async function readThread(
+    client: CoreClient,
+    projectId: string,
+    taskId: string,
+    reach: string | undefined,
+  ): Promise<Common_TaskMail[]> {
+    const mail: Common_TaskMail[] = [];
+    let before: string | null | undefined;
+    for (let page = 0; page <= MAIL_REACH; page += 1) {
+      const result = await client.request("mail.list", {
+        project_id: projectId,
+        task_id: taskId,
+        limit: MAIL,
+        ...(before ? { before } : {}),
+      });
+      mail.push(...result.messages);
+      before = result.next;
+      if (!reach || !before || before <= reach) break;
+    }
+    return mail;
   }
 
   function refreshDetail(feed: Feed, id: string) {
@@ -842,10 +871,11 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           restart(feed);
         };
       },
-      open(key) {
+      open(key, message) {
         const id = feed.byKey.get(key);
         if (!id) return;
         feed.opened.add(id);
+        if (message) feed.reach.set(id, message);
         refreshDetail(feed, id);
       },
       async report(reportId) {

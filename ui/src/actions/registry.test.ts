@@ -910,4 +910,36 @@ describe("tasks and mail from the core (card B)", () => {
     actionEntry("task.open")?.run(ctx, list[1]!.target);
     expect(calls).toEqual(['openTask ["lotos","ЛОТ-41"]']);
   });
+
+  it("drop a kept task and message whose project is gone", () => {
+    setLanguage("ru");
+    flush();
+    const task = { ...answer.items[0]!, projectId: "gone" };
+    const mail = answer.items[2]!;
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      found: { query: "", status: "idle", items: [] },
+      recent: [
+        {
+          id: "task.open",
+          target: { kind: "task", projectId: "gone", taskId: "t41" },
+          at: 2,
+          item: task,
+        },
+        {
+          id: "mail.open",
+          target: { kind: "mail", projectId: "lotos", mailId: "m1" },
+          at: 1,
+          item: mail,
+        },
+      ],
+      kept: [task, mail],
+    });
+    const recent = paletteGroups(ctx, "", "all", { kind: "search" }).find(
+      (group) => group.id === "recent",
+    );
+    expect(recent?.rows.map((row) => row.label)).toEqual(["Готово к ревью"]);
+    expect(actionEntry("task.open")?.targets(ctx)).toEqual([]);
+  });
 });
