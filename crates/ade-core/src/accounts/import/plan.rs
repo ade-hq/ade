@@ -863,6 +863,7 @@ impl Roles<'_, '_> {
             first_prompt_set: None,
             handover: None,
             control: Some(ControlRole::owner(view.seat)),
+            recovery: None,
         });
         if self
             .store
