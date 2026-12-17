@@ -1080,7 +1080,6 @@ export function RoleTabHeader(props: {
               </div>
             </Show>
           </div>
-          {props.launchers}
         </div>
       </div>
       <Show when={folded()}>
@@ -1368,6 +1367,7 @@ export function RoleTabHeader(props: {
           </span>
         </div>
       </Show>
+      {props.launchers}
     </section>
   );
 }
@@ -1387,6 +1387,7 @@ export function UnreadMail(props: { shown?: boolean }) {
 
 export function RoleAction(props: {
   label: string;
+  shortLabel?: string;
   reason?: string;
   /** The reason that sets the menu row's height and width until close. */
   openingReason?: string;
@@ -1401,6 +1402,8 @@ export function RoleAction(props: {
   describedBy?: string;
 }) {
   const reason = createUniqueId();
+  const accessibleLabel = () =>
+    props.shortLabel || (props.compact && props.icon) ? props.label : undefined;
   const description = () =>
     [props.reason ? reason : undefined, props.describedBy]
       .filter(Boolean)
@@ -1410,12 +1413,8 @@ export function RoleAction(props: {
       <button
         type="button"
         class={props.primary ? "primary" : "quiet"}
-        title={
-          props.compact
-            ? (props.reason ?? (props.icon ? props.label : undefined))
-            : undefined
-        }
-        aria-label={props.compact && props.icon ? props.label : undefined}
+        title={props.compact ? (props.reason ?? accessibleLabel()) : undefined}
+        aria-label={accessibleLabel()}
         disabled={Boolean(props.reason)}
         aria-describedby={description()}
         aria-expanded={
@@ -1430,7 +1429,7 @@ export function RoleAction(props: {
         }}
       >
         {props.icon}
-        <span class="role-action-label">{props.label}</span>
+        <span class="role-action-label">{props.shortLabel ?? props.label}</span>
       </button>
       <Show when={props.reason || props.openingReason}>
         <small

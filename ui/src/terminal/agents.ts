@@ -84,7 +84,7 @@ export function terminalClient(terminal: Common_Terminal) {
 }
 
 export function terminalName(terminal: Common_Terminal): string {
-  if (terminal.agent) return terminal.title_user || terminal.title;
+  if (terminal.agent) return terminal.title;
   const client = terminalClient(terminal);
   if (client) return clientNames[client];
   const windows = /^(?:[a-z]:|\\\\)/i.test(terminal.cwd);

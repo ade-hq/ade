@@ -20,7 +20,7 @@ import type {
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
-import { ChevronDown, PlusIcon, StopIcon } from "../shell/icons";
+import { ChevronDown, PlusIcon } from "../shell/icons";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { strings } from "../strings";
@@ -50,6 +50,7 @@ import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import {
   ManagedLaunchNotice,
+  RoleAction,
   RoleTabHeader,
   TerminalDialogueButton,
   UnreadMail,
@@ -1022,17 +1023,19 @@ export function ProjectTerminals(props: {
           </div>
           <div class="role-tab-actions">
             <div class="role-tab-lead">
-              <button
-                type="button"
-                class="quiet terminal-end"
-                title={text.close}
-                aria-label={text.close}
-                disabled={busy()}
-                onClick={props.controls.close}
-              >
-                <StopIcon />
-                <span>{text.closeShort}</span>
-              </button>
+              <RoleAction
+                label={text.close}
+                shortLabel={text.closeShort}
+                reason={
+                  busy()
+                    ? client()
+                      ? text.role.busy
+                      : text.role.disconnected
+                    : undefined
+                }
+                run={props.controls.close}
+                compact
+              />
             </div>
             <Show when={detectedDialogueAvailable()}>
               <TerminalDialogueButton open={showDialogue} />
@@ -1053,9 +1056,9 @@ export function ProjectTerminals(props: {
                 </MoreMenu>
               )}
             </Show>
-            {newBar()}
           </div>
         </div>
+        {newBar()}
       </section>
     );
   };
