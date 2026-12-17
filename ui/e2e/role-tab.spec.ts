@@ -112,6 +112,7 @@ function coreBridge({
   refuseRestart,
   relaunchRefusal,
   modelWithoutEffort,
+  catalogState,
   terminalSnapshot,
   build,
   desktop,
@@ -136,6 +137,7 @@ function coreBridge({
   /** The details of the `account_unusable` refusal `agent.relaunch` answers with. */
   relaunchRefusal?: object;
   modelWithoutEffort?: boolean;
+  catalogState?: "current" | "refreshing" | "offline" | "built-in";
   terminalSnapshot?: string;
 }) {
   const core = {
@@ -282,7 +284,7 @@ function coreBridge({
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts"],
+                features: ["agents", "accounts", "account_model_catalog"],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -385,7 +387,17 @@ function coreBridge({
                 reply(frame.id, { worktrees: [] });
                 break;
               case "account.model_options":
-                modelOptionsReads++;
+              case "account.model_options_refresh": {
+                const refreshing = frame.op === "account.model_options_refresh";
+                if (refreshing && catalogState === "refreshing") break;
+                if (!refreshing) modelOptionsReads++;
+                const builtIn =
+                  catalogState === undefined || catalogState === "built-in";
+                const accountId =
+                  (frame.args as { account_id?: string }).account_id ??
+                  accounts?.[0]?.id ??
+                  terminal.accounts?.[0]?.account_id ??
+                  null;
                 reply(frame.id, {
                   default_model: "claude-opus-5-5",
                   models: [
@@ -399,10 +411,37 @@ function coreBridge({
                       output_micros_per_mtok: 15_000_000,
                       efforts: modelWithoutEffort ? [] : null,
                     },
+                    ...(catalogState
+                      ? [
+                          {
+                            id: "unpriced-fixture",
+                            display_name: "Unpriced model",
+                            output_micros_per_mtok: null,
+                            efforts: null,
+                          },
+                        ]
+                      : []),
                   ],
                   efforts: ["low", "medium", "high", "xhigh", "max"],
+                  catalog: {
+                    account_id: accountId,
+                    account_kind: builtIn ? "subscription" : "api_key",
+                    source: builtIn ? "ade_builtin" : "vendor_api",
+                    fetched_at: builtIn ? null : "2026-12-17T15:37:00.000Z",
+                    stale_at: builtIn ? null : "2026-12-17T15:42:00.000Z",
+                    published_on: builtIn ? "2026-12-17" : null,
+                    refreshable: !builtIn,
+                    status:
+                      catalogState === "offline"
+                        ? "offline"
+                        : catalogState === "refreshing"
+                          ? "stale"
+                          : "ready",
+                    error: catalogState === "offline" ? "offline" : null,
+                  },
                 });
                 break;
+              }
               case "account.list":
                 reply(frame.id, {
                   accounts: accounts ?? [
@@ -3018,4 +3057,157 @@ for (const language of ["ru", "en"] as const) {
       }
     });
   });
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const catalogState of [
+    "current",
+    "refreshing",
+    "offline",
+    "built-in",
+  ] as const) {
+    test.describe(`model catalogue in ${language}, ${catalogState}`, () => {
+      test.use({ timezoneId: "UTC" });
+
+      test("keeps the model menu on its field and shows catalogue status", async ({
+        page,
+      }, info) => {
+        const ru = language === "ru";
+        await page.clock.setFixedTime(new Date("2026-12-17T15:40:00.000Z"));
+        await page.addInitScript((locale) => {
+          localStorage.setItem("ade.ui.language.v1", locale);
+        }, language);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: {
+            ...terminal,
+            state: "running",
+            exit: null,
+            agent: { ...terminal.agent!, state: "waiting_input" },
+          },
+          epoch,
+          at,
+          accounts: [subscription],
+          catalogState,
+        });
+        const visibleLabel =
+          catalogState === "built-in"
+            ? ru
+              ? "Список adehq от 17.12.2026"
+              : "adehq list from 12/17/26"
+            : ru
+              ? "Список на 15:37"
+              : "List as of 3:37 PM";
+        for (const width of [390, 1024, 1200, 1440]) {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          await page.goto(
+            `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+          );
+          if (width === 1024) {
+            // Keep both rails present at tablet width, as in the role menu captures.
+            await page.addStyleTag({
+              content: `
+              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+              .sections { grid-row: 2; grid-column: 1; display: flex; }
+              .shell { grid-row: 2; grid-column: 2; }
+              .topbar-menu { display: none; }
+            `,
+            });
+          }
+          if (width !== 390) {
+            await expect(
+              page.getByRole("navigation", {
+                name: ru ? "Проекты" : "Projects",
+              }),
+            ).toBeVisible();
+            await expect(page.locator(".workspace > .sections")).toBeVisible();
+          }
+          const header = page.getByRole("region", {
+            name: ru ? "Агент" : "Agent",
+            exact: true,
+          });
+          await header
+            .getByRole("button", { name: ru ? "Ещё действия" : "More actions" })
+            .click();
+          await header
+            .getByRole("button", {
+              name: ru ? "Заменить агента…" : "Replace agent…",
+            })
+            .click();
+          const form = page.getByRole("form", {
+            name: ru ? "Заменить агента" : "Replace agent",
+            exact: true,
+          });
+          const name = ru ? "Модель" : "Model";
+          const picker = form.getByRole("combobox", { name });
+          await expect(
+            form.getByText(visibleLabel, { exact: true }),
+          ).toBeVisible();
+          await picker.click();
+          const list = form.getByRole("listbox", { name });
+          await expect(list).toBeVisible();
+          await expect
+            .poll(async () => {
+              const field = await picker.boundingBox();
+              const popup = await list.boundingBox();
+              if (!field || !popup) return Number.POSITIVE_INFINITY;
+              return Math.max(
+                Math.abs(field.x - popup.x),
+                Math.abs(field.width - popup.width),
+                Math.abs(field.y + field.height + 4 - popup.y),
+              );
+            })
+            .toBeLessThanOrEqual(1);
+          await expect(picker).toBeFocused();
+
+          if (catalogState === "built-in") {
+            await expect(
+              form.getByRole("button", {
+                name: ru ? "Обновить" : "Refresh",
+                exact: true,
+              }),
+            ).toHaveCount(0);
+          } else {
+            await expect(
+              list.getByText(
+                ru
+                  ? "15 $ за 1 млн токенов вывода"
+                  : "$15 per 1M output tokens",
+                { exact: true },
+              ),
+            ).toBeVisible();
+            await expect(
+              list.getByRole("option", { name: "Unpriced model", exact: true }),
+            ).toBeVisible();
+          }
+          if (catalogState === "refreshing") {
+            await expect(
+              form.getByRole("button", {
+                name: ru ? "Обновляем…" : "Refreshing…",
+              }),
+            ).toHaveAttribute("aria-disabled", "true");
+          }
+          if (catalogState === "offline") {
+            await expect(
+              form.getByText(
+                ru
+                  ? "Нет связи · показываем последний список моделей"
+                  : "Offline · showing the last model list",
+              ),
+            ).toBeVisible();
+          }
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-294-${language}-${width}-${catalogState}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
+      });
+    });
+  }
 }

@@ -809,7 +809,18 @@ export const en = {
           : "Slightly cheaper"
         : `${Math.round(factor)} times ${higher ? "more expensive" : "cheaper"}`,
     outputRate: (usd: number) =>
-      `API output · ${usd.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1M tokens`,
+      `${usd.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 6 })} per 1M output tokens`,
+    listAsOf: (time: string) => `List as of ${time}`,
+    builtIn: (date: string) => `adehq list from ${date}`,
+    configured: "From client settings",
+    cached: "From client cache",
+    unavailable: "Model list unavailable",
+    refresh: "Refresh",
+    refreshing: "Refreshing…",
+    refreshed: "Model list refreshed",
+    refreshFailed: "Could not refresh the model list",
+    tryLater: "Refresh requested recently. Try again shortly.",
+    offline: "Offline · showing the last model list",
     levels: {
       none: "None",
       low: "Low",

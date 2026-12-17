@@ -800,7 +800,18 @@ export const ru: typeof en = {
       return `В ${whole} ${pluralRules.select(whole) === "few" ? "раза" : "раз"} ${difference}`;
     },
     outputRate: (usd: number) =>
-      `Ответ API · ${usd.toLocaleString("ru-RU", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1 млн токенов`,
+      `${usd.toLocaleString("ru-RU", { maximumFractionDigits: 6 })} $ за 1 млн токенов вывода`,
+    listAsOf: (time: string) => `Список на ${time}`,
+    builtIn: (date: string) => `Список adehq от ${date}`,
+    configured: "Из настроек клиента",
+    cached: "Из кеша клиента",
+    unavailable: "Список моделей недоступен",
+    refresh: "Обновить",
+    refreshing: "Обновляем…",
+    refreshed: "Список моделей обновлён",
+    refreshFailed: "Не удалось обновить список моделей",
+    tryLater: "Список недавно запрашивали. Повторите чуть позже.",
+    offline: "Нет связи · показываем последний список моделей",
     levels: {
       none: "Без усилия",
       low: "Низкое",

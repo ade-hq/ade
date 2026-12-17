@@ -475,6 +475,9 @@ export interface AccountActions {
   modelOptions(
     args: Args<"account.model_options">,
   ): Promise<Result<"account.model_options">>;
+  refreshModelOptions(
+    args: Args<"account.model_options_refresh">,
+  ): Promise<Result<"account.model_options_refresh">>;
   projectRevision(projectId: string): number | undefined;
   /** The project's settings and its current shares (accounts.md 4.4). */
   getProject(projectId: string): Promise<Result<"account.project.get">>;

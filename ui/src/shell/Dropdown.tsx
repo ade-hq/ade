@@ -58,6 +58,8 @@ export function Dropdown<T extends string>(props: {
   class?: string;
   /** Place beside the form when there is room to keep its controls visible. */
   popupAside?: boolean;
+  onOpen?: () => void;
+  footer?: () => JSX.Element;
 }) {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
@@ -65,7 +67,7 @@ export function Dropdown<T extends string>(props: {
   const descriptionId = createUniqueId();
   const optionId = (index: number) => `${listId}-${String(index)}`;
   const [open, setOpen] = createSignal(false);
-  const [active, setActive] = createSignal(0);
+  const [activeValue, setActiveValue] = createSignal<T>();
   const [place, setPlace] = createSignal<JSX.CSSProperties>({});
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
@@ -79,6 +81,14 @@ export function Dropdown<T extends string>(props: {
       props.options.findIndex((option) => option.value === props.value),
     ),
   );
+  const active = () => {
+    const index = props.options.findIndex(
+      (option) => option.value === activeValue() && !option.disabled,
+    );
+    return index === -1 ? first() : index;
+  };
+  const setActive = (index: number) =>
+    setActiveValue(() => props.options[index]?.value);
   const selected = () => props.options[selectedIndex()];
   const description = () => selected()?.description;
   const describedBy = () =>
@@ -129,7 +139,7 @@ export function Dropdown<T extends string>(props: {
       return;
     }
     const below = window.innerHeight - box.bottom;
-    const up = below < roomBelow && box.top > below;
+    const up = !props.footer && below < roomBelow && box.top > below;
     setPlace({
       "--dropdown-left": `${String(Math.round(box.left))}px`,
       "--dropdown-width": `${String(Math.round(box.width))}px`,
@@ -153,9 +163,17 @@ export function Dropdown<T extends string>(props: {
 
   const show = (at = selectedIndex()) => {
     if (props.disabled || open()) return;
+    if (
+      props.footer &&
+      button &&
+      window.innerHeight - button.getBoundingClientRect().bottom < roomBelow
+    ) {
+      button.scrollIntoView({ block: "center", inline: "nearest" });
+    }
     position();
     setActive(usable(at) ? at : first());
     setOpen(true);
+    props.onOpen?.();
     requestAnimationFrame(() => reveal(active()));
   };
   const close = (focus = true) => {
@@ -311,6 +329,13 @@ export function Dropdown<T extends string>(props: {
       class={["dropdown", props.class]}
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
+      data-has-footer={props.footer ? "" : undefined}
+      onKeyDown={(event) => {
+        if (!props.footer || !open() || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
     >
       <button
         type="button"
@@ -360,7 +385,11 @@ export function Dropdown<T extends string>(props: {
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => close()}
       />
-      <div class="dropdown-popup" hidden={!open()} style={place()}>
+      <div
+        class="dropdown-popup"
+        hidden={!open() && !props.footer}
+        style={place()}
+      >
         <p class="dropdown-sheet-title" aria-hidden="true">
           {props.label}
         </p>
@@ -368,6 +397,7 @@ export function Dropdown<T extends string>(props: {
           id={listId}
           ref={(element) => (list = element)}
           class="dropdown-list"
+          hidden={!open()}
           role="listbox"
           aria-label={props.label}
           tabindex="-1"
@@ -446,6 +476,7 @@ export function Dropdown<T extends string>(props: {
             }}
           </For>
         </div>
+        {props.footer?.()}
       </div>
     </div>
   );
