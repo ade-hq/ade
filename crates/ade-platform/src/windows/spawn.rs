@@ -45,6 +45,11 @@ pub(super) struct Started {
 
 /// `<system directory>\cmd.exe`, read from the OS rather than `%ComSpec%`, which a parent can set.
 fn cmd_exe() -> io::Result<Vec<u16>> {
+    system_file("cmd.exe")
+}
+
+/// `<system directory>\<name>`, without a terminating NUL.
+pub(super) fn system_file(name: &str) -> io::Result<Vec<u16>> {
     let mut buffer = vec![0u16; 512];
     // SAFETY: the buffer holds the length passed.
     let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
@@ -52,7 +57,8 @@ fn cmd_exe() -> io::Result<Vec<u16>> {
         return Err(io::Error::last_os_error());
     }
     buffer.truncate(len);
-    buffer.extend(r"\cmd.exe".encode_utf16());
+    buffer.push(u16::from(b'\\'));
+    buffer.extend(name.encode_utf16());
     Ok(buffer)
 }
 
