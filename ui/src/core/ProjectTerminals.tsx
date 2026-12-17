@@ -117,7 +117,16 @@ type ManagedLaunch =
 type ManagedRefusal = {
   reason: "client_version" | "package_unavailable";
   resume: boolean;
+  /** ADE-266 (PM 12:04 b): why the package could not be prepared. */
+  failure?: string;
 };
+
+/** The `code` of the package failure the core names in its refusal. */
+function failureCode(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || !("code" in value))
+    return undefined;
+  return typeof value.code === "string" ? value.code : undefined;
+}
 
 export function createProjectTerminals(
   core: CoreActions,
@@ -186,7 +195,11 @@ export function createProjectTerminals(
       (error.code === "unsupported" && reason === "client_version") ||
       (error.code === "unavailable" && reason === "package_unavailable")
     )
-      return { reason, resume: details.terminal_resume_supported !== false };
+      return {
+        reason,
+        resume: details.terminal_resume_supported !== false,
+        failure: failureCode(details.failure),
+      };
   }
 
   function managedLaunchFor(tab?: Common_Terminal) {
@@ -205,10 +218,24 @@ export function createProjectTerminals(
     if (!refusal) return;
     return {
       state: refusal.reason,
+      failure: refusal.failure,
       startsNew:
         launch.op === "agent.relaunch" &&
         launch.args.session === "resume" &&
         !refusal.resume,
+      // ADE-266 (PM 12:04 a, b): «Повторить» prepares the package again
+      // with the same launch; a version the dialogue does not support has
+      // nothing to retry.
+      retry:
+        refusal.reason === "package_unavailable"
+          ? () => {
+              if (launch.op === "agent.start") {
+                mutateRole(launch.op, launch.args);
+              } else {
+                mutateRole(launch.op, launch.args);
+              }
+            }
+          : undefined,
       run: () => {
         if (launch.op === "agent.start") {
           mutateRole(launch.op, { ...launch.args, managed: false });

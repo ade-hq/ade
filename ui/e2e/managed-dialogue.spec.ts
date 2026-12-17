@@ -463,7 +463,19 @@ for (const locale of ["ru", "en"] as const) {
       ).toBeEnabled();
       await fetchFailed.scrollIntoViewIfNeeded();
       await capture("fetch-failed");
-      await start.click();
+      // ADE-266 (PM 12:04 a): while the copy is not ready, the role's
+      // «Запустить» starts the agent in the terminal; the notice retries.
+      await expect(start).toHaveAccessibleDescription(
+        locale === "ru"
+          ? "Копия Claude Code для диалога не готова: агент запустится в терминале."
+          : "The Claude Code copy for Dialogue is not ready, so the agent starts in the terminal.",
+      );
+      await fetchFailed
+        .getByRole("button", {
+          name: locale === "ru" ? "Повторить" : "Retry",
+          exact: true,
+        })
+        .click();
       await expect(preparing).toBeVisible();
       await expect.poll(relaunches).toHaveLength(2);
       await refuse("client_version");

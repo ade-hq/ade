@@ -1058,6 +1058,20 @@ export const en = {
           "adehq could not download or verify its copy of Claude Code.",
         runInTerminal: "Run in terminal",
         newInTerminal: "Start a new terminal session",
+        // ADE-266 (PM 12:04 a, b): why the copy is not ready, and what next.
+        fetchFailedBecause: (cause: string) =>
+          `adehq could not download or verify its copy of Claude Code: ${cause}.`,
+        fetchCause: {
+          network: "no network, or the server did not answer",
+          disk: "not enough disk space",
+          storage: "could not write to the disk",
+          check: "the copy failed its check",
+          busy: "the copy is already being prepared",
+          start: "the copy did not start",
+        },
+        prepareAgain: "Retry",
+        startsInTerminal:
+          "The Claude Code copy for Dialogue is not ready, so the agent starts in the terminal.",
         label: "Message to agent",
         send: "Send",
         retry: "Retry send",
