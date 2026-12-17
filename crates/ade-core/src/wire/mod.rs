@@ -27,6 +27,7 @@ pub mod meetings;
 pub mod projects;
 pub mod remote;
 pub mod requests;
+pub mod search;
 pub mod session;
 pub mod settings;
 pub mod sprints;

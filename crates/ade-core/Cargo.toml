@@ -72,6 +72,9 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 # The LAN listener (core IPC 4.7) and the test loopback carrier need the synchronous handshake and
 # plain WebSockets.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# `search.query` folds the query and stored text to NFKC (docs/contracts/search.md); Boon's idna
+# already builds this crate.
+unicode-normalization = "0.1"
 # config.toml's relay_url and app_url (core IPC §4.8) are checked as origins.
 url = "2.5"
 uuid = { version = "1", features = ["v7", "serde"] }

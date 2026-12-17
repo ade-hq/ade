@@ -23,6 +23,7 @@ mod handovers;
 mod moves;
 mod operations;
 mod restoration;
+pub(crate) mod search;
 mod sprints;
 pub mod tasks;
 mod usage;

@@ -4802,6 +4802,9 @@ export const en = {
       app: "App",
       commands: "Commands",
       agents: "Agents",
+      tasks: "Tasks",
+      mail: "Mail",
+      found: "Tasks and mail",
       projects: "Projects",
       sections: "Sections",
       settings: "Settings",
@@ -4818,6 +4821,8 @@ export const en = {
       commands: "Commands",
       projects: "Projects",
       agents: "Agents",
+      tasks: "Tasks",
+      mail: "Mail",
     },
     placeholder: "Project, agent or command",
     hint: "Type the name of a project, agent, command or setting.",
@@ -4845,6 +4850,9 @@ export const en = {
         effort ? `Now ${model}, ${effort}` : `Now ${model}`,
       account: (label: string) => `Now “${label}”`,
       terminal: (state: string) => `Terminal · ${state}`,
+      task: (key: string, state: string) => `${key} · ${state}`,
+      mail: (kind: string, from: string | null) =>
+        from ? `${kind} · ${from}` : kind,
     },
     reasons: {
       running: "The agent is already running.",
@@ -4855,6 +4863,10 @@ export const en = {
       notReady: "The project's folder is not available.",
       noRecent: "Nothing recent yet.",
       checkingClient: "Checking that the client is installed.",
+      foundOffline: "No connection to adehq.",
+      foundUnsupported:
+        "This version of adehq on the computer does not search tasks and mail.",
+      foundFailed: "adehq did not answer the search. Try again.",
     },
     labels: {
       settingsPage: (page: string) => `Settings › ${page}`,
@@ -4875,6 +4887,7 @@ export const en = {
       accountAdd: "Add an account…",
       notices: "Notifications",
       clearRecent: "Clear recent",
+      foundOff: "Tasks and mail are not searched now",
     },
     keywords: {
       project: ["project", "open"],
@@ -4892,6 +4905,19 @@ export const en = {
       dialogue: ["dialogue", "chat", "messages"],
       settings: ["settings", "preferences", "options"],
       notices: ["notifications", "alerts"],
+      task: ["task"],
+      mail: ["mail", "message"],
+    },
+    taskStates: {
+      open: "open",
+      closed: "closed",
+      archived: "archived",
+    },
+    mailKinds: {
+      note: "Message",
+      question: "Question",
+      answer: "Answer",
+      notice: "Notice",
     },
   },
 };

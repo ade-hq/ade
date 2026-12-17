@@ -4817,6 +4817,9 @@ export const ru: typeof en = {
       app: "Приложение",
       commands: "Команды",
       agents: "Агенты",
+      tasks: "Задачи",
+      mail: "Почта",
+      found: "Задачи и почта",
       projects: "Проекты",
       sections: "Разделы",
       settings: "Настройки",
@@ -4833,6 +4836,8 @@ export const ru: typeof en = {
       commands: "Команды",
       projects: "Проекты",
       agents: "Агенты",
+      tasks: "Задачи",
+      mail: "Почта",
     },
     placeholder: "Проект, агент или команда",
     hint: "Введите название проекта, агента, команды или настройки.",
@@ -4862,6 +4867,9 @@ export const ru: typeof en = {
           : `Сейчас ${model}`,
       account: (label: string) => `Сейчас «${label}»`,
       terminal: (state: string) => `Терминал · ${state}`,
+      task: (key: string, state: string) => `${key} · ${state}`,
+      mail: (kind: string, from: string | null) =>
+        from ? `${kind} · ${from}` : kind,
     },
     reasons: {
       running: "Агент уже работает.",
@@ -4872,6 +4880,10 @@ export const ru: typeof en = {
       notReady: "Папка проекта недоступна.",
       noRecent: "Недавних пока нет.",
       checkingClient: "Проверяю, установлен ли клиент.",
+      foundOffline: "Нет связи с adehq.",
+      foundUnsupported:
+        "Эта версия adehq на компьютере не ищет задачи и почту.",
+      foundFailed: "adehq не ответил на поиск. Попробуйте ещё раз.",
     },
     labels: {
       settingsPage: (page: string) => `Настройки › ${page}`,
@@ -4892,6 +4904,7 @@ export const ru: typeof en = {
       accountAdd: "Добавить аккаунт…",
       notices: "Уведомления",
       clearRecent: "Очистить недавние",
+      foundOff: "Задачи и почта сейчас не ищутся",
     },
     keywords: {
       project: ["проект", "открыть"],
@@ -4909,6 +4922,19 @@ export const ru: typeof en = {
       dialogue: ["диалог", "чат", "сообщения"],
       settings: ["настройки", "параметры", "опции"],
       notices: ["уведомления", "оповещения"],
+      task: ["задача"],
+      mail: ["почта", "письмо", "сообщение"],
+    },
+    taskStates: {
+      open: "открыта",
+      closed: "закрыта",
+      archived: "в архиве",
+    },
+    mailKinds: {
+      note: "Сообщение",
+      question: "Вопрос",
+      answer: "Ответ",
+      notice: "Уведомление",
     },
   },
 };

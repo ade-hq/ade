@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/search.schema.json",
+  "title": "Search across projects",
+  "$defs": {
+    "query_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "search.query"
+        },
+        "args": {
+          "$ref": "#/$defs/query_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "query_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/query_result"
+        }
+      }
+    },
+    "kind": {
+      "enum": ["project", "role", "task", "mail"]
+    },
+    "query_args": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "\\S"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/kind"
+          },
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true
+        },
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      },
+      "required": ["text"],
+      "additionalProperties": false
+    },
+    "hit": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "detail": {
+          "type": ["string", "null"]
+        },
+        "state": {
+          "type": ["string", "null"]
+        },
+        "task_id": {
+          "type": ["string", "null"]
+        },
+        "task_key": {
+          "type": ["string", "null"]
+        },
+        "role_id": {
+          "type": ["string", "null"]
+        },
+        "matched": {
+          "enum": ["key", "title", "body"]
+        },
+        "at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "kind",
+        "project_id",
+        "id",
+        "title",
+        "detail",
+        "state",
+        "task_id",
+        "task_key",
+        "role_id",
+        "matched",
+        "at"
+      ]
+    },
+    "skipped": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "reason": {
+          "enum": ["feature", "grant"]
+        }
+      },
+      "required": ["kind", "reason"]
+    },
+    "query_result": {
+      "type": "object",
+      "properties": {
+        "hits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hit"
+          }
+        },
+        "truncated": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/kind"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/skipped"
+          }
+        }
+      },
+      "required": ["hits", "truncated", "skipped"]
+    }
+  }
+}
