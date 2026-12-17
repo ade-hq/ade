@@ -3332,7 +3332,8 @@ export const en = {
     availableVram: (value: string) => `Available GPU memory · ${value}`,
     memoryHint:
       "Estimates use a 4,096-token context and compare RAM and GPU memory separately.",
-    memoryNeed: (value: string) => `About ${value} RAM or GPU memory`,
+    memoryNeed: (ram: string, vram: string) =>
+      `About ${ram} of RAM or ${vram} of GPU memory`,
     fit: {
       unknown: "Fit unknown",
       fits: "Fits",

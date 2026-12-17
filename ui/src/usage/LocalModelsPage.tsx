@@ -630,7 +630,10 @@ export function LocalModelsPage(props: { title: string }) {
             <p class="local-models-metadata">
               <strong data-memory-fit={model.fit}>{text.fit[model.fit]}</strong>
               <span class="muted">
-                {text.memoryNeed(decimalSize(model.memory_bytes))}
+                {text.memoryNeed(
+                  decimalSize(model.memory_bytes),
+                  vramSize(model.memory_bytes),
+                )}
               </span>
             </p>
           </div>

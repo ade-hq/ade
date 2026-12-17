@@ -3349,7 +3349,8 @@ export const ru: typeof en = {
     availableVram: (value: string) => `Свободно видеопамяти · ${value}`,
     memoryHint:
       "Оценка для контекста в 4 096 токенов. ОЗУ и видеопамять учитываются по отдельности.",
-    memoryNeed: (value: string) => `Около ${value} ОЗУ или видеопамяти`,
+    memoryNeed: (ram: string, vram: string) =>
+      `Около ${ram} ОЗУ или ${vram} видеопамяти`,
     fit: {
       unknown: "Совместимость неизвестна",
       fits: "Подойдёт",
