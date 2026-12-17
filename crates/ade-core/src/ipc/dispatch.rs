@@ -723,9 +723,6 @@ impl Service {
             | Request::MeetingGet(_)
             | Request::MeetingCancel(_)
             | Request::MeetingDelete(_)
-            | Request::AccountImportPreview(_)
-            | Request::AccountImportConfirm(_)
-            | Request::AccountImportCancel(_)
             | Request::MeetingEdit(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
                 close_behavior: call
