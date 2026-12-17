@@ -38,14 +38,32 @@ pub(super) fn launch_mode(
     if client != AccountClient::ClaudeCode || row.generation == 0 {
         return Ok(false);
     }
-    Ok(service
-        .store_handle()
-        .ok_or_else(internal)?
-        .lock()
-        .expect("store poisoned")
-        .claude_generation(&row.id, row.generation)
+    let store = service.store_handle().ok_or_else(internal)?;
+    inherited_mode(
+        &store.lock().expect("store poisoned"),
+        &row.id,
+        row.generation,
+    )
+}
+
+pub(super) fn inherited_mode(store: &Store, terminal: &str, generation: u64) -> Result<bool> {
+    Ok(store
+        .claude_generation(terminal, generation)
         .map_err(super::store_failure)?
         .is_some_and(|old| old.binding.notes.contains(&AdapterNote::ManagedDialogue)))
+}
+
+pub(super) fn prepare_inherited(
+    service: &Service,
+    store: &Mutex<Store>,
+    terminal: &str,
+    generation: u64,
+) -> Result<()> {
+    let managed = inherited_mode(&store.lock().expect("store poisoned"), terminal, generation)?;
+    if managed {
+        crate::claude::managed_package::prepare(service)?;
+    }
+    Ok(())
 }
 
 pub(super) fn check_launch_client(client: AccountClient, replay: bool) -> Result<()> {

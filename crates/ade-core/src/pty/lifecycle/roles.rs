@@ -11,7 +11,7 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
-    claude::{LaunchAccount, LaunchRequest, Transcript},
+    claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     projects::sandbox,
     store::ProjectRecord,
     supervisor::timestamp,
@@ -271,6 +271,33 @@ impl Manager {
             let task = crate::tasks::chain::find(&store, caller, "agent.start", &task.task_id)?;
             if task.summary.project_id != args.project_id {
                 return Err(crate::tasks::denied(caller, "agent.start", "outside_scope"));
+            }
+        }
+        if args.client == AccountClient::ClaudeCode && args.managed != Some(false) {
+            let prepare = {
+                let store = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*store)? {
+                    return Ok(result);
+                }
+                let project = role_project_record(&store, &args.project_id)?;
+                if project.origin == ProjectOrigin::Sandbox {
+                    false
+                } else if args.managed == Some(true) {
+                    true
+                } else {
+                    let existing = store
+                        .roles(Some(&args.project_id), false)
+                        .map_err(store_failure)?
+                        .into_iter()
+                        .find(|role| role.key == args.role.key && role.terminal_id.is_some());
+                    existing
+                        .map(|role| inherited_managed(&store, &role))
+                        .transpose()?
+                        .unwrap_or(false)
+                }
+            };
+            if prepare {
+                managed_package::prepare(service)?;
             }
         }
         let operations = self.project_role_operations(&args.project_id);
@@ -583,7 +610,40 @@ impl Manager {
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
         }
-        let project = role_project(store, &args.role_id)?;
+        let (project, prepare) = {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let role = live_role(&store, &args.role_id)?;
+            let client = args
+                .client
+                .or_else(|| {
+                    role.session
+                        .as_ref()
+                        .filter(|_| args.session == AdapterSessionMode::Resume)
+                        .map(|session| session.client)
+                })
+                .unwrap_or(role.client);
+            let prepare = client == AccountClient::ClaudeCode
+                && args.managed != Some(false)
+                && role_project_record(&store, &role.project_id)?.origin != ProjectOrigin::Sandbox
+                && (args.managed == Some(true) || inherited_managed(&store, &role)?);
+            if prepare {
+                crate::ipc::control::grants::check_role_mutation(
+                    &store,
+                    &receipt.request.principal,
+                    "agent.relaunch",
+                    &args.role_id,
+                )?;
+                let row = role_terminal(&store, &role)?;
+                expect_generation(row.generation, Some(args.expect_generation))?;
+            }
+            (role.project_id, prepare)
+        };
+        if prepare {
+            managed_package::prepare(service)?;
+        }
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
         let store_handle = store;
@@ -1679,6 +1739,11 @@ pub(super) fn role_terminal(store: &Store, role: &AdapterRole) -> Result<Termina
     let row = terminal(store, role.terminal_id.as_deref().ok_or_else(internal)?)?;
     ensure_open(&row)?;
     Ok(row)
+}
+
+fn inherited_managed(store: &Store, role: &AdapterRole) -> Result<bool> {
+    let row = role_terminal(store, role)?;
+    super::super::managed::inherited_mode(store, &row.id, row.generation)
 }
 
 fn new_tab(

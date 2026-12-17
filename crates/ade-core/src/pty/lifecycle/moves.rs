@@ -28,7 +28,9 @@ use crate::{
             AccountMoveSkip, LimitSource, MoveArgs, MoveLoss, MoveOutcome, MoveResult, MoveSignal,
             MoveSkipReason, MoveState, MoveTrigger, parse_limit_timestamp,
         },
-        agents::{AdapterLimitKind, AdapterSessionMode, AdapterState, AdapterVerification},
+        agents::{
+            AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
+        },
         projects::ProjectOrigin,
         terminals::Survivors,
     },
@@ -667,6 +669,15 @@ impl Manager {
             && let Some(target) = &target
         {
             check_history(target)?;
+        }
+        if target.is_some()
+            && role.client == AccountClient::ClaudeCode
+            && adapter
+                .binding
+                .notes
+                .contains(&AdapterNote::ManagedDialogue)
+        {
+            crate::claude::managed_package::prepare(service)?;
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| internal())?;
         let operations = self.project_role_operations(&project.id);

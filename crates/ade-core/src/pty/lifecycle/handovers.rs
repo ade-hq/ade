@@ -829,6 +829,14 @@ impl Flow<'_> {
 
     fn start(&mut self, confirmed: bool) -> Result<JsonObject> {
         crate::projects::create::fault::point("handover_before_spawn_fence");
+        if self.row.request.to.client == crate::wire::agents::AccountClient::ClaudeCode {
+            crate::pty::managed::prepare_inherited(
+                self.service,
+                self.store,
+                &self.row.terminal_id,
+                self.row.from_generation,
+            )?;
+        }
         let project = self
             .receipt
             .request

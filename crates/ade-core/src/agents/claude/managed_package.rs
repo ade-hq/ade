@@ -29,18 +29,36 @@ fn pin() -> Option<NpmPackage<'static>> {
     })
 }
 
+/// Called before taking project role and repository locks.
+pub(crate) fn prepare(service: &Service) -> Result<(), Error<ErrorCode>> {
+    let pin = pin().ok_or_else(|| package_error(Failure::Unqualified))?;
+    let runtime = service
+        .runtime_handle
+        .get()
+        .ok_or_else(|| package_error(Failure::Download))?;
+    let store = Store::new(&service.platform);
+    #[cfg(feature = "test-loopback")]
+    if let Some(registry) = service.claude_test_registry.get() {
+        return store
+            .ensure_npm_from(runtime, &pin, registry)
+            .map(|_| ())
+            .map_err(package_error);
+    }
+    store
+        .ensure_npm(runtime, &pin)
+        .map(|_| ())
+        .map_err(package_error)
+}
+
+/// Launch planning can hold project locks, so this only uses a cached package.
 pub(super) fn launch_program(
     service: &Service,
     cwd: &Path,
     env: &Environment,
 ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
     let pin = pin().ok_or_else(|| package_error(Failure::Unqualified))?;
-    let runtime = service
-        .runtime_handle
-        .get()
-        .ok_or_else(|| package_error(Failure::Download))?;
     let program = Store::new(&service.platform)
-        .ensure_npm(runtime, &pin)
+        .cached_npm(&pin)
         .map_err(package_error)?;
     let version = detect_version(&service.platform, &program, cwd, env);
     if version
@@ -65,7 +83,10 @@ fn package_error(failure: Failure) -> Error<ErrorCode> {
     error(
         ErrorCode::Unavailable,
         "Could not prepare the managed Claude Code package",
-        matches!(failure, Failure::Busy | Failure::Download),
+        matches!(
+            failure,
+            Failure::Busy | Failure::Download | Failure::PackageMissing
+        ),
         json!({"what": "managed_dialogue", "reason": "package_unavailable", "failure": failure}),
     )
 }

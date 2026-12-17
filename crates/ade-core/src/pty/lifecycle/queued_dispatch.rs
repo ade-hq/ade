@@ -70,7 +70,7 @@ impl Manager {
         shared: &SharedStore,
         entry: &QueuedDispatch,
     ) -> Result<()> {
-        let project_id = {
+        let (project_id, managed) = {
             let store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(&store, &role)?;
@@ -86,8 +86,13 @@ impl Manager {
             }) {
                 return Ok(());
             }
-            role.project_id
+            let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
+                && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
+            (role.project_id, managed)
         };
+        if managed {
+            crate::claude::managed_package::prepare(service)?;
+        }
         let operations = self.project_role_operations(&project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;

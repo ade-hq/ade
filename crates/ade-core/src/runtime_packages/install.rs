@@ -216,7 +216,7 @@ pub(super) fn stage_package(
 #[derive(Clone, Copy)]
 pub(super) enum Transport {
     Https,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-loopback"))]
     LoopbackFixture,
 }
 
@@ -227,7 +227,7 @@ pub(super) fn download_transport(url: &url::Url) -> Option<Transport> {
     if url.scheme() == "https" && url.has_host() {
         return Some(Transport::Https);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-loopback"))]
     if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
         return Some(Transport::LoopbackFixture);
     }
