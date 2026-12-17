@@ -570,7 +570,7 @@ export function HandoverPanel(props: {
           <Show when={!props.sandbox}>
             <div class="handover-model">
               <ModelPicker
-                options={modelOptions()}
+                live={modelOptions}
                 model={model()}
                 effort={effort()}
                 popupAside

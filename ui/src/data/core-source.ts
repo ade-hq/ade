@@ -421,7 +421,16 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await perform("account.remove", { account_id: accountId }, track);
     },
     resolve: (args) => live().request("account.resolve", args),
-    modelOptions: (args) => live().request("account.model_options", args),
+    async modelOptions(args) {
+      const core = live();
+      if (!core.welcome.features.includes("account_model_catalog")) {
+        return { default_model: null, models: [], efforts: [] };
+      }
+      return core.request("account.model_options", args);
+    },
+    async refreshModelOptions(args) {
+      return live().request("account.model_options_refresh", args);
+    },
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
     getProject: (projectId) =>

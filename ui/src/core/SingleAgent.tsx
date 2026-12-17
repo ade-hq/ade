@@ -565,7 +565,7 @@ export function StartForm(props: {
                     />
                   </div>
                   <ModelPicker
-                    options={options()}
+                    live={options}
                     model={model()}
                     effort={effort()}
                     onModel={(value) => {

@@ -615,7 +615,7 @@ function handoverBridge({
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts"],
+                features: ["agents", "accounts", "account_model_catalog"],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -721,6 +721,17 @@ function handoverBridge({
                         },
                       ],
                   efforts: ["low", "medium", "high", "xhigh", "max"],
+                  catalog: {
+                    account_id: frame.args.account_id ?? null,
+                    account_kind: "subscription",
+                    source: codex ? "vendor_cache" : "ade_builtin",
+                    fetched_at: null,
+                    stale_at: null,
+                    published_on: codex ? null : "2026-12-17",
+                    refreshable: false,
+                    status: codex ? "stale" : "ready",
+                    error: null,
+                  },
                 });
                 break;
               }

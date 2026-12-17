@@ -13,6 +13,7 @@ import type { Common_account_model_options_result } from "../ipc/wire.generated"
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { modelName } from "./model-name";
+import "./model-picker.css";
 
 const text = strings.modelPicker;
 const other = "other";
@@ -31,6 +32,8 @@ export function createModelOptions(
 ) {
   const [options, setOptions] =
     createSignal<Common_account_model_options_result>();
+  const [refreshing, setRefreshing] = createSignal(false);
+  const [refreshNotice, setRefreshNotice] = createSignal("");
   const selection = createMemo(scope, {
     equals: (previous, next) =>
       previous?.client === next?.client &&
@@ -38,24 +41,103 @@ export function createModelOptions(
       previous?.project_id === next?.project_id &&
       previous?.role_id === next?.role_id,
   });
+  let picker: { open: () => void; refresh: () => void } | undefined;
   createEffect(
     () => ({ actions: actions(), scope: selection() }),
     ({ actions, scope }) => {
       setOptions(undefined);
+      setRefreshing(false);
+      setRefreshNotice("");
       if (!actions || !scope) return;
       let current = true;
-      void actions.modelOptions(scope).then(
-        (result) => {
-          if (current) setOptions(result);
+      let reading = false;
+      let opened = false;
+      let busy = false;
+
+      const refresh = async (mode: "if_stale" | "force") => {
+        const catalog = options()?.catalog;
+        const id = catalog?.account_id;
+        if (!current || busy || !id || !catalog.refreshable) return;
+        busy = true;
+        setRefreshNotice("");
+        setRefreshing(true);
+        try {
+          const result = await actions.refreshModelOptions({
+            client: scope.client,
+            account_id: id,
+            mode,
+          });
+          if (current && result.catalog.account_id === id) {
+            setOptions(result);
+            if (result.refresh_throttled && mode === "force") {
+              setRefreshNotice(text.tryLater);
+            } else if (result.catalog.status === "ready") {
+              setRefreshNotice(text.refreshed);
+            } else if (result.catalog.status !== "offline") {
+              setRefreshNotice(text.refreshFailed);
+            }
+          }
+        } catch {
+          if (current) setRefreshNotice(text.refreshFailed);
+        } finally {
+          busy = false;
+          if (current) setRefreshing(false);
+        }
+      };
+
+      const read = async () => {
+        if (reading || busy) return;
+        reading = true;
+        try {
+          const result = await actions.modelOptions(scope);
+          if (!current) return;
+          setOptions(result);
+          if (
+            opened &&
+            (result.catalog?.status === "stale" ||
+              result.catalog?.status === "offline" ||
+              result.catalog?.status === "unavailable")
+          ) {
+            void refresh("if_stale");
+          }
+        } catch {
+          // A disconnected core leaves Default and custom model entry usable.
+        } finally {
+          reading = false;
+          opened = false;
+        }
+      };
+      picker = {
+        open: () => {
+          opened = true;
+          void read();
         },
-        () => {},
-      );
+        refresh: () => void refresh("force"),
+      };
+      void read();
       return () => {
         current = false;
+        picker = undefined;
       };
     },
   );
-  return options;
+  return {
+    options,
+    refreshing,
+    refreshNotice,
+    open: () => picker?.open(),
+    refresh: () => picker?.refresh(),
+  };
+}
+
+function catalogTime(value: string) {
+  const date = new Date(value);
+  const today = new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  return new Intl.DateTimeFormat(strings.locale, {
+    timeStyle: "short",
+    ...(sameDay ? {} : { dateStyle: "short" }),
+  }).format(date);
 }
 
 /** The team concept already provides its own demo model inventory. */
@@ -90,6 +172,7 @@ export function ModelPicker(props: {
   modelName?: string;
   effortName?: string;
   describedBy?: string;
+  live?: ReturnType<typeof createModelOptions>;
   popupAside?: boolean;
   onCustom?: (custom: boolean) => void;
 }) {
@@ -98,8 +181,63 @@ export function ModelPicker(props: {
   const effortId = createUniqueId();
   const [editing, setEditing] = createSignal(false);
   let input: HTMLInputElement | undefined;
-  const models = () => props.options?.models ?? [];
-  const defaultModel = () => props.options?.default_model;
+  const options = () => props.live?.options() ?? props.options;
+  const models = () => options()?.models ?? [];
+  const defaultModel = () => options()?.default_model;
+  const catalog = () => options()?.catalog;
+  const catalogLabel = () => {
+    const list = catalog();
+    if (!list) return "";
+    if (list.published_on) {
+      const date = new Date(list.published_on + "T00:00:00Z");
+      return text.builtIn(
+        new Intl.DateTimeFormat(strings.locale, {
+          dateStyle: "short",
+          timeZone: "UTC",
+        }).format(date),
+      );
+    }
+    if (list.fetched_at) return text.listAsOf(catalogTime(list.fetched_at));
+    if (list.source === "configured") return text.configured;
+    if (list.source === "vendor_cache") return text.cached;
+    return text.unavailable;
+  };
+  const footer = () => (
+    <div class="model-catalog-footer">
+      <div class="model-catalog-status">
+        <span role="status">{catalogLabel()}</span>
+        <Show when={catalog()?.refreshable && props.live}>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            class="model-catalog-refresh"
+            aria-disabled={
+              props.live?.refreshing() || props.disabled ? "true" : undefined
+            }
+            onClick={() => {
+              if (!props.disabled) props.live?.refresh();
+            }}
+          >
+            {props.live?.refreshing() ? text.refreshing : text.refresh}
+          </button>
+        </Show>
+      </div>
+      <div role="status">
+        <Show when={catalog()?.status === "offline"}>
+          <div>{text.offline}</div>
+        </Show>
+        <Show
+          when={
+            options()?.refresh_throttled &&
+            props.live?.refreshNotice() === text.tryLater
+          }
+        >
+          <div>{text.tryLater}</div>
+        </Show>
+        <span class="visually-hidden">{props.live?.refreshNotice()}</span>
+      </div>
+    </div>
+  );
   const defaultPrice = createMemo(
     () =>
       models().find((model) => model.id === defaultModel())
@@ -107,23 +245,27 @@ export function ModelPicker(props: {
   );
   const priceHint = (id: string, price: number | null) => {
     const baseline = defaultPrice();
-    if (id === defaultModel() || price === null || baseline === null) return;
+    if (price === null) return;
+    const kind = catalog()?.account_kind;
+    if (kind === "api_key" || kind === "prepaid") {
+      return text.outputRate(price / 1_000_000);
+    }
+    if (kind !== "subscription" || id === defaultModel() || baseline === null)
+      return;
     if (price === baseline) return text.samePrice;
     if (price === 0) return text.free;
     if (baseline === 0) return text.paid;
     const factor = Math.max(price, baseline) / Math.min(price, baseline);
     return text.priceDifference(price > baseline, factor);
   };
-  const priceTitle = (price: number | null) =>
-    price === null ? undefined : text.outputRate(price / 1_000_000);
   const current = () => models().find((item) => item.id === props.model);
   const selection = () =>
     editing() ? other : props.model ? listed(props.model) : "";
   const efforts = () => {
-    const selected = props.model || props.options?.default_model;
+    const selected = props.model || defaultModel();
     return (
       models().find((item) => item.id === selected)?.efforts ??
-      props.options?.efforts ??
+      options()?.efforts ??
       []
     );
   };
@@ -149,22 +291,23 @@ export function ModelPicker(props: {
           id={modelId}
           label={text.model}
           describedBy={props.describedBy}
-          popupAside={props.popupAside}
+          popupAside={props.popupAside && !props.live}
+          onOpen={props.live?.open}
+          footer={props.live ? () => catalog() && footer() : undefined}
           value={selection()}
           options={[
             {
               value: "",
-              label: props.options?.default_model
-                ? text.namedDefault(modelName(props.options.default_model))
+              label: defaultModel()
+                ? text.namedDefault(modelName(defaultModel() ?? ""))
                 : text.default,
-              title: priceTitle(defaultPrice()),
+              hint: priceHint(defaultModel() ?? "", defaultPrice()),
               description: defaultModel() ?? undefined,
             },
             ...models().map((model) => ({
               value: listed(model.id),
-              label: modelName(model.id),
+              label: model.display_name ?? modelName(model.id),
               hint: priceHint(model.id, model.output_micros_per_mtok),
-              title: priceTitle(model.output_micros_per_mtok),
               description: model.id,
             })),
             ...(props.model && !editing() && !current()
