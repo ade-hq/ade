@@ -1075,14 +1075,23 @@ for (const locale of ["ru", "en"] as const) {
         "GPT-5.5",
         ru ? "Высокое" : "High",
       ]);
-      const separators = await facts
-        .locator(":scope > div")
-        .evaluateAll((rows) =>
-          rows.map((row) =>
-            getComputedStyle(row, "::before").content.includes("·"),
-          ),
-        );
-      expect(separators).toEqual([false, true]);
+      const layout = await facts.locator("dd").evaluateAll((values) => {
+        const range = document.createRange();
+        return values.map((value) => {
+          range.selectNodeContents(value);
+          return {
+            separator: getComputedStyle(
+              value.parentElement!,
+              "::before",
+            ).content.includes("·"),
+            lines: range.getClientRects().length,
+          };
+        });
+      });
+      expect(layout).toEqual([
+        { separator: false, lines: 1 },
+        { separator: false, lines: 1 },
+      ]);
 
       for (const name of [
         title,

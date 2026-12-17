@@ -162,7 +162,13 @@ export function Dropdown<T extends string>(props: {
     setActive(usable(at) ? at : first());
     setOpen(true);
     props.onOpen?.();
-    requestAnimationFrame(() => reveal(active()));
+    requestAnimationFrame(() => {
+      if (!open()) return;
+      reveal(active());
+      // Opening moves the catalogue footer out of the form's layout.
+      // Measure the field again after that layout and the initial scroll.
+      if (props.footer) position();
+    });
   };
   const close = (focus = true) => {
     if (!open()) return;

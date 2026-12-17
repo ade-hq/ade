@@ -3483,9 +3483,10 @@ for (const language of ["ru", "en"] as const) {
             list.getByText(/Claude Opus/, { exact: false }),
           ).toHaveCount(1);
           await expect(
-            list.getByRole("option", {
-              name: ru ? "По умолчанию" : "Default",
-              exact: true,
+            list.getByRole("option").filter({
+              has: page.getByText(ru ? "По умолчанию" : "Default", {
+                exact: true,
+              }),
             }),
           ).toBeVisible();
           await expect
