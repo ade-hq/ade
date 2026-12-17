@@ -84,6 +84,7 @@ function StoppedLine(props: {
   expanded: boolean;
   disabled: boolean;
   onToggle: () => void;
+  buttonRef: (element: HTMLButtonElement) => void;
 }) {
   return (
     <div class="stopped-role">
@@ -91,10 +92,17 @@ function StoppedLine(props: {
       <button
         type="button"
         class="quiet"
+        ref={(element) => props.buttonRef(element)}
         aria-expanded={props.expanded ? "true" : "false"}
         aria-controls={props.transcript}
         disabled={props.disabled}
         onClick={() => props.onToggle()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !props.expanded) return;
+          event.preventDefault();
+          event.stopPropagation();
+          props.onToggle();
+        }}
       >
         {props.expanded ? text.transcript.hide : text.transcript.show}
       </button>
@@ -662,10 +670,19 @@ export function ProjectTerminals(props: {
       dialogueRegion?.querySelector<HTMLElement>('[role="log"]')?.focus(),
     );
   };
-  // ADE-279: the stopped generation whose transcript is open; another stop or
-  // another tab closes it.
+  // ADE-279: the stopped generation whose transcript is open. Another stop,
+  // another tab or leaving «Терминалы» closes it, so a return finds it shut.
   const transcriptId = createUniqueId();
+  let transcriptButton: HTMLButtonElement | undefined;
   const [transcriptFor, setTranscriptFor] = createSignal<string>();
+  let visited: string | undefined;
+  createEffect(
+    () => (props.open ? terminal()?.id : undefined),
+    (current) => {
+      if (current !== visited) setTranscriptFor(undefined);
+      visited = current;
+    },
+  );
   const transcriptOpen = () => {
     const key = stoppedKey();
     return key !== undefined && transcriptFor() === key;
@@ -673,6 +690,14 @@ export function ProjectTerminals(props: {
   const transcriptShown = () => props.open && transcriptOpen() && client();
   const toggleTranscript = () =>
     setTranscriptFor(transcriptOpen() ? undefined : stoppedKey());
+  /** Esc in the drawer closes it and gives the focus back to its button. */
+  const closeTranscript = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !transcriptOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setTranscriptFor(undefined);
+    transcriptButton?.focus();
+  };
   const stoppedLine = () => (
     <Show when={!managed() && stoppedRole() ? terminal() : undefined}>
       {(current) => (
@@ -682,6 +707,7 @@ export function ProjectTerminals(props: {
           expanded={transcriptOpen()}
           disabled={!client()}
           onToggle={toggleTranscript}
+          buttonRef={(element) => (transcriptButton = element)}
         />
       )}
     </Show>
@@ -989,17 +1015,20 @@ export function ProjectTerminals(props: {
           data-ended={stoppedRole() ? "" : undefined}
           data-transcript={transcriptShown() ? "" : undefined}
         >
-          {/* ADE-279: a stopped role's transcript, a drawer over the role. */}
+          {/* ADE-279: a stopped role's transcript, a drawer over the role;
+              what it covers leaves the keyboard's way while it is open. */}
           <Show when={transcriptShown()} keyed>
             {(connected) => {
               const ended = terminal()!;
               return (
-                <TerminalTranscript
-                  id={transcriptId}
-                  terminalId={ended.id}
-                  generation={ended.generation}
-                  client={connected}
-                />
+                <div class="transcript-drawer" onKeyDown={closeTranscript}>
+                  <TerminalTranscript
+                    id={transcriptId}
+                    terminalId={ended.id}
+                    generation={ended.generation}
+                    client={connected}
+                  />
+                </div>
               );
             }}
           </Show>
@@ -1064,6 +1093,7 @@ export function ProjectTerminals(props: {
               <div
                 class="role-view-dialogue"
                 hidden={!dialogueShown()}
+                inert={transcriptShown() ? true : undefined}
                 ref={(element) => (dialogueRegion = element)}
               >
                 <DialoguePane

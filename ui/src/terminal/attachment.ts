@@ -64,7 +64,7 @@ export class TerminalAttachment {
   };
 
   constructor(
-    private readonly terminalId: string,
+    readonly terminalId: string,
     private display: TerminalDisplay,
     private readonly status: (state: Status, error?: unknown) => void,
     private readonly mode?: Mode,
