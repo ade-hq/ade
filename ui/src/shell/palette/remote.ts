@@ -1,5 +1,5 @@
-// The palette's tasks and mail from the core (ADE-281 card B): `search.query`
-// across projects, docs/contracts/search.md. The query goes 120 ms after the
+// The palette's tasks, mail and agents from the core (ADE-281 card B):
+// `search.query` across projects, docs/contracts/search.md. The query goes 120 ms after the
 // last keystroke; only the latest query's answer is kept, so a slow answer to
 // an older query never replaces a newer one.
 import { createSignal } from "solid-js";
@@ -17,7 +17,7 @@ export const searchFrom = 2;
 export const searchLimit = 20;
 
 function itemOf(hit: Search_hit): FoundItem | null {
-  if (hit.kind !== "task" && hit.kind !== "mail") return null;
+  if (hit.kind === "project") return null;
   return {
     kind: hit.kind,
     projectId: hit.project_id,
@@ -78,7 +78,7 @@ export function createRemoteSearch(
         .then(() =>
           actions.search({
             text: query,
-            kinds: ["task", "mail"],
+            kinds: ["role", "task", "mail"],
             limit: searchLimit,
           }),
         )
@@ -89,10 +89,14 @@ export function createRemoteSearch(
             const skipped = result.skipped.filter(
               (each) => each.kind === "task" || each.kind === "mail",
             );
+            const more = result.truncated.some(
+              (kind) => kind === "task" || kind === "mail",
+            );
             setFound({
               query,
               status: skipped.length === 2 ? "unsupported" : "ready",
               items: result.hits.flatMap((hit) => itemOf(hit) ?? []),
+              ...(more ? { more: true as const } : {}),
             });
           },
           (error: unknown) => {

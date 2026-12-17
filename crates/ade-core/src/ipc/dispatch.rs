@@ -1047,9 +1047,13 @@ impl Service {
                     task: reach(tasks, "task.list"),
                     mail: reach(tasks, "mail.list"),
                 };
-                let store = self.store_handle().ok_or_else(internal)?;
-                let store = store.lock().expect("store poisoned");
-                object(crate::search::query(&store, &query.args, &access)?)
+                // The store's lock only while the search opens its own read-only connection.
+                let reader = {
+                    let store = self.store_handle().ok_or_else(internal)?;
+                    let store = store.lock().expect("store poisoned");
+                    store.search_reader().map_err(|_| internal())?
+                };
+                object(crate::search::query(&reader, &query.args, &access)?)
             }
             Request::LocalModelsAction(call) => object(self.local_models.action(
                 &tokio::runtime::Handle::current(),

@@ -4867,6 +4867,8 @@ export const en = {
       foundUnsupported:
         "This version of adehq on the computer does not search tasks and mail.",
       foundFailed: "adehq did not answer the search. Try again.",
+      foundMore:
+        "The search reads the newest tasks and mail only: narrow the query to find older ones.",
     },
     labels: {
       settingsPage: (page: string) => `Settings › ${page}`,
@@ -4888,6 +4890,7 @@ export const en = {
       notices: "Notifications",
       clearRecent: "Clear recent",
       foundOff: "Tasks and mail are not searched now",
+      foundMore: "There are more results",
     },
     keywords: {
       project: ["project", "open"],
@@ -4906,7 +4909,7 @@ export const en = {
       settings: ["settings", "preferences", "options"],
       notices: ["notifications", "alerts"],
       task: ["task"],
-      mail: ["mail", "message"],
+      mail: ["mail", "message", "inbox"],
     },
     taskStates: {
       open: "open",
@@ -4918,6 +4921,15 @@ export const en = {
       question: "Question",
       answer: "Answer",
       notice: "Notice",
+    },
+    /** A message outside a task, opened from the palette. */
+    mailView: {
+      from: (sender: string) => `From ${sender}`,
+      reading: "Reading the whole message…",
+      partial: "Only the first line could be read.",
+      openAgent: "Open the agent",
+      openProject: "Open the project",
+      close: "Close",
     },
   },
 };

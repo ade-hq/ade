@@ -179,7 +179,11 @@ export function Palette(props: {
       return;
     }
     if (row.kind === "note") {
-      if (row.state.kind !== "ready") say(row.state.reason);
+      say(
+        row.state.kind === "ready"
+          ? (row.state.detail ?? "")
+          : row.state.reason,
+      );
       return;
     }
     if (!row.id || !row.target) return;

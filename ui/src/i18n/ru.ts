@@ -4884,6 +4884,8 @@ export const ru: typeof en = {
       foundUnsupported:
         "Эта версия adehq на компьютере не ищет задачи и почту.",
       foundFailed: "adehq не ответил на поиск. Попробуйте ещё раз.",
+      foundMore:
+        "Поиск читает только последние задачи и письма: уточните запрос, чтобы найти старые.",
     },
     labels: {
       settingsPage: (page: string) => `Настройки › ${page}`,
@@ -4905,6 +4907,7 @@ export const ru: typeof en = {
       notices: "Уведомления",
       clearRecent: "Очистить недавние",
       foundOff: "Задачи и почта сейчас не ищутся",
+      foundMore: "Есть ещё результаты",
     },
     keywords: {
       project: ["проект", "открыть"],
@@ -4935,6 +4938,14 @@ export const ru: typeof en = {
       question: "Вопрос",
       answer: "Ответ",
       notice: "Уведомление",
+    },
+    mailView: {
+      from: (sender: string) => `От: ${sender}`,
+      reading: "Читаю сообщение целиком…",
+      partial: "Удалось прочитать только первую строку.",
+      openAgent: "Открыть агента",
+      openProject: "Открыть проект",
+      close: "Закрыть",
     },
   },
 };

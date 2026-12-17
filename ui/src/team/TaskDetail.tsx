@@ -331,11 +331,15 @@ function firstAttention(session: TeamSession, task: Task): PartName {
 function TaskParts(props: {
   session: TeamSession;
   task: Task;
+  message?: string;
   onOpenAgent: (agentId: string, opener: string) => void;
 }) {
   const phone = createPhone();
-  // Taken once: a part the owner opened or closed stays so.
-  const first = untrack(() => firstAttention(props.session, props.task));
+  // Taken once: a part the owner opened or closed stays so. A message
+  // opened from a search opens the thread.
+  const first = untrack(() =>
+    props.message ? "messages" : firstAttention(props.session, props.task),
+  );
   const lines = () => partLines(props.session, props.task);
   const log = () => props.task.reviewLog;
   const verdict = () => lastVerdict(log());
@@ -436,7 +440,11 @@ function TaskParts(props: {
           }
           open={first === "messages"}
         >
-          <MessagesBody session={props.session} task={props.task} />
+          <MessagesBody
+            session={props.session}
+            task={props.task}
+            found={props.message}
+          />
         </TaskPart>
       </div>
 
@@ -527,6 +535,7 @@ function TaskParts(props: {
 function TaskBody(props: {
   session: TeamSession;
   task: Task;
+  message?: string;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
@@ -646,6 +655,7 @@ function TaskBody(props: {
           <TaskParts
             session={props.session}
             task={props.task}
+            message={props.message}
             onOpenAgent={props.onOpenAgent}
           />
         </Show>
@@ -657,6 +667,8 @@ function TaskBody(props: {
 export function TaskDetail(props: {
   session: TeamSession;
   taskId: string;
+  /** A message of the task to show, opened from a search. */
+  message?: string;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
@@ -678,6 +690,7 @@ export function TaskDetail(props: {
         <TaskBody
           session={props.session}
           task={task()}
+          message={props.message}
           backLabel={props.backLabel}
           onBack={props.onBack}
           onOpenAgent={props.onOpenAgent}

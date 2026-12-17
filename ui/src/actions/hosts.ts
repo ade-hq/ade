@@ -6,7 +6,14 @@ import { createSignal } from "solid-js";
 import { isRendered } from "../format";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
+import type { FoundItem } from "./context";
 import type { ActionState, RoleActionId } from "./types";
+
+/**
+ * Where the palette hears of a task opened elsewhere (its board, a link), so
+ * «Недавние» keeps it too; unset while no palette listens.
+ */
+export const visits: { task?: (item: FoundItem) => void } = {};
 
 export interface RoleHost {
   /** The header is on screen: its tab or overview is the one shown. */
@@ -21,8 +28,11 @@ export interface ProjectHost {
   visible(): boolean;
   /** The role's row on «Агенты», or a single-agent project's agent on «Обзор». */
   openRole(roleId: string): void;
-  /** The task, by its key, on «Задачи», with Back to the board. */
-  openTask(taskKey: string): void;
+  /**
+   * The task, by its key, on «Задачи», with Back to the board; with a
+   * message, its thread open on that message.
+   */
+  openTask(taskKey: string, messageId?: string): void;
   /** One of the project's role or terminal operations waits for the core. */
   busy(): boolean;
   /**

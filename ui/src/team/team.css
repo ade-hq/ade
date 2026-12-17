@@ -885,6 +885,12 @@
   border-inline-start: 3px solid var(--warn);
 }
 
+/* The message a search opened (ADE-281). */
+.message[data-found] {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--accent);
+}
+
 .answer-form,
 .task-messages .composer {
   margin-block-start: var(--space-2);

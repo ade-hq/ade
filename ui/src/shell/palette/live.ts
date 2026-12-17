@@ -3,12 +3,13 @@
 // to an action's place. Each field is read when the palette asks, so the
 // rows follow the core.
 import { createSignal, onSettled } from "solid-js";
-import type { ActionContext, RoleItem } from "../../actions/context";
+import type { ActionContext, FoundItem, RoleItem } from "../../actions/context";
 import {
   focusWhen,
   projectHosts,
   roleHosts,
   terminalsHosts,
+  visits,
 } from "../../actions/hosts";
 import { readRecent, remember, writeRecent } from "../../actions/recent";
 import type {
@@ -50,6 +51,7 @@ import {
   type StartEntry,
 } from "../../accounts/StartAccounts";
 import { readRegistry } from "../../registry";
+import { foundOf } from "../../actions/registry";
 import { createRemoteSearch } from "./remote";
 import type { WizardNav } from "../../wizard/wizard-nav";
 import { settingsHref, type Sections } from "../section-list";
@@ -196,17 +198,27 @@ export function createPaletteContext(deps: {
   onSettled(() => refresh());
 
   const remote = createRemoteSearch(() => core);
+  /** A message outside a task, shown on its own (review B6). */
+  const [shownMail, setShownMail] = createSignal<FoundItem | null>(null);
 
-  const record = (id: ActionId, target: Target) => {
+  const record = (id: ActionId, target: Target, seen?: FoundItem) => {
+    if (id === "palette.clearRecent") return;
     // A found task or message is named by the query's answer, which is gone
-    // when the palette opens again.
-    if (
-      id === "palette.clearRecent" ||
-      id === "task.open" ||
-      id === "mail.open"
-    )
-      return;
-    const next = remember(recent(), { id, target, at: Date.now() });
+    // when the palette opens again, so «Недавние» keeps a copy of the item.
+    const item =
+      seen ??
+      (target.kind === "task"
+        ? foundOf(ctx, "task", target.taskId)
+        : target.kind === "mail"
+          ? foundOf(ctx, "mail", target.mailId)
+          : undefined);
+    if ((target.kind === "task" || target.kind === "mail") && !item) return;
+    const next = remember(recent(), {
+      id,
+      target,
+      at: Date.now(),
+      ...(item ? { item } : {}),
+    });
     setRecent(next);
     writeRecent(next);
   };
@@ -228,6 +240,34 @@ export function createPaletteContext(deps: {
       id: tab.id,
       title: strings.projectTabs.tabs[tab.titleKey],
     }));
+  };
+
+  /**
+   * The agents the core found for the query that the roster has not given
+   * (review B7): its key matched, or the roles topic has no snapshot yet.
+   */
+  const foundRoles = (local: readonly RoleItem[]): RoleItem[] => {
+    const known = new Set(local.map((role) => role.roleId));
+    return remote.found().items.flatMap((item): RoleItem[] => {
+      const project = projectOf(item.projectId);
+      if (item.kind !== "role" || !project || known.has(item.id)) return [];
+      const waiting = item.state === "never_started";
+      const states: Partial<Record<string, string>> =
+        strings.terminal.role.state;
+      return [
+        {
+          projectId: project.id,
+          roleId: item.id,
+          title: item.title,
+          client: null,
+          state: waiting
+            ? strings.team.roster.live.waiting
+            : (states[item.state ?? ""] ?? strings.terminal.role.state.unknown),
+          ...(waiting ? { waiting: true as const } : {}),
+          sandbox: project.sandbox,
+        },
+      ];
+    });
   };
 
   const coreRoles = (project: Project): RoleItem[] => {
@@ -360,9 +400,11 @@ export function createPaletteContext(deps: {
     });
   };
 
-  const openTask = (projectId: string, taskKey: string) => {
+  const openTask = (projectId: string, taskKey: string, messageId?: string) => {
     openProject(projectId, "tasks");
-    projectHosts.whenShown(projectId, (host) => host.openTask(taskKey));
+    projectHosts.whenShown(projectId, (host) =>
+      host.openTask(taskKey, messageId),
+    );
   };
 
   const terminalsThen = (
@@ -422,9 +464,10 @@ export function createPaletteContext(deps: {
       }));
     },
     get roles() {
-      return projects().flatMap((project) =>
+      const local = projects().flatMap((project) =>
         core ? coreRoles(project) : demoRoles(project),
       );
+      return [...local, ...foundRoles(local)];
     },
     get terminals() {
       if (!core) return [];
@@ -498,6 +541,9 @@ export function createPaletteContext(deps: {
     get found() {
       return remote.found();
     },
+    get kept() {
+      return recent().flatMap((entry) => entry.item ?? []);
+    },
     do: {
       openSection(section) {
         const entry = sections.entries.find((each) => each.id === section);
@@ -541,22 +587,10 @@ export function createPaletteContext(deps: {
       roleAction,
       openTask,
       openMail(item) {
-        if (item.taskKey) {
-          openTask(item.projectId, item.taskKey);
-          return;
-        }
-        const roleId = item.roleId;
-        if (!roleId) {
-          openProject(item.projectId);
-          return;
-        }
-        // A message outside a task: the dialogue of its agent's tab, else
-        // the agent's row.
-        const tab = core
-          ?.terminals(item.projectId)
-          .some((terminal) => terminal.agent?.role_id === roleId);
-        if (tab) ctx.do.openRole(item.projectId, roleId, "dialogue");
-        else ctx.do.openRole(item.projectId, roleId);
+        // In its task's thread; a message outside a task has no thread, so
+        // it shows on its own.
+        if (item.taskKey) openTask(item.projectId, item.taskKey, item.id);
+        else setShownMail(item);
       },
       startRole(projectId, roleId) {
         openProject(projectId);
@@ -626,6 +660,20 @@ export function createPaletteContext(deps: {
       return;
     record("project.open", { kind: "project", projectId });
   };
+  // A task opened on its board or from a link.
+  visits.task = (item) =>
+    record(
+      "task.open",
+      { kind: "task", projectId: item.projectId, taskId: item.id },
+      item,
+    );
 
-  return { ctx, record, recordVisit, refresh, query: remote.ask };
+  return {
+    ctx,
+    record,
+    recordVisit,
+    refresh,
+    query: remote.ask,
+    mail: { shown: shownMail, close: () => setShownMail(null) },
+  };
 }

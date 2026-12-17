@@ -23,6 +23,7 @@ import type {
   Common_ControlUnavailableCause,
   Common_ProjectCreation,
   Common_ProjectCreationRef,
+  Common_TaskMail,
   Common_Terminal,
   Common_Worktree,
   Session_CloseBehavior,
@@ -264,6 +265,8 @@ export interface CoreActions {
   ): Promise<Result<"local_models.action">>;
   /** Tasks, mail, agents and projects across projects (docs/contracts/search.md). */
   search(args: Args<"search.query">): Promise<Result<"search.query">>;
+  /** One message of a team project, by its id; null when it is not there. */
+  mail(projectId: string, id: string): Promise<Common_TaskMail | null>;
   /** The core's state from its subscription, null before the first snapshot. */
   coreState(): CoreState | null;
   retry(): void;

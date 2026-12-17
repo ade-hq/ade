@@ -94,7 +94,7 @@ describe("the palette's search in the core", () => {
     timers.pass(1);
     await settle();
     expect(asked.map((each) => each.args)).toEqual([
-      { text: "лот", kinds: ["task", "mail"], limit: searchLimit },
+      { text: "лот", kinds: ["role", "task", "mail"], limit: searchLimit },
     ]);
   });
 
@@ -124,8 +124,15 @@ describe("the palette's search in the core", () => {
           matched: "body",
         }),
         hit({ id: "lotos", kind: "project", title: "Лотос" }),
+        hit({
+          id: "lead",
+          kind: "role",
+          title: "Лид",
+          detail: "lead",
+          state: "never_started",
+        }),
       ],
-      truncated: [],
+      truncated: ["mail"],
       skipped: [],
     });
     await settle();
@@ -157,7 +164,19 @@ describe("the palette's search in the core", () => {
           taskKey: "ЛОТ-41",
           roleId: "lead",
         },
+        {
+          kind: "role",
+          projectId: "lotos",
+          id: "lead",
+          title: "Лид",
+          detail: "lead",
+          state: "never_started",
+          taskId: null,
+          taskKey: null,
+          roleId: null,
+        },
       ],
+      more: true,
     });
   });
 

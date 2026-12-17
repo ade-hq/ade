@@ -55,16 +55,16 @@ export interface SettingItem {
   needsCore: boolean;
 }
 
-/** A task or a message the core found for the query (search.query). */
+/** A task, a message or an agent the core found for the query (search.query). */
 export interface FoundItem {
-  kind: "task" | "mail";
+  kind: "task" | "mail" | "role";
   projectId: string;
   id: string;
-  /** The task's title, the message's first line. */
+  /** The task's title, the message's first line, the agent's title. */
   title: string;
-  /** The task's key, or the title of the role that sent the message. */
+  /** The task's key, the title of the role that sent the message, the agent's key. */
   detail: string | null;
-  /** `open`, `closed` or `archived`; the message's kind. */
+  /** `open`, `closed` or `archived`; the message's kind; the agent's state. */
   state: string | null;
   /** The task a message belongs to. */
   taskId: string | null;
@@ -86,6 +86,8 @@ export interface Found {
   query: string;
   status: FoundStatus;
   items: readonly FoundItem[];
+  /** The core stopped reading tasks or mail before the end: narrow the query. */
+  more?: true;
 }
 
 /** Where the owner is: the palette's «Здесь». */
@@ -130,6 +132,8 @@ export interface PaletteData {
   recent: readonly RecentItem[];
   /** Tasks and mail across projects, from the core. */
   found: Found;
+  /** The tasks and messages «Недавние» keeps, as they were when opened. */
+  kept: readonly FoundItem[];
 }
 
 export interface PaletteEffects {
@@ -155,9 +159,9 @@ export interface PaletteEffects {
   launch(projectId: string, program: AgentProgram): void;
   respawn(projectId: string, terminalId: string): void;
   closeTerminal(projectId: string, terminalId: string): void;
-  /** The task, by its key, on its project's «Задачи». */
-  openTask(projectId: string, taskKey: string): void;
-  /** A message: its task, else the agent's dialogue it is in. */
+  /** The task, by its key, on its project's «Задачи»; with a message, that message in it. */
+  openTask(projectId: string, taskKey: string, messageId?: string): void;
+  /** A message: in its task's thread, else on its own. */
   openMail(item: FoundItem): void;
   addAccount(): void;
   notices(): void;
