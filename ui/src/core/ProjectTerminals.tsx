@@ -74,37 +74,30 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
   return text.stoppedRole.at(exit.at);
 }
 
-function StoppedRole(props: {
+/**
+ * ADE-279 in the ADE-266 layout: a stopped role is one line under its
+ * header; the transcript it opens takes the screen's place.
+ */
+function StoppedLine(props: {
   terminal: Common_Terminal;
-  client: ReturnType<ProjectTerminalActions["client"]>;
+  transcript: string | undefined;
+  expanded: boolean;
+  disabled: boolean;
+  onToggle: () => void;
 }) {
-  const id = createUniqueId();
-  const [expanded, setExpanded] = createSignal(false);
   return (
     <div class="stopped-role">
-      <div class="stopped-role-actions">
-        <p role="status">{stoppedRoleLabel(props.terminal)}</p>
-        <button
-          type="button"
-          class="quiet"
-          aria-expanded={expanded() ? "true" : "false"}
-          aria-controls={expanded() && props.client ? id : undefined}
-          disabled={!props.client}
-          onClick={() => setExpanded((open) => !open)}
-        >
-          {expanded() ? text.transcript.hide : text.transcript.show}
-        </button>
-      </div>
-      <Show when={expanded() && props.client} keyed>
-        {(client) => (
-          <TerminalTranscript
-            id={id}
-            terminalId={props.terminal.id}
-            generation={props.terminal.generation}
-            client={client}
-          />
-        )}
-      </Show>
+      <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+      <button
+        type="button"
+        class="quiet"
+        aria-expanded={props.expanded ? "true" : "false"}
+        aria-controls={props.transcript}
+        disabled={props.disabled}
+        onClick={() => props.onToggle()}
+      >
+        {props.expanded ? text.transcript.hide : text.transcript.show}
+      </button>
     </div>
   );
 }
@@ -669,6 +662,42 @@ export function ProjectTerminals(props: {
       dialogueRegion?.querySelector<HTMLElement>('[role="log"]')?.focus(),
     );
   };
+  // ADE-279: the stopped generation whose transcript is open; another stop or
+  // another tab closes it.
+  const transcriptId = createUniqueId();
+  const [transcriptFor, setTranscriptFor] = createSignal<string>();
+  const transcriptOpen = () => {
+    const key = stoppedKey();
+    return key !== undefined && transcriptFor() === key;
+  };
+  // Below 70rem the dialogue may have the room while the transcript is open.
+  const transcriptShown = () => transcriptOpen() && terminalShown();
+  const toggleTranscript = () => {
+    if (transcriptShown()) {
+      setTranscriptFor(undefined);
+      return;
+    }
+    setTranscriptFor(stoppedKey());
+    // Below 70rem the screen and the dialogue take turns; this is the screen's.
+    props.controls.setRoleView("terminal");
+  };
+  const stoppedLine = () => (
+    <Show when={!managed() && stoppedRole() ? terminal() : undefined}>
+      {(current) => (
+        <StoppedLine
+          terminal={current()}
+          transcript={
+            props.open && transcriptShown() && client()
+              ? transcriptId
+              : undefined
+          }
+          expanded={transcriptShown()}
+          disabled={!client()}
+          onToggle={toggleTranscript}
+        />
+      )}
+    </Show>
+  );
 
   // ADE-266: «Новый терминал» and the client launcher. With a terminal open
   // they close the line that holds the tabs; before any, they are its row.
@@ -924,6 +953,7 @@ export function ProjectTerminals(props: {
             </Show>
           </div>
           {roleHeader()}
+          {stoppedLine()}
         </div>
       </Show>
       <div
@@ -934,7 +964,10 @@ export function ProjectTerminals(props: {
           !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
         }
       >
-        <Show when={props.sandbox}>{roleHeader()}</Show>
+        <Show when={props.sandbox}>
+          {roleHeader()}
+          {stoppedLine()}
+        </Show>
         <Show when={isRole() && !managed() && !props.sandbox && client()}>
           <div
             class="role-views"
@@ -968,10 +1001,14 @@ export function ProjectTerminals(props: {
           data-ended={stoppedRole() ? "" : undefined}
         >
           {/* ADE-266: hidden while the dialogue has the room, so the shown
-              view fills the body. */}
+              view fills the body; a stopped role has only its transcript. */}
           <div
             class="role-view-terminal"
-            hidden={managed() || !terminalShown()}
+            hidden={
+              managed() ||
+              !terminalShown() ||
+              (stoppedRole() && !transcriptOpen())
+            }
             ref={(element) => (screenRegion = element)}
           >
             <Show
@@ -984,13 +1021,18 @@ export function ProjectTerminals(props: {
                 {strings.handover.inputHeld}
               </p>
             </Show>
-            <Show when={props.open && terminalShown() && stoppedKey()} keyed>
-              {(key) => {
+            <Show
+              when={props.open && transcriptShown() ? client() : undefined}
+              keyed
+            >
+              {(connected) => {
                 const ended = terminal()!;
                 return (
-                  <StoppedRole
-                    terminal={stoppedKey() === key ? terminal()! : ended}
-                    client={client()}
+                  <TerminalTranscript
+                    id={transcriptId}
+                    terminalId={ended.id}
+                    generation={ended.generation}
+                    client={connected}
                   />
                 );
               }}

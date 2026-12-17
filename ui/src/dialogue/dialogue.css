@@ -35,23 +35,18 @@
   display: none;
 }
 
+/* ADE-279 in the ADE-266 layout: a stopped role is one line under its
+   header; its transcript opens in the screen's place. */
 .stopped-role {
-  min-inline-size: 0;
-  overflow-wrap: normal;
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-raised);
-}
-
-.stopped-role-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2) var(--space-3);
+  gap: var(--space-1) var(--space-3);
+  min-inline-size: 0;
+  overflow-wrap: normal;
 }
 
-.stopped-role-actions p {
+.stopped-role p {
   margin: 0;
   font-size: var(--text-sm);
   font-weight: 600;
@@ -59,7 +54,6 @@
 
 .terminal-transcript {
   min-inline-size: 0;
-  margin-block-start: var(--space-3);
   color: var(--text-muted);
 }
 
