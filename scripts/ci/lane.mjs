@@ -4,7 +4,13 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 // LICENSE is read by Cargo and the licence checks.
+// The Rust grant-matrix tests embed the control and tasks contracts.
+const testInputDocs = new Set([
+  "docs/contracts/control.md",
+  "docs/contracts/tasks.md",
+]);
 const docsOnly = (path) =>
+  !testInputDocs.has(path) &&
   /^(?:docs\/.+\.md|[^/]+\.md|\.github\/ISSUE_TEMPLATE\/[^/]+)$/.test(path);
 const captureSpec = /^ui\/e2e\/(?:concept|research)-[^/]+\.spec\.ts$/;
 const conceptBranch = /-(?:design-concept|research)(-webkit)?$/;
