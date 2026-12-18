@@ -381,12 +381,23 @@ pub struct RoleName {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ResumeFromSession {
+    pub terminal_id: Uuid7,
+    pub expect_generation: u64,
+    pub session_id: String,
+    pub confirm_stop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
     pub project_id: Uuid7,
     pub role: RoleName,
     pub client: AccountClient,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_from_session: Option<ResumeFromSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<AdapterCwd>,
     #[serde(skip_serializing_if = "Option::is_none")]

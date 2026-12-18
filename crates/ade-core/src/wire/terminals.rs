@@ -100,6 +100,8 @@ pub struct HandSession {
     pub account_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl Terminal {

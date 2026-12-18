@@ -1,5 +1,6 @@
 //! Role operations own the tab identity. The terminal lifecycle owns its process.
 
+mod adoption;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
@@ -59,6 +60,8 @@ pub(super) struct RoleLaunch {
     /// An unattended recovery attempt, admitted with the spawn (recovery.md, step 4).
     pub(super) recovery: Option<recovery::Admission>,
     pub(super) account_pick: Option<Arc<super::managed_plan::Pick>>,
+    /// This role takes the source plain tab after its process tree exits.
+    adopting: bool,
 }
 
 impl RoleLaunch {
@@ -317,13 +320,19 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        adoption::validate(args, &receipt.request.principal)?;
+        let resumes_plain = args.resume_from_session.is_some();
         let managed_plan = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
             let project = role_project_record(&store, &args.project_id)?;
-            if args.account_id.is_none() && project.origin != ProjectOrigin::Sandbox {
+            // A resume uses the account observed in the plain terminal.
+            if args.account_id.is_none()
+                && !resumes_plain
+                && project.origin != ProjectOrigin::Sandbox
+            {
                 super::managed_plan::read(&store, &project.id)?
             } else {
                 None
@@ -343,6 +352,7 @@ impl Manager {
             }
         }
         if managed_plan.is_none()
+            && !resumes_plain
             && args.client == AccountClient::ClaudeCode
             && args.managed != Some(false)
         {
@@ -375,7 +385,7 @@ impl Manager {
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
-        let (mut role, row, location, registered_role, project, stored_prompt) = {
+        let (mut role, row, location, registered_role, project, stored_prompt, adoption) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -415,6 +425,19 @@ impl Manager {
                     json!({}),
                 ));
             }
+            let adoption = args
+                .resume_from_session
+                .as_ref()
+                .map(|request| {
+                    if mode != AdapterAgentMode::Team
+                        || existing.is_some()
+                        || project.origin == ProjectOrigin::Sandbox
+                    {
+                        return Err(invalid("/args/resume_from_session"));
+                    }
+                    adoption::Source::read(self, &store, args, request)
+                })
+                .transpose()?;
             if let Some(role) = &existing {
                 if let Some(control) = &args.control
                     && role
@@ -469,7 +492,8 @@ impl Manager {
                     .as_ref()
                     .map_or_else(|| project_cwd(&args.project_id), role_cwd),
             };
-            let location = role_location(service, &store, &args.project_id, &cwd)?;
+            let cwd = adoption.as_ref().map_or(&cwd, |source| &source.cwd);
+            let location = role_location(service, &store, &args.project_id, cwd)?;
             let at = now();
             let registered_role = existing.is_some();
             // A role a creation wrote starts with its stored first prompt unless the request
@@ -511,6 +535,10 @@ impl Manager {
                 }),
                 recovery: None,
             });
+            let previous = adoption
+                .as_ref()
+                .map(|source| source.row.clone())
+                .or(previous);
             let row = match previous {
                 Some(row) => row,
                 None => new_tab(
@@ -521,9 +549,21 @@ impl Manager {
                     at,
                 )?,
             };
-            (role, row, location, registered_role, project, stored_prompt)
+            (
+                role,
+                row,
+                location,
+                registered_role,
+                project,
+                stored_prompt,
+                adoption,
+            )
         };
-        let mut launch_mode = args.managed;
+        let mut launch_mode = if resumes_plain {
+            Some(false)
+        } else {
+            args.managed
+        };
         let account_pick = if let Some(plan) = managed_plan {
             use crate::pick::{Intent, ReviewInput};
             use crate::wire::tasks::{TaskDispatchPurpose, TaskSubject, TaskSubjectRef};
@@ -602,17 +642,17 @@ impl Manager {
             }
             Some(pick)
         } else {
-            select_client(
-                &mut role,
-                args.client,
-                args.model.clone(),
-                args.effort.clone(),
+            let (model, effort) = adoption.as_ref().map_or_else(
+                || (args.model.clone(), args.effort.clone()),
+                |source| (source.facts.model.clone(), source.facts.effort.clone()),
             );
+            select_client(&mut role, args.client, model, effort);
             None
         };
         let account_id = account_pick
             .as_ref()
             .map(|pick| pick.selected.account_id.clone())
+            .or_else(|| adoption.as_ref().map(|source| source.account_id.clone()))
             .or_else(|| args.account_id.clone());
         let task_start = args
             .task
@@ -720,7 +760,7 @@ impl Manager {
                     .as_deref()
                     .or(args.prompt.as_deref())
                     .or(stored_prompt.as_deref()),
-                resume: None,
+                resume: adoption.as_ref().map(|source| &source.binding),
                 gated: true,
             },
         )?;
@@ -745,14 +785,18 @@ impl Manager {
         );
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let result = self.launch_role(
-            service,
-            store,
-            Some(receipt),
-            &session,
-            (launch, turn),
-            false,
-        )?;
+        let result = if let Some(source) = adoption {
+            self.adopt_session((service, store), receipt, &session, (launch, turn), source)
+        } else {
+            self.launch_role(
+                service,
+                store,
+                Some(receipt),
+                &session,
+                (launch, turn),
+                false,
+            )
+        }?;
         crate::projects::create::fault::point("start_before_answer");
         Ok(result)
     }
@@ -1389,6 +1433,7 @@ impl Manager {
             move_preferences,
             recovery,
             account_pick,
+            adopting,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -1445,7 +1490,7 @@ impl Manager {
                 let current = terminal(&store, &row.id)?;
                 check_respawn(&current, row.generation - 1)?;
                 if let Some(binding) = &plan.generation.previous {
-                    if !rollback {
+                    if !rollback && !adopting {
                         check_current_resume(&store, &role.id, binding, &plan)?;
                     }
                     check_lease(&store, &role, &current, binding, false)?;
@@ -1677,15 +1722,18 @@ impl Manager {
                     SubscriptionData::TerminalAdded { terminal: view },
                     row.project_id.clone(),
                 );
-                service.hub.publish(
-                    SubscriptionData::RoleAdded { role: updated },
-                    row.project_id.clone(),
-                );
             } else {
                 service.hub.publish(
                     SubscriptionData::TerminalUpdated { terminal: view },
                     row.project_id.clone(),
                 );
+            }
+            if row.generation == 1 || adopting {
+                service.hub.publish(
+                    SubscriptionData::RoleAdded { role: updated },
+                    row.project_id.clone(),
+                );
+            } else {
                 service.hub.publish(
                     SubscriptionData::RoleUpdated { role: updated },
                     row.project_id.clone(),
@@ -2197,6 +2245,7 @@ pub(super) fn plan_role(
         move_preferences: None,
         recovery: None,
         account_pick: None,
+        adopting: false,
     })
 }
 

@@ -2114,7 +2114,8 @@
             "model": { "type": "string", "minLength": 1, "maxLength": 200 },
             "effort": { "type": "string", "minLength": 1, "maxLength": 200 },
             "account_id": { "$ref": "#/$defs/Uuid7" },
-            "transcript_path": { "$ref": "#/$defs/DisplayPath" }
+            "transcript_path": { "$ref": "#/$defs/DisplayPath" },
+            "session_id": { "$ref": "#/$defs/AdapterVendorSessionId" }
           },
           "additionalProperties": false
         },
@@ -2903,7 +2904,7 @@
       "properties": { "role_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" } }
     },
     "adapter_start_args": {
-      "description": "agent.start (op_id, adapters.md 8): create the role if new, its tab, and a new vendor session.",
+      "description": "agent.start (op_id, adapters.md 8 and 9): start a role with a new session or resume the session observed in a plain terminal.",
       "type": "object",
       "required": ["project_id", "role", "client"],
       "properties": {
@@ -2919,6 +2920,17 @@
         },
         "cwd": { "$ref": "#/$defs/AdapterCwd" },
         "client": { "$ref": "#/$defs/AccountClient" },
+        "resume_from_session": {
+          "type": "object",
+          "required": ["terminal_id", "expect_generation", "session_id", "confirm_stop"],
+          "properties": {
+            "terminal_id": { "$ref": "#/$defs/Uuid7" },
+            "expect_generation": { "$ref": "#/$defs/Seq" },
+            "session_id": { "$ref": "#/$defs/AdapterVendorSessionId" },
+            "confirm_stop": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
