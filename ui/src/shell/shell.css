@@ -911,15 +911,17 @@ article.project-page > .back {
 
   /* Plain wrapping text: a line breaks after a separator, never before. It
      always takes its two lines, so a terminal that starts or stops does not
-     move the tabs and the panel under the header (ADE-307). */
+     move the tabs and the panel under the header (ADE-307). A line is a
+     whole 18px: WebKit lays a 1.35 line of 14px text at 18px, and a reserve
+     of 37.8px would put everything under it on a fraction of a pixel. */
   .project-head-kind {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
-    min-block-size: calc(2em * 1.35);
+    min-block-size: 2.25rem;
     max-block-size: none;
     font-size: var(--text-sm);
-    line-height: 1.35;
+    line-height: 1.125rem;
   }
 
   .project-head-kind > *,
