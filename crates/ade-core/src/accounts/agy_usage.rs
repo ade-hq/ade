@@ -178,6 +178,7 @@ fn windows(envelope: &Envelope) -> Option<Vec<AccountLimitWindow>> {
                 None => None,
             };
             windows.push(AccountLimitWindow {
+                model: None,
                 name,
                 used_percent: Some(Number::from_f64(used)?),
                 resets_at,

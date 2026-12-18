@@ -362,6 +362,35 @@ ADE sends a single `get_usage` control frame via `claude -p --input-format strea
 
 Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A launched fallback without a complete bounded capture also blocks that pair. A failed read returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
 
+#### Display fields for Limits (ADE-310)
+
+- Claude's idle `get_usage` reader keeps `rate_limits.model_scoped[].display_name`.
+  The `/usage` reader keeps `rate_limits.limits[].scope.model.display_name` on
+  `weekly_scoped` windows. The legacy control fields `seven_day_opus` and
+  `seven_day_sonnet` name those model families explicitly. Both readers store
+  the name in optional `AccountLimitWindow.model`. The ordinal window key
+  remains the quota identifier. A scope without a model, including
+  `seven_day_oauth_apps`, can omit the display field.
+- Codex stores the optional `AccountLimitReading.codex_credits` from
+  `rateLimits.credits` (`balance` in Codex credits and `unlimited`) and
+  `codex_reset_grants` from `rateLimitResetCredits` (`available_count` from
+  `availableCount`, and `earliest_reported_expires_at` from the earliest
+  available full-reset detail with a reported expiry). The vendor can return
+  fewer details than the reported count. Values describe the reading at
+  `read_at`; both blocks are display-only, including when windows are absent.
+  ADE never calls the reset-credit redemption operation.
+- An administrator can record API grant observations from the provider console
+  or a budget record in ADE's config directory as `api-grants.json`. The file
+  is a JSON object keyed by live ADE account UUID. Each entry has RFC 3339
+  `observed_at` and optional RFC 3339 `expires_at` and nonnegative numeric
+  `spend_usd_per_day`. Record the observed daily spend for that grant and leave
+  the field absent if the source cannot provide it. Use a fresh reading after
+  renewing a grant or changing the account's billing identity. The core reads
+  a regular file of at most 256 KiB on each limits query, ignores observations
+  from the future and exposes the values as optional `api_grant` for API-key
+  and prepaid accounts. Project spend caps remain separate. The file holds
+  observation data only and ADE makes no billing calls for it.
+
 ### 4.2 Verdict, freshness, unknown is full
 
 A reading's `verdict`:

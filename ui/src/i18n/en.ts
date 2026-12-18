@@ -3627,6 +3627,18 @@ export const en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      observations: {
+        noData: "no data",
+        codexCredits: "Codex credits",
+        fullResets: "Full resets",
+        resetExpiry: "Earliest reported expiry",
+        unlimited: "unlimited",
+        model: "Model",
+        grantExpiry: "Grant expiry",
+        spendPace: "Spend pace",
+        perDay: (money: string) => `${money} per day`,
+        recorded: "Recorded",
+      },
       budget: {
         balance: "Provider balance",
         cycle: "Billing cycle",

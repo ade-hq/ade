@@ -721,10 +721,13 @@ mod tests {
             hold_until: None,
             starts: Vec::new(),
             reading: Some(AccountLimitReading {
+                codex_credits: None,
+                codex_reset_grants: None,
                 source: LimitSource::CodexAppServer,
                 verdict: LimitVerdict::Room,
                 read_at: timestamp(at),
                 windows: vec![AccountLimitWindow {
+                    model: None,
                     name: "weekly".into(),
                     used_percent: used,
                     resets_at: None,

@@ -161,6 +161,8 @@ impl Store {
         }
         let stored = reading.clone().or_else(|| {
             failure.map(|_| AccountLimitReading {
+                codex_credits: None,
+                codex_reset_grants: None,
                 source: LimitSource::ClaudeUsageCommand,
                 read_at: timestamp(at),
                 verdict: LimitVerdict::Unknown,

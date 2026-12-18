@@ -125,6 +125,113 @@ function StaleChip(props: { account: LimitsAccount }) {
   );
 }
 
+function Observation(props: { label: string; value?: string }) {
+  return (
+    <div class="usage-observation">
+      <dt>{props.label}</dt>
+      <dd title={props.value}>{props.value ?? text.observations.noData}</dd>
+    </div>
+  );
+}
+
+function AccountObservations(props: {
+  account: LimitsAccount;
+  detail?: boolean;
+}) {
+  const labels = text.observations;
+  const codex = () =>
+    props.account.client === "codex" && props.account.kind === "subscription";
+  const api = () => props.account.kind !== "subscription";
+  const claude = () =>
+    props.account.client === "claude_code" &&
+    props.account.kind === "subscription";
+  const scoped = () => {
+    const reading = props.account.reading;
+    return "windows" in reading
+      ? reading.windows.filter((window) =>
+          window.name.startsWith("seven_day_scoped."),
+        )
+      : [];
+  };
+  const credits = () => {
+    const report = props.account.codex_credits;
+    return report?.unlimited ? labels.unlimited : decimal(report?.balance);
+  };
+  const grant = () => props.account.api_grant;
+  const pace = () => {
+    const value = grant()?.spend_usd_per_day;
+    return value === undefined
+      ? undefined
+      : labels.perDay(
+          new Intl.NumberFormat(language(), {
+            style: "currency",
+            currency: "USD",
+            currencyDisplay: "code",
+            maximumSignificantDigits: 6,
+          }).format(value),
+        );
+  };
+  const showModels = () => claude() && (!props.detail || scoped().length === 0);
+  return (
+    <Show when={codex() || api() || showModels()}>
+      <dl class="usage-observations">
+        <Show when={codex()}>
+          <Observation label={labels.codexCredits} value={credits()} />
+          <Observation
+            label={labels.fullResets}
+            value={decimal(props.account.codex_reset_grants?.available_count)}
+          />
+          <Observation
+            label={labels.resetExpiry}
+            value={observationTime(
+              props.account.codex_reset_grants?.earliest_reported_expires_at,
+            )}
+          />
+        </Show>
+        <Show when={api()}>
+          <Observation
+            label={labels.grantExpiry}
+            value={observationTime(grant()?.expires_at)}
+          />
+          <Observation label={labels.spendPace} value={pace()} />
+          <Show when={props.detail && grant()}>
+            {(report) => (
+              <Observation
+                label={labels.recorded}
+                value={observationTime(report().observed_at)}
+              />
+            )}
+          </Show>
+        </Show>
+        <Show when={showModels()}>
+          <For each={scoped()} fallback={<Observation label={labels.model} />}>
+            {(window) => (
+              <Observation label={labels.model} value={window.model} />
+            )}
+          </For>
+        </Show>
+      </dl>
+    </Show>
+  );
+}
+
+function decimal(value: number | undefined): string | undefined {
+  return value === undefined
+    ? undefined
+    : new Intl.NumberFormat(language(), {
+        maximumSignificantDigits: 12,
+      }).format(value);
+}
+
+function observationTime(value: string | undefined): string | undefined {
+  return value
+    ? new Intl.DateTimeFormat(language(), {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(new Date(value))
+    : undefined;
+}
+
 function budgetText(cap: Common_AccountSpendCap): string {
   const format = new Intl.NumberFormat(language(), {
     style: "currency",
@@ -184,8 +291,20 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
               <For each={current().windows}>
                 {(window) => (
                   <li data-window={window.name}>
-                    <span class="usage-window-name">
-                      {windowName(window, current().windows)}
+                    <span
+                      class="usage-window-name"
+                      data-scoped={
+                        window.name.startsWith("seven_day_scoped.")
+                          ? ""
+                          : undefined
+                      }
+                      title={window.model}
+                    >
+                      {window.name.startsWith("seven_day_scoped.")
+                        ? window.model
+                          ? `${text.classes.week} (${window.model})`
+                          : `${windowName(window, current().windows)} · ${text.observations.noData}`
+                        : windowName(window, current().windows)}
                     </span>
                     <div>
                       <WindowValue
@@ -209,6 +328,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
           </>
         )}
       </Show>
+      <AccountObservations account={props.account} detail />
       <Show when={props.account.ceiling}>
         {(ceiling) => (
           <p data-basis={ceiling().basis}>
@@ -394,6 +514,7 @@ function AccountLine(props: RowProps & { cut: Cut }) {
         </span>
         <StaleChip account={props.account} />
       </button>
+      <AccountObservations account={props.account} />
       <Show when={needsQwenConsole(props.account)}>
         <QwenConsoleAction account={props.account} hint />
       </Show>
@@ -544,6 +665,7 @@ function AccountCells(props: RowProps) {
               {clientName(props.account.client)}
             </span>
           </button>
+          <AccountObservations account={props.account} />
         </th>
         <Show
           when={readingText(reading())}

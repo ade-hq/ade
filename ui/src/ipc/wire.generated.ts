@@ -4013,6 +4013,8 @@ export type Common_AccountLimitReading = {
   read_at: Common_Timestamp;
   verdict: "room" | "full" | "unknown";
   windows: Common_AccountLimitWindow[];
+  codex_credits?: Common_CodexCredits;
+  codex_reset_grants?: Common_CodexResetGrants;
 };
 
 export type Common_AccountProjectSettings = {
@@ -4062,6 +4064,9 @@ export type Common_UsageLimitsAccount = {
   ceiling?: Common_UsageLimitShare;
   projects: Common_UsageLimitsProject[];
   metered?: boolean;
+  codex_credits?: Common_CodexCredits;
+  codex_reset_grants?: Common_CodexResetGrants;
+  api_grant?: Common_ApiGrantObservation;
 };
 
 export type Common_UsageSpendPeriod = Common_UsagePeriod | string;
@@ -5770,10 +5775,21 @@ export type Common_AccountLimitSource =
 
 export type Common_AccountLimitWindow = {
   name: string;
+  model?: string;
   used_percent: number | null;
   resets_at: Common_Timestamp | null;
   window_minutes: number | null;
   reached: boolean;
+};
+
+export type Common_CodexCredits = {
+  balance?: number;
+  unlimited?: boolean;
+};
+
+export type Common_CodexResetGrants = {
+  available_count: number;
+  earliest_reported_expires_at?: Common_Timestamp;
 };
 
 export type Common_AccountPlanGate = {
@@ -5871,6 +5887,12 @@ export type Common_UsageLimitsProject = {
   share?: Common_UsageLimitShare;
   plan_limits?: Common_AccountPlanLimits;
   spend_cap?: Common_AccountSpendCap;
+};
+
+export type Common_ApiGrantObservation = {
+  observed_at: Common_Timestamp;
+  expires_at?: Common_Timestamp;
+  spend_usd_per_day?: number;
 };
 
 export type Common_UsageEquivalent = {
@@ -6850,6 +6872,7 @@ export type Common_UsageLimitWindow = {
   ends_at: Common_Timestamp | null;
   ends_by: "reset" | "length" | "none";
   state: "current" | "reset" | "ended";
+  model?: string;
   forecast?: Common_UsageForecast;
 };
 

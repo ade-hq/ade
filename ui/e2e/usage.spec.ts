@@ -2468,3 +2468,182 @@ for (const viewport of forecastSizes) {
     });
   });
 }
+
+const parityClaudeId = "01a254bc-f780-7000-8000-133000000006";
+const parityApiId = "01a254bc-f780-7000-8000-133000000004";
+const unknownCodexId = "01a254bc-f780-7000-8000-133000000007";
+
+function parityAccounts(): Common_usage_limits_result["accounts"] {
+  const fable = {
+    ...overviewWindow("week", 0),
+    name: "seven_day_scoped.1",
+    model: "Fable",
+  };
+  return [
+    {
+      ...limits.accounts[0]!,
+      account_id: parityClaudeId,
+      client: "claude_code",
+      label: "Claude",
+      reading: {
+        state: "fresh",
+        source: "claude_usage_control",
+        read_at: now,
+        completeness: "complete",
+        headline: fable.name,
+        windows: [fable],
+      },
+    },
+    {
+      ...limits.accounts[0]!,
+      label: "Codex",
+      reading: {
+        state: "fresh",
+        source: "codex_app_server",
+        read_at: now,
+        completeness: "complete",
+        headline: "seven_day",
+        windows: [overviewWindow("week", 80)],
+      },
+      codex_credits: { balance: 635.711103, unlimited: false },
+      codex_reset_grants: {
+        available_count: 1,
+        earliest_reported_expires_at: "2026-12-26T06:16:39.000Z",
+      },
+    },
+    {
+      ...limits.accounts[0]!,
+      account_id: parityApiId,
+      client: "claude_code",
+      label: "API",
+      kind: "api_key",
+      reading: { state: "none", why: "probe_not_eligible" },
+      api_grant: {
+        observed_at: "2026-12-18T11:49:51.531Z",
+        expires_at: "2026-12-19T00:00:00.000Z",
+        spend_usd_per_day: 8.69,
+      },
+    },
+    {
+      ...limits.accounts[0]!,
+      account_id: unknownCodexId,
+      label: "Codex 2",
+      is_default: false,
+      reading: { state: "none", why: "signed_out" },
+    },
+  ];
+}
+
+const parityLabels = {
+  en: {
+    model: "Model",
+    credits: "Codex credits",
+    resets: "Full resets",
+    resetExpiry: "Earliest reported expiry",
+    grantExpiry: "Grant expiry",
+    pace: "Spend pace",
+    missing: "no data",
+  },
+  ru: {
+    model: "Модель",
+    credits: "Кредиты Codex",
+    resets: "Полные сбросы",
+    resetExpiry: "Ближайший указанный срок",
+    grantExpiry: "Срок действия гранта",
+    pace: "Темп расходов",
+    missing: "нет данных",
+  },
+} as const;
+
+function observation(panel: Locator, label: string) {
+  return panel
+    .locator(".usage-observation")
+    .filter({ has: panel.page().getByText(label, { exact: true }) })
+    .locator("dd");
+}
+
+for (const viewport of forecastSizes) {
+  test.describe(`Limits provider observations at ${String(viewport.width)}px`, () => {
+    test.use({ viewport, timezoneId: "UTC" });
+
+    for (const locale of ["ru", "en"] as const) {
+      test(`shows captured provider observations in ${locale}`, async ({
+        page,
+      }, info) => {
+        const labels = parityLabels[locale];
+        const accounts = parityAccounts();
+        const date = (value: string) =>
+          new Intl.DateTimeFormat(locale, {
+            dateStyle: "medium",
+            timeStyle: "short",
+            timeZone: "UTC",
+          }).format(new Date(value));
+        await page.addInitScript((language) => {
+          localStorage.setItem("ade.ui.language.v1", language);
+        }, locale);
+        await openCore(page, "section=limits", {
+          accounts: accounts.map((item) => ({
+            ...account(item.account_id, item.client, item.label),
+            kind: item.kind,
+            is_default: item.is_default,
+          })),
+          limits: { ...limits, accounts },
+        });
+        await showCard3Rail(page, viewport.width);
+        const row = (id: string) => page.locator(`[data-account="${id}"]`);
+        const codex = row(codexId);
+        const claude = row(parityClaudeId);
+        const api = row(parityApiId);
+        const missing = row(unknownCodexId);
+        await expect(observation(claude, labels.model)).toHaveText("Fable");
+        await expect(observation(codex, labels.credits)).toHaveText(
+          /635[.,]711103/u,
+        );
+        await expect(observation(codex, labels.resets)).toHaveText("1");
+        await expect(observation(codex, labels.resetExpiry)).toHaveText(
+          date("2026-12-26T06:16:39.000Z"),
+        );
+        await expect(observation(api, labels.grantExpiry)).toHaveText(
+          date("2026-12-19T00:00:00.000Z"),
+        );
+        await expect(observation(api, labels.pace)).toHaveText(/8[.,]69/u);
+        await expect(observation(missing, labels.credits)).toHaveText(
+          labels.missing,
+        );
+        await expect(observation(missing, labels.resets)).toHaveText(
+          labels.missing,
+        );
+        await expect(observation(missing, labels.resetExpiry)).toHaveText(
+          labels.missing,
+        );
+        await expectWholeForecastWords(page.locator(".usage-observations"));
+        await capture(page, info, `parity-${locale}-rows`);
+
+        const detail = page.locator(".usage-account-detail");
+        await opener(claude).click();
+        await expect(
+          detail.locator('[data-window="seven_day_scoped.1"]'),
+        ).toContainText("Fable");
+        await expectWholeForecastWords(detail.locator(".usage-window-name"));
+        await captureAt(detail, info, `parity-${locale}-claude`);
+        await opener(codex).click();
+        await expect(observation(detail, labels.credits)).toHaveText(
+          /635[.,]711103/u,
+        );
+        await expect(observation(detail, labels.resets)).toHaveText("1");
+        await expect(observation(detail, labels.resetExpiry)).toHaveText(
+          date("2026-12-26T06:16:39.000Z"),
+        );
+        await expectWholeForecastWords(detail.locator(".usage-observations"));
+        await captureAt(detail, info, `parity-${locale}-codex`);
+        await opener(api).click();
+        await expect(observation(detail, labels.grantExpiry)).toHaveText(
+          date("2026-12-19T00:00:00.000Z"),
+        );
+        await expect(observation(detail, labels.pace)).toHaveText(/8[.,]69/u);
+        await expectWholeForecastWords(detail.locator(".usage-observations"));
+        await captureAt(detail, info, `parity-${locale}-api`);
+      });
+    }
+  });
+}

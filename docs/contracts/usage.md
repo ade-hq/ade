@@ -1231,6 +1231,25 @@ enforce it. No saved cap is shown as such. There is no separate global
 cash-budget setting, and ADE does not sum project caps into an account cap.
 `usage.limits` exposes `metered` using the determination in accounts 1.4.
 
+### 10.1 Provider credits, model windows and API grants (ADE-310)
+
+The row and expanded account detail use the observations from accounts 4.1.
+The optional fields are backward-compatible with older cores and stored
+readings. They inform the owner and have no role in admission or spending.
+
+| Scope | `usage.limits` fields | Russian / English labels |
+| --- | --- | --- |
+| Codex subscription | `codex_credits.balance` or `unlimited`, `codex_reset_grants.available_count` and `earliest_reported_expires_at` | «Кредиты Codex» / “Codex credits”, «Полные сбросы» / “Full resets”, «Ближайший указанный срок» / “Earliest reported expiry” |
+| Claude subscription | `reading.windows[].model` alongside the scoped weekly window's stable `name` | «Модель» / “Model”. Show each scoped window's model name as supplied. |
+| API-key and prepaid accounts | `api_grant.expires_at`, `spend_usd_per_day` and `observed_at` from the recorded observation | «Срок действия гранта» / “Grant expiry”, «Темп расходов» / “Spend pace”, «Записано» / “Recorded” |
+
+Missing values show «нет данных» / “no data”. A reported zero remains zero;
+unlimited Codex credits show «без лимита» / “unlimited”. Codex's count belongs
+to the read timestamp and expiry is the earliest dated grant among the
+details the vendor actually supplied. The date is shown in the viewer's time
+zone. API pace is displayed in USD per day and belongs to the recorded
+observation. Quota resets and project caps do not supply grant dates or pace.
+
 Two successive zero-use, unreached observations with explicit moving resets
 do not break an otherwise continuous history (2.3.1). A reset that goes
 missing, a passed reset after use, and changes on either side of the idle

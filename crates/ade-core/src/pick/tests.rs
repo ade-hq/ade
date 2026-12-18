@@ -73,6 +73,7 @@ fn label(account: &str) -> &str {
 fn window(name: &str, minutes: u64, used: f64, reset: i64) -> AccountLimitWindow {
     AccountLimitWindow {
         name: name.into(),
+        model: None,
         used_percent: serde_json::Number::from_f64(used),
         resets_at: Some(timestamp(reset)),
         window_minutes: Some(minutes),
@@ -90,6 +91,8 @@ fn reading(client: AccountClient, at: i64, weekly: f64, five_hour: f64) -> Accou
         _ => &[("seven_day", "five_hour")],
     };
     AccountLimitReading {
+        codex_credits: None,
+        codex_reset_grants: None,
         source: LimitSource::CodexAppServer,
         read_at: timestamp(at),
         verdict: if weekly.max(five_hour) > 90.0 {

@@ -12,6 +12,7 @@ const RESET: i64 = READ_AT + 2 * HOUR_MS;
 
 fn window(name: &str, used: Option<f64>, resets_at: Option<i64>) -> AccountLimitWindow {
     AccountLimitWindow {
+        model: None,
         name: name.into(),
         used_percent: used.and_then(Number::from_f64),
         resets_at: resets_at.map(timestamp),
@@ -22,6 +23,8 @@ fn window(name: &str, used: Option<f64>, resets_at: Option<i64>) -> AccountLimit
 
 fn reading(verdict: LimitVerdict, windows: Vec<AccountLimitWindow>) -> AccountLimitReading {
     AccountLimitReading {
+        codex_credits: None,
+        codex_reset_grants: None,
         source: LimitSource::ClaudeStatusline,
         read_at: timestamp(READ_AT),
         verdict,

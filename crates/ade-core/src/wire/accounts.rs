@@ -363,6 +363,25 @@ pub struct AccountLimitReading {
     pub read_at: Timestamp,
     pub verdict: LimitVerdict,
     pub windows: Vec<AccountLimitWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_credits: Option<CodexCredits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_reset_grants: Option<CodexResetGrants>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexCredits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlimited: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexResetGrants {
+    pub available_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest_reported_expires_at: Option<Timestamp>,
 }
 
 impl AccountLimitReading {
@@ -395,6 +414,8 @@ pub(crate) fn parse_limit_timestamp(value: &str) -> Option<i64> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountLimitWindow {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub used_percent: Option<serde_json::Number>,
     pub resets_at: Option<Timestamp>,
     pub window_minutes: Option<u64>,

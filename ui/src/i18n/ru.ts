@@ -3648,6 +3648,18 @@ export const ru: typeof en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      observations: {
+        noData: "нет данных",
+        codexCredits: "Кредиты Codex",
+        fullResets: "Полные сбросы",
+        resetExpiry: "Ближайший указанный срок",
+        unlimited: "без лимита",
+        model: "Модель",
+        grantExpiry: "Срок действия гранта",
+        spendPace: "Темп расходов",
+        perDay: (money: string) => `${money} в день`,
+        recorded: "Записано",
+      },
       budget: {
         balance: "Баланс у провайдера",
         cycle: "Расчётный период",

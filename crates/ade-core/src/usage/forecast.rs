@@ -73,6 +73,7 @@ fn boundary(
         return Some(Boundary::Gap);
     }
     (older.source != newer.source
+        || old.model != new.model
         || old.window_minutes != new.window_minutes
         || reset_changed
         || old.reached != new.reached
@@ -99,7 +100,10 @@ pub(crate) fn cycle(
         .filter(|sample| sample.source == reading.source)
         .filter_map(|sample| {
             let time = observed_at(sample).filter(|time| *time < at)?;
-            let older = sample.windows.iter().find(|old| old.name == window.name)?;
+            let older = sample
+                .windows
+                .iter()
+                .find(|old| old.name == window.name && old.model == window.model)?;
             (reset_at(older)?.abs_diff(reset) <= RESET_TOLERANCE_MS)
                 .then_some((time, percent(older)?))
         })
