@@ -230,6 +230,7 @@ type LiveRoleFormProps = {
   labelledBy: string;
   team: readonly RoleMember[];
   busy: boolean;
+  submitLabel?: string;
   children: JSX.Element;
   onSubmit: (role: { area: RoleArea; name: string }) => void;
   onCancel: () => void;
@@ -303,7 +304,7 @@ function LiveRoleForm(props: LiveRoleFormProps) {
           {text.cancel}
         </button>
         <button type="submit" class="team-confirm" disabled={props.busy}>
-          {strings.team.roster.live.startShort}
+          {props.submitLabel ?? strings.team.roster.live.startShort}
         </button>
       </div>
     </form>

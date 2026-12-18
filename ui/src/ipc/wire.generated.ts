@@ -1433,6 +1433,7 @@ export type Common_Terminal = {
     effort?: string;
     account_id?: Common_Uuid7;
     transcript_path?: Common_DisplayPath;
+    session_id?: Common_AdapterVendorSessionId;
   };
   account_move_blocked?: Common_AccountMoveBlocked;
   restore_limit?: {
@@ -1706,6 +1707,12 @@ export type Common_adapter_start_args = {
   };
   cwd?: Common_AdapterCwd;
   client: Common_AccountClient;
+  resume_from_session?: {
+    terminal_id: Common_Uuid7;
+    expect_generation: Common_Seq;
+    session_id: Common_AdapterVendorSessionId;
+    confirm_stop: boolean;
+  };
   account_id?: Common_Uuid7;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
@@ -3346,6 +3353,8 @@ export type Common_AdapterBinding = {
 
 export type Common_AccountClient =
   "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
+export type Common_AdapterVendorSessionId = string;
 
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;
@@ -5662,8 +5671,6 @@ export type Common_AdapterHandoverRunning = "outgoing" | "none" | "incoming";
 export type Common_AccountMoveLosses = (
   "pending_continuation" | "prompt_input"
 )[];
-
-export type Common_AdapterVendorSessionId = string;
 
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";

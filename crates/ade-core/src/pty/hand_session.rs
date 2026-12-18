@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-use super::{Running, Session};
+use super::{Manager, Running, Session};
 
 // Claude creates the transcript on first use. Ignore older sessions in the
 // same cwd and leave new sessions outside this startup window unassociated.
@@ -56,6 +56,71 @@ impl Observation {
                 .as_ref()
                 .and_then(|file| file.path.to_str())
                 .map(str::to_owned),
+            session_id: self
+                .file
+                .as_ref()
+                .filter(|file| uuid::Uuid::parse_str(&file.id).is_ok())
+                .map(|file| file.id.clone()),
+        })
+    }
+}
+
+/// Recheck the monitor's candidate against the actual foreground process.
+pub(super) fn resume_candidate(
+    store: &Store,
+    process: &Running,
+) -> Option<Result<(HandSession, PathBuf), crate::store::StoreError>> {
+    let monitor = process.hand_session.as_ref()?;
+    let foreground = process.control.foreground_session()?;
+    let watch = monitor.watch.lock().expect("hand session watch poisoned");
+    if watch.process.as_ref()? != &foreground {
+        return None;
+    }
+    let observation = watch.current.as_ref()?;
+    let file = observation.file.as_ref()?;
+    if !file.readable()
+        || find_session(
+            observation.client,
+            &observation.home,
+            &foreground.cwd,
+            foreground.started_ms,
+        )
+        .as_ref()?
+            != file
+    {
+        return None;
+    }
+    Some(observation.wire(store).map(|facts| (facts, foreground.cwd)))
+}
+
+impl Manager {
+    /// Two plain tabs can see the same transcript during overlapping startups.
+    pub(super) fn other_plain_session(&self, terminal: &str, expected: &HandSession) -> bool {
+        let sessions: Vec<_> = self
+            .sessions
+            .lock()
+            .expect("PTY manager poisoned")
+            .values()
+            .filter(|session| session.id != terminal)
+            .cloned()
+            .collect();
+        sessions.into_iter().any(|session| {
+            let Some(process) = session.running() else {
+                return false;
+            };
+            process.hand_session.as_ref().is_some_and(|monitor| {
+                monitor
+                    .current
+                    .lock()
+                    .expect("hand session snapshot poisoned")
+                    .as_ref()
+                    .is_some_and(|observation| {
+                        Some(observation.client) == expected.client
+                            && observation.file.as_ref().is_some_and(|file| {
+                                expected.session_id.as_deref() == Some(file.id.as_str())
+                            })
+                    })
+            })
         })
     }
 }
@@ -519,6 +584,7 @@ mod tests {
             effort: None,
             account_id: account_for_home(client, Path::new("/workspace/unknown"), &[]),
             transcript_path: None,
+            session_id: None,
         };
         assert_eq!(
             serde_json::to_value(facts).unwrap(),

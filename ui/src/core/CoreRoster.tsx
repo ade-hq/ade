@@ -574,7 +574,14 @@ export function CoreRoster(props: {
                 const terminal = () => item().terminal;
                 const client = () => item().client;
                 const facts = () => terminal().hand_session;
-                const open = () => expanded() === terminal().id;
+                const sessionId = () => facts()?.session_id;
+                const open = () => !sessionId() && expanded() === terminal().id;
+                const launchDefaults = (): RoleLaunchDefaults => ({
+                  client: client(),
+                  model: facts()?.model,
+                  effort: facts()?.effort,
+                  account_id: facts()?.account_id,
+                });
                 return (
                   <li class="roster-item roster-standalone">
                     <div class="roster-standalone-line">
@@ -594,11 +601,26 @@ export function CoreRoster(props: {
                       <button
                         type="button"
                         class="ov-button"
-                        aria-expanded={open() ? "true" : "false"}
-                        aria-controls={open() ? id : undefined}
-                        onClick={() =>
-                          setExpanded(open() ? undefined : terminal().id)
+                        disabled={props.adding || props.controls.busy()}
+                        aria-expanded={
+                          sessionId() ? undefined : open() ? "true" : "false"
                         }
+                        aria-controls={open() ? id : undefined}
+                        onClick={(event) => {
+                          const session_id = sessionId();
+                          if (session_id) {
+                            add(event.currentTarget, {
+                              ...launchDefaults(),
+                              resume: {
+                                terminal_id: terminal().id,
+                                expect_generation: terminal().generation,
+                                session_id,
+                              },
+                            });
+                          } else {
+                            setExpanded(open() ? undefined : terminal().id);
+                          }
+                        }}
                       >
                         {live.makeRole}
                       </button>
@@ -619,12 +641,7 @@ export function CoreRoster(props: {
                             class="ov-button"
                             disabled={props.adding || props.controls.busy()}
                             onClick={(event) =>
-                              add(event.currentTarget, {
-                                client: client(),
-                                model: facts()?.model,
-                                effort: facts()?.effort,
-                                account_id: facts()?.account_id,
-                              })
+                              add(event.currentTarget, launchDefaults())
                             }
                           >
                             {live.startNew}

@@ -2237,10 +2237,26 @@ export const en = {
         starting: "Starting role",
         makeRole: "Make a role",
         makeRoleReason:
-          "This session was started in a plain terminal. To manage it as a role, ADE needs to launch a new session.",
+          "Could not identify the session in this plain terminal. You can start a new role with this client.",
+        resumeAsRole: "Resume as a role",
+        adoptionHint:
+          "The terminal will stop, and the role will resume this conversation. Wait for the current reply to finish if you want to keep it.",
+        confirmStop: "Stop the terminal even if the agent is still working",
+        adoptionErrors: {
+          adoption_source_changed:
+            "The terminal's session changed. Reopen this form from the agent's row.",
+          adoption_account_unknown:
+            "Could not match the session to a registered account.",
+          adoption_session_ambiguous:
+            "More than one plain terminal matches this conversation.",
+          adoption_hooks_unavailable:
+            "This Codex installation cannot verify the resumed session.",
+          adoption_survivors:
+            "The old process may still be running. The conversation is saved on disk.",
+        } as Record<string, string>,
         startNew: "Start a new role",
         launchUnavailable: (client: string) =>
-          `ADE cannot start a managed role with ${client} yet.`,
+          `Managed roles with ${client} are unavailable.`,
         enableTeam: "Switch to team mode and add a role",
         enableTeamHint: "Team mode lets this project keep more than one role.",
         waiting: "Waiting to start",
