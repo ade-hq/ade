@@ -154,32 +154,38 @@ function AccountObservations(props: { account: LimitsAccount }) {
   const labels = text.observations;
   const fields = () => {
     const account = props.account;
+    const grant = account.api_grant;
+    if (account.kind !== "subscription" && !grant) {
+      return [{ label: labels.budget, value: labels.noData }];
+    }
     if (signedOut(account)) return [];
-    if (showApiBudget(account)) {
-      const grant = account.api_grant;
+    if (showApiBudget(account) && grant) {
       return [
-        { label: labels.remaining, value: usd(grant?.remaining_usd) },
-        { label: labels.spent, value: usd(grant?.spent_usd) },
+        { label: labels.remaining, value: usd(grant.remaining_usd) },
+        { label: labels.spent, value: usd(grant.spent_usd) },
         {
           label: labels.grantExpiry,
-          value: observationTime(grant?.expires_at),
+          value: grant.expires_at
+            ? observationTime(grant.expires_at)
+            : undefined,
         },
-        { label: labels.spendPace, value: usd(grant?.spend_usd_per_day) },
+        { label: labels.spendPace, value: usd(grant.spend_usd_per_day) },
       ].filter((field) => field.value !== undefined);
     }
     const credits = account.codex_credits;
     const resets = account.codex_reset_grants;
+    const resetExpiry = resets?.earliest_reported_expires_at;
     return [
       {
         label: labels.codexCredits,
         value: credits?.unlimited
           ? labels.unlimited
-          : decimal(credits?.balance),
+          : creditBalance(credits?.balance),
       },
       { label: labels.fullResets, value: decimal(resets?.available_count) },
       {
         label: labels.resetExpiry,
-        value: observationTime(resets?.earliest_reported_expires_at),
+        value: resetExpiry ? observationTime(resetExpiry) : undefined,
       },
     ].filter((field) => field.value !== undefined);
   };
@@ -207,6 +213,12 @@ function decimal(value: number | undefined): string | undefined {
       );
 }
 
+function creditBalance(value: number | undefined): string | undefined {
+  return value !== undefined && value > 0 && value < 0.005
+    ? `< ${decimal(0.01)}`
+    : decimal(value);
+}
+
 function usd(value: number | undefined): string | undefined {
   return value === undefined
     ? undefined
@@ -216,8 +228,19 @@ function usd(value: number | undefined): string | undefined {
       }).format(value);
 }
 
-function observationTime(value: string | undefined): string | undefined {
-  return value ? strings.usage.moment(value) : undefined;
+function observationTime(value: string): string {
+  const date = new Date(value);
+  if (date.getFullYear() === new Date().getFullYear()) {
+    return strings.usage.moment(value);
+  }
+  return new Intl.DateTimeFormat(language(), {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
 }
 
 function budgetText(cap: Common_AccountSpendCap): string {
@@ -316,9 +339,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       <Show when={showApiBudget(props.account) && props.account.api_grant}>
         {(record) => (
           <p class="muted">
-            {text.observations.recorded(
-              strings.usage.moment(record().observed_at),
-            )}
+            {text.observations.recorded(observationTime(record().observed_at))}
           </p>
         )}
       </Show>
@@ -629,10 +650,7 @@ function AccountCells(
   const reading = () => props.account.reading;
   const status = () => limitStatus(props.account);
   const budgetInWindowCells = () =>
-    showApiBudget(props.account) &&
-    props.account.api_grant &&
-    reading().state === "none" &&
-    !status();
+    showApiBudget(props.account) && reading().state === "none" && !status();
   const windowColumns = () => (props.showOther ? 3 : 2);
   const cell = (kind: "five_hour" | "week" | "other") => {
     const window = () => classWindow(reading(), kind);

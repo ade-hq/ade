@@ -3632,6 +3632,8 @@ export const en = {
         fullResets: "Full resets",
         resetExpiry: "Full resets expire",
         unlimited: "unlimited",
+        budget: "Budget:",
+        noData: "No data",
         remaining: "Remaining",
         spent: "Spent",
         grantExpiry: "Credits expire",

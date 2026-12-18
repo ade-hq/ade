@@ -1,7 +1,9 @@
 {
   "01a254bc-f780-7000-8000-133000000004": {
-    "observed_at": "2026-12-18T11:49:51.531Z",
+    "observed_at": "2026-12-18T13:24:17.987Z",
     "expires_at": "2026-12-19T00:00:00.000Z",
-    "spend_usd_per_day": 8.69
+    "remaining_usd": 15.85,
+    "spent_usd": 184.14397,
+    "spend_usd_per_day": 8.66
   }
 }

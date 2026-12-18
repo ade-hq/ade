@@ -1243,15 +1243,18 @@ readings. They inform the owner and have no role in admission or spending.
 | Claude subscription | `reading.windows[].model` alongside the scoped weekly window's stable `name` | For example, «Неделя (Fable)» / “Week (Fable)” on the row and in the expanded list of windows. |
 | API-key and prepaid accounts | `api_grant.remaining_usd`, `spent_usd`, `expires_at`, `spend_usd_per_day` and `observed_at` | «Осталось» / “Remaining”, «Потрачено» / “Spent”, «Кредиты действуют до» / “Credits expire”, «Расход в день» / “Daily spend”, «Обновлено» / “Updated” |
 
-If the provider does not report an observation, omit the field. A missing
-window in the table shows a dash. Display reported zero, round the visible
-Codex balance to at most two decimal places, and show «без лимита» /
-“unlimited” for unlimited credits. Codex's count belongs to the read time.
-The expiry is the earliest dated reset grant the vendor reported. Dates
-follow the local time and date format used for quota resets. API amounts
-belong to the same recorded grant. Show grant figures once on the row and
-their update time in the expanded detail. Quota resets and project caps do
-not supply grant amounts or dates.
+Omit unreported fields. A missing window in the table shows a dash. If an
+API account has no grant observation, its row shows «Бюджет: нет данных» /
+“Budget: No data”. Display reported zero, round the visible Codex balance to
+at most two decimal places, and show «< 0,01» / “< 0.01” when a positive
+balance would round to zero. Unlimited credits show «без лимита» /
+“unlimited”. Codex's count belongs to the read time. The expiry is the
+earliest dated reset grant the vendor reported. Grant expiry, reset grant
+expiry and observation time use the local date and time, with the year
+shown when it differs from the current local year. API amounts belong to
+the same recorded grant. Show grant figures once on the row and their
+update time in the expanded detail. Quota resets and project caps do not
+supply grant amounts or dates.
 
 Two successive zero-use, unreached observations with explicit moving resets
 do not break an otherwise continuous history (2.3.1). A reset that goes

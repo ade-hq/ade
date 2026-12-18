@@ -3653,6 +3653,8 @@ export const ru: typeof en = {
         fullResets: "Полные сбросы",
         resetExpiry: "Сбросы действуют до",
         unlimited: "без лимита",
+        budget: "Бюджет:",
+        noData: "нет данных",
         remaining: "Осталось",
         spent: "Потрачено",
         grantExpiry: "Кредиты действуют до",
