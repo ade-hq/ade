@@ -6,7 +6,7 @@ import { createSignal } from "solid-js";
 import { isRendered } from "../format";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
-import type { ProjectRunItem } from "./context";
+import type { ProjectRunItem, RunIntent } from "./context";
 import type { ActionState, RoleActionId } from "./types";
 
 export interface RoleHost {
@@ -38,13 +38,18 @@ export interface ProjectHost {
 /** A project's «Запустить» in its header (ADE-269) while it is mounted. */
 export interface RunHost {
   visible(): boolean;
-  /** What the button holds now. */
-  state(): ProjectRunItem;
   /**
-   * Presses it as a click does, except that with nothing bound its hint
-   * opens and takes the focus; true when the focus goes into what it opens.
+   * What the button holds now; `reading` until the core answers after its
+   * page came on screen, when what it holds may be old.
    */
-  press(): boolean;
+  state(): ProjectRunItem | "reading";
+  /**
+   * Presses it as a click does when it still offers what the palette's row
+   * did; with nothing bound its hint opens. Otherwise only the button takes
+   * the focus, saying what it offers now (review B25). True when the focus
+   * goes into what it opens.
+   */
+  press(intent: RunIntent): boolean;
 }
 
 /** A project's «Терминалы» while they are mounted. */

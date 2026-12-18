@@ -432,7 +432,12 @@ type RunSetup = FixtureBuild & {
   locale: "ru" | "en";
   at: string;
   projects: Common_Project[];
-  binding: Projects_run_binding;
+  /** Each bound project's command, by the project's id. */
+  bindings: Record<string, Projects_run_binding>;
+  /** The projects whose command runs from the start. */
+  live?: string[];
+  /** The core holds its answers to `project.run.show` until `release()`. */
+  held?: boolean;
 };
 
 declare global {
@@ -440,8 +445,12 @@ declare global {
     adePaletteRun: {
       starts: Record<string, unknown>[];
       stops: Record<string, unknown>[];
-      /** A run of the bound command starts going. */
-      goLive(): void;
+      /** A run of the project's bound command starts going. */
+      goLive(projectId: string): void;
+      /** The project's run ends by itself. */
+      finish(projectId: string): void;
+      /** The held answers go out, and the next ones at once. */
+      release(): void;
     };
   }
 }
@@ -484,9 +493,24 @@ function runBridge(setup: RunSetup) {
     git: { available: true, version: null },
     projects_root: "/home/user/project",
   };
-  const bound = setup.projects[0]!;
-  let binding = setup.binding;
-  let run: Result<"project.run.show">["run"] = null;
+  type Run = NonNullable<Result<"project.run.show">["run"]>;
+  const bindings = new Map(Object.entries(setup.bindings));
+  const runs = new Map<string, Run>();
+  const going = (projectId: string): Run => ({
+    id: `01a254bc-f780-7002-8001-b2200000000${setup.projects.findIndex((project) => project.id === projectId) + 1}`,
+    terminal_id: null,
+    state: "active",
+    exit_code: null,
+    signal: null,
+    start_error: null,
+    finished_at: null,
+    delivery: "none",
+    recipient: null,
+  });
+  for (const projectId of setup.live ?? [])
+    runs.set(projectId, going(projectId));
+  let held = setup.held === true;
+  const holding: (() => void)[] = [];
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -501,33 +525,33 @@ function runBridge(setup: RunSetup) {
     message.set(body, 1);
     channel?.({ message, index: index++ });
   };
-  const updated = () => {
+  const updated = (projectId: string) => {
+    const project = setup.projects.find((each) => each.id === projectId);
     ++ev;
     for (const sub of subscriptions)
-      send({
-        t: "evt",
-        sub,
-        ev,
-        name: "project.updated",
-        data: { project: bound },
-      });
+      send({ t: "evt", sub, ev, name: "project.updated", data: { project } });
   };
   window.adePaletteRun = {
     starts: [],
     stops: [],
-    goLive() {
-      run = {
-        id: "01a254bc-f780-7002-8001-b22000000001",
-        terminal_id: null,
-        state: "active",
-        exit_code: null,
-        signal: null,
-        start_error: null,
-        finished_at: null,
-        delivery: "none",
-        recipient: null,
-      };
-      updated();
+    goLive(projectId) {
+      runs.set(projectId, going(projectId));
+      updated(projectId);
+    },
+    finish(projectId) {
+      const run = runs.get(projectId);
+      if (run)
+        runs.set(projectId, {
+          ...run,
+          state: "succeeded",
+          exit_code: 0,
+          finished_at: Date.parse(setup.at) + 60_000,
+        });
+      updated(projectId);
+    },
+    release() {
+      held = false;
+      for (const answer of holding.splice(0)) answer();
     },
   };
   Object.assign(window, {
@@ -595,7 +619,7 @@ function runBridge(setup: RunSetup) {
               details: {},
             },
           });
-        const mine = data.args.project_id === bound.id;
+        const projectId = String(data.args.project_id);
         switch (data.op) {
           case "core.status":
             reply(status);
@@ -630,21 +654,34 @@ function runBridge(setup: RunSetup) {
           case "worktree.list":
             reply({ worktrees: [] });
             break;
-          case "project.run.show":
-            reply(mine ? { binding, run } : { binding: null, run: null });
+          case "project.run.show": {
+            const answer = () =>
+              reply({
+                binding: bindings.get(projectId) ?? null,
+                run: runs.get(projectId) ?? null,
+              });
+            if (held) holding.push(answer);
+            else answer();
             break;
-          case "project.run.start":
+          }
+          case "project.run.start": {
             // The start is recorded; the command itself is not run here.
             window.adePaletteRun.starts.push(data.args);
-            binding = { ...binding, confirmed: true };
+            const binding = bindings.get(projectId);
+            if (binding)
+              bindings.set(projectId, { ...binding, confirmed: true });
             refuse("unavailable", true);
             break;
-          case "project.run.stop":
+          }
+          case "project.run.stop": {
             window.adePaletteRun.stops.push(data.args);
-            if (run) run = { ...run, state: "stopped", finished_at: 1 };
+            const run = runs.get(projectId);
+            if (run)
+              runs.set(projectId, { ...run, state: "stopped", finished_at: 1 });
             reply({});
-            updated();
+            updated(projectId);
             break;
+          }
           default:
             refuse("unsupported", false);
         }
@@ -698,6 +735,26 @@ const runProject = (
   added_at: at,
 });
 
+/** A description that ends with `line`, after the row's project. */
+const ending = (line: string) =>
+  new RegExp(`${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+
+const runBinding = (
+  project: Common_Project,
+  label: string,
+  at: string,
+  confirmed: boolean,
+): Projects_run_binding => ({
+  revision: project.id.replace("-7001-", "-7003-"),
+  label,
+  command: "bun run dev",
+  worktree_id: null,
+  bound_by: null,
+  bound_at: Date.parse(at),
+  terms: { cwd: project.path, shell: "/bin/bash" },
+  confirmed,
+});
+
 for (const language of ["ru", "en"] as const) {
   const text = words[language];
   const ru = language === "ru";
@@ -717,6 +774,12 @@ for (const language of ["ru", "en"] as const) {
     start: ru ? "Запустить" : "Run",
     more: (name: string) => (ru ? `Действия: ${name}` : `Actions: ${name}`),
     settings: ru ? "Кнопка «Запустить»" : "Project Run button",
+    projectSettings: ru ? "Настройки проекта" : "Project settings",
+    where: ru ? "Запустить: где" : "Run: where",
+    checking: ru
+      ? "Проверяю, какая команда привязана к «Запустить»."
+      : "Checking which command Run is bound to.",
+    stopBuild: ru ? "Остановить: Build" : "Stop: Build",
   };
   for (const width of [390, 1024, 1200, 1440]) {
     test.describe(`the project's «Запустить» in ${language} at ${width}px (review B22)`, () => {
@@ -745,16 +808,7 @@ for (const language of ["ru", "en"] as const) {
           locale: language,
           at,
           projects: [reverie, atlas],
-          binding: {
-            revision: "01a254bc-f780-7003-8001-b22000000001",
-            label: run.label,
-            command: "bun run dev",
-            worktree_id: null,
-            bound_by: null,
-            bound_at: Date.parse(at),
-            terms: { cwd: reverie.path, shell: "/bin/bash" },
-            confirmed: false,
-          },
+          bindings: { [reverie.id]: runBinding(reverie, run.label, at, false) },
         });
         await page.goto(`/?project=${reverie.id}`);
         await openRails(page, width);
@@ -820,7 +874,10 @@ for (const language of ["ru", "en"] as const) {
         await expect(confirm).toBeHidden();
 
         // A run going: the row stops it, as the button does.
-        await page.evaluate(() => window.adePaletteRun.goLive());
+        await page.evaluate(
+          (id) => window.adePaletteRun.goLive(id),
+          reverie.id,
+        );
         await expect(
           page.locator(".run-control").getByRole("button", {
             name: ru ? "Остановить" : "Stop",
@@ -851,9 +908,17 @@ for (const language of ["ru", "en"] as const) {
         });
         await expect(unbound).toHaveAttribute("aria-disabled", "true");
         await expect(unbound).toHaveAccessibleDescription(run.why);
-        await unbound.scrollIntoViewIfNeeded();
+        // Review B27: a disabled option takes no click. Chosen, it offers
+        // its way out as the footer's button.
+        await unbound.hover();
+        await expect(unbound).toHaveAttribute("aria-selected", "true");
+        const fix = palette.getByRole("button", {
+          name: run.projectSettings,
+          exact: true,
+        });
+        await expect(fix).toBeVisible();
         await capture("run-unbound");
-        await unbound.click();
+        await fix.click();
         await expect(palette).toBeHidden();
         await expect(page).toHaveURL(
           new RegExp(`[?&]project=${atlas.id}(?:&|$)`),
@@ -865,4 +930,100 @@ for (const language of ["ru", "en"] as const) {
       });
     });
   }
+
+  test.describe(`the projects' «Запустить» from «Настройки» in ${language} (reviews B25, B26)`, () => {
+    test.use({ locale: text.locale, viewport: { width: 1440, height: 900 } });
+
+    test("lists every project while the core answers and runs nothing a row no longer offers", async ({
+      page,
+    }) => {
+      const at = "2026-12-18T02:00:00.000Z";
+      const reverie = runProject(
+        "01a254bc-f780-7001-8001-b22000000001",
+        "reverie",
+        "Reverie",
+        at,
+      );
+      const atlas = runProject(
+        "01a254bc-f780-7001-8001-b22000000002",
+        "atlas",
+        "Atlas",
+        at,
+      );
+      const cobalt = runProject(
+        "01a254bc-f780-7001-8001-b22000000003",
+        "cobalt",
+        "Cobalt",
+        at,
+      );
+      await addCoreBridge(page, runBridge, {
+        locale: language,
+        at,
+        projects: [reverie, atlas, cobalt],
+        bindings: {
+          [reverie.id]: runBinding(reverie, run.label, at, false),
+          [cobalt.id]: runBinding(cobalt, "Build", at, true),
+        },
+        live: [cobalt.id],
+        held: true,
+      });
+      await page.goto("/?section=settings");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const palette = page.getByRole("dialog", { name: text.palette });
+      const field = palette.getByRole("combobox");
+      await page.getByRole("button", { name: text.palette }).click();
+      await expect(field).toBeFocused();
+
+      // No project on screen: one step lists them, each still read.
+      await field.fill(run.unbound);
+      await palette
+        .getByRole("option", { name: run.unbound, exact: true })
+        .click();
+      const where = palette.getByRole("group", {
+        name: run.where,
+        exact: true,
+      });
+      const listed = where.getByRole("option");
+      await expect(listed).toHaveCount(3);
+      for (const option of await listed.all())
+        await expect(option).toHaveAccessibleDescription(ending(run.checking));
+
+      // Review B26: the answers come while the list is open, and it keeps
+      // every project under its own label.
+      await page.evaluate(() => window.adePaletteRun.release());
+      await expect(
+        where.getByRole("option", { name: run.bound, exact: true }),
+      ).toBeVisible();
+      await expect(
+        where.getByRole("option", { name: run.unbound, exact: true }),
+      ).toHaveAttribute("aria-disabled", "true");
+      const stale = where.getByRole("option", {
+        name: run.stopBuild,
+        exact: true,
+      });
+      await expect(stale).toHaveAccessibleDescription(
+        ending(`${run.live} · ${run.computer}`),
+      );
+      await expect(listed).toHaveCount(3);
+
+      // Review B25: Cobalt's run ends while its row still reads
+      // «Остановить». The header reads the core, shows what it does now and
+      // takes the focus; nothing starts or stops.
+      await page.evaluate((id) => window.adePaletteRun.finish(id), cobalt.id);
+      await stale.click();
+      await expect(palette).toBeHidden();
+      await expect(page).toHaveURL(
+        new RegExp(`[?&]project=${cobalt.id}(?:&|$)`),
+      );
+      await expect(
+        page.locator(".run-control").getByRole("button", { name: "Build" }),
+      ).toBeFocused();
+      expect(
+        await page.evaluate(() => [
+          window.adePaletteRun.starts.length,
+          window.adePaletteRun.stops.length,
+        ]),
+      ).toEqual([0, 0]);
+    });
+  });
 }

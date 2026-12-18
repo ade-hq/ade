@@ -59,6 +59,8 @@ export interface SettingItem {
 export interface ProjectRunItem {
   /** The bound command's name; null while nothing is bound. */
   label: string | null;
+  /** The binding's revision; null while nothing is bound. */
+  revision: string | null;
   /** A run of it is going: the button stops it. */
   live: boolean;
   /** The owner has confirmed the command, so it runs without asking. */
@@ -66,6 +68,15 @@ export interface ProjectRunItem {
   /** The button's own request waits for the core. */
   busy: boolean;
 }
+
+/**
+ * What a «Запустить» row offered when it was chosen: stop the run going, or
+ * start the binding of that revision (null where the palette had no answer
+ * from the core). The header checks it against what it holds then and
+ * does nothing else (review B25).
+ */
+export type RunIntent =
+  { kind: "stop" } | { kind: "start"; revision: string | null };
 
 /** Where the owner is: the palette's «Здесь». */
 export interface Place {
@@ -135,10 +146,11 @@ export interface PaletteEffects {
   /** Brings the role's header on screen and runs the action there. */
   roleAction(projectId: string, roleId: string, id: RoleActionId): void;
   /**
-   * Brings the project's header on screen and presses its «Запустить»: the
-   * command runs, asks first, or the run going stops.
+   * Brings the project's header on screen and, once it has read the core,
+   * presses its «Запустить» if it still offers what the row did: the
+   * command runs or asks first, or the run going stops.
    */
-  runProject(projectId: string): void;
+  runProject(projectId: string, intent: RunIntent): void;
   newProject(): void;
   sandbox(): void;
   removeProject(projectId: string): void;

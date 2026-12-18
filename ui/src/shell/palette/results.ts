@@ -201,7 +201,12 @@ function actionRow(
  * A command before its target is chosen, one row per way it is said:
  * «Запустить Claude ›» and «Запустить Codex ›», «Удалить песочницу… ›».
  */
-function stepRow(entry: ActionEntry, query: string, label: string): Row {
+function stepRow(
+  entry: ActionEntry,
+  query: string,
+  label: string,
+  also: readonly string[] = [],
+): Row {
   return {
     key: `step:${entry.id}:${label}`,
     kind: "step",
@@ -212,8 +217,18 @@ function stepRow(entry: ActionEntry, query: string, label: string): Row {
     state: { kind: "ready" },
     noun: true,
     client: null,
-    score: matchScore(query, label, entry.keywords?.() ?? [], ""),
+    score: matchScore(
+      query,
+      label,
+      [...(entry.keywords?.() ?? []), ...also],
+      "",
+    ),
   };
+}
+
+/** The step a target is listed under. */
+function stepOf(ctx: ActionContext, entry: ActionEntry, target: Target) {
+  return entry.stepLabel?.() ?? entry.paletteLabel(target, ctx);
 }
 
 /** The target an entry acts on in the current place, if one is on screen. */
@@ -288,10 +303,13 @@ function searchRows(ctx: ActionContext, query: string): Map<GroupId, Row[]> {
     // Nothing of the command's on screen: a step that lists its targets.
     // With one on screen the others are in their project's or agent's actions.
     if (!entry.step || placed.length > 0) continue;
-    const labels = new Set(
-      entry.targets(ctx).map((target) => entry.paletteLabel(target, ctx)),
-    );
-    for (const label of labels) add(group, stepRow(entry, query, label));
+    const targets = entry.targets(ctx);
+    const labels = new Set(targets.map((target) => stepOf(ctx, entry, target)));
+    // A step of its own label is found by its targets' labels too.
+    const also = entry.stepLabel
+      ? targets.map((target) => entry.paletteLabel(target, ctx))
+      : [];
+    for (const label of labels) add(group, stepRow(entry, query, label, also));
   }
   return groups;
 }
@@ -544,7 +562,7 @@ export function paletteGroups(
     if (!entry) return [];
     const rows = entry
       .targets(ctx)
-      .filter((target) => entry.paletteLabel(target, ctx) === view.label)
+      .filter((target) => stepOf(ctx, entry, target) === view.label)
       .map((target) => actionRow(ctx, entry, target, query, { chip: true }))
       .map((row) => ({
         ...row,
