@@ -442,20 +442,20 @@ pub(crate) fn checks(
         }
         _ => None,
     };
-    if let Some((project, saved)) = &managed {
-        if let Some(entry) = managed::entry(&saved.plan, &row.account.id) {
-            return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
-                .gates
-                .into_iter()
-                .filter_map(|gate| {
-                    Some(Check {
-                        kind: gate.kind,
-                        limit: gate.limit_percent?,
-                        gate: gate.gate,
-                    })
+    if let Some((project, saved)) = &managed
+        && let Some(entry) = managed::entry(&saved.plan, &row.account.id)
+    {
+        return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
+            .gates
+            .into_iter()
+            .filter_map(|gate| {
+                Some(Check {
+                    kind: gate.kind,
+                    limit: gate.limit_percent?,
+                    gate: gate.gate,
                 })
-                .collect());
-        }
+            })
+            .collect());
     }
     if let Some(limit) = row.account.limit_ceiling_percent
         && let Some(gate) = ceiling(Some(limit), row.account.limits.as_ref(), at)
