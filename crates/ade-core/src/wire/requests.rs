@@ -5,8 +5,8 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, local_models, meetings, pick, projects, remote, session, settings, sprints, tasks,
-    telemetry, terminals, usage, worktrees,
+    lan, local_models, meetings, owner_pages, pick, projects, remote, session, settings, sprints,
+    tasks, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +60,17 @@ macro_rules! requests {
 }
 
 requests! {
+    ProposalSubmit(IdempotentCall<owner_pages::Submit>) => "proposal.submit", "owner-pages", "submit_request";
+    ProposalList(Call<owner_pages::ProposalList>) => "proposal.list", "owner-pages", "proposal_list_request";
+    ProposalGet(Call<owner_pages::ProposalGet>) => "proposal.get", "owner-pages", "proposal_get_request";
+    ProposalMediaRead(Call<owner_pages::MediaRead>) => "proposal.media.read", "owner-pages", "media_read_request";
+    ProposalVerdict(IdempotentCall<owner_pages::Verdict>) => "proposal.verdict", "owner-pages", "verdict_request";
+    DecisionAdd(IdempotentCall<owner_pages::DecisionAdd>) => "decision.add", "owner-pages", "decision_add_request";
+    DecisionWithdraw(IdempotentCall<owner_pages::DecisionWithdraw>) => "decision.withdraw", "owner-pages", "decision_withdraw_request";
+    DecisionList(Call<owner_pages::DecisionList>) => "decision.list", "owner-pages", "decision_list_request";
+    OwnerPagesImportPreview(Call<owner_pages::ImportPreview>) => "owner_pages.import_preview", "owner-pages", "import_preview_request";
+    OwnerPagesImportConfirm(IdempotentCall<owner_pages::ImportSelection>) => "owner_pages.import_confirm", "owner-pages", "import_confirm_request";
+    OwnerPagesImportCancel(Call<owner_pages::ImportSelection>) => "owner_pages.import_cancel", "owner-pages", "import_cancel_request";
     MeetingList(Call<meetings::ProjectArgs>) => "meeting.list", "meetings", "list_request";
     MeetingImport(Call<meetings::Import>) => "meeting.import", "meetings", "import_request";
     MeetingGet(Call<meetings::Selection>) => "meeting.get", "meetings", "get_request";

@@ -28,6 +28,7 @@ function writeTab(url: URL, tab: string) {
   // drops it, so a reload keeps the tab chosen (`readRoute` reads an address
   // naming a terminal as «Терминалы»).
   if (tab !== "terminals") url.searchParams.delete("terminal");
+  if (tab !== "team") url.searchParams.delete("team");
 }
 
 function projectUrl(projectId: string, tab: string): URL {

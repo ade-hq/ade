@@ -6,13 +6,15 @@ use uuid::{Uuid, Version};
 use crate::wire::control::ControlSessionSet;
 
 use super::{
-    Failure, events, mail, merge, pick, reviews, roles, settings, sprints, tasks, terminals::Wait,
-    worktrees,
+    Failure, events, mail, merge, owner_pages, pick, reviews, roles, settings, sprints, tasks,
+    terminals::Wait, worktrees,
 };
 
 pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   context
+  proposal submit --file FILE | list | get ID [--round N]
+  decision add --file FILE | list | withdraw ID --file FILE
   project list | ci
   pick policy get | replace FILE DIGEST ENGINE
   pick hold list | set ACCOUNT UNTIL WHY [CONFIRM_IMPACT] | lift ACCOUNT HOLD
@@ -119,6 +121,7 @@ pub(super) enum Command {
     Models,
     Settings(settings::Command),
     Pick(pick::Command),
+    OwnerPages(owner_pages::Command),
     Operation(Uuid),
     SessionOpen(String, ControlSessionSet),
 }
@@ -144,6 +147,7 @@ impl Command {
                 | Self::WorktreeList
                 | Self::WorktreeWrite(_)
                 | Self::SessionOpen(..)
+                | Self::OwnerPages(_)
                 | Self::Tasks(_)
                 | Self::Sprints(_)
                 | Self::Mail(_)
@@ -252,6 +256,9 @@ impl Args {
             ["pick", rest @ ..] => {
                 Command::Pick(pick::Command::parse(rest, &mut after, &mut limit)?)
             }
+            [family @ ("proposal" | "decision"), action, rest @ ..] => Command::OwnerPages(
+                owner_pages::Command::parse(family, action, rest, &mut limit)?,
+            ),
             ["settings", rest @ ..] => Command::Settings(settings::Command::parse(rest)?),
             ["task", action, rest @ ..] => Command::Tasks(tasks::Command::parse(action, rest)?),
             ["sprint", action, rest @ ..] => Command::Sprints(sprints::Command::parse(
@@ -310,6 +317,7 @@ impl Args {
         if op_id.is_some()
             && !match &command {
                 Command::Pick(command) => command.receipt(),
+                Command::OwnerPages(command) => command.receipt(),
                 Command::Tasks(command) => command.receipt(),
                 Command::Sprints(command) => command.receipt(),
                 Command::Mail(command) => command.receipt(),
@@ -420,8 +428,10 @@ impl<'a> Options<'a> {
                     .next()
                     .filter(|value| {
                         key(value)
-                            || (matches!(word, "--brief" | "--body" | "--text-file" | "--report")
-                                && *value == "-")
+                            || (matches!(
+                                word,
+                                "--brief" | "--body" | "--text-file" | "--report" | "--file"
+                            ) && *value == "-")
                     })
                     .ok_or_else(|| Failure::usage(format!("{word} needs a value")))?
             } else if switches.contains(&word) {

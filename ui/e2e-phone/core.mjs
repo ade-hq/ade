@@ -302,7 +302,12 @@ export async function startRealCore(
   binary,
   origin,
   relay,
-  { accounts = false, claudeAccount = false, control = false } = {},
+  {
+    accounts = false,
+    claudeAccount = false,
+    control = false,
+    ownerPages = false,
+  } = {},
 ) {
   const work = await mkdtemp(resolve(".tmp/phone-core-"));
   const root = resolve(work, "core");
@@ -913,10 +918,191 @@ process.stdin.resume();
         ["accounts", "agents"],
       );
     };
+    // ADE-309: the fake vendor's real role CLI inherits the core's role capability.
+    const fixtureDir = resolve(repo, ".owner-pages-fixture");
+    let waitForVerdict;
+    let proposalId;
+    let decisionId;
+    const deadline = async (label, read) => {
+      const end = Date.now() + 45_000;
+      do {
+        const value = await read();
+        if (value !== undefined) return value;
+        await wait(50);
+      } while (Date.now() < end);
+      throw new Error(`Owner pages fixture timed out waiting for ${label}`);
+    };
+    const runRole = async (words) => {
+      const input = resolve(fixtureDir, "command.json");
+      const output = resolve(fixtureDir, "answer.json");
+      await rm(output, { force: true });
+      await writeFile(input + ".tmp", JSON.stringify([...words, "--json"]));
+      await rename(input + ".tmp", input);
+      await deadline("the role to start its CLI command", () =>
+        !existsSync(input) ? true : undefined,
+      );
+      return async () => {
+        const reply = await deadline("the role CLI answer", async () => {
+          if (existsSync(output))
+            return JSON.parse(await readFile(output, "utf8"));
+        });
+        if (reply.status !== 0)
+          throw new Error(`Owner pages role CLI exited ${reply.status}`);
+        return JSON.parse(reply.stdout.trim());
+      };
+    };
+    const ade = async (...words) => (await runRole(words))();
+    const writeInput = async (name, data) => {
+      const file = resolve(fixtureDir, name + ".json");
+      await writeFile(file, JSON.stringify(data));
+      return file;
+    };
+    const ownerPagesAction = async (action) => {
+      if (!ownerPages) throw new Error("Owner pages fixture is disabled");
+      switch (action) {
+        case "seed": {
+          await mkdir(fixtureDir);
+          await writeFile(
+            resolve(fixtureDir, "phone.png"),
+            Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAUAAAACMCAIAAACCr+eGAAABzElEQVR42u3cMQ2AMBBA0ZpgYiRhRAJm0IIJDOCACQkYwEFl4IB04dKGlzwFbf507aWuH4FGJUcAAgYEDAgYBAwIGBAwIGAQMCBgQMAg4FfDNAPBBAwCFjAIGBAwCFjAIGBAwICAQcACBgEDDQZ83ZlKCEDAAhYwAkbACBgBC1jAAkbAAhYwxkiAgEHAAgYBAwIGAQsYBOwoQcCAgEHAAgYBAwIGBAwCFjAIGBAwCFjAIOACy7kXcj0gYBCwgEHAXwS8bgcEELCAEbCABYyABQwCFjACFrCAEbCAQcDmwGAOLGAQMCBgELDvhCBgQMAgYAGDgB0lCBgQMAhYwCBgQMCAp5QgYAGDgAUMArYpwpoLAQsYAQtYwAhYwAIWMAJGwAIWMAIWsIARsIABAYOABQwCFjD4TggCFjAIGBAwIGAQsIBBwICAAQGDgAUMnlJ6SgkCBgELGARsIwfWeghYwAhYwAhYwAJGwAIWMAIWsIARsIARsIDNgUHAAgYBg4AFDAIGBAwIGAQsYBAwIGAQsIBBwICAAQGDgAUMAgYEDAgYBCxgEDAgYBCwgEHAgICBiICBOgkYBAwIGBAwCBgQMCBgQMAgYEDAgIDhxx6R5fu4EqKnYwAAAABJRU5ErkJggg==",
+              "base64",
+            ),
+          );
+          await withOwner(
+            owner,
+            origin,
+            async (request) => {
+              await request("project.set_agent_mode", {
+                project_id: projectId,
+                mode: "single",
+              });
+              const { accounts: live } = await request("account.list", {});
+              const account = live.find(
+                (item) => item.label === CLAUDE_ACCOUNT,
+              );
+              if (!account)
+                throw new Error("Owner pages fixture account missing");
+              await request("control.overage.set", {
+                project_id: projectId,
+                account_id: account.id,
+                allowed: true,
+              });
+              await request(
+                "agent.start",
+                {
+                  project_id: projectId,
+                  role: { key: "agent", title: "Release agent" },
+                  client: "claude_code",
+                  account_id: account.id,
+                  cwd: { kind: "project" },
+                  control: { set: "agent" },
+                },
+                uuidv7(),
+              );
+            },
+            ["agents", "accounts", "control"],
+          );
+          const { proposal } = await ade(
+            "proposal",
+            "submit",
+            "--file",
+            await writeInput("proposal", {
+              title: "Release checklist",
+              area: "release",
+              description:
+                "Use the same checklist in the window and on the phone.",
+              options: [
+                { id: "approve", label: "Approve checklist", action: "yes" },
+                { id: "revise", label: "Revise checklist", action: "rework" },
+              ],
+              links: [],
+              media: [
+                { path: "phone.png", label: "Phone capture", view: "phone" },
+              ],
+            }),
+          );
+          proposalId = proposal.id;
+          return { id: proposalId };
+        }
+        case "wait":
+          waitForVerdict = await runRole(["event", "wait", "--timeout", "35"]);
+          return {};
+        case "verdict": {
+          const waited = await waitForVerdict();
+          const detail = await ade(
+            "proposal",
+            "get",
+            proposalId,
+            "--round",
+            "1",
+          );
+          const notice = waited.messages.find(
+            (mail) => mail.proposal_verdict?.proposal_id === proposalId,
+          );
+          if (notice) await ade("mail", "ack", notice.id);
+          return { waited, detail };
+        }
+        case "next-round":
+          return ade(
+            "proposal",
+            "submit",
+            "--file",
+            await writeInput("revised-proposal", {
+              proposal_id: proposalId,
+              expected_round: 1,
+              expected_verdict_revision: 2,
+              description: "The revised checklist covers both surfaces.",
+              options: [
+                { id: "approve", label: "Approve checklist", action: "yes" },
+                { id: "revise", label: "Revise checklist", action: "rework" },
+              ],
+              links: [],
+            }),
+          );
+        case "add":
+        case "replace": {
+          const { decision } = await ade(
+            "decision",
+            "add",
+            "--file",
+            await writeInput(action, {
+              topics: ["release"],
+              title:
+                action === "add"
+                  ? "Choose the checklist"
+                  : "Share the checklist",
+              words: "Use one checklist for every release.",
+              date: "2026-12-18",
+              links: [],
+              ...(action === "replace" ? { replaces: decisionId } : {}),
+            }),
+          );
+          decisionId = decision.id;
+          return { id: decisionId };
+        }
+        case "withdraw": {
+          return ade(
+            "decision",
+            "withdraw",
+            decisionId,
+            "--file",
+            await writeInput(action, {
+              words: "Review the checklist again before the next release.",
+              date: "2026-12-18",
+              links: [],
+            }),
+          );
+        }
+        default:
+          throw new Error("Unknown owner pages fixture action");
+      }
+    };
     return {
       offer,
       build,
       projectName: NAME,
+      ownerPagesAction,
       claudeAccount: claudeAccount ? CLAUDE_ACCOUNT : undefined,
       home,
       agentState,

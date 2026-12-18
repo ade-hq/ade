@@ -133,6 +133,8 @@ pub enum SubscriptionData {
     },
     #[serde(rename = "sprint.membership_changed")]
     SprintMembershipChanged { project_id: Uuid7 },
+    #[serde(rename = "owner_pages.changed")]
+    OwnerPagesChanged { project_id: Uuid7, section: String },
     #[serde(rename = "mail.updated")]
     MailUpdated(Box<TaskMailUpdatedData>),
 }

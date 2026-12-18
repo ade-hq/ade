@@ -1223,6 +1223,197 @@ export type Wire = {
       result: Pick_history_result;
       idempotent: false;
     };
+    "proposal.submit": {
+      args:
+        | {
+            project_id: Common_Uuid7;
+            title: string;
+            area: Owner_pages_topic;
+            description: string;
+            options: Owner_pages_option[];
+            links: Owner_pages_link[];
+            media?: Owner_pages_media_input[];
+          }
+        | {
+            project_id: Common_Uuid7;
+            proposal_id: Common_Uuid7;
+            expected_round: number;
+            expected_verdict_revision: number;
+            description: string;
+            options: Owner_pages_option[];
+            links: Owner_pages_link[];
+            media?: Owner_pages_media_input[];
+          };
+      result: {
+        proposal: Owner_pages_proposal;
+      };
+      idempotent: true;
+    };
+    "proposal.list": {
+      args: {
+        project_id: Common_Uuid7;
+        state: "open" | "answered";
+        cursor?: Owner_pages_cursor;
+        limit?: number;
+      };
+      result: {
+        proposals: Owner_pages_proposal[];
+        next_cursor: Owner_pages_cursor | null;
+      };
+      idempotent: false;
+    };
+    "proposal.get": {
+      args: {
+        project_id: Common_Uuid7;
+        proposal_id: Common_Uuid7;
+        round?: number;
+        verdict_cursor?: Owner_pages_cursor;
+      };
+      result: {
+        proposal: Owner_pages_proposal;
+        round: Owner_pages_round;
+        verdict_history: Owner_pages_verdict[];
+        next_verdict_cursor: Owner_pages_cursor | null;
+      };
+      idempotent: false;
+    };
+    "proposal.media.read": {
+      args: {
+        project_id: Common_Uuid7;
+        proposal_id: Common_Uuid7;
+        round: number;
+        media_id: Common_Uuid7;
+        offset?: number;
+      };
+      result: {
+        offset: number;
+        data: Common_Base64;
+        next_offset: number | null;
+      };
+      idempotent: false;
+    };
+    "proposal.verdict": {
+      args: {
+        project_id: Common_Uuid7;
+        proposal_id: Common_Uuid7;
+        round: number;
+        expected_verdict_revision: Common_U32;
+        option_id: string;
+        words: string;
+      };
+      result: {
+        proposal: Owner_pages_proposal;
+      };
+      idempotent: true;
+    };
+    "decision.add": {
+      args: {
+        project_id: Common_Uuid7;
+        topics: Owner_pages_topic[];
+        title: string;
+        words: string;
+        date: string;
+        links: Owner_pages_link[];
+        replaces?: Common_Uuid7;
+      };
+      result: {
+        decision: Owner_pages_decision;
+      };
+      idempotent: true;
+    };
+    "decision.withdraw": {
+      args: {
+        project_id: Common_Uuid7;
+        decision_id: Common_Uuid7;
+        words: string;
+        date: string;
+        links: Owner_pages_link[];
+      };
+      result: {
+        decision: Owner_pages_decision;
+      };
+      idempotent: true;
+    };
+    "decision.list": {
+      args:
+        | {
+            project_id: Common_Uuid7;
+            topic?: Owner_pages_topic;
+            view?: "current" | "withdrawn";
+            cursor?: Owner_pages_cursor;
+            limit?: number;
+          }
+        | {
+            project_id: Common_Uuid7;
+            history_of:
+              | {
+                  decision_id: Common_Uuid7;
+                }
+              | {
+                  legacy_id: string;
+                };
+            cursor?: Owner_pages_cursor;
+            limit?: number;
+          };
+      result: {
+        decisions: Owner_pages_decision[];
+        next_cursor: Owner_pages_cursor | null;
+      };
+      idempotent: false;
+    };
+    "owner_pages.import_preview": {
+      args:
+        | {
+            project_id: Common_Uuid7;
+            decision_file: Common_PathArg;
+          }
+        | {
+            project_id: Common_Uuid7;
+            decision_file?: Common_PathArg;
+            proposal_folder: Common_PathArg;
+            verdict_journal: Common_PathArg;
+          }
+        | {
+            project_id: Common_Uuid7;
+            decision_file?: Common_PathArg;
+            proposal_folder: Common_PathArg;
+            no_verdict_journal: true;
+          };
+      result: {
+        project_id: Common_Uuid7;
+        preview_id: Common_Uuid7 | null;
+        decisions_found: boolean;
+        proposals_found: boolean;
+        verdict_source: "journal" | "declared_absent" | "not_applicable";
+        counts: Owner_pages_preview_counts;
+        candidates: Owner_pages_preview_candidate[];
+        issues: Owner_pages_preview_issue[];
+        more_issues: boolean;
+      };
+      idempotent: false;
+    };
+    "owner_pages.import_confirm": {
+      args: {
+        project_id: Common_Uuid7;
+        preview_id: Common_Uuid7;
+      };
+      result: {
+        project_id: Common_Uuid7;
+        imported_sources: ("decisions" | "proposals")[];
+        imported_proposals: Common_U32;
+        imported_decisions: Common_U32;
+        imported_media: Common_U32;
+      };
+      idempotent: true;
+    };
+    "owner_pages.import_cancel": {
+      args: {
+        project_id: Common_Uuid7;
+        preview_id: Common_Uuid7;
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -1239,7 +1430,7 @@ export type Wire = {
   topic: Common_Topic;
   size: Common_Size;
   streamEvent: Events_stream_event;
-  subscriptionEvent: Events_subscription_event;
+  subscriptionEvent: Events_subscription_event | Owner_pages_changed_event;
   lagged: Events_events_lagged;
 };
 
@@ -2987,6 +3178,131 @@ export type Pick_history_result = {
   next: number | null;
 };
 
+export type Owner_pages_topic = string;
+
+export type Owner_pages_option = {
+  id: string;
+  label: string;
+  action?: "yes" | "no" | "rework" | "later";
+};
+
+export type Owner_pages_link = {
+  label: string;
+  url: string;
+};
+
+export type Owner_pages_media_input = {
+  path: Common_AbsPath;
+  label?: string;
+  view?: "phone" | "desktop" | "other";
+  before?: boolean;
+};
+
+export type Owner_pages_proposal = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  title: string;
+  area: Owner_pages_topic;
+  asked_by: Owner_pages_role_snapshot;
+  created_at: Common_Timestamp;
+  state: "open" | "answered";
+  current_round: Owner_pages_round;
+};
+
+export type Owner_pages_cursor = string;
+
+export type Owner_pages_round = {
+  number: number;
+  submitted_at: Common_Timestamp;
+  description: string;
+  options: Owner_pages_option[];
+  links: Owner_pages_link[];
+  media: Owner_pages_media_attachment[];
+  verdict: Owner_pages_verdict | null;
+};
+
+export type Owner_pages_verdict = {
+  revision: number;
+  option_id: string;
+  words: string;
+  at: Common_Timestamp;
+  by: Owner_pages_verdict_actor;
+};
+
+export type Owner_pages_decision = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  topics: Owner_pages_topic[];
+  title: string;
+  words: string;
+  date: string;
+  links: Owner_pages_link[];
+  recorded_by: Owner_pages_role_snapshot | null;
+  created_at: Common_Timestamp;
+  source_reference: string | null;
+  legacy_id: string | null;
+  replaces: Common_Uuid7 | null;
+  replaced_by: Common_Uuid7 | null;
+  withdrawn: boolean;
+  current: boolean;
+} & unknown &
+  unknown;
+
+export type Owner_pages_preview_counts = {
+  proposals: Common_U32;
+  decisions: Common_U32;
+  excluded_proposals: Common_U32;
+  media_count: Common_U32;
+  media_bytes: number;
+};
+
+export type Owner_pages_preview_candidate =
+  | {
+      kind: "proposal";
+      card_id: string;
+      title: string;
+      area: Owner_pages_topic;
+      round: number;
+      media_count: number;
+      media_bytes: number;
+    }
+  | {
+      kind: "decision";
+      line: number;
+      title: string;
+      date: string;
+      topics: Owner_pages_topic[];
+      legacy_id: string;
+      replaces_legacy_id: string | null;
+      current: boolean;
+      withdrawn: boolean;
+    };
+
+export type Owner_pages_preview_issue = {
+  source: "decisions" | "proposals" | "verdicts";
+  line?: number;
+  card_id?: string;
+  media_index?: number;
+  field?: string;
+  reason:
+    | "malformed_json"
+    | "duplicate_key"
+    | "duplicate_id"
+    | "unsupported_version"
+    | "required_field"
+    | "invalid_type"
+    | "invalid_date"
+    | "invalid_value"
+    | "limit_exceeded"
+    | "invalid_path"
+    | "unreadable"
+    | "missing_source"
+    | "invalid_media"
+    | "missing_predecessor"
+    | "forked_chain"
+    | "cyclic_chain";
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -3128,7 +3444,15 @@ export type Common_Cursor = {
 };
 
 export type Common_Topic =
-  | ("core" | "projects" | "worktrees" | "terminals" | "operations" | "machine")
+  | (
+      | "core"
+      | "projects"
+      | "worktrees"
+      | "terminals"
+      | "operations"
+      | "machine"
+      | "owner_pages"
+    )
   | Common_AdapterTopic
   | Common_AccountTopic
   | Common_UsageTopic
@@ -3177,6 +3501,14 @@ export type Events_subscription_event =
   | Events_account_install_updated
   | Events_account_move_blocked
   | Events_account_projection_updated;
+
+export type Owner_pages_changed_event = Envelope_sub_event_base & {
+  name: "owner_pages.changed";
+  data: {
+    project_id: Common_Uuid7;
+    section: "proposals" | "decisions" | "all";
+  };
+};
 
 export type Events_events_lagged = Envelope_sub_notice_base & {
   name?: "events.lagged";
@@ -4739,6 +5071,12 @@ export type Common_TaskMail = {
     installation_id: Common_Uuid7;
   };
   from: Common_TaskActor;
+  proposal_verdict?: {
+    proposal_id: Common_Uuid7;
+    round: number;
+    revision: number;
+    option_id: string;
+  };
   owner_source?: "computer" | "phone";
   to:
     | Common_TaskHolder
@@ -4963,6 +5301,42 @@ export type Pick_outcome = {
   assignment_id: Common_Uuid7 | null;
   reason: string | null;
 };
+
+export type Owner_pages_role_snapshot = {
+  role_id: Common_Uuid7 | null;
+  label: string;
+};
+
+export type Owner_pages_media_attachment = {
+  id: Common_Uuid7;
+  name: string;
+  media_type:
+    | "image/avif"
+    | "image/png"
+    | "image/jpeg"
+    | "image/webp"
+    | "image/gif"
+    | "video/mp4"
+    | "video/webm"
+    | "audio/mpeg"
+    | "audio/ogg"
+    | "audio/wav";
+  size_bytes: number;
+  label: string | null;
+  view: "phone" | "desktop" | "other";
+  before: boolean;
+};
+
+export type Owner_pages_verdict_actor =
+  | {
+      kind: "owner";
+      surface: "desktop";
+    }
+  | {
+      kind: "owner";
+      surface: "phone";
+      device_id: Common_Uuid7;
+    };
 
 export type Session_Feature = string;
 
@@ -5342,6 +5716,14 @@ export type Events_account_move_blocked = Envelope_sub_event_base & {
 export type Events_account_projection_updated = Envelope_sub_event_base & {
   name?: "account.projection.updated";
   data?: Common_account_projection_result;
+};
+
+export type Envelope_sub_event_base = {
+  t: "evt";
+  sub: Common_U32;
+  ev: Common_Seq;
+  name: Common_OpNameSyntax;
+  data: Record<string, unknown>;
 };
 
 export type Envelope_sub_notice_base = {
@@ -6651,14 +7033,6 @@ export type Envelope_stream_event_base = {
   t: "evt";
   stream: Common_U32;
   name: string;
-  data: Record<string, unknown>;
-};
-
-export type Envelope_sub_event_base = {
-  t: "evt";
-  sub: Common_U32;
-  ev: Common_Seq;
-  name: Common_OpNameSyntax;
   data: Record<string, unknown>;
 };
 

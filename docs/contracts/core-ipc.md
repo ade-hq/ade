@@ -1975,8 +1975,8 @@ and event frames have no pending session or role read paths. The receipt contain
 
 ## 23. Project owner pages (ADE-309)
 
-The planned [owner pages contract](owner-pages.md) adds project proposals with owner verdicts,
-the decision log and a status view fed by existing role and terminal state. It defines the
+The [owner pages contract](owner-pages.md) adds project proposals with owner verdicts,
+the decision log and a status view fed by existing role, terminal, Run and CI state. It defines the
 `owner_pages` feature, its grants and event topic, and the one-time desktop import.
 
 The proposal round holds ADE-stored media with authenticated byte reads. Decision entries

@@ -477,6 +477,7 @@ pub(crate) fn prepare_send(
         },
         from: mail.from.clone(),
         owner_source: mail.owner_source,
+        proposal_verdict: None,
         to: mail.to.clone(),
         kind,
         notice: None,
@@ -715,7 +716,13 @@ pub(crate) fn ack(
             .map_err(|_| internal())?
             .ok_or_else(|| missing(caller, OP, "message", id))?;
         addressed_to(store, caller, OP, id, &project)?;
-        if super::is_solo(store, &project)? && !store.is_run_mail(id).map_err(|_| internal())? {
+        if super::is_solo(store, &project)?
+            && !store.is_run_mail(id).map_err(|_| internal())?
+            && !store
+                .mail(id)
+                .map_err(|_| internal())?
+                .is_some_and(|mail| mail.proposal_verdict.is_some())
+        {
             return Err(super::denied(caller, OP, "outside_scope"));
         }
     }

@@ -1,5 +1,6 @@
 //! Request handling after the wire decoder has established the request shape.
 
+pub(crate) mod owner_pages;
 mod pick_calls;
 pub(crate) use pick_calls::recover_policy;
 
@@ -296,6 +297,8 @@ impl Service {
                                 || (*topic == Topic::Usage && !usage)
                                 || (*topic == Topic::Control && !control)
                                 || (*topic == Topic::Tasks && !tasks)
+                                || (*topic == Topic::OwnerPages
+                                    && (!features.owner_pages || call.args.project_id.is_none()))
                         })
                     {
                         return Err(DecodeError::InvalidArgument {
@@ -495,12 +498,24 @@ impl Service {
                 return;
             }
             Ok(Execution::EventWait(wait)) => {
-                self.await_event(connection, id, call.trace, wait);
+                self.await_event(connection, id, call.trace, wait, call.features.owner_pages);
                 // A wait holds no request guard (tasks.md 4.2): the ordered
                 // stop answers it itself and never drains it.
                 return;
             }
             Ok(Execution::Reply(mut result)) => {
+                if !call.features.owner_pages && call.trace.op.starts_with("mail.") {
+                    if let Some(message) = result.get_mut("message").and_then(Value::as_object_mut)
+                    {
+                        message.remove("proposal_verdict");
+                    }
+                    if let Some(messages) = result.get_mut("messages").and_then(Value::as_array_mut)
+                    {
+                        for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+                            message.remove("proposal_verdict");
+                        }
+                    }
+                }
                 if !call.control {
                     crate::wire::control::strip_result(&mut result);
                 } else if principal.kind != PrincipalKind::Owner {
@@ -553,6 +568,7 @@ impl Service {
         id: u32,
         trace: CallTrace,
         wait: crate::tasks::wait::EventWait,
+        owner_pages: bool,
     ) {
         let service = Arc::downgrade(self);
         let answer: crate::tasks::wait::Answer = Box::new(move |result| {
@@ -560,7 +576,14 @@ impl Service {
                 return;
             };
             match result {
-                Ok((result, delivery)) => {
+                Ok((mut result, delivery)) => {
+                    if !owner_pages {
+                        for item in &mut result.met {
+                            if let Some(message) = &mut item.message {
+                                message.proposal_verdict = None;
+                            }
+                        }
+                    }
                     let written = delivery.map(|delivery| delivery.after_write(&service));
                     service.finish_answer(connection, id, trace, object(result), written);
                 }
@@ -677,6 +700,44 @@ impl Service {
                 ));
             }
             _ => {}
+        }
+        if crate::wire::owner_pages::OPS.contains(&op) {
+            if self.window_close_pending() {
+                return Err(Fault::ShuttingDown.into_error());
+            }
+            if !call.features.owner_pages {
+                return Err(unsupported(op));
+            }
+            if request.has_approval() {
+                return Err(grants::denied(caller.seat(), op, "owner_only"));
+            }
+            let project = args
+                .get("project_id")
+                .and_then(Value::as_str)
+                .ok_or_else(internal)?;
+            let receipt = op_id
+                .map(|id| receipts::request(principal, state.core.instance_id, op, id, args))
+                .transpose()?;
+            let store = self.store_handle().ok_or_else(internal)?;
+            let mut store = store.lock().expect("store poisoned");
+            if self.lan.fence.pass(principal).is_err() {
+                return Err(Fault::CapabilityRevoked.into_error());
+            }
+            return self
+                .trace_control_refusal(
+                    principal,
+                    op,
+                    owner_pages::dispatch(
+                        self,
+                        &mut store,
+                        caller,
+                        principal,
+                        (op, project),
+                        request,
+                        receipt,
+                    ),
+                )
+                .map(Execution::Reply);
         }
         self.trace_control_refusal(
             principal,
@@ -1660,9 +1721,15 @@ fn dispatch_module(
         }
         Request::ProjectRemove(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
-            service.with_git_context(store, |context| {
+            let result = service.with_git_context(store, |context| {
                 git_response(crate::projects::remove(context, request, call.args.clone()))
-            })
+            });
+            if result.is_ok() {
+                service
+                    .owner_pages_previews
+                    .remove_project(&call.args.project_id);
+            }
+            result
         }
         Request::SandboxCreate(_) => {
             crate::projects::sandbox::create(service, store, receipt.ok_or_else(internal)?)
@@ -1726,6 +1793,17 @@ fn dispatch_module(
                 .pty
                 .confirm_handover(service, store, receipt.ok_or_else(internal)?, &call.args)
         }
+        Request::ProposalSubmit(_)
+        | Request::ProposalList(_)
+        | Request::ProposalGet(_)
+        | Request::ProposalMediaRead(_)
+        | Request::ProposalVerdict(_)
+        | Request::DecisionAdd(_)
+        | Request::DecisionList(_)
+        | Request::DecisionWithdraw(_)
+        | Request::OwnerPagesImportPreview(_)
+        | Request::OwnerPagesImportConfirm(_)
+        | Request::OwnerPagesImportCancel(_) => Err(internal()),
         Request::ProjectRunShow(call) => crate::project_run::show(
             service,
             &store.lock().expect("store poisoned"),

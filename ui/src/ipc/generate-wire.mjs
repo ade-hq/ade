@@ -25,6 +25,7 @@ const families = [
   "meetings",
   "pick",
   "pick-policy",
+  "owner-pages",
 ];
 const directory = new URL("../../../contracts/core-ipc/", import.meta.url);
 const schemas = Object.fromEntries(
@@ -32,7 +33,15 @@ const schemas = Object.fromEntries(
     families.map(async (family) => [
       family,
       JSON.parse(
-        await readFile(new URL(`${family}.schema.json`, directory), "utf8"),
+        await readFile(
+          new URL(
+            family === "owner-pages"
+              ? "planned/owner-pages.schema.json"
+              : `${family}.schema.json`,
+            directory,
+          ),
+          "utf8",
+        ),
       ).$defs,
     ]),
   ),
@@ -190,9 +199,14 @@ for (const family of [
   "tasks",
   "meetings",
   "pick",
+  "owner-pages",
 ]) {
   for (const [name, request] of Object.entries(schemas[family])) {
-    if (!name.endsWith("_request")) continue;
+    if (
+      !name.endsWith("_request") ||
+      (family === "owner-pages" && name === "subscribe_request")
+    )
+      continue;
     const response = schemas[family][name.replace(/_request$/, "_response")];
     const resultName = /^hold_(set|lift)_request$/.test(name)
       ? "hold_write_result"
@@ -225,7 +239,10 @@ const wire = declaration(
     topic: named("common", "Topic"),
     size: named("common", "Size"),
     streamEvent: named("events", "stream_event"),
-    subscriptionEvent: named("events", "subscription_event"),
+    subscriptionEvent: ts.createUnionTypeNode([
+      named("events", "subscription_event"),
+      named("owner-pages", "changed_event"),
+    ]),
     lagged: named("events", "events_lagged"),
   }),
 );
