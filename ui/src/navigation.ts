@@ -3,6 +3,7 @@
 // History holds at most one project entry above the list: opening a project
 // from another project replaces the entry, so "back" always returns to the list.
 import { createSignal, onSettled, type Accessor } from "solid-js";
+import { noteMove } from "./actions/arrival";
 import { withoutWizard } from "./wizard/wizard-nav";
 
 const projectParam = "project";
@@ -82,8 +83,10 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       if (readRoute().id !== id) return;
       const url = new URL(location.href);
       writeTab(url, tab);
-      if (url.href !== location.href)
+      if (url.href !== location.href) {
         history.replaceState(history.state, "", url);
+        noteMove();
+      }
       rememberTab(id, tab);
     },
     href(id, tab) {
@@ -103,8 +106,10 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       }
       rememberTab(id, nextTab);
       setProjectId(id);
+      noteMove();
     },
     back() {
+      noteMove();
       if (openedHere(history.state)) {
         // popstate brings the list back.
         history.back();

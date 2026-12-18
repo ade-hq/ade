@@ -1710,6 +1710,12 @@ const projectTab = (page: Page, name: string) =>
     .locator(".project-page > .project-tabs-frame")
     .getByRole("tab", { name, exact: true });
 
+/** «Ревьюер»'s tab among Reverie's terminals. */
+const reviewerTab = (page: Page) =>
+  page.locator(
+    `.project-terminals [role="tab"][data-terminal="${reviewerTerminal}"]`,
+  );
+
 /** Reverie's «Запустить: Dev server», its start held by the core. */
 async function heldRun(palette: Locator, page: Page) {
   await palette.getByRole("combobox").fill("Dev server");
@@ -1854,6 +1860,52 @@ const terminalArrivals: Arrival[] = [
       await manyFrames(page, 10);
     },
     to: { project: fixture.reverie, tab: "code" },
+  },
+  {
+    // The owner went to «Код» and came back: the move stays theirs, and
+    // the held start's reply opens nothing (review B42).
+    name: "«Код» and back while a «Запустить» waits for the core (review B42)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette, page) => {
+      await heldRun(palette, page);
+      await projectTab(page, "Код").click();
+      await expect(page).toHaveURL(/[?&]tab=code(?:&|$)/);
+      await frames(page);
+      await projectTab(page, "Обзор").click();
+      await expect(page).not.toHaveURL(/[?&]tab=/);
+      await frames(page);
+    },
+    keepAfterChoose: true,
+    after: async (page) => {
+      await answerStart(page);
+      await manyFrames(page, 10);
+    },
+    to: { project: fixture.reverie, tab: "overview" },
+  },
+  {
+    // The owner chose another terminal: the held start's reply leaves it
+    // chosen (review B42).
+    name: "another terminal chosen while a «Запустить» waits for the core (review B42)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "terminals",
+    agents: "hold",
+    choose: async (palette, page) => {
+      await heldRun(palette, page);
+      const chosen = reviewerTab(page);
+      await chosen.click();
+      await expect(chosen).toHaveAttribute("aria-selected", "true");
+      await frames(page);
+    },
+    keepAfterChoose: true,
+    after: async (page) => {
+      await answerStart(page);
+      await manyFrames(page, 10);
+      await expect(reviewerTab(page)).toHaveAttribute("aria-selected", "true");
+    },
+    to: { project: fixture.reverie, tab: "terminals" },
   },
   {
     name: "«Убрать проект из списка…»",

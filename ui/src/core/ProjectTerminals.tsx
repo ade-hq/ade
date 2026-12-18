@@ -57,7 +57,7 @@ import {
   UnreadMail,
   accountLimitLabel,
 } from "./RoleTabHeader";
-import { focusQuietly, revealQuietly } from "../actions/arrival";
+import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 
@@ -580,7 +580,12 @@ export function createProjectTerminals(
     worktrees,
     worktreeId,
     setWorktree,
-    setChosen,
+    // Review B42: a terminal chosen after the owner's key or pointer is
+    // their own move, which a palette action's late reply leaves alone.
+    setChosen: (id: string) => {
+      setChosen(id);
+      noteMove();
+    },
     roleView,
     setRoleView,
     /** Where the core last said a role tab's session file stands (adapters.md 13.4). */
