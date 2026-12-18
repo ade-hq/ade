@@ -1,4 +1,4 @@
-// ADE-281, reviews B30 to B38: a palette action that takes the owner to
+// ADE-281, reviews B30 to B42: a palette action that takes the owner to
 // another tab of a project, or to a tab of another project. The palette
 // gives each action a ticket before it runs (`beginArrival`). The ticket
 // belongs to the action and to what it started:
@@ -6,9 +6,12 @@
 //   its reply, however long that takes. So do the palette's waits for a
 //   host to come on screen and for a control to appear.
 // - The steps that follow a reply or a wait run through `act`. A newer
-//   palette action, or the owner's own move to another place after the
-//   action's last step, supersedes the ticket, and its later steps then
-//   neither navigate nor focus.
+//   palette action supersedes the ticket, and so does any move of the
+//   owner's own after the action's last step: the address or the chosen
+//   terminal changes after a key or a pointer of theirs (`noteMove`). That
+//   holds for good, even when the owner comes back to where the action
+//   left them; the ticket's later steps neither navigate nor focus, and
+//   what the action started in the core goes on (review B42).
 // - While no key or pointer of the owner's has come since the action's last
 //   step, and the address shows another project tab than the one the
 //   action started on, the destination's views focus and scroll through
@@ -218,6 +221,18 @@ function endArrival(arrival: Arrival, superseded: boolean) {
   current = undefined;
   window.removeEventListener("pointerdown", onInput, true);
   window.removeEventListener("keydown", onInput, true);
+  window.removeEventListener("popstate", noteMove);
+}
+
+/**
+ * The address or the chosen terminal changed. After a key or a pointer of
+ * the owner's since the action's last step, that is the owner's own move:
+ * the action is superseded for good (review B42). The action's own steps
+ * run armed, so what they open stays theirs.
+ */
+export function noteMove(): void {
+  const arrival = current;
+  if (arrival && !arrival.armed) endArrival(arrival, true);
 }
 
 /** What the action and what it started carry along (see the top). */
@@ -293,6 +308,8 @@ export function beginArrival(): ArrivalTicket {
   current = arrival;
   window.addEventListener("pointerdown", onInput, true);
   window.addEventListener("keydown", onInput, true);
+  // The app's links to a section move through `popstate`.
+  window.addEventListener("popstate", noteMove);
   schedule(arrival);
   return ticketOf(arrival);
 }
