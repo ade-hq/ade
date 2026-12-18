@@ -713,6 +713,15 @@ pub struct Decision {
 
 /// Pick a tuple and an account, or say what stands in the way.
 pub fn evaluate(policy: &ActivePolicy, request: &Request, snapshot: &Snapshot) -> Decision {
+    evaluate_with_account_check(policy, request, snapshot, &|_| None)
+}
+
+pub(crate) fn evaluate_with_account_check(
+    policy: &ActivePolicy,
+    request: &Request,
+    snapshot: &Snapshot,
+    account_check: &dyn Fn(&Candidate) -> Option<&'static str>,
+) -> Decision {
     let review = snapshot.review.as_ref();
     let authors = review.map(|review| Authors::new(&review.assignments));
     let (kind, risk, needs) = request.resolve(review.is_some());
@@ -724,6 +733,7 @@ pub fn evaluate(policy: &ActivePolicy, request: &Request, snapshot: &Snapshot) -
         risk,
         needs,
         review: review.zip(authors.as_ref()),
+        account_check,
     };
     let (outcome, candidates) = match pick.rows() {
         Ok(rows) => {
@@ -773,6 +783,7 @@ struct Pick<'a> {
     policy: &'a ActivePolicy,
     request: &'a Request,
     snapshot: &'a Snapshot,
+    account_check: &'a dyn Fn(&Candidate) -> Option<&'static str>,
     kind: Kind,
     risk: Risk,
     needs: BTreeSet<Need>,
@@ -1150,6 +1161,9 @@ impl Pick<'_> {
         item.session = self.session(&item, account);
         item.account_id = Some(account.id.clone());
         item.pool = Some(pool);
+        if let Some(reason) = (self.account_check)(&item) {
+            item.blockers.push(Blocker::never(reason));
+        }
         let new = item.session == SessionUse::New;
         let Tuple { client, model, .. } = &item.tuple;
         // A pause stops new sessions. A verified one may go on.

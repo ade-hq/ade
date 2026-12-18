@@ -335,6 +335,8 @@ On both create and respawn, the core checks each binding separately. An unusable
 
 Schema v25 adds managed plan storage under the [Account plan contract](account-plan.md#storage-and-compatibility). Each primary entry adds nullable weekly and five-hour shares. Overflow entries have a separate order and can carry an account-wide maximum for one normalized vendor window. The mode and revision cover both lists. Adoption preserves the legacy policy for rollback and leaves existing role preferences intact. A legacy write to a managed project returns a conflict. Removed account IDs stay in managed lists until edited.
 
+An implicit managed role start uses the per-kind model, effort and account selected by [the native picker](pick.md). It ranks all primary tuples before overflow and uses saved account order to break ties within a tuple. The running account belongs to the generation. Managed selection leaves the saved per-client preferences available to legacy starts.
+
 The optional global template is copied in the registration transaction when project creation initializes a repository or clones a new checkout. Adding an existing folder, restoring or relocating a project, and setting up a sandbox keep their own policies. The storage slice leaves managed edits and template configuration behind the core boundary until the negotiated interface and enforcement are available.
 
 `account.project.get` includes `plan_limits` when a managed plan exists. It returns the primary rows followed by overflow, including unavailable saved accounts and an empty array for an empty plan. The legacy account and share fields remain readable. Usage projects the same managed gates for its live accounts.
@@ -404,6 +406,8 @@ The owner sets how far ADE may use each subscription (`limit_ceiling_percent`, 3
 - `unknown`: the reading cannot show which.
 
 `AccountLimitGate` carries the state, `percent` (the use the gate compares, rounded down to a whole percent, or null), `window` (the window that decides, or null) and `resets_at` (when an `at` gate lifts, or null when no reset time is known).
+
+A managed plan applies each primary entry's weekly and optional five-hour share and each overflow entry's configured maximum. A reached gate or removal from the plan stops a running role at its established turn boundary. With switching enabled, the core considers a successor using the managed order in 5.3.
 
 Windows of a reading. The gate reads the account's stored reading (4.1). A window's length is its `window_minutes`. Without one, `five_hour` has 300 minutes and `seven_day` and `seven_day_scoped.<n>` have 10,080. Other windows have no known length. A window ends at its `resets_at`. Without one, it ends at the reading's `read_at` plus its length when that length is known. Otherwise it has no known end. A window whose end has passed has reset: the vendor restarts that window's use at its reset time, so the gate counts it as 0% used until a later reading says more. This differs from 4.2 on purpose. A move needs proof of room on a target now, while a gate holds a cap, and a vendor's own reset time lifts a cap. A window that has not ended is current.
 

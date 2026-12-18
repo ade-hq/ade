@@ -816,7 +816,7 @@ fn proof(
     episode: &Episode,
     target: u64,
 ) -> Result<(bool, Proof)> {
-    let (ended, session) = {
+    let (ended, session, fresh) = {
         let guard = store.lock().expect("store poisoned");
         let ended = guard
             .generation(&episode.terminal_id, target)?
@@ -824,10 +824,25 @@ fn proof(
         let session = guard
             .claude_generation(&episode.terminal_id, target)?
             .map(|adapter| adapter.binding.session);
-        (ended, session)
+        let fresh = guard
+            .handovers_of(&episode.role_id)?
+            .into_iter()
+            .find(|row| {
+                row.to_generation == Some(target)
+                    && row.phase == crate::wire::agents::AdapterHandoverPhase::Done
+                    && episode.op_id.as_deref() == Some(row.op_id.as_str())
+                    && row.terminal_id == episode.terminal_id
+            });
+        (ended, session, fresh)
     };
     let expected = episode.session.as_ref();
     let same = |session: &crate::wire::agents::AdapterSession| {
+        if let Some(row) = &fresh {
+            return session.client == row.request.to.client
+                && session.id.is_some()
+                && (row.request.from.client != session.client
+                    || row.request.from.session_id != session.id);
+        }
         expected.is_some_and(|(client, id)| {
             session.client == *client && session.id.as_deref() == Some(id.as_str())
         })
@@ -839,7 +854,7 @@ fn proof(
             AdapterVerification::Verified | AdapterVerification::Unverified => Proof::Other,
             // Codex reports SessionStart only on its first turn: an idle
             // resume is proved by its native process and rollout, as a move's.
-            _ if session.client == AccountClient::Codex && !ended => {
+            _ if fresh.is_none() && session.client == AccountClient::Codex && !ended => {
                 match service
                     .pty
                     .codex_idle_proof(service, store, episode, target)

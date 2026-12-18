@@ -3,6 +3,7 @@
 
 mod gates;
 mod handovers;
+mod managed_plan;
 mod moves;
 mod queued_dispatch;
 mod reap;
@@ -108,6 +109,7 @@ struct Spawn {
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
+    account_pick: Option<Arc<managed_plan::Pick>>,
 }
 
 impl Manager {
@@ -487,6 +489,7 @@ impl Manager {
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
                 recovery: None,
+                account_pick: None,
             },
         )
     }
@@ -508,6 +511,7 @@ impl Manager {
             sign_in_account,
             mut handover,
             recovery,
+            account_pick,
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
@@ -647,6 +651,18 @@ impl Manager {
                 if let Some(admission) = &recovery {
                     let store = store.lock().expect("store poisoned");
                     admission.recheck_before_spawn(service, &store)?;
+                }
+                if let Some(pick) = &account_pick {
+                    let admitted_at = role
+                        .as_ref()
+                        .filter(|plan| {
+                            plan.generation.binding.session_mode
+                                == crate::wire::agents::AdapterSessionMode::New
+                        })
+                        .map(|_| generation.started_at);
+                    let account =
+                        pick.recheck(service, &store.lock().expect("store poisoned"), admitted_at)?;
+                    pick.check_billing(service, &account, &spec)?;
                 }
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
@@ -880,7 +896,7 @@ impl Manager {
                 if let Some(control) = &mut commit.role.control {
                     control.launch = launch_view;
                 }
-                self.record_handover(service, &store, receipt, &row, &generation, commit)
+                self.record_handover(service, &mut store, receipt, &row, &generation, commit)
             } else {
                 let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
                 let result = if signing_in {
@@ -979,14 +995,13 @@ impl Manager {
     fn record_handover(
         &self,
         service: &Service,
-        store: &Store,
+        store: &mut Store,
         receipt: Option<&Receipt>,
         row: &TerminalRecord,
         generation: &GenerationRecord,
         commit: &mut handovers::SpawnCommit,
     ) -> Result<JsonObject> {
         use crate::wire::agents::{AdapterHandoverPhase, HandoverConfirmResult};
-        let receipt = receipt.ok_or_else(internal)?;
         handovers::end(&mut commit.row, AdapterHandoverPhase::Done);
         let mut changes = vec![
             Change::PutGeneration(generation),
@@ -1001,37 +1016,42 @@ impl Manager {
                 binding: account,
             });
         }
-        store
-            .complete_operation(
+        let result = |store: &Store| {
+            let mut role =
+                store
+                    .role(&commit.role.id)?
+                    .ok_or(crate::store::StoreError::InvalidData(
+                        "handover role is missing",
+                    ))?;
+            if let (Some(control), Some(committed)) = (&mut role.control, &commit.role.control) {
+                control.launch = committed.launch.clone();
+            }
+            let handover = commit.row.stored_view();
+            if commit.row.confirm_op_id.is_some() {
+                return Ok(object(HandoverConfirmResult { role, handover }));
+            }
+            let generations = store.generations(Some(&row.id))?;
+            let terminal = self.view(service, store, row.clone(), &generations)?;
+            Ok(object(LaunchResult {
+                role,
+                terminal,
+                handover: Some(handover),
+                r#move: None,
+                assignment_id: None,
+            }))
+        };
+        if let Some(receipt) = receipt {
+            store.complete_operation(
                 receipt.request.op_id,
                 &handovers::handover_progress(&commit.row),
                 now(),
                 &changes,
-                |store| {
-                    let mut role = store.role(&commit.role.id)?.ok_or(
-                        crate::store::StoreError::InvalidData("handover role is missing"),
-                    )?;
-                    if let (Some(control), Some(committed)) =
-                        (&mut role.control, &commit.role.control)
-                    {
-                        control.launch = committed.launch.clone();
-                    }
-                    let handover = commit.row.stored_view();
-                    if commit.row.confirm_op_id.is_some() {
-                        return Ok(object(HandoverConfirmResult { role, handover }));
-                    }
-                    let generations = store.generations(Some(&row.id))?;
-                    let terminal = self.view(service, store, row.clone(), &generations)?;
-                    Ok(object(LaunchResult {
-                        role,
-                        terminal,
-                        handover: Some(handover),
-                        r#move: None,
-                        assignment_id: None,
-                    }))
-                },
+                result,
             )
-            .map_err(store_failure)
+        } else {
+            store.apply(&changes).and_then(|()| result(store))
+        }
+        .map_err(store_failure)
     }
 
     pub(crate) fn close(

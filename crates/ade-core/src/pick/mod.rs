@@ -8,6 +8,7 @@ mod policy;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use evaluate::evaluate_with_account_check;
 pub use evaluate::{
     Blocker, Candidate, CapacityBlock, Decision, Exception, Failure, Hold, Inputs, Intent, Lifts,
     LimitStop, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
