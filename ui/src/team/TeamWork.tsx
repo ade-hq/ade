@@ -321,8 +321,6 @@ export function TeamPanels(props: {
   onTab: (tab: TeamTab) => void;
   /** Receives the way to open a task or an agent from outside the tabs. */
   onLink?: (open: (target: TeamTarget) => void) => void;
-  /** ADE-73: the launch, at the top of «Агенты». */
-  agentsLaunch?: JSX.Element;
   /** With a core, the live roles take the place of the team's roster. */
   agentsLive?: JSX.Element;
 }) {
@@ -464,7 +462,6 @@ export function TeamPanels(props: {
             hidden={props.selected !== tab}
             ref={(element) => (panels[tab] = element)}
           >
-            {tab === "agents" ? props.agentsLaunch : null}
             {tab === "agents" && props.agentsLive ? (
               props.agentsLive
             ) : (

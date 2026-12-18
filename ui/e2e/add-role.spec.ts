@@ -1,0 +1,439 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { Args } from "../src/ipc/wire";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import {
+  accounts,
+  ago,
+  epoch,
+  mainAccount,
+  roles,
+  teamProject,
+  terminals,
+  workerRole,
+  workerTerminal,
+} from "./support/control-core";
+
+const plainId = "01a254bc-f780-7002-8002-5eed0000000a";
+const newTerminalId = "01a254bc-f780-7002-8002-5eed0000000b";
+const newRoleId = "01a254bc-f780-7003-8003-5eed0000000c";
+const model = "claude-opus-5-5";
+
+// The browser shard has no core binary. Exercise the live project UI against
+// the IPC façade here. A real-core run also has to verify the process launch.
+function bridge(
+  setup: FixtureBuild & {
+    project: typeof teamProject;
+    terminals: Common_Terminal[];
+    role: (typeof roles)[number];
+    roleId: string;
+    terminalId: string;
+    accounts: typeof accounts;
+    epoch: string;
+    at: string;
+    model: string;
+  },
+) {
+  const { project, terminals, accounts, epoch, at } = setup;
+  const roles = [setup.role];
+  const core = {
+    version: "0.1.0",
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+    build: setup.build,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 65536,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const requests: { op: string; args: unknown }[] = [];
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const event = (name: string, data: object) =>
+    send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  function answer(id: number, op: string, input: unknown) {
+    const reply = (result: object) =>
+      send({ t: "res", id, ev, ok: true, result });
+    switch (op) {
+      case "core.status":
+        return reply({ ...status, limits });
+      case "events.subscribe":
+        return reply({
+          sub: 1,
+          cursor: { epoch, ev },
+          snapshot: {
+            core: status,
+            projects: [project],
+            terminals,
+            operations: [],
+            worktrees: [],
+            accounts,
+          },
+        });
+      case "terminal.list":
+        return reply({ terminals });
+      case "role.list":
+        return reply({ roles });
+      case "worktree.list":
+        return reply({ worktrees: [] });
+      case "account.list":
+        return reply({ accounts });
+      case "account.model_options":
+        return reply({
+          default_model: setup.model,
+          models: [
+            { id: setup.model, output_micros_per_mtok: null, efforts: null },
+          ],
+          efforts: [],
+        });
+      case "settings.set": {
+        const args = input as Args<"settings.set">;
+        if (args.id !== "agent_mode" || args.value !== "team") break;
+        requests.push({ op, args });
+        project.agent_mode = "team";
+        event("project.updated", { project });
+        return reply({ value: "team" });
+      }
+      case "agent.start": {
+        const args = input as Args<"agent.start">;
+        if (project.agent_mode !== "team") break;
+        requests.push({ op, args });
+        const existing = terminals[0]!;
+        const binding = existing.agent!;
+        const role = {
+          ...setup.role,
+          id: setup.roleId,
+          ...args.role,
+          client: args.client,
+          terminal_id: setup.terminalId,
+          model: args.model ?? null,
+        };
+        const terminal: Common_Terminal = {
+          ...existing,
+          id: setup.terminalId,
+          title: role.title,
+          title_user: role.title,
+          position: terminals.length,
+          agent: {
+            ...binding,
+            role_id: role.id,
+            client: role.client,
+            model: role.model,
+            session: { ...binding.session, client: role.client, id: null },
+          },
+        };
+        roles.push(role);
+        terminals.push(terminal);
+        event("terminal.updated", { terminal });
+        return reply({ role, terminal });
+      }
+      default:
+        if (op === "events.unsubscribe") return reply({});
+    }
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: op,
+        retryable: false,
+        admitted: false,
+        details: {},
+      },
+    });
+  }
+
+  Object.assign(window, {
+    isTauri: true,
+    ADE_ADD_ROLE_REQUESTS: requests,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "core_send": {
+            const frame = JSON.parse(
+              decoder.decode((args as Uint8Array).subarray(1)),
+            ) as {
+              t: string;
+              id: number;
+              op: string;
+              args: unknown;
+            };
+            if (frame.t === "hello")
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: ["agents", "accounts"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            if (frame.t === "req") answer(frame.id, frame.op, frame.args);
+            return null;
+          }
+          case "desktop_build":
+            return setup.desktop;
+          case "list_repositories":
+            return [];
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function openProject(page: Page, locale: "en" | "ru", single = false) {
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    locale,
+  );
+  const first = terminals.find(({ id }) => id === workerTerminal)!;
+  const codex = {
+    ...first,
+    title: "Codex",
+    shell: { program: "codex", args: [] },
+    agent: {
+      ...first.agent!,
+      client: "codex",
+      model: "gpt-5.5",
+      session: { ...first.agent!.session, client: "codex" },
+    },
+  } satisfies Common_Terminal;
+  const role = roles.find(({ id }) => id === workerRole)!;
+  await addCoreBridge(page, bridge, {
+    project: {
+      ...teamProject,
+      name: "ADE",
+      agent_mode: single ? "single" : "team",
+    },
+    role: { ...role, title: codex.title, client: "codex", session: null },
+    terminals: [
+      codex,
+      {
+        ...first,
+        id: plainId,
+        position: 1,
+        agent: undefined,
+        accounts: undefined,
+        shell: { program: "/bin/bash", args: [] },
+        title: "Claude Code",
+        title_user: null,
+        title_program: "Claude Code",
+        hand_session: { client: "claude_code", model, account_id: mainAccount },
+      },
+    ],
+    roleId: newRoleId,
+    terminalId: newTerminalId,
+    accounts,
+    epoch,
+    at: ago(1),
+    model,
+  });
+  await page.goto(
+    `/?project=${teamProject.id}&tab=${single ? "terminals" : "agents"}`,
+  );
+}
+
+function requests(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as Window & { ADE_ADD_ROLE_REQUESTS?: unknown[] })
+        .ADE_ADD_ROLE_REQUESTS,
+  );
+}
+
+async function capture(page: Page, info: TestInfo, name: string) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  await shot(page, {
+    path: info.outputPath(`${name}.png`),
+    animations: "disabled",
+  });
+}
+
+test("adds a Claude role beside a Codex role from Agents", async ({ page }) => {
+  await openProject(page, "en");
+  const panel = page.getByRole("tabpanel", { name: "Agents" });
+  await expect(
+    panel.getByRole("button", { name: "Codex", exact: true }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Add role", exact: true }).click();
+  const form = panel.getByRole("form", { name: "Add role" });
+  await form.getByRole("radio", { name: "Design", exact: true }).check();
+  await form.getByRole("textbox", { name: "Role name" }).fill("Design lead");
+  await form.getByRole("combobox", { name: "Account" }).click();
+  await page
+    .getByRole("option", { name: accounts[0]!.label, exact: true })
+    .click();
+  await form.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(
+    panel.getByRole("button", { name: "Design lead", exact: true }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "Codex", exact: true }),
+  ).toBeVisible();
+  expect(await requests(page)).toEqual([
+    {
+      op: "agent.start",
+      args: {
+        project_id: teamProject.id,
+        role: {
+          key: expect.stringMatching(/^role-design-/),
+          title: "Design lead",
+        },
+        client: "claude_code",
+        account_id: mainAccount,
+        cwd: { kind: "project" },
+      },
+    },
+  ]);
+});
+
+test("opens the same form from a single-agent project's Terminals", async ({
+  page,
+}) => {
+  await openProject(page, "en", true);
+  const terminals = page.getByRole("tabpanel", { name: "Terminals" });
+  await terminals
+    .getByRole("button", { name: "Switch to team mode and add a role" })
+    .click();
+  await expect(
+    page
+      .getByRole("tabpanel", { name: "Agents" })
+      .getByRole("form", { name: "Add role" }),
+  ).toBeVisible();
+  expect(await requests(page)).toEqual([
+    {
+      op: "settings.set",
+      args: { id: "agent_mode", value: "team", project_id: teamProject.id },
+    },
+  ]);
+});
+
+for (const width of [390, 1024, 1200, 1440, 3400]) {
+  for (const language of ["ru", "en"] as const) {
+    test(`offers a fresh role for an observed agent at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await openProject(page, language);
+      if (width === 1024) {
+        // Keep the same two desktop rails at the layout breakpoint.
+        await page.addStyleTag({
+          content: `
+            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+            .sections { grid-row: 2; grid-column: 1; display: flex; }
+            .shell { grid-row: 2; grid-column: 2; }
+            .topbar-menu { display: none; }
+          `,
+        });
+      }
+      if (width > 390) {
+        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expect(page.locator(".shell > .rail")).toBeVisible();
+      }
+      const panel = page.getByRole("tabpanel", {
+        name: ru ? "Агенты" : "Agents",
+      });
+      const row = panel.locator(".roster-standalone");
+      await expect(
+        row.getByText(ru ? "Вне роли проекта" : "Outside a project role"),
+      ).toBeVisible();
+      await row
+        .getByRole("button", { name: ru ? "Сделать ролью" : "Make a role" })
+        .click();
+      await expect(row.getByRole("status")).toContainText(
+        ru ? "обычном терминале" : "plain terminal",
+      );
+      expect(await requests(page)).toEqual([]);
+      await capture(page, info, `ade-308-${width}-${language}-make-role`);
+      await row
+        .getByRole("button", {
+          name: ru ? "Запустить новую роль" : "Start a new role",
+        })
+        .click();
+      const form = panel.getByRole("form", {
+        name: ru ? "Добавить роль" : "Add role",
+      });
+      await form
+        .getByRole("textbox", { name: ru ? "Название роли" : "Role name" })
+        .fill(ru ? "Разработчик" : "Developer");
+      await capture(page, info, `ade-308-${width}-${language}-add-role`);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await form
+        .getByRole("button", { name: ru ? "Запустить" : "Start", exact: true })
+        .click();
+      await expect(
+        panel.getByRole("button", {
+          name: ru ? "Разработчик" : "Developer",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(row).toBeVisible();
+      expect(await requests(page)).toEqual([
+        {
+          op: "agent.start",
+          args: expect.objectContaining({
+            client: "claude_code",
+            model,
+            account_id: mainAccount,
+          }),
+        },
+      ]);
+    });
+  }
+}
