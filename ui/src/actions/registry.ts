@@ -199,12 +199,12 @@ function runLabel(target: TargetOf<"project">, ctx: ActionContext): string {
     : text.labels.projectRunBound(run.label);
 }
 
-/** What a «Запустить» row offers, for the header to check (review B25). */
+/** What a «Запустить» row offers, for the header to check (reviews B25, B28). */
 function runIntent(run: ProjectRunItem | "reading" | "unknown"): RunIntent {
   if (run === "reading" || run === "unknown")
     return { kind: "start", revision: null };
   return run.live
-    ? { kind: "stop" }
+    ? { kind: "stop", runId: run.runId }
     : { kind: "start", revision: run.revision };
 }
 

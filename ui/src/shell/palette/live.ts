@@ -208,6 +208,7 @@ export function createPaletteContext(deps: {
           label: shown.binding?.label ?? null,
           revision: shown.binding?.revision ?? null,
           live: shown.run?.state === "active",
+          runId: shown.run?.state === "active" ? shown.run.id : null,
           confirmed: shown.binding?.confirmed === true,
           busy: false,
         }),
