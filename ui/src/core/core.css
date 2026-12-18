@@ -851,6 +851,15 @@
   visibility: hidden;
 }
 
+/* A disabled row that says why (ADE-281 review B14): under its label, past
+   the icon, as the button pads them. */
+.role-tab-menu .role-tab-action > .role-action-reason {
+  padding-block-end: var(--space-1);
+  padding-inline: calc(var(--space-4) + 1rem + var(--space-2)) var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 .role-tab-menu .role-tab-action > button.danger {
   color: var(--danger);
 }
