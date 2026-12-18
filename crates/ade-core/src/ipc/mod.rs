@@ -385,7 +385,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         agents,
         accounts,
         account_model_catalog,
-        account_plan,
+        account_plan: _,
         create_project,
         usage,
         tasks,
@@ -445,11 +445,8 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     .flatten(),
             )
             .chain(usage_ops)
-            .chain(
-                account_ops
-                    .iter()
-                    .filter(|op| account_plan || !crate::wire::accounts::PLAN_OPS.contains(op)),
-            )
+            // The account grant describes authority; dispatch also checks the negotiated feature.
+            .chain(account_ops)
             .chain(
                 (account_model_catalog && principal.kind == PrincipalKind::Phone)
                     .then_some(&crate::wire::accounts::MODEL_CATALOG_REFRESH),
