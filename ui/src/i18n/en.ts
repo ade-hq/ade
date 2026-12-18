@@ -278,6 +278,7 @@ export const en = {
         "The saved policy changed while you were editing. Your draft is still here.",
       currentPolicy: "Current saved policy",
       currentInvalid: "The current policy file is invalid.",
+      loadFailed: "Could not load the model selection policy.",
       loadLatest: "Load current policy for comparison",
       rebase: "Rebase draft",
       rebaseHelp:

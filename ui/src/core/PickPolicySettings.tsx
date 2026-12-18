@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
 import defaultPolicy from "../../../crates/ade-core/src/pick/default-policy.json";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -173,12 +173,18 @@ function PolicyEditor(props: { core: CoreActions }) {
   const action = createAction(props.core);
   const [draft, setDraft] = createSignal("");
   const [base, setBase] = createSignal<PolicySnapshot>();
+  const [loadError, setLoadError] = createSignal<{ cause: unknown }>();
   const [conflict, setConflict] = createSignal<{ latest?: PolicySnapshot }>();
   const [review, setReview] = createSignal<string[]>([]);
   const [discarding, setDiscarding] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
-  const comparison = () =>
-    conflict()?.latest ?? (review().length ? base() : undefined);
+  let disclosure: HTMLDetailsElement | undefined;
+  const diagnostic = () =>
+    conflict() ? conflict()?.latest?.diagnostic : base()?.diagnostic;
+  const comparison = () => {
+    const latest = conflict()?.latest ?? (review().length ? base() : undefined);
+    if (!latest?.diagnostic) return latest;
+  };
   const formatted = (policy: Policy) => JSON.stringify(policy, null, 2);
   const changed = () => {
     const current = base();
@@ -186,12 +192,27 @@ function PolicyEditor(props: { core: CoreActions }) {
   };
   const unchanged = () => !!base() && !base()?.diagnostic && !changed();
 
+  createEffect(
+    () => loadError() ?? diagnostic(),
+    (issue) => {
+      if (issue && disclosure) disclosure.open = true;
+    },
+  );
+
+  async function loadPolicy(client = props.core.terminalClient()) {
+    setLoadError(undefined);
+    try {
+      return await readPolicy(requiredClient(client));
+    } catch (cause) {
+      setLoadError({ cause });
+    }
+  }
+
   function load() {
     setDiscarding(false);
     return action.run(async () => {
-      const current = await readPolicy(
-        requiredClient(props.core.terminalClient()),
-      );
+      const current = await loadPolicy();
+      if (!current) return;
       setBase(current);
       setDraft(formatted(current.policy));
       setSaved(false);
@@ -206,10 +227,8 @@ function PolicyEditor(props: { core: CoreActions }) {
 
   function loadLatest() {
     void action.run(async () => {
-      const latest = await readPolicy(
-        requiredClient(props.core.terminalClient()),
-      );
-      setConflict({ latest });
+      const latest = await loadPolicy();
+      if (latest) setConflict({ latest });
     });
   }
 
@@ -262,22 +281,14 @@ function PolicyEditor(props: { core: CoreActions }) {
         setConflict({});
         setSaved(false);
         setReview([]);
-        const latest = await readPolicy(client);
-        setConflict({ latest });
+        const latest = await loadPolicy(client);
+        if (latest) setConflict({ latest });
       }
     });
   }
 
-  return (
+  const form = (
     <form class="core-form pick-form" onSubmit={save}>
-      <Show when={!conflict() && base()?.diagnostic} keyed>
-        {(problem) => (
-          <>
-            <p>{text.repairHint}</p>
-            <PickError error={problem} />
-          </>
-        )}
-      </Show>
       <Show when={conflict()}>
         <p class="pick-conflict" role="status" id="pick-policy-conflict">
           {text.conflict}
@@ -309,33 +320,18 @@ function PolicyEditor(props: { core: CoreActions }) {
           </div>
           <Show when={comparison()}>
             {(latest) => (
-              <Show
-                when={latest().diagnostic}
-                keyed
-                fallback={
-                  <div>
-                    <label for="pick-current-document">
-                      {text.currentPolicy}
-                    </label>
-                    <textarea
-                      id="pick-current-document"
-                      class="core-textarea pick-document"
-                      rows={8}
-                      wrap="off"
-                      translate="no"
-                      readonly
-                      value={formatted(latest().policy)}
-                    />
-                  </div>
-                }
-              >
-                {(problem) => (
-                  <div>
-                    <p>{text.currentInvalid}</p>
-                    <PickError error={problem} />
-                  </div>
-                )}
-              </Show>
+              <div>
+                <label for="pick-current-document">{text.currentPolicy}</label>
+                <textarea
+                  id="pick-current-document"
+                  class="core-textarea pick-document"
+                  rows={8}
+                  wrap="off"
+                  translate="no"
+                  readonly
+                  value={formatted(latest().policy)}
+                />
+              </div>
             )}
           </Show>
         </div>
@@ -449,6 +445,37 @@ function PolicyEditor(props: { core: CoreActions }) {
         </div>
       </Show>
     </form>
+  );
+
+  return (
+    <>
+      <Show when={loadError()} keyed>
+        {(problem) => (
+          <div>
+            <p>{text.loadFailed}</p>
+            <PickError error={problem.cause} />
+          </div>
+        )}
+      </Show>
+      <Show when={diagnostic()} keyed>
+        {(problem) => (
+          <div>
+            <p>{conflict() ? text.currentInvalid : text.repairHint}</p>
+            <PickError error={problem} />
+          </div>
+        )}
+      </Show>
+      <details
+        class="pick-policy-advanced"
+        ref={(element) => (disclosure = element)}
+      >
+        <summary>{text.advanced}</summary>
+        <div>
+          <p class="muted">{settingText(pickPolicySetting, "description")}</p>
+          {form}
+        </div>
+      </details>
+    </>
   );
 }
 
@@ -865,13 +892,7 @@ export function PickPolicySettings(props: { core: CoreActions }) {
     <>
       <h3>{settingText(pickPolicySetting, "label")}</h3>
       <HoldsEditor core={props.core} />
-      <details class="pick-policy-advanced">
-        <summary>{text.advanced}</summary>
-        <div>
-          <p class="muted">{settingText(pickPolicySetting, "description")}</p>
-          <PolicyEditor core={props.core} />
-        </div>
-      </details>
+      <PolicyEditor core={props.core} />
     </>
   );
 }

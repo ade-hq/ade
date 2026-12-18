@@ -82,7 +82,7 @@ type Setup = FixtureBuild & {
   policy: typeof defaultPolicy;
   projects: [typeof teamProject, typeof singleProject];
   accounts: [typeof primaryAccount, typeof pausedAccount];
-  invalid: boolean;
+  policyState: "valid" | "invalid" | "unavailable";
 };
 
 function bridge(setup: Setup) {
@@ -131,7 +131,8 @@ function bridge(setup: Setup) {
           : "Обслуживание подписки",
     },
   ];
-  let invalid = setup.invalid;
+  let invalid = setup.policyState === "invalid";
+  let failLoad = setup.policyState === "unavailable";
   let policy: object = setup.policy;
   let revision = { policy: "1".repeat(64), engine: 1 };
   let collide = !invalid;
@@ -187,6 +188,10 @@ function bridge(setup: Setup) {
       case "project.list":
         return reply({ root: "/projects", projects: setup.projects });
       case "pick.policy.get":
+        if (failLoad) {
+          failLoad = false;
+          return refuse("os_error");
+        }
         return invalid
           ? refuse("invalid_pick_policy", {
               pointer: "/version",
@@ -315,13 +320,17 @@ function bridge(setup: Setup) {
   });
 }
 
-async function open(page: Page, language: Setup["language"], invalid = false) {
+async function open(
+  page: Page,
+  language: Setup["language"],
+  policyState: Setup["policyState"] = "valid",
+) {
   await addCoreBridge<Setup>(page, bridge, {
     language,
     policy: defaultPolicy,
     projects: [teamProject, singleProject],
     accounts: [primaryAccount, pausedAccount],
-    invalid,
+    policyState,
   });
   await page.goto("/?section=settings&settings=pick_policy");
   await expect(page.locator("html")).toHaveAttribute("lang", language);
@@ -526,10 +535,12 @@ test("rebases a draft, reviews overlapping edits and confirms discard", async ({
 });
 
 test("repairs an invalid file with its repair revision", async ({ page }) => {
-  const editor = await open(page, "en", true);
+  const editor = await open(page, "en", "invalid");
   const text = labels.en;
-  await openAdvanced(editor, text);
-  await expect(editor.getByRole("alert")).toContainText(
+  const disclosure = editor.locator(".pick-policy-advanced");
+  const notice = editor.locator("div:has(+ .pick-policy-advanced)");
+  await expect(disclosure).toHaveJSProperty("open", true);
+  await expect(notice.getByRole("alert")).toContainText(
     "/version · This policy version is not supported.",
   );
   const document = editor.getByRole("textbox", { name: text.document });
@@ -537,4 +548,26 @@ test("repairs an invalid file with its repair revision", async ({ page }) => {
   await editor.getByRole("button", { name: text.repair }).click();
   await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
   await expect(editor.getByRole("alert")).toHaveCount(0);
+});
+
+test("shows a failed policy load and opens the editor for retry", async ({
+  page,
+}) => {
+  const editor = await open(page, "en", "unavailable");
+  const disclosure = editor.locator(".pick-policy-advanced");
+  const notice = editor.locator("div:has(+ .pick-policy-advanced)");
+  await expect(disclosure).toHaveJSProperty("open", true);
+  await expect(notice.getByRole("alert")).toContainText(
+    "Operating system error",
+  );
+  await disclosure.locator("summary").click();
+  await expect(disclosure).toHaveJSProperty("open", false);
+  await expect(notice.getByRole("alert")).toBeVisible();
+  await disclosure.locator("summary").click();
+  await disclosure.getByRole("button", { name: "Reload policy" }).click();
+  await expect(
+    disclosure.getByRole("textbox", { name: labels.en.document }),
+  ).toHaveValue(/"version": 1/);
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  await expect(disclosure).toHaveJSProperty("open", true);
 });
