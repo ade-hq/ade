@@ -26,11 +26,14 @@
   cursor: pointer;
   min-block-size: var(--touch-target);
   padding-block: var(--space-2);
-  font-weight: 600;
+  font-size: var(--text-md);
+  font-weight: 700;
 }
 
 .pick-rule-kind summary .muted {
   margin-inline-start: var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 .pick-rule-kind[open] {
@@ -45,39 +48,55 @@
 
 .pick-rule-list > li {
   min-inline-size: 0;
-  border-block-start: 1px solid var(--border);
-  padding-block-start: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
 }
 
-.pick-rule-row,
-.pick-rule-fields > div {
+.pick-rule-columns {
+  display: none;
+}
+
+.pick-rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.pick-rule-number {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.pick-rule-field {
   display: grid;
   gap: var(--space-1);
   min-inline-size: 0;
 }
 
-.pick-rule-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
-  gap: var(--space-2);
-}
-
-.pick-rule-fields label {
+.pick-rule-field label {
   margin: 0;
 }
 
 .pick-rule-actions {
   display: flex;
-  flex-wrap: wrap;
+  justify-self: end;
   gap: var(--space-1);
 }
 
-.pick-rule-actions button {
-  min-block-size: var(--touch-target);
+.pick-rule-actions .icon-button:disabled {
+  opacity: 0.45;
+}
+
+.pick-rule-actions [data-move="-1"] .icon {
+  rotate: 180deg;
 }
 
 .pick-rule-tier-input {
   display: flex;
+  grid-column: 1 / -1;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
@@ -95,9 +114,45 @@
   margin: 0;
 }
 
-@media (max-width: 40rem) {
-  .pick-rule-fields {
-    grid-template-columns: minmax(0, 1fr);
+.pick-rule-row > .pick-rule-issue {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 60rem) {
+  .pick-rule-columns,
+  .pick-rule-row {
+    --pick-action-size: 2rem;
+    display: grid;
+    grid-template-columns:
+      3ch minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr)
+      calc(3 * var(--pick-action-size) + 2 * var(--space-1));
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .pick-rule-columns {
+    padding-inline: calc(var(--space-2) + 1px);
+    margin-block-end: var(--space-1);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+
+  .pick-rule-columns > :first-child {
+    grid-column-start: 2;
+  }
+
+  .pick-rule-number {
+    text-align: center;
+  }
+
+  .pick-rule-field label {
+    display: none;
+  }
+
+  .pick-rule-actions .icon-button {
+    min-inline-size: var(--pick-action-size);
+    min-block-size: var(--pick-action-size);
   }
 }
 

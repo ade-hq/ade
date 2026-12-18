@@ -53,6 +53,7 @@ const labels = {
     addRule: "Add rule",
     removeRule: "Remove",
     moveUp: "Move up",
+    moveDown: "Move down",
     row: "Rule",
     modelError: "Choose a model",
     returnToForm: "Close the JSON view to return to the form.",
@@ -86,6 +87,7 @@ const labels = {
     addRule: "Добавить правило",
     removeRule: "Удалить",
     moveUp: "Выше",
+    moveDown: "Ниже",
     row: "Правило",
     modelError: "Выберите модель",
     returnToForm: "Закройте JSON, чтобы вернуться к форме.",
@@ -477,6 +479,89 @@ async function capture(
 for (const language of ["en", "ru"] as const) {
   const text = labels[language];
   for (const width of [390, 1024, 1200, 1440]) {
+    test(`Three numbered pick rules at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const policy = shortPolicy();
+      policy.kinds.standing = defaultPolicy.kinds.standing!.slice(0, 3);
+      const editor = await open(page, language, "valid", { policy });
+      const standing = editor.locator('[data-pick-kind="standing"]');
+      const rules = standing.getByRole("group", {
+        name: new RegExp(`^${text.row} [1-3]$`),
+      });
+      await expect(rules).toHaveCount(3);
+      await expect(rules.locator(".pick-rule-number")).toHaveText([
+        "1",
+        "2",
+        "3",
+      ]);
+
+      const middle = rules.nth(1);
+      const client = middle.getByRole("combobox", { name: text.client });
+      const model = middle.getByRole("combobox", { name: text.model });
+      const effort = middle.getByRole("combobox", { name: text.effort });
+      const up = middle.getByRole("button", { name: text.moveUp, exact: true });
+      const down = middle.getByRole("button", {
+        name: text.moveDown,
+        exact: true,
+      });
+      const remove = middle.getByRole("button", {
+        name: text.removeRule,
+        exact: true,
+      });
+      await expect(effort).toBeEnabled();
+      await expect(
+        rules.first().getByRole("button", { name: text.moveUp, exact: true }),
+      ).toBeDisabled();
+      await expect(
+        rules.last().getByRole("button", { name: text.moveDown, exact: true }),
+      ).toBeDisabled();
+
+      const columns = standing.locator(".pick-rule-columns");
+      if (width === 390) {
+        await expect(columns).toBeHidden();
+        const fields = await middle
+          .getByRole("combobox")
+          .evaluateAll((items) =>
+            items.map((item) => item.getBoundingClientRect().top),
+          );
+        expect(fields[0]).toBeLessThan(fields[1]!);
+        expect(fields[1]).toBeLessThan(fields[2]!);
+      } else {
+        await expect(columns).toBeVisible();
+        await expect(columns.locator("span")).toHaveText([
+          text.client,
+          text.model,
+          text.effort,
+        ]);
+        const center = (element: Element) => {
+          const { top, height } = element.getBoundingClientRect();
+          return top + height / 2;
+        };
+        const baseline = await client.evaluate(center);
+        for (const control of [model, effort, up, down, remove])
+          expect(await control.evaluate(center)).toBeCloseTo(baseline, 0);
+      }
+      const actionTop = await up.evaluate(
+        (element) => element.getBoundingClientRect().top,
+      );
+      for (const button of [down, remove])
+        expect(
+          await button.evaluate(
+            (element) => element.getBoundingClientRect().top,
+          ),
+        ).toBe(actionTop);
+
+      await capture(page, info, `${language}-${width}-three-rules`, standing);
+
+      await client.focus();
+      for (const control of [model, effort, up, down, remove]) {
+        await page.keyboard.press("Tab");
+        await expect(control).toBeFocused();
+      }
+    });
+
     test(`Pick rules form at ${width}px in ${language}`, async ({
       page,
     }, info) => {
