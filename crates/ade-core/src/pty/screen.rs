@@ -4,9 +4,13 @@ use std::{collections::VecDeque, num::NonZeroU16};
 
 use crate::wire::common::Size;
 
-/// Lines of terminal history: what the emulator keeps, the most a snapshot
-/// carries and what a view keeps (core-ipc 5.1, ADE-39).
-pub(crate) const HISTORY: usize = 1_000;
+/// Lines of terminal history of a terminal without a project, and the default
+/// of a project's setting (core-ipc 5.1, 23.1).
+pub(crate) const DEFAULT_HISTORY: usize = 1_000;
+
+/// The most lines of terminal history a project can set: every terminal's
+/// history stays in the core's memory (core-ipc 23.1, ADE-193).
+pub(crate) const MAX_HISTORY: usize = 10_000;
 
 #[derive(Default)]
 struct Callbacks {
@@ -43,6 +47,9 @@ impl vt100::Callbacks for Callbacks {
 
 pub(super) struct Screen {
     parser: vt100::Parser<Callbacks>,
+    /// Lines of terminal history: what the emulator keeps, the most a
+    /// snapshot carries and what a view keeps (core-ipc 5.1, ADE-39).
+    history: usize,
     scan: u64,
     cut: u64,
     boundary: Boundary,
@@ -50,15 +57,20 @@ pub(super) struct Screen {
 }
 
 impl Screen {
-    pub fn new(size: Size) -> Self {
+    pub fn new(size: Size, history: usize) -> Self {
         let (rows, cols) = dimensions(size);
         Self {
-            parser: vt100::Parser::new_with_callbacks(rows, cols, HISTORY, Callbacks::default()),
+            parser: vt100::Parser::new_with_callbacks(rows, cols, history, Callbacks::default()),
+            history,
             scan: 0,
             cut: 0,
             boundary: Boundary::Ground,
             pending: Vec::new(),
         }
+    }
+
+    pub fn history(&self) -> usize {
+        self.history
     }
 
     pub fn scan(&self) -> u64 {
@@ -70,7 +82,7 @@ impl Screen {
     }
 
     pub fn new_generation(&mut self, seq: u64, size: Size) {
-        *self = Self::new(size);
+        *self = Self::new(size, self.history);
         self.scan = seq;
         self.cut = seq;
     }
