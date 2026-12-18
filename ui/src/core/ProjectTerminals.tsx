@@ -721,16 +721,31 @@ export function ProjectTerminals(props: {
     const current = terminal();
     return current && !current.agent ? terminalClient(current) : undefined;
   };
+  const handStartedDialogue = () => {
+    const current = terminal();
+    const mark = detected();
+    return (
+      current !== undefined &&
+      !terminalAgent(current) &&
+      (mark === "claude_code" || mark === "codex") &&
+      (client()?.welcome.features.includes("agents") ?? false)
+    );
+  };
   const detectedKey = () => {
     const current = terminal();
     const mark = detected();
     return current && mark && `${current.id}:${current.generation}:${mark}`;
   };
+  const handRecordPath = createMemo(
+    () => terminal()?.hand_session?.transcript_path,
+  );
   const [transcriptAvailableFor, setTranscriptAvailableFor] =
     createSignal<string>();
   const [detectedDialogueFor, setDetectedDialogueFor] = createSignal<string>();
-  const detectedDialogueAvailable = () =>
+  const detectedTranscriptAvailable = () =>
     Boolean(detectedKey() && transcriptAvailableFor() === detectedKey());
+  const detectedDialogueAvailable = () =>
+    handStartedDialogue() || detectedTranscriptAvailable();
   const selectedView = () =>
     isRole()
       ? props.controls.roleView()
@@ -753,10 +768,12 @@ export function ProjectTerminals(props: {
       ? `${current.id}:${current.generation}`
       : undefined;
   };
+  const splitView = () => wide() && !handStartedDialogue();
   const terminalShown = () =>
-    !managed() && (props.sandbox || wide() || selectedView() === "terminal");
+    !managed() &&
+    (props.sandbox || splitView() || selectedView() === "terminal");
   const dialogueShown = () =>
-    managed() || wide() || selectedView() === "dialogue";
+    managed() || splitView() || selectedView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
   let screenRegion: HTMLDivElement | undefined;
   /** control.md 6.4: «Открыть вкладку», the tab's own screen in view. */
@@ -1065,7 +1082,7 @@ export function ProjectTerminals(props: {
                 compact
               />
             </div>
-            <Show when={detectedDialogueAvailable()}>
+            <Show when={detectedTranscriptAvailable()}>
               <TerminalDialogueButton open={showDialogue} />
             </Show>
             <Show when={endedAgent()}>
@@ -1204,8 +1221,13 @@ export function ProjectTerminals(props: {
         >
           <div
             class="role-views"
+            data-standalone={handStartedDialogue() ? "" : undefined}
             role="group"
-            aria-label={strings.terminal.dialogue.views}
+            aria-label={
+              handStartedDialogue()
+                ? text.dialogue.standaloneViews
+                : text.dialogue.views
+            }
           >
             <For each={roleViews}>
               {(name) => (
@@ -1225,7 +1247,12 @@ export function ProjectTerminals(props: {
         </Show>
         <div
           class="role-view"
-          data-role={isRole() || detectedDialogueAvailable() ? "" : undefined}
+          data-role={
+            isRole() ||
+            (!handStartedDialogue() && detectedTranscriptAvailable())
+              ? ""
+              : undefined
+          }
           data-managed={managed() ? "" : undefined}
         >
           <div
@@ -1389,7 +1416,16 @@ export function ProjectTerminals(props: {
                     stopped={sessionEnded()}
                     grown={() => props.controls.dialogueUpdate(id)}
                     reread={props.controls.dialogueSnapshots}
-                    nudge={props.controls.dialogueResync}
+                    nudge={() =>
+                      [
+                        props.controls.dialogueResync(),
+                        handRecordPath(),
+                      ] as const
+                    }
+                    waitingForRecord={() =>
+                      handStartedDialogue() &&
+                      !props.controls.dialogueUpdate(id)
+                    }
                     onAvailable={(available) => {
                       setTranscriptAvailableFor((current) =>
                         available ? key : current === key ? undefined : current,

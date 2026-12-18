@@ -62,6 +62,7 @@ export function DialoguePane(props: {
   /** ADE-266 B2: what the Dialogue's notice blocks on, for the role's header. */
   onBlock?: (block: DialogueBlock | undefined) => void;
   onAvailable?: (available: boolean) => void;
+  waitingForRecord?: () => boolean;
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
@@ -217,7 +218,10 @@ export function DialoguePane(props: {
               when={current().codexSetup}
               fallback={
                 <p class="muted dialogue-status" role="status">
-                  {text.reasons[current().reason]}
+                  {current().reason === "file_missing" &&
+                  props.waitingForRecord?.()
+                    ? text.noRecord
+                    : text.reasons[current().reason]}
                 </p>
               }
             >

@@ -1222,6 +1222,7 @@ export const ru: typeof en = {
       },
       title: "Диалог",
       views: "Что показать у роли",
+      standaloneViews: "Вид терминала",
       terminalView: "Терминал",
       dialogueView: "Диалог",
       readOnly: "Только чтение. Писать агенту нужно в терминале.",

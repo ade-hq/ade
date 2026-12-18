@@ -143,7 +143,9 @@ export function ProjectPage(props: {
         tabs.select("terminals");
         terminals.launch(program);
         onSettled(() =>
-          document.querySelector<HTMLElement>(".project-terminals h4")?.focus(),
+          document
+            .querySelector<HTMLElement>(".project-terminals h4")
+            ?.focus({ preventScroll: true }),
         );
       },
     };
