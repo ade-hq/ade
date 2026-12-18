@@ -246,7 +246,14 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     );
     assert_eq!(rows(&backup, query), tasks);
     for (query, old) in unchanged {
-        assert_eq!(rows(&current, query), old, "{query} after migration");
+        let mut now = rows(&current, query);
+        if query.contains("FROM projects") {
+            // v27 appends each project's terminal history, 1,000 lines (core-ipc 23.2).
+            for row in &mut now {
+                assert_eq!(row.pop(), Some(Value::Integer(1000)), "{query} history");
+            }
+        }
+        assert_eq!(now, old, "{query} after migration");
         assert_eq!(rows(&backup, query), old, "{query} in backup");
     }
     let mut migrated = rows(&current, query);
