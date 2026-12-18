@@ -776,7 +776,9 @@ export function RoleTabHeader(props: {
       newSession:
         available && (running || startsResume()) && !managedFallback(),
       replace: available,
-      account: !props.sandbox && available,
+      // Review B14: kept for a role the menu opened on while it was busy,
+      // as a start, so the row is there once it can run.
+      account: !props.sandbox,
     });
   };
   const toggleMenu = () => {
