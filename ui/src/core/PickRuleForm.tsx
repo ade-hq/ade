@@ -14,6 +14,7 @@ import { modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
+import { ChevronDown, TrashIcon } from "../shell/icons";
 import { strings } from "../strings";
 
 const text = strings.core.pickPolicy;
@@ -175,66 +176,100 @@ function RuleRow(props: {
       role="group"
       aria-label={text.row(props.index + 1)}
     >
-      <div class="pick-rule-fields">
-        <div>
-          <label for={id + "-client"}>{text.client}</label>
-          <Dropdown
-            id={id + "-client"}
-            label={text.client}
-            value={client()}
-            options={clientOptions()}
-            disabled={props.disabled}
-            describedBy={missingModel() ? undefined : describe()}
-            onChange={(value) => {
-              if (value === client()) return;
-              props.onChange({
-                ...props.row,
-                client: value,
-                model: "",
-                effort: null,
-                tier: null,
-              });
-            }}
-          />
-        </div>
-        <div>
-          <label for={id + "-model"}>{strings.modelPicker.model}</label>
-          <Dropdown
-            id={id + "-model"}
-            label={strings.modelPicker.model}
-            value={model()}
-            options={modelOptions()}
-            disabled={props.disabled || !catalog()}
-            describedBy={describe()}
-            onOpen={() => catalog()?.open()}
-            onChange={(value) => {
-              if (value === model()) return;
-              props.onChange({
-                ...props.row,
-                model: value,
-                effort: availableEfforts(value).includes(effort())
-                  ? effort()
-                  : null,
-                tier: props.tierFor(client(), value),
-              });
-            }}
-          />
-          <Show when={missingModel()}>{issueNotice()}</Show>
-        </div>
-        <div>
-          <label for={id + "-effort"}>{strings.modelPicker.effort}</label>
-          <Dropdown
-            id={id + "-effort"}
-            label={strings.modelPicker.effort}
-            value={effort()}
-            options={effortOptions()}
-            disabled={props.disabled || !allowedEfforts().length}
-            describedBy={missingModel() ? undefined : describe()}
-            onChange={(value) =>
-              props.onChange({ ...props.row, effort: value || null })
-            }
-          />
-        </div>
+      <span class="pick-rule-number" aria-hidden="true">
+        {props.index + 1}
+      </span>
+      <div class="pick-rule-field">
+        <label for={id + "-client"}>{text.client}</label>
+        <Dropdown
+          id={id + "-client"}
+          label={text.client}
+          value={client()}
+          options={clientOptions()}
+          disabled={props.disabled}
+          describedBy={missingModel() ? undefined : describe()}
+          onChange={(value) => {
+            if (value === client()) return;
+            props.onChange({
+              ...props.row,
+              client: value,
+              model: "",
+              effort: null,
+              tier: null,
+            });
+          }}
+        />
+      </div>
+      <div class="pick-rule-field">
+        <label for={id + "-model"}>{strings.modelPicker.model}</label>
+        <Dropdown
+          id={id + "-model"}
+          label={strings.modelPicker.model}
+          value={model()}
+          options={modelOptions()}
+          disabled={props.disabled || !catalog()}
+          describedBy={describe()}
+          onOpen={() => catalog()?.open()}
+          onChange={(value) => {
+            if (value === model()) return;
+            props.onChange({
+              ...props.row,
+              model: value,
+              effort: availableEfforts(value).includes(effort())
+                ? effort()
+                : null,
+              tier: props.tierFor(client(), value),
+            });
+          }}
+        />
+      </div>
+      <div class="pick-rule-field">
+        <label for={id + "-effort"}>{strings.modelPicker.effort}</label>
+        <Dropdown
+          id={id + "-effort"}
+          label={strings.modelPicker.effort}
+          value={effort()}
+          options={effortOptions()}
+          disabled={props.disabled || !allowedEfforts().length}
+          describedBy={missingModel() ? undefined : describe()}
+          onChange={(value) =>
+            props.onChange({ ...props.row, effort: value || null })
+          }
+        />
+      </div>
+      <div class="pick-rule-actions">
+        <button
+          class="icon-button quiet"
+          type="button"
+          data-move="-1"
+          aria-label={text.moveUp}
+          title={text.moveUp}
+          disabled={props.disabled || props.index === 0}
+          onClick={() => props.onMove(-1)}
+        >
+          <ChevronDown />
+        </button>
+        <button
+          class="icon-button quiet"
+          type="button"
+          data-move="1"
+          aria-label={text.moveDown}
+          title={text.moveDown}
+          disabled={props.disabled || props.index === props.count - 1}
+          onClick={() => props.onMove(1)}
+        >
+          <ChevronDown />
+        </button>
+        <button
+          class="icon-button quiet"
+          type="button"
+          aria-label={text.removeRule}
+          title={text.removeRule}
+          disabled={props.disabled || props.count === 1}
+          onClick={props.onRemove}
+        >
+          <TrashIcon />
+        </button>
       </div>
       <Show when={needsTier()}>
         <div class="pick-rule-tier-input">
@@ -265,35 +300,7 @@ function RuleRow(props: {
           </span>
         </div>
       </Show>
-      <div class="pick-rule-actions">
-        <button
-          class="quiet"
-          type="button"
-          data-move="-1"
-          disabled={props.disabled || props.index === 0}
-          onClick={() => props.onMove(-1)}
-        >
-          {text.moveUp}
-        </button>
-        <button
-          class="quiet"
-          type="button"
-          data-move="1"
-          disabled={props.disabled || props.index === props.count - 1}
-          onClick={() => props.onMove(1)}
-        >
-          {text.moveDown}
-        </button>
-        <button
-          class="quiet"
-          type="button"
-          disabled={props.disabled || props.count === 1}
-          onClick={props.onRemove}
-        >
-          {text.removeRule}
-        </button>
-      </div>
-      <Show when={props.issue && !missingModel()}>{issueNotice()}</Show>
+      <Show when={props.issue}>{issueNotice()}</Show>
     </div>
   );
 }
@@ -372,6 +379,13 @@ function RuleKind(props: {
       </Show>
       <Show when={malformed() && !kindIssue()}>
         <p class="muted">{text.editJson}</p>
+      </Show>
+      <Show when={rows().length}>
+        <div class="pick-rule-columns" aria-hidden="true">
+          <span>{text.client}</span>
+          <span>{strings.modelPicker.model}</span>
+          <span>{strings.modelPicker.effort}</span>
+        </div>
       </Show>
       <ol class="pick-rule-list" ref={(element) => (list = element)}>
         <For each={rows()} keyed={false}>
