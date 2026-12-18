@@ -675,6 +675,105 @@ describe("the palette's lists", () => {
   );
 });
 
+describe("the palette's names, icons and notes (ADE-281)", () => {
+  it("names a project or an agent once in its own row (point 2)", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      recent: [
+        {
+          id: "role.open",
+          target: { kind: "role", projectId: "lotos", roleId: "lead" },
+          at: 2,
+        },
+        {
+          id: "project.open",
+          target: { kind: "project", projectId: "lotos" },
+          at: 1,
+        },
+      ],
+    });
+    const recent = paletteGroups(ctx, "", "all", { kind: "search" }).find(
+      (group) => group.id === "recent",
+    );
+    expect(recent?.rows.map((row) => [row.label, row.chip])).toEqual([
+      ["Лид", "Лотос"],
+      ["Лотос", ""],
+    ]);
+    // An action on them still names its target.
+    const { ctx: placed } = fixture({
+      core: true,
+      connected: true,
+      place: { projectId: "lotos", roleId: "lead" },
+    });
+    const stop = findRow(search(placed, "Остановить"), "role.stop", {
+      kind: "role",
+      projectId: "lotos",
+      roleId: "lead",
+    });
+    expect(stop?.chip).toBe("Лид · Лотос");
+  });
+
+  it("says an empty «Недавние» as a note, not a warning (point 3)", () => {
+    setLanguage("ru");
+    flush();
+    const entry = actionEntry("palette.clearRecent")!;
+    const { ctx: empty } = fixture({ core: true, connected: true });
+    expect(stateOn(entry, empty, { kind: "app" })).toEqual({
+      kind: "unavailable",
+      reason: strings.actions.reasons.noRecent,
+      quiet: true,
+    });
+    // Other reasons stay warnings.
+    const start = actionEntry("role.start")!;
+    const running = stateOn(start, empty, {
+      kind: "role",
+      projectId: "lotos",
+      roleId: "lead",
+    });
+    expect(running.kind).toBe("unavailable");
+    expect(running).not.toHaveProperty("quiet");
+  });
+
+  it.each(["ru", "en"] as const)(
+    "tells the project's settings from the app's (point 5, %s)",
+    (lang) => {
+      setLanguage(lang);
+      flush();
+      const { ctx } = fixture({
+        core: true,
+        connected: true,
+        place: { projectId: "lotos" },
+      });
+      const rows = flatRows(search(ctx, strings.projectTabs.tabs.settings));
+      const project = rows.find(
+        (row) =>
+          row.id === "project.tab" &&
+          row.target?.kind === "tab" &&
+          row.target.projectId === "lotos",
+      );
+      expect(project?.label).toBe(strings.actions.labels.projectSettings);
+      expect(project?.chip).toBe("Лотос");
+      const app = rows.find(
+        (row) =>
+          row.id === "nav.section" &&
+          row.target?.kind === "section" &&
+          row.target.section === "settings",
+      );
+      expect(app?.label).not.toBe(project?.label);
+      // Its other tabs keep their own names.
+      const tasks = findRow(
+        search(ctx, strings.projectTabs.tabs.tasks),
+        "project.tab",
+        { kind: "tab", projectId: "lotos", tab: "tasks" },
+      );
+      expect(tasks?.label).toBe(strings.projectTabs.tabs.tasks);
+    },
+  );
+});
+
 describe("«Недавние»", () => {
   it("keep the newest first, once each, up to the limit", () => {
     const item = (projectId: string, time: number): RecentItem => ({

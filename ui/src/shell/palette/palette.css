@@ -168,10 +168,22 @@
   font-weight: 600;
 }
 
+/* The highlight takes in the row's «⋯» (ADE-281). */
 .palette-row {
   display: flex;
   align-items: stretch;
   gap: var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+
+.palette-row:has(> .command-option[aria-selected="true"]) {
+  border-color: var(--border);
+  background: var(--canvas);
+}
+
+.palette-row > .command-option[aria-selected="true"] {
+  border-color: transparent;
 }
 
 .command-option {
@@ -265,6 +277,10 @@
   color: var(--warn);
 }
 
+.palette-reason[data-quiet] {
+  color: var(--text-muted);
+}
+
 .palette-end {
   display: flex;
   align-items: center;
@@ -282,9 +298,11 @@
   color: var(--accent-text);
 }
 
-/* The «⋯» beside an agent or a project: a finger's way to its actions. */
+/* The «⋯» beside an agent or a project: a finger's or a pointer's way to
+   its actions, at every width (the icon button's own rule shows it). */
 .palette-more {
-  display: none;
+  display: inline-grid;
+  place-items: center;
 }
 
 .palette-status,
@@ -311,13 +329,9 @@
 }
 
 .palette-why {
-  justify-content: space-between;
+  justify-content: flex-end;
   color: var(--text);
   font-size: var(--text-sm);
-}
-
-.palette-why > span {
-  flex: 1 1 14rem;
 }
 
 .palette-fix kbd {
@@ -363,7 +377,6 @@
     background: var(--border);
   }
 
-  .palette-esc,
   .palette-foot:not(.palette-why) {
     display: none;
   }
@@ -372,12 +385,10 @@
     padding-inline-end: var(--space-3);
   }
 
-  .palette-more {
-    display: inline-grid;
-    place-items: center;
-  }
-
-  .palette-end > svg {
+  /* Touch has no keys to show: none of the palette's key chips, the
+     field's «Esc» included, which a class alone would not outweigh. */
+  .palette-end > svg,
+  .command-palette kbd {
     display: none;
   }
 }

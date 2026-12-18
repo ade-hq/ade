@@ -152,6 +152,21 @@ function chipOf(ctx: ActionContext, target: Target): string {
     : targetName(ctx, target);
 }
 
+/**
+ * What the chip shows. A project's or an agent's own row is named by it, so
+ * its chip keeps only where it is.
+ */
+function shownChip(
+  ctx: ActionContext,
+  entry: ActionEntry,
+  target: Target,
+): string {
+  if (!entry.noun) return chipOf(ctx, target);
+  return target.kind === "role"
+    ? targetName(ctx, { kind: "project", projectId: target.projectId })
+    : "";
+}
+
 function actionRow(
   ctx: ActionContext,
   entry: ActionEntry,
@@ -160,7 +175,7 @@ function actionRow(
   options: { chip: boolean },
 ): Row {
   const label = entry.paletteLabel(target, ctx);
-  const chip = options.chip ? chipOf(ctx, target) : "";
+  const chip = options.chip ? shownChip(ctx, entry, target) : "";
   return {
     key: recentId(entry.id, target),
     kind: "action",

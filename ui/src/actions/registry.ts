@@ -282,10 +282,13 @@ export const actionRegistry: readonly ActionEntry[] = [
       projectOf(ctx, target.projectId)?.tabs.find(
         (tab) => tab.id === target.tab,
       )?.title ?? target.tab,
+    // Beside the app's «Настройки», the project's are named as such.
     paletteLabel: (target, ctx) =>
-      projectOf(ctx, target.projectId)?.tabs.find(
-        (tab) => tab.id === target.tab,
-      )?.title ?? target.tab,
+      target.tab === "settings"
+        ? text.labels.projectSettings
+        : (projectOf(ctx, target.projectId)?.tabs.find(
+            (tab) => tab.id === target.tab,
+          )?.title ?? target.tab),
     effect: "run",
     targets: (ctx) =>
       ctx.projects.flatMap((project) =>
@@ -726,8 +729,11 @@ export const actionRegistry: readonly ActionEntry[] = [
     paletteLabel: () => text.labels.clearRecent,
     effect: "run",
     targets: () => [{ kind: "app" }],
+    // An empty list is normal: its reason is a note, not a warning.
     state: (ctx) =>
-      ctx.recent.length > 0 ? ready() : unavailable(text.reasons.noRecent),
+      ctx.recent.length > 0
+        ? ready()
+        : { ...unavailable(text.reasons.noRecent), quiet: true },
     run: (ctx) => ctx.do.clearRecent(),
     surfaces: everywhere,
     ops: [],

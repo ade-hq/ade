@@ -5544,6 +5544,8 @@ export const ru: typeof en = {
       accountAdd: "Добавить аккаунт…",
       notices: "Уведомления",
       clearRecent: "Очистить недавние",
+      /** The project's «Настройки» tab, told from the app's. */
+      projectSettings: "Настройки проекта",
     },
     keywords: {
       project: ["проект", "открыть"],
