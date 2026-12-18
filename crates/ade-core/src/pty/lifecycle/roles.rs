@@ -435,7 +435,16 @@ impl Manager {
                     {
                         return Err(invalid("/args/resume_from_session"));
                     }
-                    adoption::Source::read(self, &store, args, request)
+                    let source = adoption::Source::read(
+                        self,
+                        service,
+                        &store,
+                        &args.project_id,
+                        (&request.terminal_id, request.expect_generation),
+                        "/args/resume_from_session/terminal_id",
+                    )?;
+                    source.expect(args.client, request.session_id.as_deref())?;
+                    Ok(source)
                 })
                 .transpose()?;
             if let Some(role) = &existing {
@@ -644,7 +653,7 @@ impl Manager {
         } else {
             let (model, effort) = adoption.as_ref().map_or_else(
                 || (args.model.clone(), args.effort.clone()),
-                |source| (source.facts.model.clone(), source.facts.effort.clone()),
+                |source| (source.model.clone(), source.effort.clone()),
             );
             select_client(&mut role, args.client, model, effort);
             None
@@ -760,7 +769,7 @@ impl Manager {
                     .as_deref()
                     .or(args.prompt.as_deref())
                     .or(stored_prompt.as_deref()),
-                resume: adoption.as_ref().map(|source| &source.binding),
+                resume: adoption.as_ref().and_then(|source| source.binding.as_ref()),
                 gated: true,
             },
         )?;
@@ -1460,6 +1469,9 @@ impl Manager {
                 pick.recheck(service, &store, None)?;
             }
             if let Some(account) = account.as_ref().filter(|_| gated) {
+                if adopting {
+                    adoption::check_plan(&store, &role.project_id, &account.account_id)?;
+                }
                 let Some(record) = store.account(&account.account_id).map_err(store_failure)?
                 else {
                     return Err(not_found("account", &account.account_id));

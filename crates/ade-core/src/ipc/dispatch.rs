@@ -1157,7 +1157,22 @@ impl Service {
             )?),
             Request::TerminalList(request) => {
                 let store = self.store_handle().ok_or_else(internal)?;
+                let adoption = request
+                    .args
+                    .adoption
+                    .as_ref()
+                    .map(|query| {
+                        self.pty.adoption_preview(
+                            self,
+                            &store,
+                            principal,
+                            request.args.project_id.as_deref(),
+                            query,
+                        )
+                    })
+                    .transpose()?;
                 let mut list = self.pty.list(self, &store, &request.args)?;
+                list.adoption = adoption;
                 for terminal in &mut list.terminals {
                     terminal.filter_features(agents, accounts, window_close);
                 }

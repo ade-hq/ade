@@ -320,9 +320,18 @@ export type Wire = {
       args: {
         project_id?: Common_Uuid7;
         include_closed?: boolean;
+        adoption?: {
+          terminal_id: Common_Uuid7;
+          expect_generation: Terminals_Generation;
+        };
       };
       result: {
         terminals: Common_Terminal[];
+        adoption?: {
+          client: Common_AccountClient;
+          account_id: Common_Uuid7;
+          session_id: Common_AdapterVendorSessionId | null;
+        };
       };
       idempotent: false;
     };
@@ -1618,6 +1627,13 @@ export type Worktrees_BranchOutcome = {
   detail?: string;
 };
 
+export type Terminals_Generation = number;
+
+export type Common_AccountClient =
+  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
+export type Common_AdapterVendorSessionId = string;
+
 export type Terminals_create_args = {
   cwd: Terminals_Cwd;
   shell?: Terminals_ShellArgs;
@@ -1710,7 +1726,7 @@ export type Common_adapter_start_args = {
   resume_from_session?: {
     terminal_id: Common_Uuid7;
     expect_generation: Common_Seq;
-    session_id: Common_AdapterVendorSessionId;
+    session_id: Common_AdapterVendorSessionId | null;
     confirm_stop: boolean;
   };
   account_id?: Common_Uuid7;
@@ -3350,11 +3366,6 @@ export type Common_AdapterBinding = {
   notes: Common_AdapterNote[];
   gate_stop?: Common_AccountGateStop;
 };
-
-export type Common_AccountClient =
-  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
-
-export type Common_AdapterVendorSessionId = string;
 
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;

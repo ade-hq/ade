@@ -805,7 +805,10 @@ impl Manager {
                     .map_err(store_failure)
             })
             .collect::<Result<_>>()?;
-        Ok(ListResult { terminals })
+        Ok(ListResult {
+            terminals,
+            adoption: None,
+        })
     }
 
     pub(crate) fn view(
