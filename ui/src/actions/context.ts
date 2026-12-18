@@ -111,6 +111,8 @@ export interface PaletteData {
   notices: number | null;
   /** The core runs a project's bound command: «Запустить» (ADE-269). */
   projectRuns: boolean;
+  /** The desktop window opens a project's folder in an editor (ADE-268). */
+  editor: boolean;
   /**
    * The project's «Запустить»: "reading" until the core answers, "unknown"
    * when it could not; the button then decides on its press.
@@ -151,6 +153,11 @@ export interface PaletteEffects {
    * command runs or asks first, or the run going stops.
    */
   runProject(projectId: string, intent: RunIntent): void;
+  /**
+   * Brings the project on screen and presses its «Открыть в IDE», which
+   * asks for an editor the first time (ADE-268).
+   */
+  openInEditor(projectId: string): void;
   newProject(): void;
   sandbox(): void;
   removeProject(projectId: string): void;

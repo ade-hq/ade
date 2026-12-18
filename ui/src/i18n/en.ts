@@ -5506,6 +5506,8 @@ export const en = {
       noRecent: "Nothing recent yet.",
       checkingClient: "Checking that the client is installed.",
       checkingRun: "Checking which command Run is bound to.",
+      editorUnsupported:
+        "This version of adehq does not open folders in an editor.",
       runUnbound:
         "No command has been chosen for Run yet. Choose one in the project's settings.",
     },
@@ -5555,6 +5557,7 @@ export const en = {
       settings: ["settings", "preferences", "options"],
       notices: ["notifications", "alerts"],
       run: ["command", "button", "bind"],
+      editor: ["editor", "folder", "code"],
     },
   },
 };
