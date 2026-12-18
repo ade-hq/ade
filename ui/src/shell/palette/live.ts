@@ -10,6 +10,7 @@ import type {
 } from "../../actions/context";
 import {
   focusWhen,
+  panelTarget,
   projectHosts,
   roleHosts,
   runHosts,
@@ -350,26 +351,28 @@ export function createPaletteContext(deps: {
       owner: isOwner(),
     });
 
+  /** The project is open on another tab, so opening `tab` changes it. */
+  const changesTab = (projectId: string, tab: string) =>
+    navigation.projectId() === projectId && navigation.tab(projectId) !== tab;
+
   /**
-   * Returns a call that drops the focus it moves to the chosen tab. The tab
-   * already on screen takes no focus, and with `focusTab` false none does,
-   * so the page stays where the owner scrolled it (review B30, ADE-307).
+   * Opens the project, at `tab` when given. A tab it changes to takes the
+   * focus in its panel without a scroll, unless `focusPanel` is false and
+   * the caller places it; a tab already on screen keeps the focus where it
+   * is, so the page stays where the owner scrolled it (reviews B30, B31).
+   * Returns a call that drops the focus while it is still to come.
    */
   const openProject = (
     projectId: string,
     tab?: string,
-    focusTab = true,
+    focusPanel = true,
   ): (() => void) => {
     sections.open("projects");
     if (navigation.projectId() === projectId) {
       if (!tab || navigation.tab(projectId) === tab) return () => {};
       navigation.selectTab(projectId, tab);
-      if (!focusTab) return () => {};
-      return focusWhen(() =>
-        activePage()?.querySelector<HTMLElement>(
-          '[role="tab"][aria-selected="true"]',
-        ),
-      );
+      if (!focusPanel) return () => {};
+      return focusWhen(() => panelTarget(activePage()), { scroll: false });
     }
     deps.wizard()?.dismiss();
     navigation.open(projectId, tab);
@@ -426,10 +429,15 @@ export function createPaletteContext(deps: {
     projectId: string,
     then: (host: NonNullable<ReturnType<typeof terminalsHosts.get>>) => void,
   ) => {
-    // What the operation opens takes the focus, its heading without a
-    // scroll; the tab takes none (reviews B16, B30).
+    // A tab the palette changes takes the focus on its heading, and what the
+    // operation opens may take it from there; nothing scrolls (reviews B16,
+    // B30, B31). On the tab already shown the focus stays where it is.
+    const changes = changesTab(projectId, "terminals");
     openProject(projectId, "terminals", false);
-    terminalsHosts.whenShown(projectId, then);
+    terminalsHosts.whenShown(projectId, (host) => {
+      if (changes) host.focus();
+      then(host);
+    });
   };
 
   const ctx: ActionContext = {
@@ -592,14 +600,17 @@ export function createPaletteContext(deps: {
       openSetting(setting, projectId) {
         const label = settingText(setting, "label");
         if (projectId) {
+          const changes = changesTab(projectId, "settings");
           openProject(projectId, "settings");
-          focusWhen(() =>
-            settingControl(
-              activePage()?.querySelector<HTMLElement>(
-                ".project-panel-settings",
-              ) ?? null,
-              label,
-            ),
+          focusWhen(
+            () =>
+              settingControl(
+                activePage()?.querySelector<HTMLElement>(
+                  ".project-panel-settings",
+                ) ?? null,
+                label,
+              ),
+            { scroll: !changes },
           );
           return;
         }
@@ -663,11 +674,14 @@ export function createPaletteContext(deps: {
         focusWhen(find);
       },
       removeProject(projectId) {
+        const changes = changesTab(projectId, "settings");
         openProject(projectId, "settings");
-        focusWhen(() =>
-          activePage()?.querySelector<HTMLElement>(
-            '[data-action="project.remove"]',
-          ),
+        focusWhen(
+          () =>
+            activePage()?.querySelector<HTMLElement>(
+              '[data-action="project.remove"]',
+            ),
+          { scroll: !changes },
         );
       },
       newTerminal: (projectId) =>

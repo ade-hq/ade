@@ -70,6 +70,8 @@ export interface TerminalsHost {
   close(terminalId: string): void;
   /** Chooses the terminal's tab. */
   showTerminal(terminalId: string): void;
+  /** Puts the focus on the tab's heading without a scroll (review B31). */
+  focus(): void;
   /** One of the project's terminal operations waits for the core. */
   busy(): boolean;
   /** The tab chosen now. */
@@ -150,20 +152,22 @@ export const runHosts = createHosts<RunHost>();
 
 /**
  * Focuses what `find` returns once it is on screen, frame by frame for up to
- * `ms`, after the frame in which the app puts focus on a page's title.
- * Returns a call that drops the focus while it is still to come.
+ * `ms`, after the frame in which the app puts focus on a page's title, and
+ * scrolls it into view unless `scroll` is false. Returns a call that drops
+ * the focus while it is still to come.
  */
 export function focusWhen(
   find: () => HTMLElement | null | undefined,
-  ms = 3000,
+  options: { ms?: number; scroll?: boolean } = {},
 ): () => void {
-  const until = performance.now() + ms;
+  const until = performance.now() + (options.ms ?? 3000);
+  const scroll = options.scroll !== false;
   let frame = 0;
   const look = () => {
     const element = find();
     if (element && isRendered(element)) {
-      element.scrollIntoView({ block: "nearest" });
-      element.focus();
+      if (scroll) element.scrollIntoView({ block: "nearest" });
+      element.focus({ preventScroll: !scroll });
       return;
     }
     if (performance.now() < until) frame = requestAnimationFrame(look);
@@ -172,4 +176,26 @@ export function focusWhen(
     frame = requestAnimationFrame(look);
   });
   return () => cancelAnimationFrame(frame);
+}
+
+const titles = "h2[tabindex], h3[tabindex], h4[tabindex]";
+const controls =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Where the keyboard lands in a project page's visible tab when the palette
+ * opens it: the panel when it takes the focus, else its first title or
+ * control on screen (review B31).
+ */
+export function panelTarget(
+  page: HTMLElement | null | undefined,
+): HTMLElement | null {
+  const panel = page?.querySelector<HTMLElement>(
+    ".project-panel:not([hidden])",
+  );
+  if (!panel) return null;
+  if (panel.hasAttribute("tabindex")) return panel;
+  const first = (selector: string) =>
+    [...panel.querySelectorAll<HTMLElement>(selector)].find(isRendered);
+  return first(titles) ?? first(controls) ?? null;
 }
