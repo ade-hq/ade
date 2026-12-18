@@ -909,13 +909,17 @@ article.project-page > .back {
     justify-self: start;
   }
 
-  /* Plain wrapping text: a line breaks after a separator, never before. */
+  /* Plain wrapping text: a line breaks after a separator, never before. It
+     always takes its two lines, so a terminal that starts or stops does not
+     move the tabs and the panel under the header (ADE-307). */
   .project-head-kind {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    min-block-size: calc(2em * 1.35);
     max-block-size: none;
     font-size: var(--text-sm);
+    line-height: 1.35;
   }
 
   .project-head-kind > *,
