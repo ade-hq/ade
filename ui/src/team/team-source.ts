@@ -458,6 +458,7 @@ export interface DialogueEntry {
 
 /** The area of a standing role added by hand. */
 export const roleAreas = [
+  "development",
   "design",
   "marketing",
   "content",

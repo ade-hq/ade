@@ -8,6 +8,7 @@ import {
   lazy,
   onSettled,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -610,6 +611,7 @@ export function ProjectTerminals(props: {
   controls: ProjectTerminalActions;
   open: boolean;
   sandbox?: true;
+  roleEntry?: () => JSX.Element;
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
 }) {
@@ -839,7 +841,7 @@ export function ProjectTerminals(props: {
 
   // The launchers close the header actions, or stand on their own before
   // a project has any terminals.
-  const newBar = () => (
+  const newBar = (showRoleEntry = false) => (
     <div class="terminals-bar">
       <button
         type="button"
@@ -910,6 +912,7 @@ export function ProjectTerminals(props: {
           }}
         </For>
       </MoreMenu>
+      {showRoleEntry && props.roleEntry?.()}
     </div>
   );
   /** The terminals as tabs; on a role's line they come first (ADE-266). */
@@ -1116,7 +1119,7 @@ export function ProjectTerminals(props: {
         {text.projectTitle}
       </h4>
       <Show when={!props.sandbox}>
-        <Show when={!terminal()}>{newBar()}</Show>
+        <Show when={!terminal()}>{newBar(true)}</Show>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
             <StartAccounts starts={starts.starts()} lineId={lineId} />
@@ -1198,6 +1201,7 @@ export function ProjectTerminals(props: {
                 </Show>
               )}
             </Show>
+            {props.roleEntry?.()}
           </div>
           {roleHeader()}
           <Show when={!isRole() && terminal()}>{standaloneHeader}</Show>

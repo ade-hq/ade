@@ -411,6 +411,11 @@
   min-block-size: var(--touch-target);
 }
 
+.terminal-role-entry.ov-button {
+  white-space: normal;
+  text-align: start;
+}
+
 /* The terminals as chips, as the project's tabs (ADE-206). */
 .terminal-tabs {
   display: flex;

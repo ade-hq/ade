@@ -1,7 +1,7 @@
 // «Агенты» on the real source: the project's live roles from the core, the
 // same terminals the role tabs in «Терминалы» read, and the roles that wait
 // for their first start (`role.list`, projects.md 5). Agents seen in plain
-// terminals are shown separately from the managed role rows.
+// terminals share the roster with the managed role rows.
 import {
   For,
   Show,
@@ -12,7 +12,7 @@ import {
   onSettled,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
-import { modelIdAttributes } from "../clients/model-name";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientModel } from "../team/session";
 import type {
   Common_AdapterRole,
@@ -468,7 +468,6 @@ export function CoreRoster(props: {
           ? [{ name: role.title, state: "idle" as const }]
           : [],
       );
-  const [expanded, setExpanded] = createSignal<string>();
   const [checking, setChecking] = createSignal(false);
   const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
   let addButton: HTMLButtonElement | undefined;
@@ -530,7 +529,11 @@ export function CoreRoster(props: {
           </div>
         }
       >
-        <div class="roster-table" data-live="">
+        <div
+          class="roster-table"
+          data-live=""
+          data-standalone={standalone().length ? "" : undefined}
+        >
           <div class="roster-columns" aria-hidden="true">
             <span class="roster-column-name">{columns.agent}</span>
             <span>{columns.model}</span>
@@ -573,11 +576,18 @@ export function CoreRoster(props: {
             <For each={standalone()} keyed={({ terminal }) => terminal.id}>
               {(item) => {
                 const id = createUniqueId();
+                const nameId = createUniqueId();
                 const terminal = () => item().terminal;
                 const client = () => item().client;
                 const facts = () => terminal().hand_session;
                 const [fallback, setFallback] = createSignal<string>();
-                const open = () => expanded() === terminal().id;
+                const account = () =>
+                  props.controls
+                    .accounts()
+                    ?.list()
+                    .find((item) => item.id === facts()?.account_id)?.label;
+                const clientName = () => clientNames[client()];
+                const freshAvailable = () => canStartRole(client());
                 const launchDefaults = (): RoleLaunchDefaults => ({
                   client: client(),
                   model: facts()?.model,
@@ -585,26 +595,22 @@ export function CoreRoster(props: {
                   account_id: facts()?.account_id,
                 });
                 const makeRole = async (button: HTMLButtonElement) => {
-                  if (open()) {
-                    setExpanded(undefined);
+                  if (fallback()) {
+                    add(button, launchDefaults());
                     return;
                   }
                   const { id: terminal_id, generation: expect_generation } =
                     terminal();
-                  const showFallback = (reason: string) => {
-                    setFallback(reason);
-                    setExpanded(terminal_id);
-                  };
                   const connected = props.controls.client();
                   if (
                     !connected ||
                     (client() !== "claude_code" && client() !== "codex")
                   ) {
-                    showFallback(live.makeRoleReason);
+                    setFallback(live.makeRoleReason);
                     return;
                   }
                   if (facts() && !facts()?.account_id) {
-                    showFallback(live.adoptionErrors.adoption_account_unknown!);
+                    setFallback(live.adoptionErrors.adoption_account_unknown!);
                     return;
                   }
                   setChecking(true);
@@ -622,10 +628,9 @@ export function CoreRoster(props: {
                     )
                       return;
                     if (!adoption) {
-                      showFallback(live.makeRoleReason);
+                      setFallback(live.makeRoleReason);
                       return;
                     }
-                    setExpanded(undefined);
                     add(button, {
                       client: adoption.client,
                       account_id: adoption.account_id,
@@ -636,10 +641,11 @@ export function CoreRoster(props: {
                       },
                     });
                   } catch (error) {
-                    if (button.isConnected) {
-                      showFallback(
-                        adoptionReason(error) ?? live.makeRoleReason,
-                      );
+                    if (
+                      button.isConnected &&
+                      props.controls.client() === connected
+                    ) {
+                      setFallback(adoptionReason(error) ?? live.makeRoleReason);
                     }
                   } finally {
                     setChecking(false);
@@ -647,44 +653,49 @@ export function CoreRoster(props: {
                 };
                 return (
                   <li class="roster-item roster-standalone">
-                    <div class="roster-standalone-line">
+                    <div class="agent-row agent-row-standalone">
+                      <span class="agent-mark" aria-hidden="true">
+                        {agentShort(clientName())}
+                      </span>
                       <button
                         type="button"
-                        class="quiet"
+                        class="quiet agent-row-identity"
                         onClick={() => props.onOpen(terminal().id)}
                       >
-                        <ClientName client={client()}>
-                          {clientNames[client()]}
-                        </ClientName>
+                        <AgentRowName id={nameId} name={clientName()} />
                       </button>
-                      <Show when={facts()?.model}>
-                        {(model) => <span translate="no">{model()}</span>}
-                      </Show>
-                      <span class="muted">{strings.terminal.standalone}</span>
-                      <button
-                        type="button"
-                        class="ov-button"
-                        disabled={
-                          props.adding || props.controls.busy() || checking()
-                        }
-                        aria-expanded={open() ? "true" : "false"}
-                        aria-controls={open() ? id : undefined}
-                        onClick={(event) => void makeRole(event.currentTarget)}
-                      >
-                        {live.makeRole}
-                      </button>
-                    </div>
-                    <Show when={open()}>
-                      <div class="roster-standalone-choice" id={id}>
-                        <p role="status">{fallback()}</p>
-                        <Show
-                          when={canStartRole(client())}
-                          fallback={
-                            <p>
-                              {live.launchUnavailable(clientNames[client()])}
-                            </p>
-                          }
+                      <span class="agent-row-details">
+                        <span
+                          class="agent-row-model"
+                          {...modelIdAttributes(facts()?.model)}
                         >
+                          <ClientName client={client()}>
+                            {modelName(facts()?.model ?? role.default)}
+                          </ClientName>
+                        </span>
+                        <span
+                          class="agent-row-account"
+                          translate="no"
+                          title={account() ?? text.noAccount}
+                        >
+                          {account() ?? text.noAccount}
+                        </span>
+                        <span class="agent-row-state">
+                          <span class="agent-state" data-tone="muted">
+                            <span class="state-dot" aria-hidden="true" />
+                            <span>{strings.terminal.standalone}</span>
+                          </span>
+                        </span>
+                        <span
+                          class="agent-row-task"
+                          translate="no"
+                          title={terminal().cwd}
+                        >
+                          {folder(terminal().cwd)}
+                        </span>
+                      </span>
+                      <div class="agent-row-adopt">
+                        <Show when={!fallback() || freshAvailable()}>
                           <button
                             type="button"
                             class="ov-button"
@@ -693,14 +704,29 @@ export function CoreRoster(props: {
                               props.controls.busy() ||
                               checking()
                             }
+                            aria-describedby={fallback() ? id : undefined}
                             onClick={(event) =>
-                              add(event.currentTarget, launchDefaults())
+                              void makeRole(event.currentTarget)
                             }
                           >
-                            {live.startNew}
+                            {fallback() ? live.startNew : live.makeRole}
                           </button>
                         </Show>
                       </div>
+                    </div>
+                    <Show when={fallback()}>
+                      {(reason) => (
+                        <p
+                          class="muted roster-standalone-choice"
+                          id={id}
+                          role="status"
+                        >
+                          {reason()}{" "}
+                          {freshAvailable()
+                            ? live.makeRoleAlternative
+                            : live.launchUnavailable(clientName())}
+                        </p>
+                      )}
                     </Show>
                   </li>
                 );
