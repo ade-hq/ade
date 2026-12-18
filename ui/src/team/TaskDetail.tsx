@@ -2,7 +2,14 @@
 // request, the messages, the review, the checks and the merge, and the close
 // record once closed. On a phone every part folds to one line and the first
 // part that needs attention is open (tasks.md 9.2).
-import { For, Show, createEffect, createUniqueId, untrack } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  untrack,
+} from "solid-js";
 import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
 import {
@@ -677,6 +684,41 @@ function TaskBody(props: {
   );
 }
 
+/**
+ * A task the team does not hold. A search finds tasks older than the board's
+ * window, so its row is read by key before the view says it is gone
+ * (review B19).
+ */
+function TaskLookup(props: {
+  session: TeamSession;
+  taskId: string;
+  backLabel: string;
+  onBack: () => void;
+}) {
+  const [missing, setMissing] = createSignal<string | null>(null);
+  createEffect(
+    // A core-backed team asks once this connection's rows are read.
+    () => [props.taskId, props.session.team.ready !== false] as const,
+    ([id, ready]) => {
+      if (!ready) return;
+      props.session.findTask(id).then(
+        (found) => {
+          if (!found) setMissing(id);
+        },
+        () => setMissing(id),
+      );
+    },
+  );
+  return (
+    <div class="team-view">
+      <TeamBack label={props.backLabel} onBack={props.onBack} />
+      <p class="muted" tabindex="-1" data-view-title>
+        {missing() === props.taskId ? text.missing : text.cards.loading}
+      </p>
+    </div>
+  );
+}
+
 export function TaskDetail(props: {
   session: TeamSession;
   taskId: string;
@@ -691,12 +733,12 @@ export function TaskDetail(props: {
     <Show
       when={props.session.task(props.taskId)}
       fallback={
-        <div class="team-view">
-          <TeamBack label={props.backLabel} onBack={props.onBack} />
-          <p class="muted" tabindex="-1" data-view-title>
-            {text.missing}
-          </p>
-        </div>
+        <TaskLookup
+          session={props.session}
+          taskId={props.taskId}
+          backLabel={props.backLabel}
+          onBack={props.onBack}
+        />
       }
     >
       {(task) => (
