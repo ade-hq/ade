@@ -2805,6 +2805,39 @@ for (const viewport of forecastSizes) {
         await expect(detail.getByRole("button")).toHaveCount(0);
       });
 
+      test(`opens an API account with a linked project and no cap in ${locale}`, async ({
+        page,
+      }, info) => {
+        const linkedProject: Common_UsageLimitsProject = {
+          project_id: projectId,
+          name: project.name,
+          relations: ["saved"],
+        };
+        const accounts = parityAccounts().map((item) =>
+          item.account_id === parityApiId
+            ? { ...item, projects: [linkedProject] }
+            : item,
+        );
+        await openParity(page, locale, accounts);
+        await showCard3Rail(page, viewport.width);
+
+        const row = page.locator(`[data-account="${parityApiId}"]`);
+        await expect(opener(row)).toHaveAttribute("aria-expanded", "false");
+        await opener(row).click();
+        await expect(opener(row)).toHaveAttribute("aria-expanded", "true");
+        const detail = page.locator(".usage-account-detail");
+        const listed = detail.locator(".usage-projects li");
+        await expect(listed).toHaveCount(1);
+        await expect(listed).toContainText(linkedProject.name);
+        await expect(listed).toContainText(
+          locale === "ru" ? "сохранён у роли" : "saved for a role",
+        );
+        await expect(
+          detail.locator(".usage-windows, [data-spend-cap]"),
+        ).toHaveCount(0);
+        await captureAt(detail, info, `parity-${locale}-api-project`);
+      });
+
       if (viewport.width === 390) {
         test(`keeps other years and distinguishes a small positive credit balance in ${locale}`, async ({
           page,

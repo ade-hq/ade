@@ -251,16 +251,12 @@ function grantUpdate(account: LimitsAccount): string | undefined {
     : undefined;
 }
 
-function hasProjectCap(account: LimitsAccount): boolean {
-  return account.projects.some((project) => project.spend_cap);
-}
-
 function canExpand(account: LimitsAccount): boolean {
   const { reading } = account;
   return (
     account.kind === "subscription" ||
     ("windows" in reading && reading.windows.length > 0) ||
-    hasProjectCap(account)
+    account.projects.length > 0
   );
 }
 
@@ -300,7 +296,8 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const qwen = () => windows()?.source === "qwen_console";
   const metered = () =>
     props.account.metered ?? props.account.kind !== "subscription";
-  const hasCap = () => hasProjectCap(props.account);
+  const hasCap = () =>
+    props.account.projects.some((project) => project.spend_cap);
   return (
     <div class="usage-detail usage-account-detail">
       <p class="usage-detail-name" translate="no">
