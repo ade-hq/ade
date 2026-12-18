@@ -23,6 +23,7 @@ import { ProjectsSourceContext } from "./data/projects-source";
 import { isRendered } from "./format";
 import { createNavigation, type Navigation } from "./navigation";
 import { actionEntry } from "./actions/registry";
+import { focusQuietly } from "./actions/arrival";
 import { detectPlatform, shortcutOf } from "./actions/keys";
 import type { Surface } from "./actions/types";
 import { desktopWindow } from "./desktop";
@@ -410,13 +411,14 @@ export function App(props: {
     () => sections.section(),
     (section, previous) => {
       if (previous === undefined || section === previous) return;
-      // The section's own title, or the Projects heading on the way back.
+      // The section's own title, or the Projects heading on the way back;
+      // on the palette's way to a project's tab, without a scroll.
       const target =
         section === "projects"
           ? (document.getElementById("project-title") ??
             document.getElementById("projects-heading"))
           : document.getElementById("section-title");
-      if (target && isRendered(target)) target.focus();
+      if (target && isRendered(target)) focusQuietly(target);
     },
   );
   const wizardOpen = () => Boolean(wizard()?.step());

@@ -1,7 +1,7 @@
 // ADE-281: the command palette on demo data. Its keys, a disabled row with
 // its reason, a project's actions, the phone's sheet, and its four states at
 // four widths in both languages for the PM's read.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_Project,
@@ -9,7 +9,12 @@ import type {
   Projects_run_binding,
 } from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import { addControlCore, teamId, workerTerminal } from "./support/control-core";
+import {
+  addControlCore,
+  singleId,
+  teamId,
+  workerTerminal,
+} from "./support/control-core";
 
 const words = {
   ru: {
@@ -440,6 +445,8 @@ type RunSetup = FixtureBuild & {
   /** The core holds its answers to `project.run.show` until `release()`. */
   held?: boolean;
   terminals?: Common_Terminal[];
+  /** A start waits for `answerStart()`, which opens the first terminal. */
+  holdStarts?: boolean;
 };
 
 declare global {
@@ -457,6 +464,8 @@ declare global {
       finish(projectId: string): void;
       /** The held answers go out, and the next ones at once. */
       release(): void;
+      /** The held start succeeds: the core opened its terminal. */
+      answerStart(): void;
     };
     /** What the desktop window was asked to open in an editor (ADE-268). */
     adePaletteEditor: { opened: Record<string, unknown>[] };
@@ -519,6 +528,7 @@ function runBridge(setup: RunSetup) {
   for (const projectId of setup.live ?? []) runs.set(projectId, going());
   let held = setup.held === true;
   const holding: (() => void)[] = [];
+  const starting: (() => void)[] = [];
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -562,6 +572,9 @@ function runBridge(setup: RunSetup) {
     release() {
       held = false;
       for (const answer of holding.splice(0)) answer();
+    },
+    answerStart() {
+      for (const answer of starting.splice(0)) answer();
     },
   };
   Object.assign(window, {
@@ -684,7 +697,10 @@ function runBridge(setup: RunSetup) {
             const binding = bindings.get(projectId);
             if (binding)
               bindings.set(projectId, { ...binding, confirmed: true });
-            refuse("unavailable", true);
+            const terminal = setup.terminals?.[0];
+            if (setup.holdStarts && terminal)
+              starting.push(() => reply({ terminal }));
+            else refuse("unavailable", true);
             break;
           }
           case "terminal.create":
@@ -1356,11 +1372,10 @@ const endedShell = (project: Common_Project, at: string): Common_Terminal => ({
   created_at: at,
 });
 
-// Reviews B30 and B31, ADE-307: in a narrow window scrolled below the
-// project's tabs, a terminal action from the palette leaves the page where it
-// is.
+// Review B30, ADE-307: in a narrow window scrolled below the project's tabs,
+// a launch from the palette on the tab on screen leaves the page where it is.
 for (const width of [390, 800]) {
-  test.describe(`a terminal action from the palette at ${width}px (reviews B30, B31)`, () => {
+  test.describe(`a launch from the palette at ${width}px (review B30)`, () => {
     test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
 
     test("keeps the scroll and the tab bar where they were", async ({
@@ -1425,93 +1440,398 @@ for (const width of [390, 800]) {
       await frames(page);
       expect(await layout(page)).toEqual(before);
     });
+  });
+}
 
-    // Review B31: a restart from a control on «Обзор» opens «Терминалы» and
-    // leaves the keyboard there, with the page where it was.
-    test("«Запустить снова» from «Обзор» puts the focus in «Терминалы»", async ({
-      page,
-    }) => {
-      const text = words.ru;
-      const at = "2026-12-18T02:00:00.000Z";
-      const reverie = runProject(
-        "01a254bc-f780-7001-8001-b22000000001",
-        "reverie",
-        "Reverie",
-        at,
-      );
-      await addCoreBridge(page, runBridge, {
-        locale: "ru",
-        at,
-        projects: [reverie],
-        bindings: {},
-        terminals: [endedShell(reverie, at)],
-      });
-      await page.goto(`/?project=${reverie.id}&tab=overview`);
-      await expect(page.locator(".project-panel-overview")).toBeVisible();
-      // «Обзор» starts a screen below the tabs, so its control is in view
-      // with the tab bar out of it.
-      await page.addStyleTag({
-        content: `
-          .project-panel-overview { padding-block: 150vh 300vh; }
-          .project-terminals { padding-block-end: 300vh; }
-          * { overflow-anchor: none; }
-        `,
-      });
-      await markScroller(page);
-      const placed = await page.evaluate(() => {
-        const area = document.querySelector("[data-scroll-probe]");
-        const bar = document.querySelector(
-          ".project-page > .project-tabs-frame",
-        );
-        const control = [
-          ...document.querySelectorAll<HTMLElement>(
-            ".project-panel-overview :is(a[href], button:not([disabled]))",
-          ),
-        ].find((each) => each.getClientRects().length > 0);
-        if (!area || !bar || !control) throw new Error("Nothing to place");
-        const whole = area === document.scrollingElement;
-        const top = whole ? 0 : area.getBoundingClientRect().top;
-        const height = whole ? innerHeight : area.clientHeight;
-        area.scrollTop +=
-          control.getBoundingClientRect().top - (top + height / 2);
-        control.focus({ preventScroll: true });
-        const box = control.getBoundingClientRect();
-        return {
-          barHidden: bar.getBoundingClientRect().bottom <= top,
-          controlShown: box.top >= top && box.bottom <= top + height,
-          focused: document.activeElement === control,
+/** Ids of the projects of the run fixture. */
+const fixture = {
+  reverie: "01a254bc-f780-7001-8001-b22000000001",
+  atlas: "01a254bc-f780-7001-8001-b22000000002",
+};
+
+type Layout = Awaited<ReturnType<typeof layout>>;
+
+/** One palette action that takes the owner to another tab or project. */
+type Arrival = {
+  name: string;
+  core: "run" | "control";
+  /** The project and the tab the owner starts on. */
+  project: string;
+  tab: string;
+  /** The core keeps `agent.start` waiting, as a slow start does. */
+  holdStart?: boolean;
+  /**
+   * What comes first: another project left scrolled, whose layout is the
+   * one to keep, or a start still waiting.
+   */
+  before?: (page: Page, palette: Locator) => Promise<Layout | void>;
+  choose: (palette: Locator) => Promise<void>;
+  /** What the core does once the palette has closed. */
+  after?: (page: Page) => Promise<void>;
+  to: { project: string; tab: string };
+  /** The action's own control, where the focus ends. */
+  focus?: string;
+};
+
+/** Chooses the row named `name`, the one about `about` when given. */
+async function pick(palette: Locator, name: string, about?: string) {
+  const all = palette.getByRole("option", { name, exact: true });
+  const row = about ? all.filter({ hasText: about }).first() : all;
+  await expect(row).not.toHaveAttribute("aria-disabled", "true");
+  await row.click();
+}
+
+/** A command before its target: its step, then the target `about`. */
+async function step(palette: Locator, label: string, about: string) {
+  await palette.getByRole("combobox").fill(label);
+  await palette.getByRole("option", { name: label, exact: true }).click();
+  await pick(palette, label, about);
+}
+
+/** Runs in the page before it loads: the core never answers `ops`. */
+async function holdCoreOps(page: Page, ops: readonly string[]) {
+  await page.addInitScript((held: readonly string[]) => {
+    type Internals = {
+      invoke(command: string, args: unknown): Promise<unknown>;
+    };
+    const internals = (window as unknown as { __TAURI_INTERNALS__: Internals })
+      .__TAURI_INTERNALS__;
+    const invoke = internals.invoke.bind(internals);
+    const decoder = new TextDecoder();
+    internals.invoke = async (command, args) => {
+      if (command === "core_send" && args instanceof Uint8Array) {
+        const frame = JSON.parse(decoder.decode(args.subarray(1))) as {
+          t?: string;
+          op?: string;
         };
-      });
-      expect(placed).toEqual({
-        barHidden: true,
-        controlShown: true,
-        focused: true,
-      });
-      const before = await layout(page);
-      expect(before.scroll).toBeGreaterThan(0);
+        if (frame.t === "req" && frame.op && held.includes(frame.op))
+          return null;
+      }
+      return invoke(command, args);
+    };
+  }, ops);
+}
 
-      await page.keyboard.press("Control+K");
-      const palette = page.getByRole("dialog", { name: text.palette });
+/**
+ * Puts the first control of the tab on screen in the middle of its
+ * scroller, the tab bar above out of view, and the focus on it.
+ */
+async function placeOrigin(page: Page) {
+  const placed = await page.evaluate(() => {
+    const area = document.querySelector("[data-scroll-probe]");
+    const bar = document.querySelector(".project-page > .project-tabs-frame");
+    const panel = [...document.querySelectorAll(".project-page")]
+      .find((each) => each.getClientRects().length > 0)
+      ?.querySelector(".project-panel:not([hidden])");
+    const control = [
+      ...(panel?.querySelectorAll<HTMLElement>(
+        "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])",
+      ) ?? []),
+    ].find((each) => each.getClientRects().length > 0);
+    if (!area || !bar || !control) throw new Error("Nothing to place");
+    const whole = area === document.scrollingElement;
+    const top = whole ? 0 : area.getBoundingClientRect().top;
+    const height = whole ? innerHeight : area.clientHeight;
+    area.scrollTop += control.getBoundingClientRect().top - (top + height / 2);
+    control.focus({ preventScroll: true });
+    const box = control.getBoundingClientRect();
+    return {
+      barHidden: bar.getBoundingClientRect().bottom <= top,
+      controlShown: box.top >= top && box.bottom <= top + height,
+      focused: document.activeElement === control,
+    };
+  });
+  expect(placed).toEqual({
+    barHidden: true,
+    controlShown: true,
+    focused: true,
+  });
+}
+
+/**
+ * The focus is inside the panel of the tab on screen, on something it can
+ * use, and on `selector` when given.
+ */
+function landed(page: Page, selector: string | null) {
+  return page.evaluate((wanted) => {
+    const active = document.activeElement;
+    const panel = [...document.querySelectorAll(".project-page")]
+      .find((each) => each.getClientRects().length > 0)
+      ?.querySelector(".project-panel:not([hidden])");
+    if (!(active instanceof HTMLElement) || !panel?.contains(active))
+      return false;
+    if (active.matches(':disabled, [aria-disabled="true"]')) return false;
+    return wanted === null || active.matches(wanted);
+  }, selector);
+}
+
+const terminalArrivals: Arrival[] = [
+  {
+    name: "«Запустить Claude» (review B30)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Claude");
+      await pick(palette, "Запустить Claude");
+    },
+    after: async (page) =>
+      expect
+        .poll(() => page.evaluate(() => window.adePaletteRun.creates.length))
+        .toBe(1),
+    to: { project: fixture.reverie, tab: "terminals" },
+  },
+  {
+    name: "«Запустить снова» (review B31)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette) => {
       await palette.getByRole("combobox").fill("Запустить снова");
-      const restart = palette.getByRole("option", {
-        name: "Запустить снова",
-        exact: true,
-      });
-      await expect(restart).not.toHaveAttribute("aria-disabled", "true");
-      await restart.click();
-      await expect(palette).toBeHidden();
-      await expect(page).toHaveURL(/[?&]tab=terminals(?:&|$)/);
-      await expect
+      await pick(palette, "Запустить снова");
+    },
+    after: async (page) =>
+      expect
         .poll(() => page.evaluate(() => window.adePaletteRun.respawns.length))
+        .toBe(1),
+    to: { project: fixture.reverie, tab: "terminals" },
+  },
+  {
+    name: "«Новый терминал»",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Новый терминал");
+      await pick(palette, "Новый терминал");
+    },
+    after: async (page) =>
+      expect
+        .poll(() => page.evaluate(() => window.adePaletteRun.creates.length))
+        .toBe(1),
+    to: { project: fixture.reverie, tab: "terminals" },
+  },
+  {
+    // The core's reply comes after the palette has closed and opens the
+    // run's terminal.
+    name: "«Запустить: Dev server» (review B33)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Dev server");
+      await pick(palette, "Запустить: Dev server");
+    },
+    after: async (page) => {
+      await expect
+        .poll(() => page.evaluate(() => window.adePaletteRun.starts.length))
         .toBe(1);
-      const inTerminals = () =>
-        page.evaluate(() =>
-          Boolean(document.activeElement?.closest(".project-panel-terminals")),
-        );
-      await expect.poll(inTerminals).toBe(true);
+      await page.evaluate(() => window.adePaletteRun.answerStart());
+    },
+    to: { project: fixture.reverie, tab: "terminals" },
+  },
+  {
+    name: "«Убрать проект из списка…»",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Убрать проект");
+      await pick(palette, "Убрать проект из списка…");
+    },
+    to: { project: fixture.reverie, tab: "settings" },
+    focus: '[data-action="project.remove"]',
+  },
+  {
+    name: "«Код»",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Код");
+      await pick(palette, "Код");
+    },
+    to: { project: fixture.reverie, tab: "code" },
+  },
+  {
+    // Atlas was left scrolled on «Обзор»: it opens where it was.
+    name: "another project's «Код» (review B35)",
+    core: "run",
+    project: fixture.atlas,
+    tab: "overview",
+    before: async (page, palette) => {
+      const area = page.locator("[data-scroll-probe]");
+      await area.evaluate((element) => {
+        element.scrollTop = Math.round(innerHeight * 1.2);
+      });
+      const kept = await layout(page);
+      expect(kept.scroll).toBeGreaterThan(0);
+      await page.keyboard.press("Control+K");
+      await palette.getByRole("combobox").fill("Reverie");
+      await pick(palette, "Reverie");
+      await expect(page).toHaveURL(
+        new RegExp(`[?&]project=${fixture.reverie}(?:&|$)`),
+      );
       await frames(page);
-      expect(await layout(page)).toEqual(before);
-      expect(await inTerminals()).toBe(true);
-    });
+      return kept;
+    },
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Atlas");
+      await expect(
+        palette.getByRole("option", { name: "Atlas", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      await palette.getByRole("combobox").press("ArrowRight");
+      await expect(palette.locator(".palette-crumb")).toHaveText("Atlas ›");
+      await palette.getByRole("combobox").fill("Код");
+      await pick(palette, "Код");
+    },
+    to: { project: fixture.atlas, tab: "code" },
+  },
+];
+
+const roleArrivals: Arrival[] = [
+  {
+    name: "a team agent's «Открыть терминал агента» (review B32)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) =>
+      step(palette, "Открыть терминал агента", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+  },
+  {
+    // The agent's header is on «Обзор» and opens «Терминалы» in turn.
+    name: "a single agent's «Открыть терминал агента» (review B32)",
+    core: "control",
+    project: singleId,
+    tab: "settings",
+    choose: (palette) => step(palette, "Открыть терминал агента", "Сайт"),
+    to: { project: singleId, tab: "terminals" },
+  },
+  {
+    name: "«Изменить права роли», a form of the agent's header (review B32)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Изменить права роли", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+    focus: "input:checked",
+  },
+  {
+    // The core refuses the start: no agent's row comes.
+    name: "a refused «Запустить агента» (review B34)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Запустить агента", "Лид"),
+    to: { project: teamId, tab: "agents" },
+  },
+  {
+    name: "a «Запустить агента» still waiting for the core (review B34)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    holdStart: true,
+    choose: (palette) => step(palette, "Запустить агента", "Лид"),
+    to: { project: teamId, tab: "agents" },
+  },
+  {
+    // A start waits, so the role's row offers its «Запустить» disabled.
+    name: "an agent whose row is disabled (review B34)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    holdStart: true,
+    before: async (page, palette) => {
+      await page.keyboard.press("Control+K");
+      await step(palette, "Запустить агента", "Лид");
+      await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
+      await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+      await expect(page).not.toHaveURL(/[?&]tab=/);
+    },
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Лид");
+      await pick(palette, "Лид");
+    },
+    to: { project: teamId, tab: "agents" },
+  },
+];
+
+// Reviews B30 to B36, ADE-281: every palette action that takes the owner to
+// another tab or to another project's tab, each chosen from a control in the
+// middle of a tab scrolled below its tab bar. The focus ends inside the
+// destination panel, on the action's own control when it has one, and
+// nothing scrolls: the page and the tab bar stay where they were, or, in
+// another project, where that project was left.
+for (const width of [390, 800]) {
+  test.describe(`a palette action that opens another tab at ${width}px (reviews B30 to B36)`, () => {
+    test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
+
+    for (const row of [...terminalArrivals, ...roleArrivals])
+      test(row.name, async ({ page }) => {
+        const at = "2026-12-18T02:00:00.000Z";
+        if (row.core === "run") {
+          const reverie = runProject(fixture.reverie, "reverie", "Reverie", at);
+          const atlas = runProject(fixture.atlas, "atlas", "Atlas", at);
+          await addCoreBridge(page, runBridge, {
+            locale: "ru",
+            at,
+            projects: [reverie, atlas],
+            bindings: {
+              [reverie.id]: runBinding(reverie, "Dev server", at, true),
+            },
+            terminals: [endedShell(reverie, at)],
+            holdStarts: true,
+          });
+        } else {
+          await addControlCore(page, {
+            available: true,
+            approvals: [],
+            sessions: [],
+            consents: [],
+          });
+          if (row.holdStart) await holdCoreOps(page, ["agent.start"]);
+        }
+        await page.goto(
+          `/?project=${row.project}${row.tab === "overview" ? "" : `&tab=${row.tab}`}`,
+        );
+        const shown = page.locator(
+          ".project-page .project-panel:not([hidden])",
+        );
+        await expect(shown).toBeVisible();
+        // Room above and below every tab's content, and no scroll anchoring
+        // by the browser: what moves is what the app scrolls.
+        await page.addStyleTag({
+          content: `
+            .project-panel { padding-block: 150vh 300vh; }
+            * { overflow-anchor: none; }
+          `,
+        });
+        await markScroller(page);
+        const palette = page.getByRole("dialog", { name: words.ru.palette });
+        const kept = (await row.before?.(page, palette)) ?? undefined;
+        await placeOrigin(page);
+        const before = await layout(page);
+        expect(before.scroll).toBeGreaterThan(0);
+
+        await page.keyboard.press("Control+K");
+        await expect(palette.getByRole("combobox")).toBeFocused();
+        await row.choose(palette);
+        await expect(palette).toBeHidden();
+        await row.after?.(page);
+        await expect(page).toHaveURL(
+          new RegExp(`[?&]project=${row.to.project}(?:&|$)`),
+        );
+        if (row.to.tab === "overview")
+          await expect(page).not.toHaveURL(/[?&]tab=/);
+        else
+          await expect(page).toHaveURL(
+            new RegExp(`[?&]tab=${row.to.tab}(?:&|$)`),
+          );
+        await expect.poll(() => landed(page, row.focus ?? null)).toBe(true);
+        await frames(page);
+        expect(await layout(page)).toEqual(kept ?? before);
+        expect(await landed(page, row.focus ?? null)).toBe(true);
+      });
   });
 }

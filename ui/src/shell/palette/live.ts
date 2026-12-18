@@ -8,9 +8,9 @@ import type {
   ProjectRunItem,
   RoleItem,
 } from "../../actions/context";
+import { expectArrival, rebaseArrival } from "../../actions/arrival";
 import {
   focusWhen,
-  panelTarget,
   projectHosts,
   roleHosts,
   runHosts,
@@ -351,32 +351,20 @@ export function createPaletteContext(deps: {
       owner: isOwner(),
     });
 
-  /** The project is open on another tab, so opening `tab` changes it. */
-  const changesTab = (projectId: string, tab: string) =>
-    navigation.projectId() === projectId && navigation.tab(projectId) !== tab;
-
   /**
-   * Opens the project, at `tab` when given. A tab it changes to takes the
-   * focus in its panel without a scroll, unless `focusPanel` is false and
-   * the caller places it; a tab already on screen keeps the focus where it
-   * is, so the page stays where the owner scrolled it (reviews B30, B31).
-   * Returns a call that drops the focus while it is still to come.
+   * Opens the project, at `tab` when given. Where the focus lands and that
+   * nothing scrolls on the way is the palette's arrival (arrival.ts,
+   * reviews B30 to B36); the project opened as it was left is an ordinary
+   * opening, and only a tab chosen there afterwards is a move.
    */
-  const openProject = (
-    projectId: string,
-    tab?: string,
-    focusPanel = true,
-  ): (() => void) => {
+  const openProject = (projectId: string, tab?: string) => {
     sections.open("projects");
-    if (navigation.projectId() === projectId) {
-      if (!tab || navigation.tab(projectId) === tab) return () => {};
+    if (navigation.projectId() !== projectId) {
+      deps.wizard()?.dismiss();
+      navigation.open(projectId, tab);
+    } else if (tab && navigation.tab(projectId) !== tab)
       navigation.selectTab(projectId, tab);
-      if (!focusPanel) return () => {};
-      return focusWhen(() => panelTarget(activePage()), { scroll: false });
-    }
-    deps.wizard()?.dismiss();
-    navigation.open(projectId, tab);
-    return () => {};
+    if (!tab) rebaseArrival();
   };
 
   /** «Настройки» at `page`, as its own links open it. */
@@ -409,10 +397,23 @@ export function createPaletteContext(deps: {
       ?.terminals(projectId)
       .find((terminal) => terminal.agent?.role_id === roleId)?.id;
     const alone = Boolean(project && single(project));
-    const dropTabFocus = openProject(
-      projectId,
-      alone ? "overview" : "terminals",
-    );
+    openProject(projectId, alone ? "overview" : "terminals");
+    // The agent's screen or dialogue takes the keyboard, a single-agent
+    // project's too, whose header moves to «Терминалы» (review B32). A form
+    // the action opens keeps its own focus.
+    const view =
+      id === "role.terminal"
+        ? ".role-view-terminal:not([hidden]) textarea"
+        : id === "role.dialogue"
+          ? '.role-view-dialogue:not([hidden]) [role="log"]'
+          : null;
+    if (view)
+      expectArrival({
+        target: () =>
+          activePage()?.querySelector<HTMLElement>(
+            `.project-panel-terminals ${view}`,
+          ),
+      });
     if (!alone && terminalId)
       terminalsHosts.whenShown(projectId, (host) =>
         host.showTerminal(terminalId),
@@ -420,8 +421,7 @@ export function createPaletteContext(deps: {
     roleHosts.whenShown(roleId, (host) => {
       // The header says why it cannot now, beside the button.
       if (host.state(id)?.kind !== "ready") return;
-      // What the action opens keeps the focus, not the tab (review B16).
-      if (host.run(id)) dropTabFocus();
+      host.run(id);
     });
   };
 
@@ -429,15 +429,13 @@ export function createPaletteContext(deps: {
     projectId: string,
     then: (host: NonNullable<ReturnType<typeof terminalsHosts.get>>) => void,
   ) => {
-    // A tab the palette changes takes the focus on its heading, and what the
-    // operation opens may take it from there; nothing scrolls (reviews B16,
-    // B30, B31). On the tab already shown the focus stays where it is.
-    const changes = changesTab(projectId, "terminals");
-    openProject(projectId, "terminals", false);
-    terminalsHosts.whenShown(projectId, (host) => {
-      if (changes) host.focus();
-      then(host);
+    openProject(projectId, "terminals");
+    // What the operation opens takes the focus after the core's reply; until
+    // then and without it, «Терминалы» has it (reviews B16, B30, B31).
+    expectArrival({
+      pending: () => terminalsHosts.get(projectId)?.busy() ?? false,
     });
+    terminalsHosts.whenShown(projectId, then);
   };
 
   const ctx: ActionContext = {
@@ -595,22 +593,22 @@ export function createPaletteContext(deps: {
       openSection(section) {
         const entry = sections.entries.find((each) => each.id === section);
         if (entry) sections.open(entry.id);
+        // A section, «Проекты» with its open project too, is ordinary
+        // navigation: the app's own focus holds (arrival.ts).
+        rebaseArrival();
       },
       openPage,
       openSetting(setting, projectId) {
         const label = settingText(setting, "label");
         if (projectId) {
-          const changes = changesTab(projectId, "settings");
           openProject(projectId, "settings");
-          focusWhen(
-            () =>
-              settingControl(
-                activePage()?.querySelector<HTMLElement>(
-                  ".project-panel-settings",
-                ) ?? null,
-                label,
-              ),
-            { scroll: !changes },
+          focusWhen(() =>
+            settingControl(
+              activePage()?.querySelector<HTMLElement>(
+                ".project-panel-settings",
+              ) ?? null,
+              label,
+            ),
           );
           return;
         }
@@ -637,13 +635,25 @@ export function createPaletteContext(deps: {
       roleAction,
       startRole(projectId, roleId) {
         openProject(projectId);
+        // A refused start brings no agent's row: the focus settles on
+        // «Агенты» after the core's reply (review B34).
+        expectArrival({
+          pending: () => projectHosts.get(projectId)?.busy() ?? false,
+        });
         projectHosts.whenShown(projectId, (host) => host.startRole(roleId));
       },
       runProject(projectId, intent) {
         // The header shows on every tab, so the project's tab stays. It
         // presses once it has read the core since it came on screen, and
-        // only what the row offered (review B25).
+        // only what the row offered (review B25). A start's reply opens its
+        // terminal on «Терминалы», where the focus then settles (review B33).
         openProject(projectId);
+        expectArrival({
+          pending: () => {
+            const state = runHosts.get(projectId)?.state();
+            return state === "reading" || state?.busy === true;
+          },
+        });
         runHosts.whenShown(projectId, (host) =>
           whenTrue(
             () => host.state() !== "reading",
@@ -674,14 +684,11 @@ export function createPaletteContext(deps: {
         focusWhen(find);
       },
       removeProject(projectId) {
-        const changes = changesTab(projectId, "settings");
         openProject(projectId, "settings");
-        focusWhen(
-          () =>
-            activePage()?.querySelector<HTMLElement>(
-              '[data-action="project.remove"]',
-            ),
-          { scroll: !changes },
+        focusWhen(() =>
+          activePage()?.querySelector<HTMLElement>(
+            '[data-action="project.remove"]',
+          ),
         );
       },
       newTerminal: (projectId) =>
