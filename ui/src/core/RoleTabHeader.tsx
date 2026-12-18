@@ -788,7 +788,7 @@ export function RoleTabHeader(props: {
     menuOpen,
     () => menuButton,
     () => menuPanel,
-    { fixedWhileOpen: true },
+    { fixedWhileOpen: true, expanded: setForm },
   );
   placeUnder(
     optionsOpen,

@@ -21,7 +21,7 @@ import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
 import { useControlActions } from "../core/ApprovalRows";
 import { ErrorMessage, createAction } from "../core/parts";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
-import { AgentLimits, SingleAgent } from "../core/SingleAgent";
+import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
 import {
   ProjectsSourceContext,
@@ -296,6 +296,22 @@ export function ProjectPage(props: {
                 onAdd={setAdding}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
               />
+            ) : undefined
+          }
+          agentsLaunch={
+            terminals ? (
+              <Show
+                when={
+                  terminals.roleAvailable() && !terminals.roleTab() && !adding()
+                }
+              >
+                <StartForm
+                  controls={terminals}
+                  open={props.active && tabs.selected() === "agents"}
+                  onTerminals={() => tabs.select("terminals")}
+                  onStarted={() => tabs.select("terminals")}
+                />
+              </Show>
             ) : undefined
           }
         />
