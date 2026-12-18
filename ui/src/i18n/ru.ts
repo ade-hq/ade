@@ -243,6 +243,7 @@ export const ru: typeof en = {
       hide: "Скрыть",
     },
     pickPolicy: {
+      advanced: "Правила в JSON, для опытных",
       document: "Правила в JSON",
       invalidJson: "Исправьте синтаксис JSON.",
       objectRequired: "Правила должны быть объектом JSON.",
@@ -296,6 +297,7 @@ export const ru: typeof en = {
       confirmDiscard: "Сбросить правки",
       keepDraft: "Продолжить редактирование",
       save: "Проверить и сохранить",
+      unchanged: "Чтобы сохранить правила, внесите изменения.",
       saved: "Правила сохранены.",
       working: "Ждём ответа ядра…",
       disconnected:
@@ -322,7 +324,8 @@ export const ru: typeof en = {
       cancel: "Отмена",
       impact: "Подтвердите паузу последней подписки",
       confirmScope: (account: string, date: string) =>
-        `Если поставить аккаунт «${account}» на паузу до ${date}, в проектах ниже не останется доступных подписок.`,
+        `Аккаунт «${account}» будет на паузе до ${date}.`,
+      affectedProjects: "Проекты без подписки:",
       otherProjects: (count: number) => `Других затронутых проектов: ${count}`,
       noImpact:
         "Последствия изменились. Теперь ни один проект не потеряет последнюю доступную подписку. Подтвердите паузу.",
