@@ -619,6 +619,21 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "account.plan.get": {
+      args: Common_account_plan_get_args;
+      result: Common_account_plan_result;
+      idempotent: false;
+    };
+    "account.plan.set": {
+      args: Common_account_plan_set_args;
+      result: Common_account_plan_result;
+      idempotent: false;
+    };
+    "account.plan.preview": {
+      args: Common_account_plan_preview_args;
+      result: Common_account_plan_preview_result;
+      idempotent: false;
+    };
     "account.import.preview": {
       args: Accounts_import_preview_args;
       result: Accounts_import_preview_result;
@@ -2106,6 +2121,44 @@ export type Common_adapter_handover_confirm_args =
 export type Common_adapter_handover_confirm_result = {
   role: Common_AdapterRole;
   handover: Common_AdapterHandover;
+};
+
+export type Common_account_plan_get_args = {
+  project_id?: Common_Uuid7;
+};
+
+export type Common_account_plan_result = {
+  revision: number;
+  mode: "legacy" | "managed" | "template";
+  plan: Common_AccountPlan | null;
+  roles: Common_AccountPlanRole[];
+  limits: Common_AccountPlanLimits[];
+};
+
+export type Common_account_plan_set_args = {
+  project_id?: Common_Uuid7;
+  revision: number;
+  plan: Common_AccountPlan | null;
+};
+
+export type Common_account_plan_preview_args = {
+  project_id: Common_Uuid7;
+  role_id: Common_Uuid7;
+  plan?: Common_AccountPlan;
+};
+
+export type Common_account_plan_preview_result = {
+  outcome: Common_AccountPlanOutcome | null;
+  active: Common_AccountPlanBinding | null;
+  next: Common_AccountPlanChoice | null;
+  reason: string | null;
+  retry_at: Common_Timestamp | null;
+  limits: Common_AccountPlanLimits[];
+  auto_move: boolean;
+  skipped: {
+    account_id: Common_Uuid7;
+    reason: string;
+  }[];
 };
 
 export type Accounts_import_preview_args = {
@@ -4162,6 +4215,45 @@ export type Common_AdapterHandoverConfirmOther = {
   pack_sha256?: Common_Sha256Hex;
 };
 
+export type Common_AccountPlan = {
+  auto_move: boolean;
+  allowed: Common_AccountPlanEntry[];
+  overflow: Common_AccountPlanOverflow[];
+};
+
+export type Common_AccountPlanRole = {
+  id: Common_Uuid7;
+  title: string;
+};
+
+export type Common_AccountPlanLimits = {
+  account_id: Common_Uuid7;
+  gates: Common_AccountPlanGate[];
+  unavailable?: "removed" | "signed_out" | "expired" | "metered";
+};
+
+export type Common_AccountPlanOutcome = {
+  id: Common_Uuid7;
+  from_account_id: Common_Uuid7 | null;
+  to_account_id: Common_Uuid7 | null;
+  transition: "resume" | "handover";
+  done: boolean;
+  share_percent: number | null;
+  failure: "moved" | "rolled_back" | "old_lost" | null;
+};
+
+export type Common_AccountPlanBinding = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+};
+
+export type Common_AccountPlanChoice = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+  model: string;
+  transition: "start" | "resume" | "handover";
+};
+
 export type Accounts_import_choices = {
   accounts?: Accounts_import_account_choice[];
   pins?: Accounts_import_pin_choice[];
@@ -4382,12 +4474,6 @@ export type Common_AccountProjectShare = {
   percent: number | null;
   window: string | null;
   resets_at: Common_Timestamp | null;
-};
-
-export type Common_AccountPlanLimits = {
-  account_id: Common_Uuid7;
-  gates: Common_AccountPlanGate[];
-  unavailable?: "removed" | "signed_out" | "expired" | "metered";
 };
 
 export type Common_AccountProjectEntry = {
@@ -6118,6 +6204,35 @@ export type Common_AdapterHandoverFile = {
   text: string;
 };
 
+export type Common_AccountPlanEntry = {
+  account_id: Common_Uuid7;
+  client?: Common_AccountClient;
+  spend_cap: Common_AccountSpendCap | null;
+  limit_share_percent: number | null;
+  five_hour_share_percent: number | null;
+};
+
+export type Common_AccountPlanOverflow = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient | null;
+  maximum: {
+    window: string;
+    max_percent: number;
+  } | null;
+};
+
+export type Common_AccountPlanGate = {
+  kind:
+    | "ceiling"
+    | "project_share"
+    | "five_hour_share"
+    | "overflow_maximum"
+    | "vendor_limit";
+  limit_percent: number | null;
+  gate: Common_AccountLimitGate;
+  vendor_percent: number | null;
+};
+
 export type Accounts_import_account_choice = {
   label?: string | null;
   skip?: boolean;
@@ -6197,18 +6312,6 @@ export type Common_CodexCredits = {
 export type Common_CodexResetGrants = {
   available_count: number;
   earliest_reported_expires_at?: Common_Timestamp;
-};
-
-export type Common_AccountPlanGate = {
-  kind:
-    | "ceiling"
-    | "project_share"
-    | "five_hour_share"
-    | "overflow_maximum"
-    | "vendor_limit";
-  limit_percent: number | null;
-  gate: Common_AccountLimitGate;
-  vendor_percent: number | null;
 };
 
 export type Common_AccountSpendCap = {

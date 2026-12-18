@@ -165,6 +165,21 @@ impl Store {
         )
     }
 
+    pub(crate) fn latest_account_move(
+        &self,
+        terminal: &str,
+    ) -> Result<Option<MoveRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            &format!(
+                "{MOVES} WHERE m.terminal_id = ?1 AND m.finished_at IS NOT NULL
+                ORDER BY m.created_at DESC, m.move_id DESC LIMIT 1"
+            ),
+            [terminal],
+            record,
+        )
+    }
+
     pub fn moves_of(&self, terminal: &str) -> Result<Vec<MoveRecord>, StoreError> {
         read_many(
             &self.connection,

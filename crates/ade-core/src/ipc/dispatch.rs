@@ -142,6 +142,7 @@ impl Call {
                 | Request::AccountProbeHome(_)
                 | Request::AccountResolve(_)
                 | Request::AccountModelOptions(_)
+                | Request::AccountPlanPreview(_)
                 | Request::AccountModelOptionsRefresh(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
@@ -271,8 +272,9 @@ impl Service {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let decoded = if op == crate::wire::accounts::MODEL_CATALOG_REFRESH
-            && !features.account_model_catalog
+        let decoded = if (op == crate::wire::accounts::MODEL_CATALOG_REFRESH
+            && !features.account_model_catalog)
+            || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -1540,6 +1542,24 @@ fn dispatch_module(
             .list_accounts(&store.lock().expect("store poisoned"), call.args.client)
             .map(object)
             .map_err(|_| internal()),
+        Request::AccountPlanGet(call) => service.account_plan_editor(
+            &store.lock().expect("store poisoned"),
+            call.args.project_id.as_deref(),
+        ),
+        Request::AccountPlanSet(call) => {
+            let result = service.save_account_plan(
+                &mut store.lock().expect("store poisoned"),
+                principal,
+                &call.args,
+            )?;
+            if let Some(project) = &call.args.project_id {
+                service
+                    .pty
+                    .check_gates(service, crate::pty::GateScope::Project(project.clone()));
+            }
+            Ok(result)
+        }
+        Request::AccountPlanPreview(call) => service.account_plan_preview(store, &call.args),
         Request::AccountProjectGet(call) => service
             .account_project(
                 &store.lock().expect("store poisoned"),

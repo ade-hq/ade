@@ -23,10 +23,16 @@ use super::{
 };
 
 pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
-    let plan = store
-        .effective_account_plan(project)
-        .map_err(store_failure)?;
-    Ok((plan.source != AccountPlanSource::Legacy).then_some(plan))
+    let saved = store.project_account_plan(project).map_err(store_failure)?;
+    Ok(
+        (saved.mode == crate::store::account_plan::AccountPlanMode::Managed).then_some(
+            EffectiveAccountPlan {
+                source: AccountPlanSource::Project,
+                revision: saved.revision,
+                plan: saved.plan,
+            },
+        ),
+    )
 }
 
 pub(super) fn source_blocked(
@@ -425,12 +431,53 @@ pub(super) fn choose(
     cwd: &Path,
     excluded: BTreeSet<String>,
 ) -> Result<Pick> {
+    let (policy, criteria) = prepare(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        Scan {
+            excluded,
+            refresh: true,
+        },
+    )?;
+    let store = db.lock().expect("store poisoned");
+    if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
+        return Err(changed());
+    }
+    let decision = criteria.evaluate(&store, &policy, None, None)?;
+    match decision.outcome {
+        pick::Outcome::Selected(selected) => Ok(Pick {
+            selected,
+            criteria,
+            policy: decision.policy,
+        }),
+        pick::Outcome::Refused { .. } => Err(no_room(&decision)),
+    }
+}
+
+struct Scan {
+    excluded: BTreeSet<String>,
+    refresh: bool,
+}
+
+fn prepare(
+    service: &Service,
+    db: &SharedStore,
+    plan: EffectiveAccountPlan,
+    request: pick::Request,
+    review: Option<pick::ReviewInput>,
+    cwd: &Path,
+    scan: Scan,
+) -> Result<(pick::ActivePolicy, Criteria)> {
     let (policy, accounts) = {
         let store = db.lock().expect("store poisoned");
         let policy = load(service, &store)?;
         let mut accounts = Vec::new();
         for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
-            if !excluded.contains(id)
+            if !scan.excluded.contains(id)
                 && let Some(account) = store.account(id).map_err(store_failure)?
             {
                 accounts.push(account);
@@ -498,14 +545,15 @@ pub(super) fn choose(
                 // its saved provider when the exact launch is prepared.
                 codex_openai_thread: client == AccountClient::Codex,
             };
-            let verified = if client == AccountClient::Codex {
+            let verified = if scan.refresh && client == AccountClient::Codex {
                 service.recovery_route(&row, cwd, billing).is_ok()
             } else {
                 service.move_billing_verified(&row, cwd, billing)
             };
             if verified {
                 billing_verified.insert(row.account.id.clone());
-                if client.definition().capabilities.limit_probe.is_some()
+                if scan.refresh
+                    && client.definition().capabilities.limit_probe.is_some()
                     && service.recovery_verdict(&row) == LimitVerdict::Unknown
                     && std::time::Instant::now() < refresh_until
                 {
@@ -534,21 +582,9 @@ pub(super) fn choose(
         },
         request,
         models,
-        excluded,
+        excluded: scan.excluded,
     };
-    let store = db.lock().expect("store poisoned");
-    if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
-        return Err(changed());
-    }
-    let decision = criteria.evaluate(&store, &policy, None, None)?;
-    match decision.outcome {
-        pick::Outcome::Selected(selected) => Ok(Pick {
-            selected,
-            criteria,
-            policy: decision.policy,
-        }),
-        pick::Outcome::Refused { .. } => Err(no_room(&decision)),
-    }
+    Ok((policy, criteria))
 }
 
 fn billing_unverified(account: &str) -> super::Failure {
@@ -601,4 +637,200 @@ fn no_room(decision: &Decision) -> super::Failure {
         true,
         json!({"reason": code, "retry_at": retry_at.map(crate::supervisor::timestamp), "candidates": reasons}),
     )
+}
+
+/// Read-only routing for a saved plan or an editor draft. No vendor probes or
+/// reservation writes are performed while the owner edits a row.
+pub(crate) fn preview(
+    service: &Service,
+    db: &SharedStore,
+    args: &crate::wire::accounts::AccountPlanPreviewArgs,
+) -> Result<crate::wire::JsonObject> {
+    use crate::wire::{agents::AdapterVerification, terminals::State};
+
+    let (role, plan, active, cwd, terminal_id) = {
+        let store = db.lock().expect("store poisoned");
+        let role = super::roles::live_role(&store, &args.role_id)?;
+        if role.project_id != args.project_id {
+            return Err(super::not_found("role", &args.role_id));
+        }
+        let project = super::roles::role_project_record(&store, &args.project_id)?;
+        let saved = store
+            .project_account_plan(&args.project_id)
+            .map_err(store_failure)?;
+        let plan = EffectiveAccountPlan {
+            source: AccountPlanSource::Project,
+            revision: saved.revision,
+            plan: args.plan.clone().unwrap_or_else(|| saved.adoption_draft()),
+        };
+        let terminal = role
+            .terminal_id
+            .as_deref()
+            .map(|id| store.terminal(id))
+            .transpose()
+            .map_err(store_failure)?
+            .flatten();
+        let active = if let Some(row) = &terminal
+            && row.state == State::Running
+            && let Some(adapter) = store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+            && adapter.binding.session.verification == AdapterVerification::Verified
+            && adapter.binding.role_id == role.id
+            && service
+                .pty
+                .get(&row.id)
+                .and_then(|session| session.running())
+                .is_some_and(|running| running.generation == row.generation)
+        {
+            store
+                .claude_account(&row.id, row.generation)
+                .map_err(store_failure)?
+        } else {
+            None
+        };
+        let cwd = terminal
+            .as_ref()
+            .map(|row| row.cwd_canonical.clone())
+            .or(match role.worktree_id.as_deref() {
+                Some(id) => store
+                    .worktree(id)
+                    .map_err(store_failure)?
+                    .and_then(|row| row.canonical_path),
+                None => None,
+            })
+            .unwrap_or(project.canonical_path);
+        (role, plan, active, cwd, terminal.map(|row| row.id))
+    };
+    let (kind, review) = active_route(db, &role)?;
+    let active_id = active.as_ref().map(|row| row.account_id.as_str());
+    let request = successor(&role, kind, active_id.unwrap_or_default(), active.is_some());
+    let scan = Scan {
+        excluded: active_id.into_iter().map(str::to_owned).collect(),
+        refresh: false,
+    };
+    let (policy, criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
+    let store = db.lock().expect("store poisoned");
+    let limits = service.editor_plan_limits(&store, &args.project_id, &criteria.plan.plan)?;
+    let snapshot = Snapshot::for_draft(&store, criteria.inputs.clone(), &criteria.plan)
+        .map_err(store_failure)?;
+    let decision =
+        pick::evaluate_with_account_check(&policy, &criteria.request, &snapshot, &|row| {
+            criteria.account_blocker(row)
+        });
+    let (next, reason, retry_at) = match &decision.outcome {
+        pick::Outcome::Selected(row) => {
+            let transition = match (active.is_some(), row.session) {
+                (false, _) => "start",
+                (true, pick::SessionUse::Move | pick::SessionUse::Resume) => "resume",
+                (true, pick::SessionUse::New) => "handover",
+            };
+            (
+                Some(json!({
+                    "account_id": row.account_id, "client": row.tuple.client,
+                    "model": row.tuple.model, "transition": transition
+                })),
+                None,
+                None,
+            )
+        }
+        pick::Outcome::Refused { code, retry_at } => {
+            let reason = decision
+                .candidates
+                .iter()
+                .filter(|row| row.account_id.as_deref() != active_id && row.account_id.is_some())
+                .find_map(|row| row.blockers.first().map(|blocker| blocker.reason))
+                .unwrap_or(code);
+            (
+                None,
+                Some(reason),
+                retry_at.map(crate::supervisor::timestamp),
+            )
+        }
+    };
+    let mut seen = BTreeSet::new();
+    let skipped: Vec<_> = decision.candidates.iter().filter_map(|row| {
+        let id = row.account_id.as_deref()?;
+        let blocker = row.blockers.first()?;
+        (Some(id) != active_id && seen.insert(id) &&
+            !matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id))
+            .then(|| json!({"account_id": id, "reason": blocker.reason}))
+    }).collect();
+
+    let outcome = terminal_id
+        .as_deref()
+        .map(|terminal| switch_outcome(&store, &role, terminal))
+        .transpose()?
+        .flatten();
+
+    Ok(crate::ipc::object(json!({
+        "outcome": outcome,
+        "active": active.map(|row| json!({"account_id":row.account_id,"client":row.client})),
+        "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
+        "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
+    })))
+}
+
+fn switch_outcome(
+    store: &Store,
+    role: &AdapterRole,
+    terminal: &str,
+) -> Result<Option<serde_json::Value>> {
+    use crate::wire::{
+        accounts::{LimitGateKind, MoveState},
+        agents::AdapterHandoverPhase,
+    };
+
+    let moved = store.latest_account_move(terminal).map_err(store_failure)?;
+    let handover = role.handover.as_ref().filter(|row| {
+        row.from.account_id != row.to.account_id
+            && matches!(
+                row.phase,
+                AdapterHandoverPhase::Done | AdapterHandoverPhase::Failed
+            )
+    });
+    let (id, from, to, source, transition, done, failure) = match (moved.as_ref(), handover) {
+        (moved, Some(row))
+            if moved.is_none_or(|moved| {
+                row.ended_at
+                    .as_deref()
+                    .is_some_and(|at| at >= crate::supervisor::timestamp(moved.updated_at).as_str())
+            }) =>
+        {
+            (
+                row.id.as_str(),
+                row.from.account_id.as_deref(),
+                row.to.account_id.as_deref(),
+                row.from.generation,
+                "handover",
+                row.phase == AdapterHandoverPhase::Done,
+                None,
+            )
+        }
+        (Some(row), _) => (
+            row.move_id.as_str(),
+            Some(row.from_account_id.as_str()),
+            Some(row.to_account_id.as_str()),
+            row.generation,
+            "resume",
+            row.state == MoveState::Done,
+            row.outcome.map(|outcome| json!(outcome)),
+        ),
+        _ => return Ok(None),
+    };
+    let share = store
+        .claude_generation(terminal, source)
+        .map_err(store_failure)?
+        .and_then(|row| row.binding.gate_stop)
+        .filter(|gate| {
+            matches!(
+                gate.gate,
+                LimitGateKind::ProjectShare | LimitGateKind::FiveHourShare
+            )
+        })
+        .and_then(|gate| gate.percent);
+    Ok(Some(json!({
+        "id": id, "from_account_id": from, "to_account_id": to, "transition": transition,
+        "done": done, "share_percent": share, "failure": failure,
+    })))
 }

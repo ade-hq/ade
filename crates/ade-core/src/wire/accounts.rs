@@ -25,6 +25,12 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
+pub(crate) const PLAN_FEATURE: &str = "account_plan";
+pub(crate) const PLAN_OPS: &[&str] = &[
+    "account.plan.get",
+    "account.plan.set",
+    "account.plan.preview",
+];
 pub(crate) const MODEL_CATALOG_FEATURE: &str = "account_model_catalog";
 pub(crate) const MODEL_CATALOG_REFRESH: &str = "account.model_options_refresh";
 pub(crate) const OPS: &[&str] = &[
@@ -1137,4 +1143,23 @@ pub struct ImportReceipt {
     pub accounts: usize,
     pub pins: usize,
     pub roles: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPlanGetArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+}
+args!(AccountPlanPreviewArgs { project_id: Uuid7, role_id: Uuid7 } optional {
+    plan: crate::store::account_plan::AccountPlan
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPlanSetArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+    pub revision: i64,
+    pub plan: Option<crate::store::account_plan::AccountPlan>,
 }

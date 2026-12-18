@@ -10,6 +10,11 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
+import {
+  AccountPlanStatus,
+  roleTitle,
+  useRoleAccountPlan,
+} from "../accounts/AccountPlanStatus";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -222,8 +227,17 @@ export function RoleTabHeader(props: {
    * would hide what the Dialogue asks for.
    */
   notice?: string;
+  accountPlan?: ReturnType<typeof useRoleAccountPlan>;
 }) {
   const heading = createUniqueId();
+  const accountPlan =
+    props.accountPlan ??
+    useRoleAccountPlan({
+      actions: props.controls.accounts,
+      terminal: () => (props.sandbox ? undefined : props.terminal),
+    });
+  const planHref = () =>
+    `/?project=${encodeURIComponent(props.controls.projectId())}&tab=settings#project-account-plan`;
   const folded = () => props.folded === true;
   const blocked = () =>
     props.notice &&
@@ -1395,7 +1409,16 @@ export function RoleTabHeader(props: {
           {text.returnStopPending}
         </p>
       </Show>
-      <Show when={moveLine()}>
+      <Show when={accountPlan.enabled()}>
+        <AccountPlanStatus
+          preview={accountPlan.preview}
+          role={roleTitle(props.terminal.title)}
+          name={accountPlan.name}
+          editHref={planHref()}
+          showUsage
+        />
+      </Show>
+      <Show when={accountPlan.outcome() ?? moveLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">
             {line()}
