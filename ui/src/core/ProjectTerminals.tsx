@@ -721,11 +721,14 @@ export function ProjectTerminals(props: {
     const current = terminal();
     return current && !current.agent ? terminalClient(current) : undefined;
   };
+  // The core's foreground observation lets Dialogue open before a file exists.
   const handStartedDialogue = () => {
     const current = terminal();
-    const mark = detected();
+    const mark = current?.hand_session?.client;
     return (
       current !== undefined &&
+      !props.sandbox &&
+      !current.agent &&
       !terminalAgent(current) &&
       (mark === "claude_code" || mark === "codex") &&
       (client()?.welcome.features.includes("agents") ?? false)
@@ -768,12 +771,10 @@ export function ProjectTerminals(props: {
       ? `${current.id}:${current.generation}`
       : undefined;
   };
-  const splitView = () => wide() && !handStartedDialogue();
   const terminalShown = () =>
-    !managed() &&
-    (props.sandbox || splitView() || selectedView() === "terminal");
+    !managed() && (props.sandbox || wide() || selectedView() === "terminal");
   const dialogueShown = () =>
-    managed() || splitView() || selectedView() === "dialogue";
+    managed() || wide() || selectedView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
   let screenRegion: HTMLDivElement | undefined;
   /** control.md 6.4: «Открыть вкладку», the tab's own screen in view. */
@@ -1221,7 +1222,6 @@ export function ProjectTerminals(props: {
         >
           <div
             class="role-views"
-            data-standalone={handStartedDialogue() ? "" : undefined}
             role="group"
             aria-label={
               handStartedDialogue()
@@ -1247,12 +1247,7 @@ export function ProjectTerminals(props: {
         </Show>
         <div
           class="role-view"
-          data-role={
-            isRole() ||
-            (!handStartedDialogue() && detectedTranscriptAvailable())
-              ? ""
-              : undefined
-          }
+          data-role={isRole() || detectedDialogueAvailable() ? "" : undefined}
           data-managed={managed() ? "" : undefined}
         >
           <div
