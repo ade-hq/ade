@@ -1907,6 +1907,40 @@
   margin-inline-start: auto;
 }
 
+.project-role-entry,
+.roster-standalone-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.project-role-entry {
+  padding-block-end: var(--space-2);
+}
+
+.project-role-entry .ov-button {
+  white-space: normal;
+  text-align: start;
+}
+
+.core-role-form,
+.roster-standalone {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3);
+  min-inline-size: 0;
+}
+
+.core-role-form h4,
+.roster-standalone-choice p {
+  margin-block: 0 var(--space-2);
+}
+
+.core-role-form .role-form-live {
+  max-inline-size: 48rem;
+}
+
 .roster-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

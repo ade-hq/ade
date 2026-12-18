@@ -17,6 +17,7 @@ import {
   formErrors,
   maxInstruction,
   maxRoleName,
+  nameProblem,
   nothingPlanned,
   roleName,
   roomiestAccount,
@@ -36,6 +37,7 @@ import {
   type ClientId,
   type RemovedRole,
   type RoleOptions,
+  type RoleArea,
 } from "./team-source";
 
 const text = strings.team.roleForm;
@@ -113,7 +115,99 @@ export function AccountChoices(props: {
   );
 }
 
-export function RoleForm(props: {
+function roleIdentityIds() {
+  return {
+    area: createUniqueId(),
+    areaHint: createUniqueId(),
+    name: createUniqueId(),
+    nameHint: createUniqueId(),
+    nameError: createUniqueId(),
+  };
+}
+
+function RoleIdentity(props: {
+  ids: ReturnType<typeof roleIdentityIds>;
+  area: RoleArea;
+  name: string;
+  error: string | null;
+  customName?: boolean;
+  onArea: (area: RoleArea) => void;
+  onName: (name: string) => void;
+}) {
+  const ids = props.ids;
+  const showName = () => props.customName || props.area === "other";
+  return (
+    <>
+      <fieldset
+        class="role-field"
+        aria-describedby={
+          !showName() && props.error
+            ? `${ids.nameError} ${ids.areaHint}`
+            : ids.areaHint
+        }
+      >
+        <legend>{text.area}</legend>
+        <div class="role-chips">
+          <For each={roleAreas}>
+            {(area) => (
+              <label class="role-chip">
+                <input
+                  type="radio"
+                  name={ids.area}
+                  value={area}
+                  checked={props.area === area}
+                  onChange={() => props.onArea(area)}
+                />
+                <span>{text.areas[area]}</span>
+              </label>
+            )}
+          </For>
+        </div>
+        <p id={ids.areaHint} class="role-hint">
+          {text.areaHints[props.area]}
+        </p>
+        <Show when={!showName() && props.error}>
+          {(message) => (
+            <p id={ids.nameError} class="role-error" role="alert">
+              {message()}
+            </p>
+          )}
+        </Show>
+      </fieldset>
+
+      <Show when={showName()}>
+        <div class="role-field">
+          <label for={ids.name}>{text.name}</label>
+          <input
+            id={ids.name}
+            class="role-input"
+            type="text"
+            autocomplete="off"
+            maxlength={maxRoleName + 10}
+            value={props.name}
+            aria-invalid={props.error ? "true" : undefined}
+            aria-describedby={
+              props.error ? `${ids.nameError} ${ids.nameHint}` : ids.nameHint
+            }
+            onInput={(event) => props.onName(event.currentTarget.value)}
+          />
+          <p id={ids.nameHint} class="role-hint">
+            {text.nameHint}
+          </p>
+          <Show when={props.error}>
+            {(message) => (
+              <p id={ids.nameError} class="role-error" role="alert">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+type PlannedRoleFormProps = {
   options: RoleOptions;
   /** Roles on the team, the wizard's planned ones too, for the name check. */
   team: readonly RoleMember[];
@@ -129,13 +223,96 @@ export function RoleForm(props: {
   level: 4 | 5;
   onSubmit: (role: RoleChoice) => void;
   onCancel: () => void;
-}) {
+};
+
+type LiveRoleFormProps = {
+  place: "live";
+  labelledBy: string;
+  team: readonly RoleMember[];
+  busy: boolean;
+  children: JSX.Element;
+  onSubmit: (role: { area: RoleArea; name: string }) => void;
+  onCancel: () => void;
+};
+
+export function RoleForm(props: PlannedRoleFormProps | LiveRoleFormProps) {
+  return props.place === "live" ? (
+    <LiveRoleForm {...props} />
+  ) : (
+    <PlannedRoleForm {...props} />
+  );
+}
+
+function LiveRoleForm(props: LiveRoleFormProps) {
+  const ids = roleIdentityIds();
+  const [area, setArea] = createSignal<RoleArea>("other");
+  const [name, setName] = createSignal("");
+  const [checked, setChecked] = createSignal(false);
+  const problem = () => nameProblem(name(), props.team);
+  const chooseArea = (next: RoleArea) => {
+    const previousName = area() === "other" ? "" : text.areas[area()];
+    if (!name().trim() || name() === previousName) {
+      setName(next === "other" ? "" : text.areas[next]);
+    }
+    setArea(next);
+  };
+  const error = () => {
+    if (!checked()) return null;
+    switch (problem()) {
+      case "empty":
+        return text.errors.empty;
+      case "long":
+        return text.errors.long;
+      case "taken":
+        return text.errors.taken(name().trim());
+      case "paused":
+        return text.errors.paused(name().trim());
+      default:
+        return null;
+    }
+  };
+  return (
+    <form
+      class="role-form role-form-live"
+      aria-labelledby={props.labelledBy}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (props.busy) return;
+        setChecked(true);
+        if (problem()) {
+          event.currentTarget
+            .querySelector<HTMLElement>(`#${ids.name}`)
+            ?.focus();
+          return;
+        }
+        props.onSubmit({ area: area(), name: name().trim() });
+      }}
+    >
+      <RoleIdentity
+        ids={ids}
+        area={area()}
+        name={name()}
+        error={error()}
+        customName
+        onArea={chooseArea}
+        onName={setName}
+      />
+      {props.children}
+      <div class="role-form-actions">
+        <button type="button" disabled={props.busy} onClick={props.onCancel}>
+          {text.cancel}
+        </button>
+        <button type="submit" class="team-confirm" disabled={props.busy}>
+          {strings.team.roster.live.startShort}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function PlannedRoleForm(props: PlannedRoleFormProps) {
   const ids = {
-    area: createUniqueId(),
-    areaHint: createUniqueId(),
-    name: createUniqueId(),
-    nameHint: createUniqueId(),
-    nameError: createUniqueId(),
+    ...roleIdentityIds(),
     client: createUniqueId(),
     modelHint: createUniqueId(),
     account: createUniqueId(),
@@ -260,75 +437,14 @@ export function RoleForm(props: {
 
       <div class="role-form-grid">
         <div class="role-form-fields">
-          <fieldset
-            class="role-field"
-            aria-describedby={
-              draft().area !== "other" && nameError()
-                ? `${ids.nameError} ${ids.areaHint}`
-                : ids.areaHint
-            }
-          >
-            <legend>{text.area}</legend>
-            <div class="role-chips">
-              <For each={roleAreas}>
-                {(area) => (
-                  <label class="role-chip">
-                    <input
-                      type="radio"
-                      name={ids.area}
-                      value={area}
-                      checked={draft().area === area}
-                      onChange={() => change({ area })}
-                    />
-                    <span>{text.areas[area]}</span>
-                  </label>
-                )}
-              </For>
-            </div>
-            <p id={ids.areaHint} class="role-hint">
-              {text.areaHints[draft().area]}
-            </p>
-            <Show when={draft().area !== "other" && nameError()}>
-              {(message) => (
-                <p id={ids.nameError} class="role-error" role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
-          </fieldset>
-
-          <Show when={draft().area === "other"}>
-            <div class="role-field">
-              <label for={ids.name}>{text.name}</label>
-              <input
-                id={ids.name}
-                class="role-input"
-                type="text"
-                autocomplete="off"
-                maxlength={maxRoleName + 10}
-                value={draft().customName}
-                aria-invalid={nameError() ? "true" : undefined}
-                aria-describedby={
-                  nameError()
-                    ? `${ids.nameError} ${ids.nameHint}`
-                    : ids.nameHint
-                }
-                onInput={(event) =>
-                  change({ customName: event.currentTarget.value })
-                }
-              />
-              <p id={ids.nameHint} class="role-hint">
-                {text.nameHint}
-              </p>
-              <Show when={nameError()}>
-                {(message) => (
-                  <p id={ids.nameError} class="role-error" role="alert">
-                    {message()}
-                  </p>
-                )}
-              </Show>
-            </div>
-          </Show>
+          <RoleIdentity
+            ids={ids}
+            area={draft().area}
+            name={draft().customName}
+            error={nameError()}
+            onArea={(area) => change({ area })}
+            onName={(customName) => change({ customName })}
+          />
 
           <div class="single-agent-fields">
             <div class="single-agent-field">
