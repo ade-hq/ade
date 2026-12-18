@@ -129,9 +129,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade worktree create <task> [--branch <name> \| --existing-branch <name>] [--base <ref>]` | `worktree.create` (below) |
 | `ade worktree remove <worktree> [--delete-branch] [--accept-ignored <digest>] [--external]` | `worktree.remove` |
 | `ade limits`, `ade spend`, `ade models` | `usage.limits`, `usage.spend`, `usage.models` |
-| `ade project run show`, `ade project run set --label <label> --command <command> [--cwd main\|worktree]`, `ade project run clear` | `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
-| `pick.history` | P | P | P | P | P | P | no |
-| `project.run.show`, `project.run.set`, `project.run.clear` |
+| `ade project run show`, `ade project run set --label <label> --command <command> [--cwd main\|worktree]`, `ade project run clear` | `project.run.show`, `project.run.set`, `project.run.clear` |
 | `ade session open <name> --project <key> --set <set>` | `control.session.open` |
 | `ade operation <op_id>` | `operation.get` |
 
@@ -294,6 +292,8 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `project.list` | no | no | no | no | no | no | all |
 | `project.ci`, `role.list`, `terminal.list`, `worktree.list` | P | P | P | P | P | P | all |
 | `usage.limits`, `usage.spend`, `usage.models` | P | P | P | P | P | P | all |
+| `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
+| `pick.history` | P | P | P | P | P | P | no |
 | `project.run.show`, `project.run.set`, `project.run.clear` | P | P | P | P | P | P | no |
 | `terminal.read`, `dialogue.read` | P | P | P | S | S | S | all |
 | `terminal.wait` | P | P | P | L | L | no | all |
