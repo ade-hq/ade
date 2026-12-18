@@ -52,6 +52,7 @@ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
 import type { ActionState } from "../actions/types";
 import { isRendered } from "../format";
@@ -299,7 +300,7 @@ export function RoleTabHeader(props: {
       return;
     }
     setPending({ label, target: shown, run });
-    onSettled(() => confirmButton?.focus());
+    onSettled(() => focusQuietly(confirmButton));
   };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     setPending(undefined);
@@ -706,10 +707,11 @@ export function RoleTabHeader(props: {
   /** Focuses the field with `id`, else the options' first field. */
   const focusOptions = (id?: string) => {
     onSettled(() =>
-      (id
-        ? document.getElementById(id)
-        : optionsForm?.querySelector<HTMLElement>('[role="combobox"]')
-      )?.focus(),
+      focusQuietly(
+        id
+          ? document.getElementById(id)
+          : optionsForm?.querySelector<HTMLElement>('[role="combobox"]'),
+      ),
     );
   };
   const toggleOptions = (
@@ -995,14 +997,18 @@ export function RoleTabHeader(props: {
       : props.controls.client() && reason === busyReason()
         ? { kind: "busy", reason }
         : { kind: "unavailable", reason };
-  /** Focuses the first control inside the open form's part `selector`. */
+  /**
+   * Focuses the first control inside the open form's part `selector`. From
+   * the palette's other tab the forms here take the focus without a scroll
+   * (arrival.ts, review B32).
+   */
   const focusIn = (selector: string) =>
     onSettled(() =>
-      optionsForm
-        ?.querySelector<HTMLElement>(
+      focusQuietly(
+        optionsForm?.querySelector<HTMLElement>(
           `${selector} :is(button, [role="combobox"], select, input)`,
-        )
-        ?.focus(),
+        ),
+      ),
     );
   const host: RoleHost = {
     visible: () => Boolean(section && isRendered(section)),
@@ -1111,10 +1117,10 @@ export function RoleTabHeader(props: {
           setSetForm(true);
           onSettled(() => {
             const form = menuPanel?.querySelector(".role-set-form");
-            (
+            focusQuietly(
               form?.querySelector<HTMLElement>("input:checked") ??
-              form?.querySelector<HTMLElement>("input")
-            )?.focus();
+                form?.querySelector<HTMLElement>("input"),
+            );
           });
           return true;
         // ADE-289's settings in «⋯»; each form takes the focus when it opens.
@@ -1123,9 +1129,11 @@ export function RoleTabHeader(props: {
           const kind = id === "role.compaction" ? "compaction" : "recovery";
           if (panel() === kind)
             onSettled(() =>
-              optionsPanel
-                ?.querySelector<HTMLElement>("input, button, select")
-                ?.focus(),
+              focusQuietly(
+                optionsPanel?.querySelector<HTMLElement>(
+                  "input, button, select",
+                ),
+              ),
             );
           else toggleOptions(kind);
           return true;
@@ -1133,9 +1141,9 @@ export function RoleTabHeader(props: {
         case "role.remove":
           setRemoving(true);
           onSettled(() =>
-            section
-              ?.querySelector<HTMLElement>(".role-tab-remove button")
-              ?.focus(),
+            focusQuietly(
+              section?.querySelector<HTMLElement>(".role-tab-remove button"),
+            ),
           );
           return true;
       }

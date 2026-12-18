@@ -4,6 +4,7 @@
 // a stop still asks first, as the button does.
 import { createSignal } from "solid-js";
 import { isRendered } from "../format";
+import { arriving, focusQuietly, revealQuietly, trackWait } from "./arrival";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
 import type { ProjectRunItem, RunIntent } from "./context";
@@ -70,8 +71,6 @@ export interface TerminalsHost {
   close(terminalId: string): void;
   /** Chooses the terminal's tab. */
   showTerminal(terminalId: string): void;
-  /** Puts the focus on the tab's heading without a scroll (review B31). */
-  focus(): void;
   /** One of the project's terminal operations waits for the core. */
   busy(): boolean;
   /** The tab chosen now. */
@@ -86,9 +85,12 @@ export interface TerminalsHost {
  */
 export function whenTrue(ready: () => boolean, then: () => void, ms = 5000) {
   const until = performance.now() + ms;
+  const done = trackWait();
   const look = () => {
-    if (ready() || performance.now() > until) then();
-    else requestAnimationFrame(look);
+    if (ready() || performance.now() > until) {
+      done();
+      then();
+    } else requestAnimationFrame(look);
   };
   look();
 }
@@ -125,21 +127,27 @@ function createHosts<Host extends { visible(): boolean }>() {
     whenShown(key: string, use: (host: Host) => void, ms = 4000): void {
       waiting?.();
       const until = performance.now() + ms;
+      const done = trackWait();
       let frame = 0;
       const look = () => {
         const host = [...(hosts.get(key) ?? [])].find((each) => each.visible());
         if (host) {
           waiting = undefined;
+          done();
           use(host);
           return;
         }
         if (performance.now() > until) {
           waiting = undefined;
+          done();
           return;
         }
         frame = requestAnimationFrame(look);
       };
-      waiting = () => cancelAnimationFrame(frame);
+      waiting = () => {
+        cancelAnimationFrame(frame);
+        done();
+      };
       frame = requestAnimationFrame(look);
     },
   };
@@ -152,22 +160,24 @@ export const runHosts = createHosts<RunHost>();
 
 /**
  * Focuses what `find` returns once it is on screen, frame by frame for up to
- * `ms`, after the frame in which the app puts focus on a page's title, and
- * scrolls it into view unless `scroll` is false. Returns a call that drops
- * the focus while it is still to come.
+ * `ms`, after the frame in which the app puts focus on a page's title.
+ * Returns a call that drops the focus while it is still to come. A wait that
+ * began on a palette's way to another tab neither scrolls when it ends,
+ * however late (arrival.ts).
  */
 export function focusWhen(
   find: () => HTMLElement | null | undefined,
-  options: { ms?: number; scroll?: boolean } = {},
+  ms = 3000,
 ): () => void {
-  const until = performance.now() + (options.ms ?? 3000);
-  const scroll = options.scroll !== false;
+  const until = performance.now() + ms;
+  const quiet = arriving();
   let frame = 0;
   const look = () => {
     const element = find();
     if (element && isRendered(element)) {
-      if (scroll) element.scrollIntoView({ block: "nearest" });
-      element.focus({ preventScroll: !scroll });
+      const still = quiet || arriving();
+      revealQuietly(element, { block: "nearest" }, still);
+      focusQuietly(element, undefined, still);
       return;
     }
     if (performance.now() < until) frame = requestAnimationFrame(look);
@@ -176,26 +186,4 @@ export function focusWhen(
     frame = requestAnimationFrame(look);
   });
   return () => cancelAnimationFrame(frame);
-}
-
-const titles = "h2[tabindex], h3[tabindex], h4[tabindex]";
-const controls =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-/**
- * Where the keyboard lands in a project page's visible tab when the palette
- * opens it: the panel when it takes the focus, else its first title or
- * control on screen (review B31).
- */
-export function panelTarget(
-  page: HTMLElement | null | undefined,
-): HTMLElement | null {
-  const panel = page?.querySelector<HTMLElement>(
-    ".project-panel:not([hidden])",
-  );
-  if (!panel) return null;
-  if (panel.hasAttribute("tabindex")) return panel;
-  const first = (selector: string) =>
-    [...panel.querySelectorAll<HTMLElement>(selector)].find(isRendered);
-  return first(titles) ?? first(controls) ?? null;
 }

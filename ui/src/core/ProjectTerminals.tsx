@@ -57,6 +57,7 @@ import {
   UnreadMail,
   accountLimitLabel,
 } from "./RoleTabHeader";
+import { focusQuietly, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 
@@ -785,19 +786,22 @@ export function ProjectTerminals(props: {
     managed() || wide() || selectedView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
   let screenRegion: HTMLDivElement | undefined;
-  /** control.md 6.4: «Открыть вкладку», the tab's own screen in view. */
+  /**
+   * control.md 6.4: «Открыть вкладку», the tab's own screen in view; from the
+   * palette's other tab, without a scroll (arrival.ts).
+   */
   const showScreen = () => {
     setView("terminal");
     onSettled(() => {
-      screenRegion?.scrollIntoView({ block: "nearest" });
-      screenRegion?.querySelector<HTMLElement>("textarea")?.focus();
+      revealQuietly(screenRegion, { block: "nearest" });
+      focusQuietly(screenRegion?.querySelector<HTMLElement>("textarea"));
     });
   };
   /** «Диалог» in the role tab's header: the dialogue in view, and the keyboard in it. */
   const showDialogue = () => {
     setView("dialogue");
     onSettled(() =>
-      dialogueRegion?.querySelector<HTMLElement>('[role="log"]')?.focus(),
+      focusQuietly(dialogueRegion?.querySelector<HTMLElement>('[role="log"]')),
     );
   };
   // ADE-279: the stopped generation whose transcript is open. Another stop,
@@ -1177,8 +1181,6 @@ export function ProjectTerminals(props: {
       focusHeading();
     },
     showTerminal: (terminalId) => props.controls.setChosen(terminalId),
-    focus: () =>
-      section?.querySelector<HTMLElement>("h4")?.focus({ preventScroll: true }),
     busy,
     current: terminal,
     roleTab: props.controls.roleTab,

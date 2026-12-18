@@ -9,6 +9,7 @@ import type {
   Common_ControlRole,
   Common_ControlSet,
 } from "../ipc/wire.generated";
+import { focusQuietly } from "../actions/arrival";
 import type { ControlActions } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -139,11 +140,12 @@ export function RoleSetOptions(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let form: HTMLFormElement | undefined;
+  // From the palette's other tab, without a scroll (arrival.ts).
   onSettled(() =>
-    (
+    focusQuietly(
       form?.querySelector<HTMLElement>("input:checked") ??
-      form?.querySelector<HTMLElement>("input")
-    )?.focus(),
+        form?.querySelector<HTMLElement>("input"),
+    ),
   );
   const save = async () => {
     const control = actions();
@@ -256,7 +258,7 @@ export function RoleCompactionForm(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let checkbox: HTMLInputElement | undefined;
-  onSettled(() => checkbox?.focus());
+  onSettled(() => focusQuietly(checkbox));
 
   const save = async () => {
     const control = actions();

@@ -21,6 +21,7 @@ import { LimitsCard } from "../overview/LimitsCard";
 import { strings } from "../strings";
 import { AgentView } from "./AgentView";
 import type { ProjectTeam } from "./project-team";
+import { revealQuietly } from "../actions/arrival";
 import { AddRoleView } from "./RoleForm";
 import type { ProjectTab, TabIds } from "./ProjectTabs";
 import { Roster } from "./Roster";
@@ -339,11 +340,13 @@ export function TeamPanels(props: {
     stacks()[tab].at(-1) ?? { view: roots[tab], opener: null, from: null };
 
   /** Show the tab's view from its top and put focus on its title. */
+  // The palette's way here from another tab keeps the page where it was
+  // (arrival.ts, review B36).
   const focusTitle = (tab: TeamTab) => {
     const panel = panels[tab];
     const title = panel?.querySelector<HTMLElement>("[data-view-title]");
     if (!panel || !title) return;
-    panel.scrollIntoView({ block: "start" });
+    revealQuietly(panel, { block: "start" });
     title.focus({ preventScroll: true });
   };
 

@@ -11,6 +11,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { beginArrival } from "../../actions/arrival";
 import type { ActionContext } from "../../actions/context";
 import { actionEntry } from "../../actions/registry";
 import type { ActionId, ActionState, Target } from "../../actions/types";
@@ -161,6 +162,9 @@ export function Palette(props: {
     if (!entry) return;
     close();
     props.record(id, target);
+    // What the action opens on another tab is the palette's arrival: it
+    // takes the focus there without a scroll (arrival.ts).
+    beginArrival();
     entry.run(props.ctx, target);
   };
 
