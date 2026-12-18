@@ -55,6 +55,7 @@ export function CoreRoleForm(props: {
   const title = createUniqueId();
   const clientId = createUniqueId();
   const accountId = createUniqueId();
+  const confirmStopHintId = createUniqueId();
   const [client, setClient] = createSignal<Common_AccountClient>(
     props.defaults?.client ?? "claude_code",
   );
@@ -149,12 +150,14 @@ export function CoreRoleForm(props: {
               <input
                 type="checkbox"
                 required
+                aria-describedby={confirmStopHintId}
                 disabled={busy()}
                 checked={confirmed()}
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
               <span>{live.confirmStop}</span>
             </label>
+            <p id={confirmStopHintId}>{live.confirmStopHint}</p>
           </div>
         </Show>
         <Show when={!resume()}>

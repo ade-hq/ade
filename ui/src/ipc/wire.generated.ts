@@ -5545,7 +5545,14 @@ export type Common_ProjectCreateDraftRole = {
 };
 
 export type Common_ProjectCreateStanding = {
-  area: "design" | "marketing" | "content" | "outreach" | "devops" | "other";
+  area:
+    | "development"
+    | "design"
+    | "marketing"
+    | "content"
+    | "outreach"
+    | "devops"
+    | "other";
   reason: "account" | "channel" | "schedule" | "queue" | "approval";
 };
 

@@ -620,8 +620,22 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
       if (width > 390) {
         await expect(cardAgent).toHaveText(agentLabel);
         await expect(cardAgent).toBeVisible();
+        const branch = page.locator(".project-item .project-item-branch");
+        await expect(branch).toHaveText("main");
+        expect(
+          await branch.evaluate((item) => item.scrollWidth),
+        ).toBeLessThanOrEqual(
+          await branch.evaluate((item) => item.clientWidth),
+        );
       }
 
+      const terminalTabs = page.locator(".terminal-tabs-row:visible");
+      await expect(
+        terminalTabs.getByRole("button", {
+          name: ru ? "Добавить роль" : "Add role",
+          exact: true,
+        }),
+      ).toBeVisible();
       const header = page.locator(".role-tab-header[data-standalone]");
       const close = header.getByRole("button", {
         name: ru ? "Завершить терминал" : "Close terminal",
@@ -665,12 +679,20 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
       await expect(
         row.getByText(ru ? "Вне роли проекта" : "Outside a project role"),
       ).toBeVisible();
+      await expect(row.locator(".agent-row-model")).toHaveText(
+        "Claude Opus 5.5",
+      );
+      await capture(page, info, `ade-308-${width}-${language}-standalone-row`);
       await row
         .getByRole("button", { name: ru ? "Сделать ролью" : "Make a role" })
         .click();
       await expect(row.getByRole("status")).toContainText(
         ru ? "обычном терминале" : "plain terminal",
       );
+      await expect(row.locator(".agent-row-adopt button")).toHaveCount(1);
+      await expect(
+        row.getByRole("button", { name: ru ? "Сделать ролью" : "Make a role" }),
+      ).toHaveCount(0);
       expect(await requests(page)).toEqual([]);
       await capture(page, info, `ade-308-${width}-${language}-make-role`);
       await row
@@ -681,6 +703,12 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
       const form = panel.getByRole("form", {
         name: ru ? "Добавить роль" : "Add role",
       });
+      await form
+        .getByRole("radio", {
+          name: ru ? "Разработка" : "Development",
+          exact: true,
+        })
+        .check();
       await form
         .getByRole("textbox", { name: ru ? "Название роли" : "Role name" })
         .fill(ru ? "Разработчик" : "Developer");
@@ -698,6 +726,11 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         }),
       ).toBeVisible();
       await expect(row).toBeVisible();
+      expect(await requests(page)).toMatchObject([
+        {
+          args: { role: { key: expect.stringMatching(/^role-development-/) } },
+        },
+      ]);
       expect(await requests(page)).toEqual([
         {
           op: "agent.start",
@@ -751,6 +784,11 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
             : "Stop the terminal even if the agent is still working",
         });
         await expect(confirm).not.toBeChecked();
+        await expect(confirm).toHaveAccessibleDescription(
+          ru
+            ? /Без галочки терминал продолжит работу/
+            : /keep the terminal running/,
+        );
         await capture(
           page,
           info,
