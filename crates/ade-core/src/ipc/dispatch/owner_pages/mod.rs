@@ -23,7 +23,6 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         JsonObject,
-        agents::AdapterAgentMode,
         common::{AuthScheme, Error, ErrorCode, Principal, PrincipalKind},
         control::ControlSet,
         events::SubscriptionData,
@@ -86,11 +85,7 @@ pub(in crate::ipc) fn admit(
             }) {
                 return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
             }
-            if wire::WRITES.contains(&op)
-                && !matches!(seat, ControlSet::Pm | ControlSet::Lead)
-                && !(*seat == ControlSet::Agent
-                    && checked(store.agent_mode(project))? == Some(AdapterAgentMode::Single))
-            {
+            if wire::WRITES.contains(&op) && !matches!(seat, ControlSet::Pm | ControlSet::Lead) {
                 return Err(refuse("not_in_set"));
             }
         }
