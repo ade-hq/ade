@@ -16,6 +16,17 @@
   margin-inline: auto;
   padding-block-end: var(--space-6);
 }
+.owner-pages-roles {
+  padding-block-end: 0;
+}
+.owner-pages-roster {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+.owner-pages-roster[hidden] {
+  display: none;
+}
 .owner-pages-header,
 .owner-pages-row,
 .owner-pages-nav,

@@ -960,6 +960,17 @@ process.stdin.resume();
     const ownerPagesAction = async (action) => {
       if (!ownerPages) throw new Error("Owner pages fixture is disabled");
       switch (action) {
+        case "team-mode":
+          return withOwner(
+            owner,
+            origin,
+            (request) =>
+              request("project.set_agent_mode", {
+                project_id: projectId,
+                mode: "team",
+              }),
+            ["agents", "control"],
+          );
         case "seed": {
           await mkdir(fixtureDir);
           await writeFile(
