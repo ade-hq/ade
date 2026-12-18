@@ -2473,9 +2473,17 @@ const parityClaudeId = "01a254bc-f780-7000-8000-133000000006";
 const parityApiId = "01a254bc-f780-7000-8000-133000000004";
 const unknownCodexId = "01a254bc-f780-7000-8000-133000000007";
 
+const parityShotTime = "2026-12-18T13:24:17.987Z";
+const parityWeekEnd = "2026-12-22T00:00:00.000Z";
+
 function parityAccounts(): Common_usage_limits_result["accounts"] {
+  const week = (percent: number) => ({
+    ...overviewWindow("week", percent),
+    resets_at: parityWeekEnd,
+    ends_at: parityWeekEnd,
+  });
   const fable = {
-    ...overviewWindow("week", 0),
+    ...week(0),
     name: "seven_day_scoped.1",
     model: "Fable",
   };
@@ -2488,7 +2496,7 @@ function parityAccounts(): Common_usage_limits_result["accounts"] {
       reading: {
         state: "fresh",
         source: "claude_usage_control",
-        read_at: now,
+        read_at: parityShotTime,
         completeness: "complete",
         headline: fable.name,
         windows: [fable],
@@ -2500,10 +2508,10 @@ function parityAccounts(): Common_usage_limits_result["accounts"] {
       reading: {
         state: "fresh",
         source: "codex_app_server",
-        read_at: now,
+        read_at: parityShotTime,
         completeness: "complete",
         headline: "seven_day",
-        windows: [overviewWindow("week", 80)],
+        windows: [week(80)],
       },
       codex_credits: { balance: 635.711103, unlimited: false },
       codex_reset_grants: {
@@ -2519,9 +2527,11 @@ function parityAccounts(): Common_usage_limits_result["accounts"] {
       kind: "api_key",
       reading: { state: "none", why: "probe_not_eligible" },
       api_grant: {
-        observed_at: "2026-12-18T11:49:51.531Z",
+        observed_at: parityShotTime,
         expires_at: "2026-12-19T00:00:00.000Z",
-        spend_usd_per_day: 8.69,
+        remaining_usd: 15.85,
+        spent_usd: 184.14397,
+        spend_usd_per_day: 8.66,
       },
     },
     {
@@ -2534,27 +2544,6 @@ function parityAccounts(): Common_usage_limits_result["accounts"] {
   ];
 }
 
-const parityLabels = {
-  en: {
-    model: "Model",
-    credits: "Codex credits",
-    resets: "Full resets",
-    resetExpiry: "Earliest reported expiry",
-    grantExpiry: "Grant expiry",
-    pace: "Spend pace",
-    missing: "no data",
-  },
-  ru: {
-    model: "Модель",
-    credits: "Кредиты Codex",
-    resets: "Полные сбросы",
-    resetExpiry: "Ближайший указанный срок",
-    grantExpiry: "Срок действия гранта",
-    pace: "Темп расходов",
-    missing: "нет данных",
-  },
-} as const;
-
 function observation(panel: Locator, label: string) {
   return panel
     .locator(".usage-observation")
@@ -2562,11 +2551,11 @@ function observation(panel: Locator, label: string) {
     .locator("dd");
 }
 
-const parityShotTime = "2026-12-18T13:24:17.987Z";
-const parityWeekEnd = "2026-12-22T00:00:00.000Z";
-const parityShotLabels = {
+const parityLabels = {
   en: {
     week: "Week (Fable)",
+    credits: "Codex credits",
+    resets: "Full resets",
     resetExpiry: "Full resets expire",
     remaining: "Remaining",
     spent: "Spent",
@@ -2579,6 +2568,8 @@ const parityShotLabels = {
   },
   ru: {
     week: "Неделя (Fable)",
+    credits: "Кредиты Codex",
+    resets: "Полные сбросы",
     resetExpiry: "Сбросы действуют до",
     remaining: "Осталось",
     spent: "Потрачено",
@@ -2600,85 +2591,6 @@ for (const viewport of forecastSizes) {
         page,
       }, info) => {
         const labels = parityLabels[locale];
-        const accounts = parityAccounts();
-        const date = (value: string) =>
-          new Intl.DateTimeFormat(locale, {
-            dateStyle: "medium",
-            timeStyle: "short",
-            timeZone: "UTC",
-          }).format(new Date(value));
-        await page.addInitScript((language) => {
-          localStorage.setItem("ade.ui.language.v1", language);
-        }, locale);
-        await openCore(page, "section=limits", {
-          accounts: accounts.map((item) => ({
-            ...account(item.account_id, item.client, item.label),
-            kind: item.kind,
-            is_default: item.is_default,
-          })),
-          limits: { ...limits, accounts },
-        });
-        await showCard3Rail(page, viewport.width);
-        const row = (id: string) => page.locator(`[data-account="${id}"]`);
-        const codex = row(codexId);
-        const claude = row(parityClaudeId);
-        const api = row(parityApiId);
-        const missing = row(unknownCodexId);
-        await expect(observation(claude, labels.model)).toHaveText("Fable");
-        await expect(observation(codex, labels.credits)).toHaveText(
-          /635[.,]711103/u,
-        );
-        await expect(observation(codex, labels.resets)).toHaveText("1");
-        await expect(observation(codex, labels.resetExpiry)).toHaveText(
-          date("2026-12-26T06:16:39.000Z"),
-        );
-        await expect(observation(api, labels.grantExpiry)).toHaveText(
-          date("2026-12-19T00:00:00.000Z"),
-        );
-        await expect(observation(api, labels.pace)).toHaveText(/8[.,]69/u);
-        await expect(observation(missing, labels.credits)).toHaveText(
-          labels.missing,
-        );
-        await expect(observation(missing, labels.resets)).toHaveText(
-          labels.missing,
-        );
-        await expect(observation(missing, labels.resetExpiry)).toHaveText(
-          labels.missing,
-        );
-        await expectWholeForecastWords(page.locator(".usage-observations"));
-        await capture(page, info, `parity-${locale}-rows`);
-
-        const detail = page.locator(".usage-account-detail");
-        await opener(claude).click();
-        await expect(
-          detail.locator('[data-window="seven_day_scoped.1"]'),
-        ).toContainText("Fable");
-        await expectWholeForecastWords(detail.locator(".usage-window-name"));
-        await captureAt(detail, info, `parity-${locale}-claude`);
-        await opener(codex).click();
-        await expect(observation(detail, labels.credits)).toHaveText(
-          /635[.,]711103/u,
-        );
-        await expect(observation(detail, labels.resets)).toHaveText("1");
-        await expect(observation(detail, labels.resetExpiry)).toHaveText(
-          date("2026-12-26T06:16:39.000Z"),
-        );
-        await expectWholeForecastWords(detail.locator(".usage-observations"));
-        await captureAt(detail, info, `parity-${locale}-codex`);
-        await opener(api).click();
-        await expect(observation(detail, labels.grantExpiry)).toHaveText(
-          date("2026-12-19T00:00:00.000Z"),
-        );
-        await expect(observation(detail, labels.pace)).toHaveText(/8[.,]69/u);
-        await expectWholeForecastWords(detail.locator(".usage-observations"));
-        await captureAt(detail, info, `parity-${locale}-api`);
-      });
-
-      test(`shows the Limits parity shot fixes in ${locale}`, async ({
-        page,
-      }, info) => {
-        const labels = parityShotLabels[locale];
-        const provider = parityLabels[locale];
         const shortDate = (value: string) =>
           new Intl.DateTimeFormat(locale, {
             day: "numeric",
@@ -2693,35 +2605,7 @@ for (const viewport of forecastSizes) {
             style: "currency",
             currency: "USD",
           }).format(value);
-        const accounts = parityAccounts().map((item) => {
-          if (item.account_id === parityApiId) {
-            return {
-              ...item,
-              api_grant: {
-                observed_at: parityShotTime,
-                expires_at: "2026-12-19T00:00:00.000Z",
-                remaining_usd: 15.85,
-                spent_usd: 184.14397,
-                spend_usd_per_day: 8.66,
-              },
-            };
-          }
-          if (item.reading.state === "fresh") {
-            return {
-              ...item,
-              reading: {
-                ...item.reading,
-                read_at: parityShotTime,
-                windows: item.reading.windows.map((window) => ({
-                  ...window,
-                  resets_at: parityWeekEnd,
-                  ends_at: parityWeekEnd,
-                })),
-              },
-            };
-          }
-          return item;
-        });
+        const accounts = parityAccounts();
         await page.clock.setFixedTime(new Date(parityShotTime));
         await page.addInitScript((language) => {
           localStorage.setItem("ade.ui.language.v1", language);
@@ -2742,10 +2626,10 @@ for (const viewport of forecastSizes) {
         const signedOut = row(unknownCodexId);
         await expect(claude).toContainText(labels.week);
         await expect(claude).toContainText(shortDate(parityWeekEnd));
-        await expect(observation(codex, provider.credits)).toHaveText(
+        await expect(observation(codex, labels.credits)).toHaveText(
           /635[.,]71$/u,
         );
-        await expect(observation(codex, provider.resets)).toHaveText("1");
+        await expect(observation(codex, labels.resets)).toHaveText("1");
         await expect(observation(codex, labels.resetExpiry)).toHaveText(
           shortDate("2026-12-26T06:16:39.000Z"),
         );
@@ -2794,7 +2678,7 @@ for (const viewport of forecastSizes) {
           await expect(claude.getByRole("cell").first()).toHaveText("—");
         }
         await expectWholeForecastWords(page.locator(".usage-observations"));
-        await capture(page, info, `parity-fix-${locale}-rows`);
+        await capture(page, info, `parity-${locale}-rows`);
 
         const detail = page.locator(".usage-account-detail");
         await opener(claude).click();
@@ -2802,10 +2686,10 @@ for (const viewport of forecastSizes) {
           detail.locator('[data-window="seven_day_scoped.1"]'),
         ).toContainText(labels.week);
         await expectWholeForecastWords(detail.locator(".usage-window-name"));
-        await captureAt(detail, info, `parity-fix-${locale}-claude`);
+        await captureAt(detail, info, `parity-${locale}-claude`);
         await opener(codex).click();
         await expect(detail.locator(".usage-observations")).toHaveCount(0);
-        await captureAt(detail, info, `parity-fix-${locale}-codex`);
+        await captureAt(detail, info, `parity-${locale}-codex`);
         await opener(api).click();
         await expect(detail).toContainText(`${labels.updated} 13:24`);
         await expect(
@@ -2815,7 +2699,7 @@ for (const viewport of forecastSizes) {
         await expect(detail).not.toContainText(
           /запустите сессию|start a session/iu,
         );
-        await captureAt(detail, info, `parity-fix-${locale}-api`);
+        await captureAt(detail, info, `parity-${locale}-api`);
       });
     }
   });
