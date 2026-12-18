@@ -115,6 +115,23 @@ export const en = {
   moneyShort,
   portion,
   calendarDay,
+  editor: {
+    choose: "Choose an editor",
+    unset: "No editor selected",
+    unavailable: "Editor unavailable",
+    detecting: "Looking for editors…",
+    system: "System default (xdg-open)",
+    other: "Other",
+    command: "Command",
+    commandHint:
+      "Use an executable name or absolute path. Double-quote paths and arguments that contain spaces.",
+    save: "Save",
+    detectFailed: "Could not find installed editors.",
+    saveFailed: "Could not save the editor.",
+    openFailed: "Could not open the folder. Check Settings → General → Editor.",
+    folder: "Folder to open",
+    projectFolder: "Project folder",
+  },
   windowClose: {
     title: "When closing the window",
     choices: {
@@ -2826,7 +2843,6 @@ export const en = {
     later: {
       voice: "Voice input is coming later.",
       profile: "Profiles and accounts are coming later.",
-      ide: "Open in IDE is coming later.",
       run: "Start is coming later.",
       more: "More project actions are coming later.",
       remove: "Removing projects from the list is coming later.",

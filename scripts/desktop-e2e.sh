@@ -269,7 +269,17 @@ cat >"$home/bin/xdg-open" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log"
 EOF
-chmod +x "$home/bin/claude" "$home/bin/codex" "$home/bin/xdg-open"
+cat >"$home/bin/code" <<'EOF'
+#!/bin/sh
+name=${1##*/}
+case "$name" in
+  alpha | e2e-task)
+    printf '%s\0' "$@" >"$ADE_E2E_OUT/open-ide-$name.log"
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$home/bin/claude" "$home/bin/codex" "$home/bin/xdg-open" "$home/bin/code"
 
 export ADE_E2E_ROOT="$root" ADE_E2E_INSTANCE="$suffix" ADE_E2E_OUT="$out" \
   ADE_E2E_SCRIPT="$repo/ui/e2e/desktop/real-core.js"
@@ -317,6 +327,16 @@ check_install_link() {
     echo 'pass: the installation link reached the system URL opener'
   else
     echo 'FAIL: the installation link did not reach the system URL opener' >&2
+    status=1
+  fi
+}
+
+check_editor_launches() {
+  if cmp -s "$out/open-ide-alpha.log" <(printf '%s\0' "$projects/alpha") &&
+    cmp -s "$out/open-ide-e2e-task.log" <(printf '%s\0' "$projects/.worktrees/alpha/e2e-task"); then
+    echo 'pass: the editor received one folder argument per launch'
+  else
+    echo 'FAIL: the stand-in editor did not record the project and worktree folders' >&2
     status=1
   fi
 }
@@ -480,6 +500,7 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null &&
     env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-wide GDK_BACKEND=wayland "$desktop"
   finish_worktree_fixtures
   check_install_link
+  check_editor_launches
   stop_weston
   # The phone run reads what the wide run made; after a failure it would only fail again.
   # Before it, Git adds a checkout outside ADE and outside the projects folder: the phone run
@@ -539,6 +560,7 @@ else
     env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
   finish_worktree_fixtures
   check_install_link
+  check_editor_launches
   ADE_E2E_SCRIPT="$english" window "$out/desktop-xvfb-en.log" \
     xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
     env -u WAYLAND_DISPLAY "${other[@]}" GDK_BACKEND=x11 "$desktop"

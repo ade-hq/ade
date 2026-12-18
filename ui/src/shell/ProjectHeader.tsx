@@ -9,9 +9,10 @@ import {
   projectStateText,
   useRunning,
 } from "../components/ProjectsRail";
+import { OpenInIde } from "../core/Editor";
 import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
-import { MoreIcon, OpenIcon } from "./icons";
+import { MoreIcon } from "./icons";
 import { useNotice } from "./notice";
 import { showPlaceholderControls } from "./placeholder-controls";
 import { measureSticky } from "./sticky";
@@ -43,7 +44,11 @@ function StateBadge(props: { project: Project }) {
   );
 }
 
-export function ProjectHeader(props: { project: Project; run?: JSX.Element }) {
+export function ProjectHeader(props: {
+  project: Project;
+  run?: JSX.Element;
+  editorFolder?: string;
+}) {
   const notice = useNotice();
   const running = useRunning();
   const branch = () => text.header.defaultBranch(props.project.default_branch);
@@ -62,6 +67,7 @@ export function ProjectHeader(props: { project: Project; run?: JSX.Element }) {
   return (
     <div
       class="project-head"
+      data-editor={props.editorFolder ? "" : undefined}
       data-placeholder-controls={showPlaceholderControls ? "" : undefined}
     >
       <div class="project-head-main" ref={(element) => (head = element)}>
@@ -97,16 +103,13 @@ export function ProjectHeader(props: { project: Project; run?: JSX.Element }) {
             {branch()}
           </span>
         </p>
+        <Show when={props.editorFolder}>
+          {(folder) => (
+            <OpenInIde class="ov-button project-head-ide" folder={folder()} />
+          )}
+        </Show>
         <Show when={showPlaceholderControls}>
           <div class="project-head-actions">
-            <button
-              type="button"
-              class="ov-button project-head-ide"
-              onClick={() => notice.say(text.later.ide)}
-            >
-              <OpenIcon />
-              {text.header.openIde}
-            </button>
             <button
               type="button"
               class="icon-button project-head-more"

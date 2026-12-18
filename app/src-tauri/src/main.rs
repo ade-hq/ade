@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod editors;
 // Like ade-core's test-loopback: the e2e harness never reaches a release build.
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("the e2e feature cannot be enabled in a release build");
@@ -80,6 +81,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
         open_output_url,
+        editors::editor_options,
+        editors::open_editor,
         bridge::core_open,
         bridge::core_send,
         bridge::core_close,
@@ -101,6 +104,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
         open_output_url,
+        editors::editor_options,
+        editors::open_editor,
         bridge::core_open,
         bridge::core_send,
         bridge::core_close,
