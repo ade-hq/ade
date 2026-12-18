@@ -1642,6 +1642,41 @@ test.describe("role menu during a state change", () => {
     ).toBeVisible();
   });
 
+  test("«Сменить аккаунт…» in a menu opened during a start runs once the agent does (review B14)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: { ...working, state: "starting" },
+      epoch,
+      at,
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page
+      .getByRole("region", { name: "Агент проекта" })
+      .getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    const menu = header.getByRole("group", { name: "Ещё действия" });
+    const account = menu.getByRole("button", { name: "Сменить аккаунт…" });
+    await expect(account).toBeDisabled();
+    await page.evaluate((next) => {
+      const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+        terminal: Common_Terminal,
+      ) => void;
+      update(next);
+    }, working);
+    await expect(account).toBeEnabled();
+    await expect(account).toHaveAccessibleDescription(
+      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
+    );
+    // Not at its limit: the handover form opens at its account.
+    await account.click();
+    await expect(
+      header.getByRole("button", { name: "Заменить", exact: true }),
+    ).toBeVisible();
+  });
+
   const scenarios = [
     {
       name: "asks before a new session while Resume becomes available",
@@ -3258,7 +3293,15 @@ for (const language of ["ru", "en"] as const) {
         await more.click();
         const remove = ru ? "Удалить роль" : "Remove role";
         const stop = ru ? "Остановить" : "Stop";
+        const move = ru
+          ? "Перенести на другой аккаунт"
+          : "Move to another account";
         const account = ru ? "Сменить аккаунт…" : "Change account…";
+        // Neither state can move the session: the account changes by the
+        // handover, and the item says so (ADE-281, review B20).
+        const handover = ru
+          ? "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста."
+          : "The session can move only once it has stopped at its limit. The account changes by replacing the agent with a handover.";
         const restart = ru
           ? "Перезапустить ту же сессию"
           : "Restart the same session";
@@ -3272,8 +3315,14 @@ for (const language of ["ru", "en"] as const) {
           menu.getByRole("button", { name: restart, exact: true }),
         ).toBeEnabled();
         await expect(
+          menu.getByRole("button", { name: move, exact: true }),
+        ).toHaveCount(0);
+        await expect(
           menu.getByRole("button", { name: account, exact: true }),
         ).toBeEnabled();
+        await expect(
+          menu.getByRole("button", { name: account, exact: true }),
+        ).toHaveAccessibleDescription(handover);
         await expect(menu.getByRole("button").last()).toHaveAccessibleName(
           remove,
         );
@@ -3346,8 +3395,14 @@ for (const language of ["ru", "en"] as const) {
           menu.getByRole("button", { name: stop, exact: true }),
         ).toHaveCount(0);
         await expect(
+          menu.getByRole("button", { name: move, exact: true }),
+        ).toHaveCount(0);
+        await expect(
           menu.getByRole("button", { name: account, exact: true }),
         ).toBeEnabled();
+        await expect(
+          menu.getByRole("button", { name: account, exact: true }),
+        ).toHaveAccessibleDescription(handover);
         await expect(
           menu.getByRole("button", { name: restart, exact: true }),
         ).toHaveCount(0);
