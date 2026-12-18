@@ -697,7 +697,7 @@
       "ru": "Действует для терминалов, открытых после изменения. Открытые терминалы сохраняют свою историю."
     },
     "restart_required": false,
-    "guard": "owner_only",
+    "guard": "none",
     "managed_in": "Project Settings > Terminals"
   }
 ]
