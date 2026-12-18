@@ -385,6 +385,14 @@ impl Manager {
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
+        let scan = args.resume_from_session.as_ref().map(|request| {
+            adoption::Scan::read(
+                self,
+                service,
+                &request.terminal_id,
+                request.expect_generation,
+            )
+        });
         let (mut role, row, location, registered_role, project, stored_prompt, adoption) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -428,7 +436,8 @@ impl Manager {
             let adoption = args
                 .resume_from_session
                 .as_ref()
-                .map(|request| {
+                .zip(scan)
+                .map(|(request, scan)| {
                     if mode != AdapterAgentMode::Team
                         || existing.is_some()
                         || project.origin == ProjectOrigin::Sandbox
@@ -440,7 +449,7 @@ impl Manager {
                         service,
                         &store,
                         &args.project_id,
-                        (&request.terminal_id, request.expect_generation),
+                        scan,
                         "/args/resume_from_session/terminal_id",
                     )?;
                     source.expect(args.client, request.session_id.as_deref())?;
@@ -653,7 +662,7 @@ impl Manager {
         } else {
             let (model, effort) = adoption.as_ref().map_or_else(
                 || (args.model.clone(), args.effort.clone()),
-                |source| (source.model.clone(), source.effort.clone()),
+                adoption::Source::preferences,
             );
             select_client(&mut role, args.client, model, effort);
             None
@@ -1502,7 +1511,9 @@ impl Manager {
                 let current = terminal(&store, &row.id)?;
                 check_respawn(&current, row.generation - 1)?;
                 if let Some(binding) = &plan.generation.previous {
-                    if !rollback && !adopting {
+                    if adopting {
+                        adoption::check_unowned(&store, binding)?;
+                    } else if !rollback {
                         check_current_resume(&store, &role.id, binding, &plan)?;
                     }
                     check_lease(&store, &role, &current, binding, false)?;
