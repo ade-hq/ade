@@ -109,6 +109,7 @@ const fixtureRuns: Record<string, ProjectRunItem> = {
     label: "Сборка",
     revision: "r-lotos",
     live: false,
+    runId: null,
     confirmed: false,
     busy: false,
   },
@@ -116,6 +117,7 @@ const fixtureRuns: Record<string, ProjectRunItem> = {
     label: null,
     revision: null,
     live: false,
+    runId: null,
     confirmed: false,
     busy: false,
   },
@@ -123,6 +125,7 @@ const fixtureRuns: Record<string, ProjectRunItem> = {
     label: "Стенд",
     revision: "r-sandbox",
     live: true,
+    runId: "run-stand",
     confirmed: true,
     busy: false,
   },
@@ -876,6 +879,7 @@ describe("the project's «Запустить» (ADE-269, review B22)", () => {
           label: "Тесты",
           revision: "r-granit",
           live: false,
+          runId: null,
           confirmed: true,
           busy: true,
         },
@@ -883,6 +887,7 @@ describe("the project's «Запустить» (ADE-269, review B22)", () => {
           label: "Стенд",
           revision: "r-sandbox",
           live: false,
+          runId: null,
           confirmed: true,
           busy: false,
         },
@@ -974,7 +979,7 @@ describe("the project's «Запустить» (ADE-269, review B22)", () => {
     ]);
   });
 
-  it("presses the project's button with what its row offered (review B25)", () => {
+  it("presses the project's button with what its row offered (reviews B25, B28)", () => {
     const { ctx, calls } = fixture({ core: true, connected: true });
     run.run(ctx, lotos);
     run.run(ctx, sandbox);
@@ -986,7 +991,8 @@ describe("the project's «Запустить» (ADE-269, review B22)", () => {
     run.run(unanswered, lotos);
     expect([...calls, ...more]).toEqual([
       'runProject ["lotos",{"kind":"start","revision":"r-lotos"}]',
-      'runProject ["sandbox",{"kind":"stop"}]',
+      // The run it showed, by its id: a run started since is not it.
+      'runProject ["sandbox",{"kind":"stop","runId":"run-stand"}]',
       'runProject ["lotos",{"kind":"start","revision":null}]',
     ]);
   });

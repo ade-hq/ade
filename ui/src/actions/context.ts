@@ -63,6 +63,8 @@ export interface ProjectRunItem {
   revision: string | null;
   /** A run of it is going: the button stops it. */
   live: boolean;
+  /** The id of the run going; null while none goes. */
+  runId: string | null;
   /** The owner has confirmed the command, so it runs without asking. */
   confirmed: boolean;
   /** The button's own request waits for the core. */
@@ -70,13 +72,15 @@ export interface ProjectRunItem {
 }
 
 /**
- * What a «Запустить» row offered when it was chosen: stop the run going, or
- * start the binding of that revision (null where the palette had no answer
- * from the core). The header checks it against what it holds then and
- * does nothing else (review B25).
+ * What a «Запустить» row offered when it was chosen: stop the run it showed,
+ * by its id, or start the binding of that revision (null where the palette
+ * had no answer from the core). The header checks it against what it holds
+ * then and does nothing else, so a run started since is never stopped
+ * (reviews B25, B28).
  */
 export type RunIntent =
-  { kind: "stop" } | { kind: "start"; revision: string | null };
+  | { kind: "stop"; runId: string | null }
+  | { kind: "start"; revision: string | null };
 
 /** Where the owner is: the palette's «Здесь». */
 export interface Place {

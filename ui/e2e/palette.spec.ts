@@ -445,7 +445,7 @@ declare global {
     adePaletteRun: {
       starts: Record<string, unknown>[];
       stops: Record<string, unknown>[];
-      /** A run of the project's bound command starts going. */
+      /** A run of the project's bound command starts going, with a new id. */
       goLive(projectId: string): void;
       /** The project's run ends by itself. */
       finish(projectId: string): void;
@@ -498,8 +498,9 @@ function runBridge(setup: RunSetup) {
   type Run = NonNullable<Result<"project.run.show">["run"]>;
   const bindings = new Map(Object.entries(setup.bindings));
   const runs = new Map<string, Run>();
-  const going = (projectId: string): Run => ({
-    id: `01a254bc-f780-7002-8001-b2200000000${setup.projects.findIndex((project) => project.id === projectId) + 1}`,
+  let launches = 0;
+  const going = (): Run => ({
+    id: `01a254bc-f780-7002-8001-b22${String(++launches).padStart(9, "0")}`,
     terminal_id: null,
     state: "active",
     exit_code: null,
@@ -509,8 +510,7 @@ function runBridge(setup: RunSetup) {
     delivery: "none",
     recipient: null,
   });
-  for (const projectId of setup.live ?? [])
-    runs.set(projectId, going(projectId));
+  for (const projectId of setup.live ?? []) runs.set(projectId, going());
   let held = setup.held === true;
   const holding: (() => void)[] = [];
   const encoder = new TextEncoder();
@@ -537,7 +537,7 @@ function runBridge(setup: RunSetup) {
     starts: [],
     stops: [],
     goLive(projectId) {
-      runs.set(projectId, going(projectId));
+      runs.set(projectId, going());
       updated(projectId);
     },
     finish(projectId) {
@@ -939,7 +939,7 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 
-  test.describe(`the projects' «Запустить» from «Настройки» in ${language} (reviews B25, B26)`, () => {
+  test.describe(`the projects' «Запустить» from «Настройки» in ${language} (reviews B25, B26, B28)`, () => {
     test.use({ locale: text.locale, viewport: { width: 1440, height: 900 } });
 
     test("lists every project while the core answers and runs nothing a row no longer offers", async ({
@@ -1026,12 +1026,45 @@ for (const language of ["ru", "en"] as const) {
       await expect(
         page.locator(".run-control").getByRole("button", { name: "Build" }),
       ).toBeFocused();
-      expect(
-        await page.evaluate(() => [
+      const sent = () =>
+        page.evaluate(() => [
           window.adePaletteRun.starts.length,
           window.adePaletteRun.stops.length,
-        ]),
-      ).toEqual([0, 0]);
+        ]);
+      expect(await sent()).toEqual([0, 0]);
+
+      // Review B28: back in «Настройки» Cobalt's command runs again and its
+      // row reads «Остановить». That run ends and another starts from the
+      // computer before the row is chosen: the header shows the new run's
+      // «Остановить» and takes the focus; it is not stopped.
+      await page.keyboard.press("Control+,");
+      await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
+      await page.evaluate((id) => window.adePaletteRun.goLive(id), cobalt.id);
+      await page.getByRole("button", { name: text.palette }).click();
+      await expect(field).toBeFocused();
+      await field.fill(run.unbound);
+      await palette
+        .getByRole("option", { name: run.unbound, exact: true })
+        .click();
+      await expect(stale).toHaveAccessibleDescription(
+        ending(`${run.live} · ${run.computer}`),
+      );
+      await page.evaluate((id) => {
+        window.adePaletteRun.finish(id);
+        window.adePaletteRun.goLive(id);
+      }, cobalt.id);
+      await stale.click();
+      await expect(palette).toBeHidden();
+      await expect(page).toHaveURL(
+        new RegExp(`[?&]project=${cobalt.id}(?:&|$)`),
+      );
+      await expect(
+        page.locator(".run-control").getByRole("button", {
+          name: ru ? "Остановить" : "Stop",
+          exact: true,
+        }),
+      ).toBeFocused();
+      expect(await sent()).toEqual([0, 0]);
     });
   });
 

@@ -392,10 +392,13 @@ export function ProjectRunButton(props: {
     event.preventDefault();
     props.openTerminal(id);
   }
-  /** The palette's row still says what the button does (review B25). */
+  /**
+   * The palette's row still says what the button does: the same run to
+   * stop, or a start of the same binding (reviews B25, B28).
+   */
   const offers = (intent: RunIntent) =>
     intent.kind === "stop"
-      ? live()
+      ? live() && last()?.id === intent.runId
       : !live() &&
         (intent.revision === null || intent.revision === binding()?.revision);
   /**
@@ -443,6 +446,7 @@ export function ProjectRunButton(props: {
               label: binding()?.label ?? null,
               revision: binding()?.revision ?? null,
               live: live(),
+              runId: live() ? (last()?.id ?? null) : null,
               confirmed: binding()?.confirmed === true,
               busy: props.run.action.running(),
             }
