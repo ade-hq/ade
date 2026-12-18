@@ -244,11 +244,7 @@ impl Service {
                         .expect("validated terminal history");
                     self.with_git_context(&store, |context| {
                         crate::projects::set_terminal_history(
-                            self,
-                            context,
-                            principal,
-                            project_id,
-                            lines,
+                            self, context, principal, project_id, lines,
                         )
                     })
                     .map_err(module_error)?;

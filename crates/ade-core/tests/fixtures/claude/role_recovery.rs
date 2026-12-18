@@ -588,7 +588,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TABLE pick_history; DROP TABLE pick_exceptions;
+            "ALTER TABLE projects DROP COLUMN terminal_history_lines;
+             DROP TABLE pick_history; DROP TABLE pick_exceptions;
              DROP TABLE pick_hold_revision; DROP TABLE pick_holds;
              DROP TABLE account_plan_default;
              DROP TABLE project_account_overflow;
