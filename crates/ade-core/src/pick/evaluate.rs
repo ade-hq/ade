@@ -382,12 +382,31 @@ impl Snapshot {
     /// Read the project's effective plan, its accounts and the review's authors in one
     /// transaction. Refresh stale readings before: nothing is asked of a vendor here.
     pub fn read(store: &Store, inputs: Inputs) -> Result<Self, StoreError> {
-        store.read_snapshot(|store| Self::read_in_snapshot(store, inputs))
+        store.read_snapshot(|store| Self::read_in_snapshot(store, inputs, None))
     }
 
-    fn read_in_snapshot(store: &Store, inputs: Inputs) -> Result<Self, StoreError> {
+    pub(crate) fn for_draft(
+        store: &Store,
+        inputs: Inputs,
+        draft: &EffectiveAccountPlan,
+    ) -> Result<Self, StoreError> {
+        store.read_snapshot(|store| Self::read_in_snapshot(store, inputs, Some(draft)))
+    }
+
+    fn read_in_snapshot(
+        store: &Store,
+        inputs: Inputs,
+        draft: Option<&EffectiveAccountPlan>,
+    ) -> Result<Self, StoreError> {
         let project = &inputs.project_id;
-        let effective = store.effective_account_plan(project)?;
+        let saved;
+        let effective = match draft {
+            Some(draft) => draft,
+            None => {
+                saved = store.effective_account_plan(project)?;
+                &saved
+            }
+        };
         let primary = effective.plan.allowed.iter().map(|entry| {
             let account = &entry.account;
             (Pool::Primary, &account.account_id, account.client)
@@ -428,7 +447,7 @@ impl Snapshot {
                     .map(|(at, pending)| RecentStart { at, pending })
                     .collect();
                 account.history = store.account_limit_history(id)?;
-                account.gates = gates(store, &effective, &row, &inputs)?;
+                account.gates = gates(store, effective, &row, &inputs, draft.is_some())?;
                 account.reading = row.account.limits;
             }
             accounts.push(account);
@@ -528,6 +547,7 @@ fn gates(
     effective: &EffectiveAccountPlan,
     row: &AccountRecord,
     inputs: &Inputs,
+    draft: bool,
 ) -> Result<Vec<AccountPlanGate>, StoreError> {
     let (project, at, fresh_ms) = (&inputs.project_id, inputs.at, inputs.fresh_ms);
     let inherited = match effective.source {
@@ -536,6 +556,9 @@ fn gates(
             .project(project)?
             .filter(|project| project.origin != ProjectOrigin::Sandbox)
             .and_then(|_| gate::managed::entry(&effective.plan, &row.account.id)),
+        AccountPlanSource::Project if draft => {
+            gate::managed::entry(&effective.plan, &row.account.id)
+        }
         AccountPlanSource::Project | AccountPlanSource::Legacy => None,
     };
     let mut gates: Vec<_> = match inherited {

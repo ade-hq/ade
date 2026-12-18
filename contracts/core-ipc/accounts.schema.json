@@ -3,6 +3,69 @@
   "$id": "https://ade.invalid/core-ipc/v1/accounts.schema.json",
   "title": "Accounts registry operations (optional accounts feature)",
   "$defs": {
+    "plan_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.plan.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_plan_get_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "plan_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_plan_result"
+        }
+      }
+    },
+    "plan_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.plan.set"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_plan_set_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "plan_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_plan_result"
+        }
+      }
+    },
+    "plan_preview_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.plan.preview"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_plan_preview_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "plan_preview_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_plan_preview_result"
+        }
+      }
+    },
     "import_account_choice": {
       "type": "object",
       "required": [],

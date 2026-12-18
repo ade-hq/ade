@@ -3633,6 +3633,136 @@
         "spend_cap": { "oneOf": [{ "$ref": "#/$defs/AccountSpendCap" }, { "type": "null" }] }
       }
     },
+    "AccountPlan": {
+      "type": "object",
+      "properties": {
+        "auto_move": {"type": "boolean"},
+        "allowed": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanEntry"}, "maxItems": 64},
+        "overflow": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanOverflow"}, "maxItems": 64}
+      },
+      "required": ["auto_move", "allowed", "overflow"],
+      "additionalProperties": false
+    },
+    "AccountPlanEntry": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "spend_cap": {"anyOf": [{"$ref": "#/$defs/AccountSpendCap"}, {"type": "null"}]},
+        "limit_share_percent": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 100}, {"type": "null"}]},
+        "five_hour_share_percent": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 100}, {"type": "null"}]}
+      },
+      "required": ["account_id", "spend_cap", "limit_share_percent", "five_hour_share_percent"],
+      "additionalProperties": false
+    },
+    "AccountPlanOverflow": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"anyOf": [{"$ref": "#/$defs/AccountClient"}, {"type": "null"}]},
+        "maximum": {"anyOf": [{"type": "object", "properties": {"window": {"type": "string", "minLength": 1, "maxLength": 128}, "max_percent": {"type": "integer", "minimum": 0, "maximum": 100}}, "required": ["window", "max_percent"], "additionalProperties": false}, {"type": "null"}]}
+      },
+      "required": ["account_id", "client", "maximum"],
+      "additionalProperties": false
+    },
+    "AccountPlanRole": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/Uuid7"},
+        "title": {"type": "string"}
+      },
+      "required": ["id", "title"],
+      "additionalProperties": false
+    },
+    "AccountPlanBinding": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"}
+      },
+      "required": ["account_id", "client"],
+      "additionalProperties": false
+    },
+    "AccountPlanChoice": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "model": {"type": "string"},
+        "transition": {"enum": ["start", "resume", "handover"]}
+      },
+      "required": ["account_id", "client", "model", "transition"],
+      "additionalProperties": false
+    },
+    "account_plan_get_args": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/Uuid7"}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "account_plan_set_args": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/Uuid7"},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "plan": {"anyOf": [{"$ref": "#/$defs/AccountPlan"}, {"type": "null"}]}
+      },
+      "required": ["revision", "plan"],
+      "additionalProperties": false
+    },
+    "account_plan_preview_args": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/Uuid7"},
+        "role_id": {"$ref": "#/$defs/Uuid7"},
+        "plan": {"$ref": "#/$defs/AccountPlan"}
+      },
+      "required": ["project_id", "role_id"],
+      "additionalProperties": false
+    },
+    "account_plan_result": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "mode": {"enum": ["legacy", "managed", "template"]},
+        "plan": {"anyOf": [{"$ref": "#/$defs/AccountPlan"}, {"type": "null"}]},
+        "roles": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanRole"}},
+        "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}}
+      },
+      "required": ["revision", "mode", "plan", "roles", "limits"],
+      "additionalProperties": false
+    },
+    "AccountPlanOutcome": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/Uuid7"},
+        "from_account_id": {"anyOf": [{"$ref": "#/$defs/Uuid7"}, {"type": "null"}]},
+        "to_account_id": {"anyOf": [{"$ref": "#/$defs/Uuid7"}, {"type": "null"}]},
+        "transition": {"enum": ["resume", "handover"]},
+        "done": {"type": "boolean"},
+        "share_percent": {"type": ["integer", "null"]},
+        "failure": {"enum": ["moved", "rolled_back", "old_lost",null]}
+      },
+      "required": ["id", "from_account_id", "to_account_id", "transition", "done", "share_percent", "failure"],
+      "additionalProperties": false
+    },
+    "account_plan_preview_result": {
+      "type": "object",
+      "properties": {
+        "outcome": {"anyOf": [{"$ref": "#/$defs/AccountPlanOutcome"}, {"type": "null"}]},
+        "active": {"anyOf": [{"$ref": "#/$defs/AccountPlanBinding"}, {"type": "null"}]},
+        "next": {"anyOf": [{"$ref": "#/$defs/AccountPlanChoice"}, {"type": "null"}]},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
+        "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
+        "auto_move": {"type": "boolean"},
+        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}}
+      },
+      "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
+      "additionalProperties": false
+    },
     "AccountProjectSettings": {
       "description": "A project's accounts (accounts.md 3.4, 5.3): allowed accounts in preference order (the first allowed account of a client is the project's preferred one, and the list is the only source of automatic move targets) and the per-project switch for automatic moves.",
       "type": "object",

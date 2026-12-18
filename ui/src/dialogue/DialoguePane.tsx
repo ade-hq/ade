@@ -54,6 +54,7 @@ export function DialoguePane(props: {
   /** Changes when the core's state was installed afresh. */
   reread: () => unknown;
   managed?: boolean;
+  outcome?: string;
   /**
    * ADE-266: set while a running Codex role waits for its first message,
    * with when this window last sent it Enter.
@@ -301,6 +302,13 @@ export function DialoguePane(props: {
           </div>
         </Match>
       </Switch>
+      <Show when={props.outcome}>
+        {(outcome) => (
+          <p class="role-tab-notice" role="status">
+            {outcome()}
+          </p>
+        )}
+      </Show>
       {props.children}
     </section>
   );
