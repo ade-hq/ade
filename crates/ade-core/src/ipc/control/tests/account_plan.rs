@@ -329,10 +329,14 @@ async fn hook(peer: &mut Client, terminal: &Value, event: &str, payload: Value) 
     .await;
 }
 
-async fn idle(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
+async fn report_idle(peer: &mut Client, terminal: &Value, launch: &Launch) {
     hook(peer, terminal, "Notification", json!({
         "hook_event_name":"Notification", "notification_type":"idle_prompt","session_id":launch.session,
     })).await;
+}
+
+async fn idle(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
+    report_idle(peer, terminal, launch).await;
     wait("idle prompt", || {
         (!adapter(core, terminal)?["binding"]["idle_confirmed_at"].is_null()).then_some(())
     })
@@ -753,9 +757,21 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
     reset_window(&core, &pair.first, reset).await;
-    check_gates(&core, &pair.project);
-    assert_no_launch(&core);
-    idle(&core, &mut peer, &current, &second).await;
+    observe_clear(&core, &pair).await;
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(250))
+            .is_err()
+    );
+    // The idle report can trigger failback before the test observes the old
+    // generation's idle state. Verify the resumed process and settled move.
+    report_idle(&mut peer, &current, &second).await;
+    wait("the idle boundary or successor admission", || {
+        let idle = adapter(&core, &current)
+            .is_some_and(|state| !state["binding"]["idle_confirmed_at"].is_null());
+        (idle || move_states(&core, &current).len() == 2).then_some(())
+    })
+    .await;
     check_gates(&core, &pair.project);
     let resumed = last_launch(&core);
     assert_resume(&resumed, &pair.first, &second);
