@@ -382,9 +382,10 @@ Model-call evidence, including an API retry event, blocks idle probes for that a
 - An administrator can record API grant observations from the provider console
   or a budget record in ADE's config directory as `api-grants.json`. The file
   is a JSON object keyed by live ADE account UUID. Each entry has RFC 3339
-  `observed_at` and optional RFC 3339 `expires_at` and nonnegative numeric
-  `spend_usd_per_day`. Record the observed daily spend for that grant and leave
-  the field absent if the source cannot provide it. Use a fresh reading after
+  `observed_at`, optional RFC 3339 `expires_at`, and optional nonnegative
+  amounts in USD in `remaining_usd`, `spent_usd` and `spend_usd_per_day`.
+  Record the amounts from the same grant and leave each unreported field
+  absent. Use a fresh reading after
   renewing a grant or changing the account's billing identity. The core reads
   a regular file of at most 256 KiB on each limits query, ignores observations
   from the future and exposes the values as optional `api_grant` for API-key

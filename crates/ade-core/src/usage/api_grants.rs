@@ -51,13 +51,24 @@ fn observation(record: &Value, as_of: i64) -> Option<ApiGrantObservation> {
         .and_then(parse_limit_timestamp)
         .map(timestamp)
         .filter(|expiry| expiry.len() == 24);
-    let spend_usd_per_day = record["spend_usd_per_day"]
-        .as_number()
-        .filter(|number| number.as_f64().is_some_and(|number| number >= 0.0))
-        .cloned();
-    (expires_at.is_some() || spend_usd_per_day.is_some()).then(|| ApiGrantObservation {
+    let amount = |field: &str| {
+        record[field]
+            .as_number()
+            .filter(|number| number.as_f64().is_some_and(|number| number >= 0.0))
+            .cloned()
+    };
+    let remaining_usd = amount("remaining_usd");
+    let spent_usd = amount("spent_usd");
+    let spend_usd_per_day = amount("spend_usd_per_day");
+    (expires_at.is_some()
+        || remaining_usd.is_some()
+        || spent_usd.is_some()
+        || spend_usd_per_day.is_some())
+    .then(|| ApiGrantObservation {
         observed_at: timestamp(observed_at),
         expires_at,
+        remaining_usd,
+        spent_usd,
         spend_usd_per_day,
     })
 }

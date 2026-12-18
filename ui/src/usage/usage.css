@@ -239,33 +239,25 @@
   font-size: var(--text-sm);
 }
 
-/* «Лимиты»: mark, label, bar and percent, then the end or the reason. The
-   bars and the reasons start on one line down the list, but for an outdated
-   reading, whose chip takes its room from the label. The label has its width
-   before a reason does: it tells the rows apart, and the reason is whole in
-   the opened row. */
+/* Keep the label and meter aligned and give the status a full line to wrap. */
 .usage-limit {
   display: grid;
-  grid-template-columns: auto minmax(6.25rem, 1fr) 5rem minmax(0, 8.25rem);
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  column-gap: var(--space-2);
+  row-gap: 0.125rem;
 }
 
-.usage-limit:not(:has(.usage-limit-value)) {
-  grid-template-columns: auto minmax(9.5rem, 1fr) minmax(0, 10.5rem);
-}
-
-.usage-limit[data-state="stale"] {
-  grid-template-columns: auto minmax(4.75rem, 1fr) 5rem minmax(0, 5.625rem) auto;
-}
-
-.usage-limit[data-state="stale"]:not(:has(.usage-limit-value)) {
-  grid-template-columns: auto minmax(7.5rem, 1fr) minmax(0, 8rem) auto;
+.usage-limit > .usage-chip {
+  grid-area: 1 / 4;
 }
 
 .usage-limit-value {
+  grid-area: 1 / 3;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.375rem;
+  inline-size: 5rem;
 }
 
 .usage-percent {
@@ -275,12 +267,12 @@
 }
 
 .usage-limit-text {
+  grid-column: 2 / -1;
   min-inline-size: 0;
-  overflow: hidden;
   color: var(--text-muted);
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: normal;
 }
 
 [data-state="stale"] :is(.usage-limit-value, .usage-window-value) {
@@ -475,6 +467,12 @@
   padding: 0 var(--space-3) var(--space-2);
 }
 
+.usage-api-budget > .usage-observations {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-4);
+}
+
 .usage-observation dt,
 .usage-observation dd {
   display: inline;
@@ -492,8 +490,7 @@
 .usage-observation {
   min-inline-size: 0;
   max-inline-size: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: normal;
 }
 
 .usage-window {
@@ -641,15 +638,15 @@
   inline-size: 44%;
 }
 
-.usage-limits-table thead th:nth-child(1) {
-  inline-size: 21%;
+.usage-limits-table thead [data-column="account"] {
+  inline-size: 28%;
 }
 
-.usage-limits-table thead th:nth-child(5) {
+.usage-limits-table thead [data-column="read"] {
   inline-size: 12%;
 }
 
-.usage-limits-table thead th:nth-child(6) {
+.usage-limits-table thead [data-column="projects"] {
   inline-size: 19%;
 }
 
@@ -707,8 +704,9 @@
   text-align: start;
 }
 
-.usage-other {
+.usage-window-cell {
   display: grid;
+  overflow-wrap: normal;
 }
 
 .usage-detail-line > td {

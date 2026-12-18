@@ -3439,6 +3439,8 @@
       "properties": {
         "observed_at": { "$ref": "#/$defs/Timestamp" },
         "expires_at": { "$ref": "#/$defs/Timestamp" },
+        "remaining_usd": { "type": "number", "minimum": 0 },
+        "spent_usd": { "type": "number", "minimum": 0 },
         "spend_usd_per_day": { "type": "number", "minimum": 0 }
       }
     },

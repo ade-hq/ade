@@ -3649,16 +3649,15 @@ export const ru: typeof en = {
     moment: (time: string) => moment(time),
     limits: {
       observations: {
-        noData: "нет данных",
         codexCredits: "Кредиты Codex",
         fullResets: "Полные сбросы",
-        resetExpiry: "Ближайший указанный срок",
+        resetExpiry: "Сбросы действуют до",
         unlimited: "без лимита",
-        model: "Модель",
-        grantExpiry: "Срок действия гранта",
-        spendPace: "Темп расходов",
-        perDay: (money: string) => `${money} в день`,
-        recorded: "Записано",
+        remaining: "Осталось",
+        spent: "Потрачено",
+        grantExpiry: "Кредиты действуют до",
+        spendPace: "Расход в день",
+        recorded: (time: string) => `Обновлено ${time}`,
       },
       budget: {
         balance: "Баланс у провайдера",

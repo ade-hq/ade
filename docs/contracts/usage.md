@@ -1239,16 +1239,19 @@ readings. They inform the owner and have no role in admission or spending.
 
 | Scope | `usage.limits` fields | Russian / English labels |
 | --- | --- | --- |
-| Codex subscription | `codex_credits.balance` or `unlimited`, `codex_reset_grants.available_count` and `earliest_reported_expires_at` | «Кредиты Codex» / “Codex credits”, «Полные сбросы» / “Full resets”, «Ближайший указанный срок» / “Earliest reported expiry” |
-| Claude subscription | `reading.windows[].model` alongside the scoped weekly window's stable `name` | «Модель» / “Model”. Show each scoped window's model name as supplied. |
-| API-key and prepaid accounts | `api_grant.expires_at`, `spend_usd_per_day` and `observed_at` from the recorded observation | «Срок действия гранта» / “Grant expiry”, «Темп расходов» / “Spend pace”, «Записано» / “Recorded” |
+| Codex subscription | `codex_credits.balance` or `unlimited`, `codex_reset_grants.available_count` and `earliest_reported_expires_at` | «Кредиты Codex» / “Codex credits”, «Полные сбросы» / “Full resets”, «Сбросы действуют до» / “Full resets expire” |
+| Claude subscription | `reading.windows[].model` alongside the scoped weekly window's stable `name` | For example, «Неделя (Fable)» / “Week (Fable)” on the row and in the expanded list of windows. |
+| API-key and prepaid accounts | `api_grant.remaining_usd`, `spent_usd`, `expires_at`, `spend_usd_per_day` and `observed_at` | «Осталось» / “Remaining”, «Потрачено» / “Spent”, «Кредиты действуют до» / “Credits expire”, «Расход в день» / “Daily spend”, «Обновлено» / “Updated” |
 
-Missing values show «нет данных» / “no data”. A reported zero remains zero;
-unlimited Codex credits show «без лимита» / “unlimited”. Codex's count belongs
-to the read timestamp and expiry is the earliest dated grant among the
-details the vendor actually supplied. The date is shown in the viewer's time
-zone. API pace is displayed in USD per day and belongs to the recorded
-observation. Quota resets and project caps do not supply grant dates or pace.
+If the provider does not report an observation, omit the field. A missing
+window in the table shows a dash. Display reported zero, round the visible
+Codex balance to at most two decimal places, and show «без лимита» /
+“unlimited” for unlimited credits. Codex's count belongs to the read time.
+The expiry is the earliest dated reset grant the vendor reported. Dates
+follow the local time and date format used for quota resets. API amounts
+belong to the same recorded grant. Show grant figures once on the row and
+their update time in the expanded detail. Quota resets and project caps do
+not supply grant amounts or dates.
 
 Two successive zero-use, unreached observations with explicit moving resets
 do not break an otherwise continuous history (2.3.1). A reset that goes

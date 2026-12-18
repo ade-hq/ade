@@ -3628,16 +3628,15 @@ export const en = {
     moment: (time: string) => moment(time),
     limits: {
       observations: {
-        noData: "no data",
         codexCredits: "Codex credits",
         fullResets: "Full resets",
-        resetExpiry: "Earliest reported expiry",
+        resetExpiry: "Full resets expire",
         unlimited: "unlimited",
-        model: "Model",
-        grantExpiry: "Grant expiry",
-        spendPace: "Spend pace",
-        perDay: (money: string) => `${money} per day`,
-        recorded: "Recorded",
+        remaining: "Remaining",
+        spent: "Spent",
+        grantExpiry: "Credits expire",
+        spendPace: "Daily spend",
+        recorded: (time: string) => `Updated ${time}`,
       },
       budget: {
         balance: "Provider balance",

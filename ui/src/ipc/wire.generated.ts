@@ -5892,6 +5892,8 @@ export type Common_UsageLimitsProject = {
 export type Common_ApiGrantObservation = {
   observed_at: Common_Timestamp;
   expires_at?: Common_Timestamp;
+  remaining_usd?: number;
+  spent_usd?: number;
   spend_usd_per_day?: number;
 };
 

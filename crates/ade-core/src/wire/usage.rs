@@ -279,6 +279,10 @@ pub struct ApiGrantObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_usd: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent_usd: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend_usd_per_day: Option<Number>,
 }
 
