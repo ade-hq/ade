@@ -54,11 +54,12 @@ export function FoundMail(props: {
     return kinds[item.state ?? ""] ?? kinds.note ?? "";
   };
   // The palette's own way on, as its rows are: another tab it opens ends
-  // with the focus there and the page where it was (arrival.ts).
+  // with the focus there and the page where it was (arrival.ts). The dialog
+  // closes first, so the focus it gives back comes before the move.
   const go = (then: () => void) => {
+    dialog?.close();
     props.onClose();
-    beginArrival();
-    then();
+    beginArrival().act(then);
   };
 
   return (
