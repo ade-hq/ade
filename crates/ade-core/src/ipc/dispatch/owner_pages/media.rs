@@ -19,6 +19,7 @@ use crate::store::owner_pages::MEDIA_DIRECTORY;
 pub(super) struct Staged {
     pub(super) metadata: Value,
     pub(super) digest: [u8; 32],
+    pub(super) source: PathBuf,
     path: Option<PathBuf>,
 }
 
@@ -130,7 +131,7 @@ pub(super) fn stage(
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let (_, mut file) = open_allowed(source, roots)?;
+    let (resolved, mut file) = open_allowed(source, roots)?;
     let size = file.metadata()?.len();
     if size == 0 || size > remaining {
         return Err(io::ErrorKind::InvalidData.into());
@@ -148,6 +149,7 @@ pub(super) fn stage(
                          "label":input.label,"view":input.view.as_deref().unwrap_or("other"),
                          "before":input.before.unwrap_or(false)}),
         digest: [0; 32],
+        source: resolved,
         path: None,
     };
     let mut output = if copy {

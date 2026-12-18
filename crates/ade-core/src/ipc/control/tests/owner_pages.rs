@@ -1,0 +1,198 @@
+use super::{Client, Core, FEATURES, Launch, ok, read_proof, reason};
+use crate::{store::Change, wire::agents::AdapterAgentMode};
+use ade_platform::fake::FakeContainment;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+async fn connect(core: &Core, launch: Option<&Launch>) -> Client {
+    let mut features = FEATURES.to_vec();
+    features.push("owner_pages");
+    let (pid, auth) = launch.map_or((core.owner_pid, None), |launch| {
+        (
+            launch.pid,
+            Some(json!({"scheme":"role-capability","proof":read_proof(launch)})),
+        )
+    });
+    let (client, welcome) = core.hello(pid, auth, &features).await;
+    assert_eq!(welcome["t"], "welcome");
+    assert_eq!(
+        welcome["principal"]["kind"],
+        if launch.is_some() { "role" } else { "owner" }
+    );
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("owner_pages"))
+    );
+    client
+}
+
+async fn write(client: &mut Client, op: &str, args: Value) -> Value {
+    client.mutation(op, args, Uuid::now_v7()).await
+}
+
+fn proposal(project: &str) -> Value {
+    json!({
+        "project_id": project,
+        "title": "Release checklist",
+        "area": "release",
+        "description": "Use the checklist in each release.",
+        "options": [
+            {"id": "approve", "label": "Approve", "action": "yes"},
+            {"id": "revise", "label": "Revise", "action": "rework"}
+        ],
+        "links": []
+    })
+}
+
+fn decision(project: &str) -> Value {
+    json!({
+        "project_id": project, "topics": ["release"], "title": "Choose a checklist",
+        "words": "Use one shared checklist.", "date": "2026-01-10", "links": []
+    })
+}
+
+fn withdraw(project: &str, target: &Value) -> Value {
+    json!({
+        "project_id": project, "decision_id": target, "words": "Revisit this at the next release.",
+        "date": "2026-01-12", "links": []
+    })
+}
+
+fn conflict(response: &Value, expected: &str) {
+    assert_eq!(response["error"]["code"], "conflict", "{response}");
+    assert_eq!(
+        response["error"]["details"]["reason"], expected,
+        "{response}"
+    );
+    assert_eq!(response["error"]["admitted"], false, "{response}");
+}
+
+#[tokio::test]
+async fn only_the_owner_answers_and_only_the_asking_role_resubmits() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut desktop = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut desktop).await;
+    let (_, pm) = core
+        .launch(&mut desktop, &project, &account, "pm", "pm")
+        .await;
+    let (_, worker) = core
+        .launch(&mut desktop, &project, &account, "worker", "worker")
+        .await;
+    let (_, lead) = core
+        .launch(&mut desktop, &project, &account, "lead", "lead")
+        .await;
+    drop(desktop);
+    let mut desktop = connect(&core, None).await;
+    let mut pm = connect(&core, Some(&pm)).await;
+    let mut worker = connect(&core, Some(&worker)).await;
+    let mut lead = connect(&core, Some(&lead)).await;
+
+    reason(
+        &write(&mut worker, "proposal.submit", proposal(&project)).await,
+        "not_in_set",
+    );
+    let submitted = write(&mut pm, "proposal.submit", proposal(&project)).await;
+    let id = &ok(&submitted)["proposal"]["id"];
+    let answer = json!({
+        "project_id":project,"proposal_id":id,"round":1,
+        "expected_verdict_revision":0,"option_id":"approve","words":"Use the checklist"
+    });
+    reason(
+        &write(&mut pm, "proposal.verdict", answer.clone()).await,
+        "owner_only",
+    );
+    ok(&write(&mut desktop, "proposal.verdict", answer).await);
+
+    let mut next = proposal(&project);
+    next.as_object_mut().unwrap().remove("title");
+    next.as_object_mut().unwrap().remove("area");
+    next["proposal_id"] = id.clone();
+    next["expected_round"] = json!(1);
+    next["expected_verdict_revision"] = json!(1);
+    reason(
+        &write(&mut lead, "proposal.submit", next.clone()).await,
+        "outside_scope",
+    );
+    let result = write(&mut pm, "proposal.submit", next).await;
+    assert_eq!(ok(&result)["proposal"]["current_round"]["number"], 2);
+}
+
+#[tokio::test]
+async fn an_agent_capability_loses_owner_page_writes_in_team_mode() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut desktop = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut desktop).await;
+    let store = core.service().store_handle().unwrap();
+    let set_mode = |mode| {
+        store
+            .lock()
+            .unwrap()
+            .apply(&[Change::SetAgentMode {
+                project: &project,
+                mode,
+            }])
+            .unwrap();
+    };
+    set_mode(AdapterAgentMode::Single);
+    let (_, agent) = core
+        .launch(&mut desktop, &project, &account, "agent", "agent")
+        .await;
+    let mut agent = connect(&core, Some(&agent)).await;
+    ok(&write(&mut agent, "decision.add", decision(&project)).await);
+
+    set_mode(AdapterAgentMode::Team);
+    reason(
+        &write(&mut agent, "decision.add", decision(&project)).await,
+        "not_in_set",
+    );
+    reason(
+        &write(&mut agent, "proposal.submit", proposal(&project)).await,
+        "not_in_set",
+    );
+    let response = agent
+        .req("decision.list", json!({"project_id":project}))
+        .await;
+    assert_eq!(ok(&response)["decisions"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn decision_writes_refuse_stale_predecessors_and_a_second_withdrawal() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut desktop = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut desktop).await;
+    let (_, pm) = core
+        .launch(&mut desktop, &project, &account, "pm", "pm")
+        .await;
+    let mut pm = connect(&core, Some(&pm)).await;
+    let first = write(&mut pm, "decision.add", decision(&project)).await;
+    let first_id = &ok(&first)["decision"]["id"];
+
+    let mut replacement = decision(&project);
+    replacement["replaces"] = first_id.clone();
+    let second = write(&mut pm, "decision.add", replacement.clone()).await;
+    let second_id = &ok(&second)["decision"]["id"];
+    conflict(
+        &write(&mut pm, "decision.add", replacement).await,
+        "decision_not_head",
+    );
+    conflict(
+        &write(&mut pm, "decision.withdraw", withdraw(&project, first_id)).await,
+        "decision_not_head",
+    );
+    let withdrawn = write(&mut pm, "decision.withdraw", withdraw(&project, second_id)).await;
+    let withdrawn_id = &ok(&withdrawn)["decision"]["id"];
+    conflict(
+        &write(
+            &mut pm,
+            "decision.withdraw",
+            withdraw(&project, withdrawn_id),
+        )
+        .await,
+        "decision_withdrawn",
+    );
+}

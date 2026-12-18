@@ -1584,10 +1584,10 @@ export const en = {
     workers: "Workers",
     otherRoles: "Other roles",
     noRoles: "No roles to show.",
-    recovery: "ADE recovery",
+    recovery: "adehq recovery",
     noWatchers: "No recovery watches for this project.",
     statusScope:
-      "Status covers activity recorded in ADE. External stands and timers are outside this view.",
+      "Status covers activity recorded in adehq. External stands and timers are outside this view.",
     run: "Run",
     noRunBinding: "No Run binding",
     noRun: "No recorded run",
