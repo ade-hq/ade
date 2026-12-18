@@ -8,9 +8,9 @@ use crate::{
     wire::agents::{
         AdapterHandoverAction as Action, AdapterHandoverFailure, AdapterHandoverKind,
         AdapterHandoverNote as Note, AdapterHandoverNoteMode, AdapterHandoverNoteReason as Reason,
-        AdapterHandoverNoteState as NoteState, AdapterHandoverPhase as Phase,
+        AdapterHandoverNoteState as NoteState, AdapterHandoverPart, AdapterHandoverPhase as Phase,
         AdapterHandoverRequest, AdapterHandoverTarget, AdapterRole, AdapterSessionMode,
-        HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
+        AdapterVerification, HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
     },
 };
 
@@ -193,21 +193,16 @@ pub(super) fn interrupt(service: &Service, store: &mut Store, role: &AdapterRole
     } else {
         let op = row.confirm_op_id.as_ref().unwrap_or(&row.op_id);
         let id = Uuid::parse_str(op).map_err(|_| internal())?;
-        let receipt = store
-            .operation_row(id)
-            .map_err(store_failure)?
-            .ok_or_else(internal)?;
-        let receipt = Receipt {
-            request: receipt.request,
-        };
-        settle(
-            store,
-            &receipt,
-            &progress,
-            &completion,
-            &[Change::PutHandover(&ended)],
-        )?;
-        publish_receipt(service, store, &receipt)?;
+        let changes = [Change::PutHandover(&ended)];
+        if let Some(receipt) = store.operation_row(id).map_err(store_failure)? {
+            let receipt = Receipt {
+                request: receipt.request,
+            };
+            settle(store, &receipt, &progress, &completion, &changes)?;
+            publish_receipt(service, store, &receipt)?;
+        } else {
+            store.apply(&changes).map_err(store_failure)?;
+        }
     }
     cleanup(service, &ended);
     publish_role(service, store, Some(&role.project_id), &row.role_id);
@@ -278,11 +273,235 @@ struct Flow<'a> {
     store: &'a SharedStore,
     session: Arc<Session>,
     operations: Arc<Mutex<()>>,
-    receipt: Receipt,
+    receipt: Option<Receipt>,
+    recovery_receipt: Option<Receipt>,
+    project: String,
+    pick: Option<Arc<managed_plan::Pick>>,
+    recovery: Option<roles::recovery::Admission>,
+    source_stop: Option<crate::wire::accounts::AccountGateStop>,
     row: HandoverRecord,
 }
 
+pub(super) struct ManagedHandover<'a> {
+    pub role_id: &'a str,
+    pub generation: u64,
+    pub source: ManagedSource,
+    pub pick: Arc<managed_plan::Pick>,
+    pub recovery: Option<roles::recovery::Admission>,
+    pub recovery_receipt: Option<&'a Receipt>,
+    pub recovery_op_id: Option<&'a str>,
+}
+
+pub(super) enum ManagedSource {
+    Prompt(super::moves::PromptKey),
+    Idle(Option<i64>),
+    Gate,
+    Ended,
+}
+
 impl Manager {
+    pub(super) fn managed_handover(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        args: ManagedHandover<'_>,
+    ) -> Result<JsonObject> {
+        let project = role_project(store, args.role_id)?;
+        let operations = self.project_role_operations(&project);
+        let id = Uuid::now_v7();
+        let mut flow = {
+            let _order = operations.lock().expect("role operations poisoned");
+            let _turn = repository_turn(service, store, &project)?;
+            let (terminal, location, snapshot) = {
+                let db = store.lock().expect("store poisoned");
+                let role = live_role(&db, args.role_id)?;
+                refuse(&db, &role.id)?;
+                let terminal = role_terminal(&db, &role)?;
+                expect_generation(terminal.generation, Some(args.generation))?;
+                let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
+                let selected = &args.pick.selected;
+                let mut snapshot = Snapshot::read(
+                    &db,
+                    &role.id,
+                    &AdapterHandoverTarget {
+                        client: Some(selected.tuple.client),
+                        account_id: Some(selected.account_id.clone()),
+                        model: Some(selected.tuple.model.clone()),
+                        effort: selected.launch_effort.map(|effort| effort.name().into()),
+                        session: AdapterSessionMode::New,
+                    },
+                    None,
+                )?;
+                snapshot.to.effort = selected.launch_effort.map(|effort| effort.name().into());
+                (terminal, location, snapshot)
+            };
+            let deadline = Instant::now() + service.handover_build;
+            if !has_conversation(&snapshot.pack(service, id, None, None, false, deadline)) {
+                return Err(missing_conversation());
+            }
+            let pack_paths = PackPaths::prepare(
+                &service.git,
+                location.cwd.as_path(),
+                &service.platform.paths.dirs().state,
+                id,
+                deadline,
+            )?;
+            let pack_dir = pack_paths.pack.to_str().ok_or_else(internal)?.to_owned();
+            let session = self.session(&terminal)?;
+            let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            super::moves::refuse_moving(&session)?;
+            let mut db = store.lock().expect("store poisoned");
+            args.pick.recheck(service, &db, None)?;
+            refuse(&db, args.role_id)?;
+            let current = super::terminal(&db, &terminal.id)?;
+            expect_generation(current.generation, Some(args.generation))?;
+            let mark = db
+                .recovery_mark(&terminal.id, args.generation)
+                .map_err(store_failure)?;
+            if mark.stop.is_some()
+                || db
+                    .return_stop(&terminal.id, args.generation)
+                    .map_err(store_failure)?
+                    .is_some()
+            {
+                return Err(stale());
+            }
+            let source = db
+                .claude_generation(&terminal.id, args.generation)
+                .map_err(store_failure)?
+                .filter(|adapter| {
+                    adapter.binding.session.id == snapshot.from.session_id
+                        && adapter.binding.session.verification == AdapterVerification::Verified
+                })
+                .ok_or_else(stale)?;
+            let source_stop = if matches!(args.source, ManagedSource::Prompt(_)) {
+                let account_id = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
+                let reading = db
+                    .account(account_id)
+                    .map_err(store_failure)?
+                    .and_then(|row| row.account.limits);
+                let until = if source.binding.client == crate::wire::agents::AccountClient::Codex {
+                    super::moves::codex_limit_reset(
+                        reading.as_ref(),
+                        now(),
+                        service.accounts.limits.fresh_ms,
+                    )
+                    .map_err(|_| stale())?
+                } else {
+                    None
+                };
+                Some(super::moves::prompt_gate_stop(
+                    &source,
+                    reading.as_ref(),
+                    until,
+                ))
+            } else {
+                None
+            };
+            let process = session.running();
+            match (args.source, &process) {
+                (ManagedSource::Prompt(expected), Some(process))
+                    if process.generation == args.generation
+                        && super::moves::prompt_key(&source, process, now()) == Some(expected)
+                        && process.writer.check_handover_idle(expected.input, true) => {}
+                (ManagedSource::Idle(input), Some(process))
+                    if process.generation == args.generation
+                        && super::moves::managed_idle(self, &session, process, &source, input) => {}
+                (ManagedSource::Gate, None) => {
+                    check_respawn(&current, args.generation)?;
+                    let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
+                    if !managed_plan::source_blocked(service, &db, &project, account)? {
+                        return Err(stale());
+                    }
+                }
+                (ManagedSource::Ended, None) => check_respawn(&current, args.generation)?,
+                _ => return Err(stale()),
+            }
+            let kind = if snapshot.from.client == snapshot.to.client {
+                AdapterHandoverKind::FreshSession
+            } else {
+                AdapterHandoverKind::OtherClient
+            };
+            let request = HandoverRequestRecord {
+                explicit_account: true,
+                ..HandoverRequestRecord::new(
+                    snapshot.from,
+                    snapshot.to,
+                    &AdapterHandoverRequest {
+                        note: Some(AdapterHandoverNoteMode::Skip),
+                        owner_note: None,
+                        note_timeout_ms: None,
+                        confirm: Some(false),
+                    },
+                    false,
+                )
+            };
+            let at = now();
+            let row = HandoverRecord {
+                id: id.to_string(),
+                role_id: args.role_id.into(),
+                terminal_id: terminal.id,
+                op_id: args
+                    .recovery_op_id
+                    .map_or_else(|| id.to_string(), str::to_owned),
+                confirm_op_id: None,
+                kind,
+                from_generation: args.generation,
+                to_generation: None,
+                phase: Phase::Stopping,
+                phase_started_at: at,
+                deadline_at: None,
+                request,
+                note: note(NoteState::Skipped, Some(Reason::NotRequested), None),
+                parts: Vec::new(),
+                pack_dir,
+                pack_sha256: None,
+                pack_bytes: None,
+                pack_kept: false,
+                failure: None,
+                created_at: at,
+                ended_at: None,
+            };
+            let flow = Flow {
+                service,
+                store,
+                session: session.clone(),
+                operations: operations.clone(),
+                receipt: None,
+                recovery_receipt: args.recovery_receipt.map(|receipt| Receipt {
+                    request: receipt.request.clone(),
+                }),
+                project,
+                pick: Some(args.pick),
+                recovery: args.recovery,
+                source_stop,
+                row,
+            };
+            if let Err(cause) = flow.update(&mut db) {
+                if let Some(process) = process {
+                    process.writer.release_handover_hold();
+                }
+                return Err(cause);
+            }
+            if pack_paths
+                .admit(service.platform.paths.as_ref(), None)
+                .is_err()
+            {
+                if let Some(process) = process {
+                    process.writer.release_handover_hold();
+                }
+                return flow.finish_failure(&mut db, internal());
+            }
+            flow
+        };
+        let result = (|| {
+            flow.stop(None)?;
+            flow.enter_build()?;
+            flow.build(false, false)
+        })();
+        flow.finish(result)
+    }
+
     pub(super) fn relaunch_handover(
         &self,
         service: &Arc<Service>,
@@ -387,7 +606,12 @@ impl Manager {
                 store,
                 session: session.clone(),
                 operations: operations.clone(),
-                receipt,
+                receipt: Some(receipt),
+                recovery_receipt: None,
+                project,
+                pick: None,
+                recovery: None,
+                source_stop: None,
                 row,
             };
             flow.publish(&db)?;
@@ -492,7 +716,12 @@ impl Manager {
                 store,
                 session,
                 operations: operations.clone(),
-                receipt,
+                receipt: Some(receipt),
+                recovery_receipt: None,
+                project,
+                pick: None,
+                recovery: None,
+                source_stop: None,
                 row,
             };
             flow.publish(&db)?;
@@ -509,22 +738,28 @@ impl Manager {
 
 impl Flow<'_> {
     fn publish(&self, store: &Store) -> Result<()> {
-        let project = self.receipt.request.scope.project_id.as_deref();
-        publish_role(self.service, store, project, &self.row.role_id);
-        publish_receipt(self.service, store, &self.receipt)
+        publish_role(self.service, store, Some(&self.project), &self.row.role_id);
+        if let Some(receipt) = &self.receipt {
+            publish_receipt(self.service, store, receipt)?;
+        }
+        Ok(())
     }
 
     // Only the caller with the project role lock changes phase or settles a receipt.
     fn update(&self, store: &mut Store) -> Result<()> {
-        store
-            .update_operation(
-                self.receipt.request.op_id,
+        let changes = [Change::PutHandover(&self.row)];
+        if let Some(receipt) = &self.receipt {
+            store.update_operation(
+                receipt.request.op_id,
                 &handover_progress(&self.row),
                 None,
                 now(),
-                &[Change::PutHandover(&self.row)],
+                &changes,
             )
-            .map_err(store_failure)?;
+        } else {
+            store.apply(&changes)
+        }
+        .map_err(store_failure)?;
         self.publish(store)
     }
 
@@ -546,12 +781,18 @@ impl Flow<'_> {
             Err(cause) if self.row.unfinished() => {
                 // A changed pack after confirmation has already returned to confirming
                 // and failed this receipt in the same transaction.
-                match self.receipt.check(&*db) {
+                let Some(receipt) = &self.receipt else {
+                    return self.finish_failure(&mut db, cause);
+                };
+                match receipt.check(&*db) {
                     Err(replay) if replay.code != ErrorCode::OpInProgress => Err(replay),
                     _ => self.finish_failure(&mut db, cause),
                 }
             }
-            Err(_) => self.receipt.check(&*db)?.ok_or_else(internal),
+            Err(cause) => match &self.receipt {
+                Some(receipt) => receipt.check(&*db)?.ok_or_else(internal),
+                None => Err(cause),
+            },
             success => success,
         }
     }
@@ -560,13 +801,18 @@ impl Flow<'_> {
         cause.admitted = true;
         let mut ended = self.row.clone();
         fail(&mut ended, &cause);
-        settle(
-            store,
-            &self.receipt,
-            &handover_progress(&self.row),
-            &Completion::Failed(wire_failure(cause.clone())),
-            &[Change::PutHandover(&ended)],
-        )?;
+        let changes = [Change::PutHandover(&ended)];
+        if let Some(receipt) = &self.receipt {
+            settle(
+                store,
+                receipt,
+                &handover_progress(&self.row),
+                &Completion::Failed(wire_failure(cause.clone())),
+                &changes,
+            )?;
+        } else {
+            store.apply(&changes).map_err(store_failure)?;
+        }
         cleanup(self.service, &ended);
         self.publish(store)?;
         Err(cause)
@@ -646,8 +892,21 @@ impl Flow<'_> {
             .expect("PTY lifecycle poisoned");
         let process = self.session.running();
         {
-            let db = self.store.lock().expect("store poisoned");
+            let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
+            if let Some(stop) = &self.source_stop {
+                let mut adapter = db
+                    .claude_generation(&self.row.terminal_id, self.row.from_generation)
+                    .map_err(store_failure)?
+                    .ok_or_else(stale)?;
+                adapter.binding.gate_stop = Some(stop.clone());
+                if let Err(cause) = db.save_claude(&self.row.terminal_id, &adapter) {
+                    if let Some(process) = &process {
+                        process.writer.release_handover_hold();
+                    }
+                    return Err(store_failure(cause));
+                }
+            }
         }
         self.service.pty.stop_role_process(
             self.service,
@@ -677,6 +936,14 @@ impl Flow<'_> {
         let mut db = self.store.lock().expect("store poisoned");
         self.row = active(&db, &self.row)?;
         let mut terminal = terminal(&db, &self.row.terminal_id)?;
+        if self.pick.is_some()
+            && !db
+                .generation(&terminal.id, self.row.from_generation)
+                .map_err(store_failure)?
+                .is_some_and(|row| row.ended_at.is_some() && row.survivors == Survivors::None)
+        {
+            return Err(stale());
+        }
         if terminal.state == State::Lost && terminal.generation == self.row.from_generation {
             terminal.state = State::Exited;
             terminal.updated_at = now();
@@ -745,6 +1012,9 @@ impl Flow<'_> {
             interrupted,
             deadline,
         );
+        if self.pick.is_some() && !has_conversation(&pack) {
+            return Err(missing_conversation());
+        }
         if Instant::now() >= deadline {
             return Err(timeout("build", limit));
         }
@@ -788,7 +1058,7 @@ impl Flow<'_> {
                 };
                 settle(
                     &mut db,
-                    &self.receipt,
+                    self.receipt.as_ref().ok_or_else(internal)?,
                     &handover_progress(&self.row),
                     &completion,
                     &[Change::PutHandover(&self.row)],
@@ -837,14 +1107,7 @@ impl Flow<'_> {
                 self.row.from_generation,
             )?;
         }
-        let project = self
-            .receipt
-            .request
-            .scope
-            .project_id
-            .as_deref()
-            .ok_or_else(internal)?
-            .to_owned();
+        let project = self.project.clone();
         let operations = self.operations.clone();
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(self.service, self.store, &project).map_err(|_| stale())?;
@@ -937,15 +1200,27 @@ impl Flow<'_> {
             return Err(stale());
         }
         launch.saves_account = self.row.request.explicit_account;
+        if let Some(pick) = &self.pick {
+            let account = pick.recheck(
+                self.service,
+                &self.store.lock().expect("store poisoned"),
+                None,
+            )?;
+            pick.pin(self.service, &account, &mut launch.plan)?;
+            launch.saves_account = false;
+            launch.non_metered = true;
+            launch.account_pick = Some(pick.clone());
+        }
         launch.handover = Some(self.row.clone());
+        launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;
         let result = self.service.pty.launch_role(
             self.service,
             self.store,
-            Some(&self.receipt),
+            self.receipt.as_ref().or(self.recovery_receipt.as_ref()),
             &session,
             (launch, turn),
-            true,
+            self.receipt.is_some(),
         );
         reload(self.store, &mut self.row)?;
         if self.row.phase == Phase::Done {
@@ -953,6 +1228,22 @@ impl Flow<'_> {
         }
         result
     }
+}
+
+fn has_conversation(pack: &handover::Pack) -> bool {
+    pack.parts.iter().any(|part| {
+        matches!(part, AdapterHandoverPart::Transcript(transcript)
+            if transcript.detail.as_ref().is_some_and(|detail| detail.turns > 0))
+    })
+}
+
+fn missing_conversation() -> Failure {
+    error(
+        ErrorCode::MoveNotSupported,
+        "The outgoing conversation could not be read for handover",
+        false,
+        json!({"reason": "handover_transcript_unavailable"}),
+    )
 }
 
 fn reload(store: &SharedStore, row: &mut HandoverRecord) -> Result<()> {

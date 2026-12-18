@@ -96,7 +96,7 @@ enum Decision {
     Clear,
     Unknown(&'static str),
     Pending(&'static str),
-    Stop(gate::Check, String),
+    Stop(Option<gate::Check>, String, bool),
 }
 
 impl Manager {
@@ -183,17 +183,19 @@ impl Manager {
                     }
                 };
                 running = true;
-                gated |= match store.account(account) {
-                    Ok(Some(row)) => gate::checks(
-                        &store,
-                        &row,
-                        Some(&target.project),
-                        now(),
-                        service.accounts.limits.fresh_ms,
-                    )
-                    .is_ok_and(|checks| !checks.is_empty()),
-                    _ => false,
-                };
+                gated |= super::managed_plan::read(&store, &target.project)
+                    .is_ok_and(|plan| plan.is_some())
+                    || match store.account(account) {
+                        Ok(Some(row)) => gate::checks(
+                            &store,
+                            &row,
+                            Some(&target.project),
+                            now(),
+                            service.accounts.limits.fresh_ms,
+                        )
+                        .is_ok_and(|checks| !checks.is_empty()),
+                        _ => false,
+                    };
             }
             if !running {
                 return None;
@@ -330,32 +332,62 @@ impl Manager {
         else {
             return Ok(());
         };
+        if session.moving().is_some() {
+            return Ok(());
+        }
         let last_write = process.writer.last_write();
         let decision = {
             // The store stays locked from the gates through the input fence,
             // so an edit of a limit or a project's settings lands either
             // before this check or after the stop (accounts.md 4.4).
             let mut store = store.lock().expect("store poisoned");
-            let Some(row) = store.account(&target.account).map_err(store_failure)? else {
+            let Some(role) = store.role_id(&session.id).map_err(store_failure)? else {
                 return Ok(());
             };
-            let checks = gate::checks(
-                &store,
-                &row,
-                Some(&target.project),
-                now(),
-                service.accounts.limits.fresh_ms,
-            )
-            .map_err(store_failure)?;
-            if checks.is_empty() {
+            if store
+                .unfinished_handover(&role)
+                .map_err(store_failure)?
+                .is_some()
+                || store
+                    .return_stop(&session.id, target.generation)
+                    .map_err(store_failure)?
+                    .is_some()
+            {
+                return Ok(());
+            }
+            let plan = super::managed_plan::read(&store, &target.project)?;
+            let account = store.account(&target.account).map_err(store_failure)?;
+            let removed = plan.as_ref().is_some_and(|plan| {
+                account.is_none() || gate::managed::entry(&plan.plan, &target.account).is_none()
+            });
+            let checks = if let Some(row) = &account {
+                gate::checks(
+                    &store,
+                    row,
+                    Some(&target.project),
+                    now(),
+                    service.accounts.limits.fresh_ms,
+                )
+                .map_err(store_failure)?
+            } else {
+                Vec::new()
+            };
+            if checks.is_empty() && plan.is_none() {
                 return Ok(());
             }
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
-            match gate::stopping(checks) {
-                None => unknown.map_or(Decision::Clear, Decision::Unknown),
-                Some(check) => {
-                    let reason = check.reason().unwrap_or_default();
+            match (removed, gate::stopping(checks)) {
+                (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
+                (removed, check) => {
+                    let reason = if removed {
+                        "account_removed_from_plan"
+                    } else {
+                        check
+                            .as_ref()
+                            .and_then(gate::Check::reason)
+                            .unwrap_or_default()
+                    };
                     let adapter = store
                         .claude_generation(&session.id, target.generation)
                         .map_err(store_failure)?;
@@ -382,7 +414,7 @@ impl Manager {
                         Decision::Pending(reason)
                     } else {
                         // The role header shows the reason the core recorded.
-                        if let Some(mut adapter) = adapter {
+                        if let (Some(mut adapter), Some(check)) = (adapter, &check) {
                             adapter.binding.gate_stop = Some(check.stop_record());
                             store
                                 .save_claude(&session.id, &adapter)
@@ -391,7 +423,14 @@ impl Manager {
                                 .adapter_dirty
                                 .store(true, std::sync::atomic::Ordering::Release);
                         }
-                        Decision::Stop(check, row.account.label)
+                        Decision::Stop(
+                            check,
+                            account.map_or_else(
+                                || "the current account".into(),
+                                |row| row.account.label,
+                            ),
+                            plan.is_some_and(|plan| plan.plan.auto_move),
+                        )
                     }
                 }
             }
@@ -408,18 +447,211 @@ impl Manager {
                 .emit(&tag.to_string(), None, Stage::Core(stage));
         };
         match decision {
-            Decision::Clear => trace("clear", "account.gate_clear"),
+            Decision::Clear => {
+                trace("clear", "account.gate_clear");
+                drop(_fence);
+                drop(_order);
+                self.failback(service, store, &target.account, session)?;
+            }
             Decision::Unknown(reason) => trace(reason, "account.gate_unknown"),
             // The stop waits for the end of the turn and a quiet tab; the next
             // check tries again.
             Decision::Pending(reason) => trace(reason, "account.gate_pending"),
-            Decision::Stop(check, label) => {
-                trace(check.reason().unwrap_or_default(), "account.gate_stop");
+            Decision::Stop(check, label, switching) => {
+                trace(
+                    check
+                        .as_ref()
+                        .and_then(gate::Check::reason)
+                        .unwrap_or("account_removed_from_plan"),
+                    "account.gate_stop",
+                );
                 self.stop_role_process(service, store, session, None, None)?;
+                drop(_fence);
+                drop(_order);
+                if switching {
+                    match self.move_at_boundary(
+                        service,
+                        store,
+                        &session.id,
+                        target.generation,
+                        super::moves::ManagedBoundary::Gate {
+                            excluded: Default::default(),
+                        },
+                    ) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => service.trace("account.managed_successor_unavailable"),
+                        Err(_) => service.trace("account.managed_successor_failed"),
+                    }
+                }
                 if let Some(agent) = &process.agent {
-                    agent.gate_stopped(service, check.describe(&label));
+                    let message = check.map_or_else(
+                        || format!("Stopped at the end of its turn: {label} left the project account plan"),
+                        |check| check.describe(&label),
+                    );
+                    agent.gate_stopped(service, message);
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn failback(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        account: &str,
+        session: &Session,
+    ) -> Result<()> {
+        use crate::wire::accounts::{LimitVerdict, MoveState, parse_limit_timestamp};
+        let Some(process) = session.running().filter(|_| session.moving().is_none()) else {
+            return Ok(());
+        };
+        let input = process.writer.last_write();
+        let candidate = {
+            let db = store.lock().expect("store poisoned");
+            let Some(target) = GateTarget::read(&db, &session.id, process.generation)
+                .map_err(store_failure)?
+                .filter(|target| target.account == account)
+            else {
+                return Ok(());
+            };
+            if !super::managed_plan::read(&db, &target.project)?
+                .is_some_and(|plan| plan.plan.auto_move)
+            {
+                return Ok(());
+            }
+            let Some(role) = db.role_id(&session.id).map_err(store_failure)? else {
+                return Ok(());
+            };
+            if db
+                .unfinished_handover(&role)
+                .map_err(store_failure)?
+                .is_some()
+            {
+                return Ok(());
+            }
+            let Some(adapter) = db
+                .claude_generation(&session.id, target.generation)
+                .map_err(store_failure)?
+            else {
+                return Ok(());
+            };
+            let idle = match target.client {
+                AccountClient::Codex => process.turn_ended(input),
+                AccountClient::ClaudeCode => matches!(
+                    self.role_rest(&session.id, &adapter),
+                    crate::pty::rest::Rest::Ready { .. }
+                ),
+                _ => false,
+            };
+            if !idle || !process.writer.resting_since(input) {
+                return Ok(());
+            }
+            let moved = db
+                .moves_of(&session.id)
+                .map_err(store_failure)?
+                .into_iter()
+                .rev()
+                .find(|row| row.state == MoveState::Done && row.to_account_id == account);
+            let fresh = db
+                .handovers_of(&role)
+                .map_err(store_failure)?
+                .into_iter()
+                .rev()
+                .find(|row| {
+                    row.phase == crate::wire::agents::AdapterHandoverPhase::Done
+                        && row.request.to.account_id.as_deref() == Some(account)
+                });
+            let departed = match (moved, fresh) {
+                (Some(row), fresh)
+                    if fresh
+                        .as_ref()
+                        .is_none_or(|fresh| row.generation >= fresh.from_generation) =>
+                {
+                    let until = db
+                        .departure(&role, &row.from_account_id)
+                        .map_err(store_failure)?
+                        .flatten();
+                    let windows = row
+                        .evidence
+                        .as_ref()
+                        .and_then(|evidence| evidence.reading.as_ref())
+                        .into_iter()
+                        .flat_map(|reading| &reading.windows)
+                        .filter(|window| window.reached)
+                        .map(|window| window.name.clone())
+                        .collect::<Vec<_>>();
+                    Some((row.from_account_id, row.generation, until, windows))
+                }
+                (_, Some(row)) => row
+                    .request
+                    .from
+                    .account_id
+                    .map(|account| (account, row.from_generation, None, Vec::new())),
+                _ => None,
+            };
+            let Some((source, generation, until, mut windows)) = departed else {
+                return Ok(());
+            };
+            let stop = db
+                .claude_generation(&session.id, generation)
+                .map_err(store_failure)?
+                .and_then(|adapter| adapter.binding.gate_stop);
+            let reset = until.or_else(|| {
+                stop.as_ref()
+                    .and_then(|stop| stop.resets_at.as_deref())
+                    .and_then(parse_limit_timestamp)
+            });
+            let Some(reset) = reset.filter(|reset| *reset <= now()) else {
+                return Ok(());
+            };
+            if let Some(window) = stop.and_then(|stop| stop.window) {
+                windows.push(window);
+            }
+            (source, reset, windows)
+        };
+        let (source, reset, windows) = candidate;
+        let _ = service.read_account_limits(&source);
+        let proved = {
+            let db = store.lock().expect("store poisoned");
+            db.account(&source)
+                .map_err(store_failure)?
+                .and_then(|row| row.account.limits)
+                .is_some_and(|reading| {
+                    reading.verdict_at(now(), Some(service.accounts.limits.fresh_ms))
+                        == LimitVerdict::Room
+                        && parse_limit_timestamp(&reading.read_at)
+                            .is_some_and(|read| read > reset && read <= now())
+                        && reading.windows.iter().any(|window| {
+                            !window.reached
+                                && window.used_percent.is_some()
+                                && (windows.is_empty() || windows.contains(&window.name))
+                                && window
+                                    .resets_at
+                                    .as_deref()
+                                    .and_then(parse_limit_timestamp)
+                                    .zip(
+                                        window
+                                            .window_minutes
+                                            .and_then(|minutes| i64::try_from(minutes).ok()),
+                                    )
+                                    .is_some_and(|(ends, minutes)| {
+                                        ends.saturating_sub(minutes.saturating_mul(60_000)) >= reset
+                                    })
+                        })
+                })
+        };
+        if proved {
+            self.move_at_boundary(
+                service,
+                store,
+                &session.id,
+                process.generation,
+                super::moves::ManagedBoundary::Failback {
+                    account: source,
+                    input,
+                },
+            )?;
         }
         Ok(())
     }

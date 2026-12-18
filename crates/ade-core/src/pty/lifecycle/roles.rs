@@ -58,6 +58,7 @@ pub(super) struct RoleLaunch {
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
     /// An unattended recovery attempt, admitted with the spawn (recovery.md, step 4).
     pub(super) recovery: Option<recovery::Admission>,
+    pub(super) account_pick: Option<Arc<super::managed_plan::Pick>>,
 }
 
 impl RoleLaunch {
@@ -316,7 +317,21 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
-        crate::accounts::require_launch_available(args.client, "agent.start")?;
+        let managed_plan = {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let project = role_project_record(&store, &args.project_id)?;
+            if args.account_id.is_none() && project.origin != ProjectOrigin::Sandbox {
+                super::managed_plan::read(&store, &project.id)?
+            } else {
+                None
+            }
+        };
+        if managed_plan.is_none() {
+            crate::accounts::require_launch_available(args.client, "agent.start")?;
+        }
         if let Some(task) = &args.task {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -327,7 +342,10 @@ impl Manager {
                 return Err(crate::tasks::denied(caller, "agent.start", "outside_scope"));
             }
         }
-        if args.client == AccountClient::ClaudeCode && args.managed != Some(false) {
+        if managed_plan.is_none()
+            && args.client == AccountClient::ClaudeCode
+            && args.managed != Some(false)
+        {
             let prepare = {
                 let store = store.lock().expect("store poisoned");
                 if let Some(result) = receipt.check(&*store)? {
@@ -505,12 +523,96 @@ impl Manager {
             };
             (role, row, location, registered_role, project, stored_prompt)
         };
-        select_client(
-            &mut role,
-            args.client,
-            args.model.clone(),
-            args.effort.clone(),
-        );
+        let mut launch_mode = args.managed;
+        let account_pick = if let Some(plan) = managed_plan {
+            use crate::pick::{Intent, ReviewInput};
+            use crate::wire::tasks::{TaskDispatchPurpose, TaskSubject, TaskSubjectRef};
+            let mut kind = super::managed_plan::kind(&role);
+            let offered = args
+                .task
+                .as_ref()
+                .map(|task_args| {
+                    let db = store.lock().expect("store poisoned");
+                    let task =
+                        crate::tasks::chain::find(&db, caller, "agent.start", &task_args.task_id)?;
+                    if task_args.purpose != TaskDispatchPurpose::Review {
+                        if kind != crate::pick::Kind::Standing {
+                            kind = super::managed_plan::task_kind(task.summary.kind);
+                        }
+                        return Ok(None);
+                    }
+                    kind = crate::pick::Kind::Review;
+                    let subject = if let Some(head) = &task.summary.head {
+                        TaskSubjectRef::Commit { head: head.clone() }
+                    } else if let Some(TaskSubject::Report { report_id, .. }) =
+                        crate::tasks::returns::report_subject(&db, &task)?
+                    {
+                        TaskSubjectRef::Report { report_id }
+                    } else {
+                        return Err(error(
+                            ErrorCode::Conflict,
+                            "A managed review start needs an offered subject",
+                            false,
+                            json!({"reason": "review_subject_required"}),
+                        ));
+                    };
+                    Ok(Some(ReviewInput {
+                        task_id: task_args.task_id.clone(),
+                        reviewer: TaskHolder::Role {
+                            role_id: role.id.clone(),
+                        },
+                        subject,
+                        same_maker: None,
+                        excluded_makers: Vec::new(),
+                    }))
+                })
+                .transpose()?
+                .flatten();
+            let request = crate::pick::Request {
+                project_id: project.id.clone(),
+                kind,
+                risk: None,
+                needs: Default::default(),
+                image_attachments: false,
+                intent: Intent::New {
+                    unbound_worker: role.session.is_none() && kind != crate::pick::Kind::Standing,
+                },
+                limit_stops: Vec::new(),
+            };
+            let pick = super::managed_plan::choose(
+                service,
+                store,
+                plan,
+                request,
+                offered,
+                location.cwd.as_path(),
+                Default::default(),
+            )?;
+            pick.apply(&mut role);
+            if role.client != args.client {
+                launch_mode = None;
+            }
+            if role.client == AccountClient::ClaudeCode
+                && launch_mode != Some(false)
+                && (launch_mode == Some(true)
+                    || inherited_managed(&store.lock().expect("store poisoned"), &role)?)
+            {
+                managed_package::prepare(service)?;
+            }
+            Some(pick)
+        } else {
+            select_client(
+                &mut role,
+                args.client,
+                args.model.clone(),
+                args.effort.clone(),
+            );
+            None
+        };
+        let account_id = account_pick
+            .as_ref()
+            .map(|pick| pick.selected.account_id.clone())
+            .or_else(|| args.account_id.clone());
         let task_start = args
             .task
             .as_ref()
@@ -610,8 +712,8 @@ impl Manager {
             location,
             &project,
             LaunchOptions {
-                managed: args.managed,
-                account_id: args.account_id.as_deref(),
+                managed: launch_mode,
+                account_id: account_id.as_deref(),
                 registered_role,
                 prompt: task_prompt
                     .as_deref()
@@ -621,12 +723,19 @@ impl Manager {
                 gated: true,
             },
         )?;
+        if let Some(pick) = account_pick {
+            let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+            pick.pin(service, &account, &mut launch.plan)?;
+            launch.saves_account = false;
+            launch.non_metered = true;
+            launch.account_pick = Some(Arc::new(pick));
+        }
         launch.task_start = task_start;
         launch.approval = Some(
             launch.approval_check(
                 receipt,
                 approval_id,
-                args.account_id.clone(),
+                account_id,
                 registered_role,
                 task_prompt
                     .or_else(|| args.prompt.clone())
@@ -1278,6 +1387,7 @@ impl Manager {
             mut handover,
             move_preferences,
             recovery,
+            account_pick,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -1299,6 +1409,9 @@ impl Manager {
                 && let Some(result) = receipt.check(&*store)?
             {
                 return Ok(result);
+            }
+            if let Some(pick) = &account_pick {
+                pick.recheck(service, &store, None)?;
             }
             if let Some(account) = account.as_ref().filter(|_| gated) {
                 let Some(record) = store.account(&account.account_id).map_err(store_failure)?
@@ -1616,6 +1729,7 @@ impl Manager {
                     account: account.filter(|_| saves_account),
                 }),
                 recovery,
+                account_pick,
             },
         );
         match &receipt {
@@ -2081,6 +2195,7 @@ pub(super) fn plan_role(
         handover: None,
         move_preferences: None,
         recovery: None,
+        account_pick: None,
     })
 }
 

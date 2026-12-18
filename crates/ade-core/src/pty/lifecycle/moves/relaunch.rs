@@ -85,6 +85,12 @@ pub(super) fn move_progress(record: &MoveRecord) -> OperationProgress {
 /// without stopping the source. The hold belongs to the outgoing generation.
 pub(super) struct InputHold(Arc<Running>);
 
+impl InputHold {
+    pub(super) fn new(process: Arc<Running>) -> Self {
+        Self(process)
+    }
+}
+
 impl Drop for InputHold {
     fn drop(&mut self) {
         self.0.writer.release_handover_hold();
@@ -240,6 +246,7 @@ impl Manager {
             stopped_source: false,
             relaunch: Some(launch),
             automatic: None,
+            plan_pick: None,
         }
         .drive_with_hold(hold);
         receipt

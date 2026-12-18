@@ -423,19 +423,26 @@ pub(crate) fn checks(
     if row.account.kind != AccountKind::Subscription {
         return Ok(checks);
     }
-    if let Some(project) = project
-        && store
-            .project(project)?
-            .is_some_and(|row| row.origin == ProjectOrigin::Sandbox)
+    let saved_project = project.map(|id| store.project(id)).transpose()?.flatten();
+    if saved_project
+        .as_ref()
+        .is_some_and(|row| row.origin == ProjectOrigin::Sandbox)
     {
         return Ok(checks);
     }
-    let managed = match project {
-        Some(project) if store.has_managed_account_plan(project)? => Some(project),
+    let managed = match project.filter(|_| {
+        saved_project
+            .as_ref()
+            .is_some_and(|row| row.removed_at.is_none())
+    }) {
+        Some(project) => {
+            let plan = store.effective_account_plan(project)?;
+            (plan.source != crate::store::account_plan::AccountPlanSource::Legacy)
+                .then_some((project, plan))
+        }
         _ => None,
     };
-    if let Some(project) = managed {
-        let saved = store.project_account_plan_in_snapshot(project)?;
+    if let Some((project, saved)) = &managed {
         if let Some(entry) = managed::entry(&saved.plan, &row.account.id) {
             return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
                 .gates
