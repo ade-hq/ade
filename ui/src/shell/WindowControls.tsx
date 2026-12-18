@@ -61,6 +61,49 @@ export function doubleClickHeader(event: MouseEvent) {
   if (event.button === 0 && inDragArea(event.target)) act("toggle-maximize");
 }
 
+/** Milliseconds after activation in which a press is the activating one. */
+const activationGrace = 200;
+
+/**
+ * macOS (ADE-199 fix round 2, B1; platform.md 8): the window takes the first
+ * press while it is inactive, so a move from the header's empty space starts
+ * on that press, as from a system title bar (tauri#4316). Anywhere else that
+ * press only activates the window: it moves no focus and reaches no control.
+ */
+export function guardActivationPress() {
+  let activatedAt = Number.NEGATIVE_INFINITY;
+  let swallowing = false;
+  addEventListener("focus", (event) => {
+    activatedAt = event.timeStamp;
+  });
+  const swallow = (event: Event) => {
+    if (!swallowing) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  addEventListener(
+    "pointerdown",
+    (event) => {
+      const activating =
+        !document.hasFocus() || event.timeStamp - activatedAt < activationGrace;
+      swallowing =
+        activating && event.button === 0 && !inDragArea(event.target);
+      if (swallowing) event.stopPropagation();
+    },
+    { capture: true },
+  );
+  addEventListener("mousedown", swallow, { capture: true });
+  addEventListener("mouseup", swallow, { capture: true });
+  addEventListener(
+    "click",
+    (event) => {
+      swallow(event);
+      swallowing = false;
+    },
+    { capture: true },
+  );
+}
+
 function Glyph(props: { children: JSX.Element }) {
   return (
     <svg
