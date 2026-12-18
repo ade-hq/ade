@@ -503,16 +503,15 @@ impl Manager {
         {
             return Ok(wait("transition_in_progress", None, false));
         }
+        let location = {
+            let db = store.lock().expect("store poisoned");
+            role_location(service, &db, &project.id, &role_cwd(row))?
+        };
         let mut launch = match plan_role(
             service,
             role.clone(),
             row.clone(),
-            role_location(
-                service,
-                &store.lock().expect("store poisoned"),
-                &project.id,
-                &role_cwd(row),
-            )?,
+            location,
             project,
             LaunchOptions {
                 // The resume keeps the previous generation's mode.
