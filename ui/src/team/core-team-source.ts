@@ -182,6 +182,19 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     });
   }
 
+  /** The first connection other than `old` that offers tasks. */
+  function clientAfter(old: CoreClient | undefined): Promise<CoreClient> {
+    return new Promise((resolve) => {
+      createRoot((dispose) => {
+        createEffect(core.currentClient, (client) => {
+          if (!client || client === old || !offersTasks(client)) return;
+          queueMicrotask(dispose);
+          resolve(client);
+        });
+      });
+    });
+  }
+
   function feedOf(projectId: string): Feed {
     let feed = feeds.get(projectId);
     if (!feed) {
@@ -876,22 +889,35 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         };
       },
       async find(key) {
-        if (feed.byKey.has(key)) return true;
-        const client = untrack(core.currentClient);
-        if (!client || !offersTasks(client)) return false;
-        try {
-          const { task } = await client.request("task.get", {
-            task: { project_id: projectId, key },
-          });
-          if (task.project_id !== projectId) return false;
-          // A row that came while it was read is newer.
-          if (!feed.byId.has(task.id)) {
-            remember(feed, task);
-            emit(feed, { kind: "task", task: row(feed, task) });
+        let client = untrack(core.currentClient);
+        if (client && !offersTasks(client)) return false;
+        for (;;) {
+          if (feed.byKey.has(key)) return true;
+          client ??= await clientAfter(undefined);
+          try {
+            const { task } = await client.request("task.get", {
+              task: { project_id: projectId, key },
+            });
+            if (task.project_id !== projectId) return false;
+            // A row that came while it was read is newer.
+            if (!feed.byId.has(task.id)) {
+              remember(feed, task);
+              emit(feed, { kind: "task", task: row(feed, task) });
+            }
+            return true;
+          } catch (error) {
+            // Only the core's word makes the task missing (review B21).
+            if (error instanceof CoreError) {
+              if (
+                error.code === "not_found" &&
+                error.payload.details.kind === "task"
+              )
+                return false;
+              throw error;
+            }
+            // The connection dropped: read it again on the next one.
+            client = await clientAfter(client);
           }
-          return true;
-        } catch {
-          return false;
         }
       },
       open(key, message) {

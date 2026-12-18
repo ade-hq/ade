@@ -111,8 +111,9 @@ export interface TeamSession {
    */
   openTask(taskId: string, message?: string): void;
   /**
-   * A task the team does not hold yet, read by key: true once it does. The
-   * demo holds every task it has.
+   * A task the team does not hold yet, read by key: true once it does,
+   * false when the core has no such task; rejects when the core refused
+   * the read. The demo holds every task it has.
    */
   findTask(taskId: string): Promise<boolean>;
   /** A report's text, to read on tap; null when it is not kept. */

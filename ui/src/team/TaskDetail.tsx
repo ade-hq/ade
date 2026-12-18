@@ -687,7 +687,9 @@ function TaskBody(props: {
 /**
  * A task the team does not hold. A search finds tasks older than the board's
  * window, so its row is read by key before the view says it is gone
- * (review B19).
+ * (review B19). Only the core's answer that it has no such task says so; a
+ * read the connection drops goes on over the next one, and a read the core
+ * refused can be asked again (review B21).
  */
 function TaskLookup(props: {
   session: TeamSession;
@@ -695,26 +697,52 @@ function TaskLookup(props: {
   backLabel: string;
   onBack: () => void;
 }) {
-  const [missing, setMissing] = createSignal<string | null>(null);
+  const [lookup, setLookup] = createSignal<{
+    id: string;
+    state: "looking" | "missing" | "failed";
+  }>();
+  const [tries, setTries] = createSignal(0);
+  let asked: string | undefined;
   createEffect(
     // A core-backed team asks once this connection's rows are read.
-    () => [props.taskId, props.session.team.ready !== false] as const,
+    () => [props.taskId, props.session.team.ready !== false, tries()] as const,
     ([id, ready]) => {
-      if (!ready) return;
+      if (!ready || asked === id) return;
+      asked = id;
+      setLookup({ id, state: "looking" });
       props.session.findTask(id).then(
         (found) => {
-          if (!found) setMissing(id);
+          if (!found) setLookup({ id, state: "missing" });
         },
-        () => setMissing(id),
+        () => setLookup({ id, state: "failed" }),
       );
     },
   );
+  const state = () => {
+    const now = lookup();
+    return now?.id === props.taskId ? now.state : "looking";
+  };
   return (
     <div class="team-view">
       <TeamBack label={props.backLabel} onBack={props.onBack} />
       <p class="muted" tabindex="-1" data-view-title>
-        {missing() === props.taskId ? text.missing : text.cards.loading}
+        {state() === "missing"
+          ? text.missing
+          : state() === "failed"
+            ? text.taskLoadFailed
+            : text.cards.loading}
       </p>
+      <Show when={state() === "failed"}>
+        <button
+          type="button"
+          onClick={() => {
+            asked = undefined;
+            setTries((count) => count + 1);
+          }}
+        >
+          {text.retry}
+        </button>
+      </Show>
     </div>
   );
 }

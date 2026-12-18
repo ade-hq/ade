@@ -1,7 +1,7 @@
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, test } from "vitest";
 import { CoreNotReady, type CoreSource } from "../data/core-source";
-import type { CoreClient } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import { CoreHarness, type Request } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
 import type {
@@ -188,12 +188,16 @@ class FakeCore {
         return;
       }
       if (request.op === "task.get" && !this.detailOf(request)) {
+        // As the core says it to the owner (ipc/mod.rs `not_found`).
+        const { task } = request.args as {
+          task: { task_id?: string; key?: string };
+        };
         this.harness.refuse(request, {
-          code: "task_not_found",
-          message: "no such task",
+          code: "not_found",
+          message: "No such entity",
           retryable: false,
-          admitted: true,
-          details: {},
+          admitted: false,
+          details: { kind: "task", id: task.task_id ?? task.key ?? "" },
         });
         return;
       }
@@ -672,5 +676,60 @@ describe("the core-backed team source", () => {
     const asked = core.sent("task.get").length;
     expect(await link.find("ALPHA-1")).toBe(true);
     expect(core.sent("task.get")).toHaveLength(asked);
+  });
+
+  test("a by-key read the connection drops goes on over the next one (review B21)", async () => {
+    const old = summary("t9", "ALPHA-9", { state: "closed" });
+    const first = new FakeCore();
+    first.tasks = [summary("t1", "ALPHA-1")];
+    first.details.set("t9", detail(old));
+    const { link, changes, connect } = await follow(first);
+
+    first.holding.add("task.get");
+    let answer: boolean | "refused" | undefined;
+    const asked = link.find("ALPHA-9").then(
+      (found) => (answer = found),
+      () => (answer = "refused"),
+    );
+    await tick();
+    expect(first.held).toHaveLength(1);
+    first.harness.disconnect();
+    await tick();
+    // Neither missing nor failed: the read waits for the next connection.
+    expect(answer).toBeUndefined();
+
+    const second = new FakeCore();
+    second.tasks = [summary("t1", "ALPHA-1")];
+    second.details.set("t9", detail(old));
+    await connect(second);
+    await asked;
+    expect(answer).toBe(true);
+    expect(last(changes, "ALPHA-9")?.title).toBe("ALPHA-9");
+    expect(second.sent("task.get").map((request) => request.args)).toEqual([
+      { task: { project_id: projectId, key: "ALPHA-9" } },
+    ]);
+  });
+
+  test("only the core's not_found makes a found task missing (review B21)", async () => {
+    const core = new FakeCore();
+    core.tasks = [summary("t1", "ALPHA-1")];
+    const { link } = await follow(core);
+    expect(await link.find("ALPHA-404")).toBe(false);
+
+    // Any other refusal on a live connection is a failed read, for the
+    // view to offer again.
+    core.holding.add("task.get");
+    const refused = link.find("ALPHA-9");
+    await tick();
+    const [request] = core.held.splice(0);
+    if (!request) throw new Error("no task.get asked");
+    core.harness.refuse(request, {
+      code: "internal",
+      message: "The operation could not be completed",
+      retryable: false,
+      admitted: false,
+      details: { incident: "01a254bc-f780-7001-8001-0000000000e1" },
+    });
+    await expect(refused).rejects.toBeInstanceOf(CoreError);
   });
 });
