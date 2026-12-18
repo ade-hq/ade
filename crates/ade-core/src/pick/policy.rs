@@ -246,7 +246,8 @@ impl From<StoreError> for PolicyError {
 }
 
 /// The policy's hash paired with the engine that reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Revision {
     pub policy: String,
     pub engine: u32,
@@ -466,4 +467,54 @@ fn diagnostic(mut error: &ValidationError<'_, '_>) -> PolicyError {
         _ => "invalid_value",
     };
     PolicyError::new(decoder::failed_field(error), reason)
+}
+
+/// The editor can repair an invalid file only with the digest of the bytes it saw.
+pub(crate) fn for_edit(
+    config: &Path,
+    store: &Store,
+) -> io::Result<Result<ActivePolicy, (PolicyError, Revision)>> {
+    use sha2::{Digest, Sha256};
+
+    let mut file = match std::fs::File::open(config.join(POLICY_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Ok(ActivePolicy::release()));
+        }
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_POLICY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    match ActivePolicy::parse(&bytes).and_then(|policy| {
+        policy.resolve(store)?;
+        Ok(policy)
+    }) {
+        Ok(policy) => Ok(Ok(policy)),
+        Err(error) => {
+            let mut hash = Sha256::new();
+            hash.update(&bytes);
+            // Only an oversized file can have unread bytes here.
+            let mut buffer = [0; 8192];
+            loop {
+                let len = file.read(&mut buffer)?;
+                if len == 0 {
+                    break;
+                }
+                hash.update(&buffer[..len]);
+            }
+            Ok(Err((
+                error,
+                Revision {
+                    policy: hash
+                        .finalize()
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect(),
+                    engine: ENGINE_VERSION,
+                },
+            )))
+        }
+    }
 }

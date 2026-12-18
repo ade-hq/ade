@@ -7,6 +7,9 @@ use super::{Args, Client, Command, Failure, output, roles, terminals, worktrees}
 pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitCode, Failure> {
     let project = project(client, args.project.as_deref()).await?;
     match args.command {
+        Command::Pick(ref command) => {
+            return command.execute(client, project.as_deref(), &args).await;
+        }
         Command::Settings(ref command) => {
             return command.execute(client, project.as_deref(), args.json).await;
         }
@@ -201,6 +204,7 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         | Command::Mail(_)
         | Command::Events(_)
         | Command::Reviews(_)
+        | Command::Pick(_)
         | Command::Settings(_)
         | Command::Merge(_) => {
             unreachable!("handled before the read commands")

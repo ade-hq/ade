@@ -5,6 +5,7 @@ mod input;
 mod launch_state;
 mod lifecycle;
 pub(crate) use lifecycle::RecoveryAttempt;
+pub(crate) use lifecycle::terminal_environment;
 mod managed;
 pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};

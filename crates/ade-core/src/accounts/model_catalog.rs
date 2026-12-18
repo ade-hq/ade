@@ -199,6 +199,65 @@ impl Catalogue {
 }
 
 impl Service {
+    /// The offline adapter evidence permitted for a recorded pick exception.
+    pub(crate) fn supports_pick_tuple(
+        &self,
+        store: &crate::store::Store,
+        tuple: &crate::pick::Tuple,
+    ) -> Result<bool, crate::store::StoreError> {
+        let client = tuple.client;
+        let adapter = client.definition();
+        let effort = tuple.effective();
+        if !adapter.launch_available
+            || effort
+                .is_some_and(|level| !adapter.capabilities.effort_options.contains(&level.name()))
+        {
+            return Ok(false);
+        }
+        if client == AccountClient::Antigravity && tuple.effort.is_some() {
+            return Ok(false);
+        }
+        let release = crate::pick::ActivePolicy::release();
+        let known_to_release = release.kinds.values().flatten().any(|row| {
+            row.client == client
+                && row.model == tuple.model
+                && (effort.is_some() || row.effort.is_none())
+        });
+        if known_to_release {
+            return Ok(true);
+        }
+        if client == AccountClient::ClaudeCode
+            && effort.is_some()
+            && builtin_claude()
+                .rows
+                .iter()
+                .any(|row| row.id == tuple.model)
+        {
+            return Ok(true);
+        }
+        for row in store
+            .accounts()?
+            .into_iter()
+            .filter(|row| row.account.client == client)
+        {
+            let (_, catalogue) = self.model_catalog_local(&row);
+            if catalogue.snapshot.is_some_and(|snapshot| {
+                snapshot.rows.iter().any(|model| {
+                    model.id == tuple.model
+                        && match &model.efforts {
+                            Some(efforts) => effort.is_some_and(|level| {
+                                efforts.iter().any(|entry| entry == level.name())
+                            }),
+                            None => true,
+                        }
+                })
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn read_model_catalog(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
         let Some(row) = self.model_catalog_account(args)? else {
             return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));

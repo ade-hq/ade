@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 25;
+pub(super) const SCHEMA_VERSION: u64 = 26;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -290,6 +290,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v23(&transaction)?;
     install_v24(&transaction)?;
     install_v25(&transaction)?;
+    install_v26(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -392,6 +393,7 @@ fn migrate_transaction(
         22 => install_v23(&transaction)?,
         23 => install_v24(&transaction)?,
         24 => install_v25(&transaction)?,
+        25 => install_v26(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -579,6 +581,11 @@ fn install_v24(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v25(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v25.sql"))?;
+    Ok(())
+}
+
+fn install_v26(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v26.sql"))?;
     Ok(())
 }
 
@@ -1002,8 +1009,16 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(25));
-        let backup = PathBuf::from(store.status().unwrap().last_backup.unwrap());
+        assert_eq!(store.status().unwrap().schema_version, Some(26));
+        let backup: String = store
+            .connection
+            .query_row(
+                "SELECT path FROM backups WHERE from_version = 24 AND to_version = 25",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let backup = state.join(BACKUPS).join(backup);
         assert!(matches!(
             verify_backup(&backup, Some(24)).unwrap(),
             Verdict::Valid

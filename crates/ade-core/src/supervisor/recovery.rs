@@ -80,7 +80,11 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     for operation in store.operations_for_recovery()? {
         if operation.finished.is_none() {
             let id = operation.request.op_id;
-            settle_remaining_operation(&mut store, operation)?;
+            if operation.request.op == "pick.policy.replace" {
+                crate::ipc::recover_policy(service, &mut store, operation)?;
+            } else {
+                settle_remaining_operation(&mut store, operation)?;
+            }
             if let OperationLookup::Found(record) = store.operation(id, now())?
                 && record.finished.is_some()
                 && let Some(operation) = operation_view(*record)

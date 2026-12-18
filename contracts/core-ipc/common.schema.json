@@ -80,7 +80,7 @@
         "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_dirty", "worktree_has_ignored",
         "worktree_has_holders", "worktree_has_survivors", "branch_not_merged_or_pushed", "branch_not_merged", "external_needs_confirm",
         "git_failed", "terminal_not_running", "terminal_running", "generation_mismatch", "stream_not_found", "stream_view_only",
-        "cwd_invalid", "shell_not_found", "spawn_failed", "input_busy", "pty_io", "pairing_code_invalid"
+        "cwd_invalid", "shell_not_found", "spawn_failed", "input_busy", "pty_io", "pairing_code_invalid", "invalid_pick_policy", "hold_last_room"
       ]
     },
     "Error": {

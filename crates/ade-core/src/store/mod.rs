@@ -24,6 +24,7 @@ mod entities;
 mod handovers;
 mod moves;
 mod operations;
+mod pick;
 mod project_run;
 mod recovery;
 mod restoration;
@@ -430,6 +431,11 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    SetPickHold(&'a crate::wire::pick::HoldRecord, Millis),
+    LiftPickHold(&'a crate::wire::pick::HoldRecord, Millis),
+    PutPickException(&'a crate::wire::pick::ExceptionRecord),
+    AppendPickDecision(&'a crate::wire::pick::DecisionRecord),
+    AppendPickOutcome(&'a crate::wire::pick::OutcomeEvent),
     PutRunBinding(&'a str, Option<&'a crate::project_run::Binding>),
     PutProjectRun(&'a crate::project_run::Run),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).

@@ -25,6 +25,8 @@ const SCHEMAS: &[&str] = &[
     include_str!("../../../../contracts/core-ipc/lan.schema.json"),
     include_str!("../../../../contracts/core-ipc/local_models.schema.json"),
     include_str!("../../../../contracts/core-ipc/meetings.schema.json"),
+    include_str!("../../../../contracts/core-ipc/pick.schema.json"),
+    include_str!("../../../../contracts/core-ipc/pick-policy.schema.json"),
     include_str!("../../../../contracts/core-ipc/projects.schema.json"),
     include_str!("../../../../contracts/core-ipc/remote.schema.json"),
     include_str!("../../../../contracts/core-ipc/session.schema.json"),
@@ -37,10 +39,26 @@ const SCHEMAS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     BadFrame,
-    UnknownOp { id: u32, op: String },
-    InvalidArgument { id: u32, pointer: String },
-    TerminalControlCharacters { id: u32 },
-    Internal { id: u32, incident: Uuid },
+    UnknownOp {
+        id: u32,
+        op: String,
+    },
+    InvalidArgument {
+        id: u32,
+        pointer: String,
+    },
+    TerminalControlCharacters {
+        id: u32,
+    },
+    InvalidPickPolicy {
+        id: u32,
+        pointer: String,
+        reason: &'static str,
+    },
+    Internal {
+        id: u32,
+        incident: Uuid,
+    },
 }
 
 impl DecodeError {
@@ -60,6 +78,19 @@ impl DecodeError {
                 ErrorCode::InvalidArgument,
                 "Invalid request argument".into(),
                 JsonObject::from_iter([("pointer".into(), pointer.into())]),
+            ),
+            Self::InvalidPickPolicy {
+                id,
+                pointer,
+                reason,
+            } => (
+                id,
+                ErrorCode::InvalidPickPolicy,
+                "The pick policy is invalid".into(),
+                JsonObject::from_iter([
+                    ("pointer".into(), pointer.into()),
+                    ("reason".into(), reason.into()),
+                ]),
             ),
             Self::TerminalControlCharacters { id } => (
                 id,

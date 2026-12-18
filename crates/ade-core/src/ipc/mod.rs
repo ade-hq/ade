@@ -5,6 +5,7 @@ compile_error!("test-loopback cannot be enabled in a release build");
 
 pub(crate) mod control;
 mod dispatch;
+pub(crate) use dispatch::recover_policy;
 mod local;
 pub(crate) mod receipts;
 pub(crate) mod websocket;
@@ -912,9 +913,9 @@ pub(crate) async fn connection(
             }
             value = carrier.receive(service.limits.max_frame_bytes) => value,
         };
-        let message = match received {
+        let (message, raw) = match received {
             Receive::Text(text) => match parse(&text) {
-                Ok(message) => message,
+                Ok(message) => (message, text),
                 Err(fault) => {
                     service.hub.close(id, fault);
                     continue;
@@ -953,13 +954,14 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
-                let call = match service.decode_call(message, features, sandbox) {
+                let mut call = match service.decode_call(message, features, sandbox) {
                     Ok(call) => call,
                     Err(fault) => {
                         service.hub.close(id, fault);
                         continue;
                     }
                 };
+                call.validate_raw_pick_policy(&raw);
                 match service.hub.begin_request(id, call.id) {
                     RequestSlot::Tracked if call.may_wait_on_platform() => {
                         // Independent repository turns share the connection's in-flight limit.

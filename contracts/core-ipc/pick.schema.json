@@ -1,0 +1,687 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/pick.schema.json",
+  "title": "ADE core IPC v1: pick policy, holds, exceptions and decision history",
+  "$defs": {
+    "revision": {
+      "type": "object",
+      "required": ["policy","engine"],
+      "properties": {
+        "policy": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "engine": {"type":"integer","minimum":1,"maximum":4294967295}
+      },
+      "additionalProperties": false
+    },
+    "tuple": {
+      "type": "object",
+      "required": ["client","model","effort"],
+      "properties": {
+        "client": {"$ref":"pick-policy.schema.json#/$defs/client"},
+        "model": {"$ref":"pick-policy.schema.json#/$defs/model"},
+        "effort": {
+          "anyOf": [
+            {"$ref":"pick-policy.schema.json#/$defs/effort"},
+            {"type":"null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "hold": {
+      "type": "object",
+      "required": ["hold_id","account_id","issuer","why","issued_at","until"],
+      "properties": {
+        "hold_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "account_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "issuer": {"$ref":"common.schema.json#/$defs/TaskActor"},
+        "why": {"type":"string","minLength":1,"maxLength":1024},
+        "issued_at": {"type":"string","format":"date-time","maxLength":64},
+        "until": {"type":"string","format":"date-time","maxLength":64},
+        "lifted": {
+          "type": "object",
+          "required": ["by","at"],
+          "properties": {
+            "by": {
+              "$ref": "common.schema.json#/$defs/TaskActor"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time",
+              "maxLength": 64
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy_get_result": {
+      "type": "object",
+      "required": ["policy","revision"],
+      "properties": {
+        "policy": {"$ref":"pick-policy.schema.json#/$defs/policy"},
+        "revision": {"$ref":"#/$defs/revision"}
+      },
+      "additionalProperties": false
+    },
+    "policy_replace_result": {
+      "type": "object",
+      "required": ["revision"],
+      "properties": {"revision":{"$ref":"#/$defs/revision"}},
+      "additionalProperties": false
+    },
+    "hold_list_result": {
+      "type": "object",
+      "required": ["holds"],
+      "properties": {"holds":{"type":"array","items":{"$ref":"#/$defs/hold"}}},
+      "additionalProperties": false
+    },
+    "hold_write_result": {
+      "type": "object",
+      "required": ["hold"],
+      "properties": {"hold":{"$ref":"#/$defs/hold"}},
+      "additionalProperties": false
+    },
+    "exception_record_result": {
+      "type": "object",
+      "required": ["exception_id"],
+      "properties": {"exception_id":{"$ref":"common.schema.json#/$defs/Uuid7"}},
+      "additionalProperties": false
+    },
+    "history_result": {
+      "type": "object",
+      "required": ["entries","next"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["seq","kind","record"],
+                "properties": {
+                  "seq": {"type":"integer","minimum":1,"maximum":9007199254740991},
+                  "kind": {"enum":["decision"]},
+                  "record": {"$ref":"#/$defs/decision"}
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["seq","kind","record"],
+                "properties": {
+                  "seq": {"type":"integer","minimum":1,"maximum":9007199254740991},
+                  "kind": {"enum":["outcome"]},
+                  "record": {"$ref":"#/$defs/outcome"}
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "next": {
+          "anyOf": [
+            {"type":"integer","minimum":1,"maximum":9007199254740991},
+            {"type":"null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {"const":"pick.policy.get"},
+        "args": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "policy_replace_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {"const":"pick.policy.replace"},
+        "args": {
+          "type": "object",
+          "required": ["policy","expected_revision"],
+          "properties": {
+            "policy": {"type":"object"},
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            }
+          },
+          "additionalProperties": false
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "hold_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {"const":"pick.hold.list"},
+        "args": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "hold_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {"const":"pick.hold.set"},
+        "args": {
+          "type": "object",
+          "required": ["project_id","account_id","until","why"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "account_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "until": {
+              "type": "string",
+              "format": "date-time",
+              "maxLength": 64
+            },
+            "why": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "confirm_impact": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "hold_lift_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {"const":"pick.hold.lift"},
+        "args": {
+          "type": "object",
+          "required": ["project_id","account_id","hold_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "account_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "hold_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "exception_record_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {"const":"pick.exception.record"},
+        "args": {
+          "type": "object",
+          "required": [
+            "project_id",
+            "start_op_id",
+            "tuple",
+            "owner_words",
+            "said_at"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "start_op_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "tuple": {
+              "$ref": "#/$defs/tuple"
+            },
+            "owner_words": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "said_at": {
+              "type": "string",
+              "format": "date-time",
+              "maxLength": 64
+            }
+          },
+          "additionalProperties": false
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "history_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {"const":"pick.history"},
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "role_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "task_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "candidate": {
+      "type": "object",
+      "required": [
+        "kind",
+        "tuple",
+        "tier",
+        "effort",
+        "launch_effort",
+        "account_id",
+        "pool",
+        "session",
+        "blockers",
+        "windows",
+        "read_at",
+        "gates",
+        "pace",
+        "reserve"
+      ],
+      "properties": {
+        "kind": {"$ref":"pick-policy.schema.json#/$defs/kind"},
+        "tuple": {"$ref":"#/$defs/tuple"},
+        "tier": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+        "effort": {
+          "anyOf": [
+            {"$ref":"pick-policy.schema.json#/$defs/effort"},
+            {"type":"null"}
+          ]
+        },
+        "launch_effort": {
+          "anyOf": [
+            {"$ref":"pick-policy.schema.json#/$defs/effort"},
+            {"type":"null"}
+          ]
+        },
+        "account_id": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/Uuid7"},
+            {"type":"null"}
+          ]
+        },
+        "pool": {"anyOf":[{"enum":["primary","overflow"]},{"type":"null"}]},
+        "session": {"enum":["new","resume","move"]},
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["reason","lifts"],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "lifts": {
+                "anyOf": [
+                  {"enum":["unknown","never"]},
+                  {
+                    "type": "object",
+                    "required": ["at"],
+                    "properties": {"at":{"type":"integer"}},
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name","used_percent","resets_at"],
+            "properties": {
+              "name": {"type":"string"},
+              "used_percent": {
+                "anyOf": [
+                  {"type":"number"},
+                  {"type":"null"}
+                ]
+              },
+              "resets_at": {
+                "anyOf": [
+                  {"type":"integer"},
+                  {"type":"null"}
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "read_at": {
+          "anyOf": [
+            {"type":"string","format":"date-time"},
+            {"type":"null"}
+          ]
+        },
+        "gates": {
+          "type": "array",
+          "items": {"$ref":"common.schema.json#/$defs/AccountPlanGate"}
+        },
+        "pace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "account_id",
+              "window",
+              "percent_per_hour",
+              "stops_at"
+            ],
+            "properties": {
+              "account_id": {
+                "$ref": "common.schema.json#/$defs/Uuid7"
+              },
+              "window": {"type":"string"},
+              "percent_per_hour": {
+                "type": "number"
+              },
+              "stops_at": {"type":"integer"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "reserve": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["pace","next_account_id","next_reset_at"],
+              "properties": {
+                "pace": {
+                  "type": "object",
+                  "required": ["account_id","window","percent_per_hour","stops_at"],
+                  "properties": {
+                    "account_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+                    "window": {"type":"string"},
+                    "percent_per_hour": {"type":"number"},
+                    "stops_at": {"type":"integer"}
+                  },
+                  "additionalProperties": false
+                },
+                "next_account_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+                "next_reset_at": {"type":"integer"}
+              },
+              "additionalProperties": false
+            },
+            {"type":"null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "selection": {
+      "type": "object",
+      "required": ["tuple","tier","launch_effort","account_id","pool","session"],
+      "properties": {
+        "tuple": {"$ref":"#/$defs/tuple"},
+        "tier": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+        "launch_effort": {
+          "anyOf": [
+            {"$ref":"pick-policy.schema.json#/$defs/effort"},
+            {"type":"null"}
+          ]
+        },
+        "account_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "pool": {"enum":["primary","overflow"]},
+        "session": {"enum":["new","resume","move"]}
+      },
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "required": [
+        "decision_id",
+        "at",
+        "op_id",
+        "actor",
+        "project_id",
+        "worktree_id",
+        "role_id",
+        "task_id",
+        "subject",
+        "intent",
+        "assignment",
+        "parent_id",
+        "requested_kind",
+        "effective_kind",
+        "risk",
+        "needs",
+        "policy",
+        "hold_revision",
+        "plan_revision",
+        "journal_revision",
+        "exception_id",
+        "result",
+        "considered",
+        "excluded_makers"
+      ],
+      "properties": {
+        "decision_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "at": {"type":"string","format":"date-time"},
+        "op_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "actor": {"$ref":"common.schema.json#/$defs/TaskActor"},
+        "project_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "worktree_id": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/Uuid7"},
+            {"type":"null"}
+          ]
+        },
+        "role_id": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/Uuid7"},
+            {"type":"null"}
+          ]
+        },
+        "task_id": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/Uuid7"},
+            {"type":"null"}
+          ]
+        },
+        "subject": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/TaskSubjectRef"},
+            {"type":"null"}
+          ]
+        },
+        "intent": {"enum":["new","override","continue","retry"]},
+        "assignment": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["method"],
+              "properties": {"method":{"enum":["rule"]}},
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["method","reason"],
+              "properties": {
+                "method": {"enum":["hand"]},
+                "reason": {
+                  "enum": [
+                    "explicit_request",
+                    "resume_binding",
+                    "owner_preference",
+                    "operator_preference",
+                    "corrected_input"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "parent_id": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/Uuid7"},
+            {"type":"null"}
+          ]
+        },
+        "requested_kind": {
+          "anyOf": [
+            {"$ref":"pick-policy.schema.json#/$defs/kind"},
+            {"type":"null"}
+          ]
+        },
+        "effective_kind": {
+          "anyOf": [
+            {"$ref":"pick-policy.schema.json#/$defs/kind"},
+            {"type":"null"}
+          ]
+        },
+        "risk": {
+          "anyOf": [
+            {"$ref":"pick-policy.schema.json#/$defs/risk"},
+            {"type":"null"}
+          ]
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "shell",
+              "outside_worktree",
+              "web",
+              "vision",
+              "isolation",
+              "resume"
+            ]
+          }
+        },
+        "policy": {"$ref":"#/$defs/revision"},
+        "hold_revision": {"type":"integer","minimum":0},
+        "plan_revision": {"type":"integer"},
+        "journal_revision": {"anyOf":[{"type":"integer"},{"type":"null"}]},
+        "exception_id": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/Uuid7"},
+            {"type":"null"}
+          ]
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["kind","selection"],
+              "properties": {"kind":{"enum":["selected"]},"selection":{"$ref":"#/$defs/selection"}},
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["kind","code","retry_at"],
+              "properties": {
+                "kind": {"enum":["refused"]},
+                "code": {"type":"string","pattern":"^[a-z][a-z0-9_]*$"},
+                "retry_at": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}]}
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "considered": {"type":"array","items":{"$ref":"#/$defs/candidate"}},
+        "excluded_makers": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/TaskVendor"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "outcome": {
+      "type": "object",
+      "required": ["decision_id","at","state","generation","assignment_id","reason"],
+      "properties": {
+        "decision_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "at": {"type":"string","format":"date-time"},
+        "state": {
+          "enum": [
+            "admitted",
+            "spawned",
+            "verified",
+            "refused",
+            "failed",
+            "interrupted"
+          ]
+        },
+        "generation": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+        "assignment_id": {
+          "anyOf": [
+            {"$ref":"common.schema.json#/$defs/Uuid7"},
+            {"type":"null"}
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {"type":"string","pattern":"^[a-z][a-z0-9_]*$"},
+            {"type":"null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

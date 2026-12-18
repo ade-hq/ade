@@ -57,12 +57,11 @@ values, with the task's review purpose always determining a review.
 
 ### Policy, holds and exceptions operations
 
-See [Control §4.5](control.md#45-planned-native-pick-grants). The local owner has all operations
-in this table once R5a ships.
+See [Control §4.3](control.md#43-the-sets) for the operation matrix. The local owner has all operations in this table.
 A PM role or an authorized named session with the PM set has the grants shown in the PM column
-for its own project (scope P). Other non-owner sets and outside callers have no grant here.
+for its own project (scope P). Other project roles can read decision history under the grants below.
 Policy and hold writes and exception recording use `op_id` and return a stored receipt for
-an identical resend.
+an identical resend. A replacement sends a revision object with the policy digest and engine version.
 
 | Operation | Arguments and result | PM grant |
 | --- | --- | --- |
@@ -74,15 +73,16 @@ an identical resend.
 | `pick.exception.record` | `{project_id, start_op_id, tuple, owner_words, said_at}`. Record the owner's exact dated authorization for this named start and supported tuple. Return its ID. | P. The PM records the owner's authorization. |
 
 The CLI exposes these as `ade pick policy get|replace`, `ade pick hold list|set|lift`
-and `ade pick exception record` with the same grants. The owner editor uses the same
-operations. Keep holds in the store so policy replacement preserves them. Holds affect
+and `ade pick exception record` with the same grants. The owner editor uses the same operations. The CLI also exposes
+`ade pick history` with optional task, role, cursor and page size filters. Keep holds in the store so policy replacement preserves them. Holds affect
 all projects using the account and expire at `until`. Before setting one, evaluate whether
 it removes the last usable subscription in any affected primary plan. Return
 `hold_last_room` with an impact confirmation for the same account, expiry and affected
 plan revisions. Show affected plans and give the owner or the authorized PM an explicit
 confirm action. The PM sees its own affected project and a count outside scope. Confirm
 rechecks the impact before applying the hold. Unknown quota and paid paths supply no
-subscription room for this check.
+subscription room for this check. A confirmation is a digest of the impact at admission.
+The error supplies it as `confirm_impact`, with `plans` and `outside_scope_count`.
 
 An exception can name any adapter-supported tuple, including one outside the kind table.
 For its named start, the exception permits an unlisted tuple and lifts `allow_fable: false`

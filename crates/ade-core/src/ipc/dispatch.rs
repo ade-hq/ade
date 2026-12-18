@@ -1,5 +1,8 @@
 //! Request handling after the wire decoder has established the request shape.
 
+mod pick_calls;
+pub(crate) use pick_calls::recover_policy;
+
 mod codex_setup;
 mod settings_calls;
 mod task_calls;
@@ -113,6 +116,18 @@ struct ReplyEffects {
 }
 
 impl Call {
+    pub(super) fn validate_raw_pick_policy(&mut self, frame: &str) {
+        if matches!(self.decoded, Ok(Request::PickPolicyReplace(_)))
+            && let Err((pointer, reason)) = pick_calls::check_raw_policy(frame)
+        {
+            self.decoded = Err(DecodeError::InvalidPickPolicy {
+                id: self.id,
+                pointer,
+                reason,
+            });
+        }
+    }
+
     pub(super) fn may_wait_on_platform(&self) -> bool {
         matches!(
             self.decoded,
@@ -149,6 +164,10 @@ impl Call {
                 | Request::SettingsGet(_)
                 | Request::SettingsSet(_)
                 | Request::SettingsReset(_)
+                | Request::PickPolicyGet(_)
+                | Request::PickPolicyReplace(_)
+                | Request::PickHoldSet(_)
+                | Request::PickExceptionRecord(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
@@ -813,6 +832,23 @@ impl Service {
             Request::CoreSetProjectsRoot(call) => object(self.set_projects_root(&call.args.path)?),
             Request::CoreSetFolderTrust(call) => {
                 object(self.set_folder_trust(call.args.skip_folder_trust)?)
+            }
+            Request::PickPolicyGet(_)
+            | Request::PickPolicyReplace(_)
+            | Request::PickHoldList(_)
+            | Request::PickHoldSet(_)
+            | Request::PickHoldLift(_)
+            | Request::PickExceptionRecord(_)
+            | Request::PickHistory(_) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let result = pick_calls::dispatch(
+                    self,
+                    &mut store.lock().expect("store poisoned"),
+                    caller,
+                    request,
+                    receipt.as_ref(),
+                );
+                self.trace_control_refusal(principal, op, result)?
             }
             Request::SettingsList(_) => object(json!({"settings": &*crate::settings::REGISTRY})),
             Request::SettingsGet(call) => self.setting(

@@ -310,6 +310,11 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::SetPickHold(hold, until) => super::pick::set_hold(connection, hold, *until)?,
+            Change::LiftPickHold(hold, at) => super::pick::lift_hold(connection, hold, *at)?,
+            Change::PutPickException(record) => super::pick::record_exception(connection, record)?,
+            Change::AppendPickDecision(record) => super::pick::record_decision(connection, record)?,
+            Change::AppendPickOutcome(event) => super::pick::record_outcome(connection, event)?,
             Change::PutRunBinding(project, binding) => {
                 super::project_run::binding(connection, project, *binding)?
             }

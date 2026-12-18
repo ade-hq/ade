@@ -55,6 +55,19 @@ const TABLE: &[Row] = &[
         cells: b"PPPPPPa",
     },
     Row {
+        ops: &[
+            "pick.hold.list",
+            "pick.hold.set",
+            "pick.hold.lift",
+            "pick.exception.record",
+        ],
+        cells: b"P------",
+    },
+    Row {
+        ops: &["pick.history"],
+        cells: b"PPPPPP-",
+    },
+    Row {
         ops: &["role.recovery.history"],
         cells: b"--P---a",
     },
@@ -703,6 +716,11 @@ pub(in crate::ipc) fn scope(
             op == "task.reopen",
         )?,
         Request::ProjectCi(_)
+        | Request::PickHoldList(_)
+        | Request::PickHoldSet(_)
+        | Request::PickHoldLift(_)
+        | Request::PickExceptionRecord(_)
+        | Request::PickHistory(_)
         | Request::ProjectRunShow(_)
         | Request::ProjectRunSet(_)
         | Request::ProjectRunClear(_)
@@ -1067,6 +1085,11 @@ pub(in crate::ipc) fn context(
                     | "usage.limits"
                     | "usage.spend"
                     | "usage.models"
+                    | "pick.hold.list"
+                    | "pick.hold.set"
+                    | "pick.hold.lift"
+                    | "pick.exception.record"
+                    | "pick.history"
                     | "dialogue.read"
                     | "agent.start"
                     | "agent.stop"

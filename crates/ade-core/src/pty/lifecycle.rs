@@ -2257,7 +2257,7 @@ fn launch_spec(
     ))
 }
 
-fn terminal_environment(service: &Service) -> Result<Environment> {
+pub(crate) fn terminal_environment(service: &Service) -> Result<Environment> {
     let mut env = base_environment(service)?;
     env.set("TERM", "xterm-256color");
     env.set("COLORTERM", "truecolor");

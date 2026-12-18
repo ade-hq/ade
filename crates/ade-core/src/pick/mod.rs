@@ -13,6 +13,7 @@ pub use evaluate::{
     LimitStop, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
     Reserve, Review, ReviewInput, Selection, SessionUse, Snapshot, Tuple, WindowUse, evaluate,
 };
+pub(crate) use policy::for_edit;
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,
     OverflowRule, OwnerPolicy, POLICY_FILE, PausedModel, PickOption, Policy, PolicyError,

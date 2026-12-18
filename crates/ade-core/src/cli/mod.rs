@@ -7,6 +7,7 @@ mod events;
 mod mail;
 mod merge;
 mod output;
+mod pick;
 mod reviews;
 mod roles;
 mod settings;

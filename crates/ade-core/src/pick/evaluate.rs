@@ -2,6 +2,8 @@
 
 use std::{cmp::Reverse, collections::BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     accounts::{gate, home_state, unusable_reason},
     store::{
@@ -36,7 +38,8 @@ const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
 const HIGH_RISK_PERCENT: u8 = 90;
 
 /// What a task needs, and what a launch profile offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Need {
     Shell,
     OutsideWorktree,
@@ -73,7 +76,8 @@ pub struct Profile {
     pub moves_session: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct Tuple {
     pub client: AccountClient,
     pub model: String,
@@ -81,12 +85,12 @@ pub struct Tuple {
 }
 
 impl Tuple {
-    fn effective(&self) -> Option<Effort> {
+    pub(crate) fn effective(&self) -> Option<Effort> {
         self.effort.or_else(|| encoded(self.client, &self.model).1)
     }
 
     /// Whether a row is this tuple: as the policy writes it, or by the effort it runs at.
-    fn runs(&self, row: &Self, effort: Option<Effort>) -> bool {
+    pub(crate) fn runs(&self, row: &Self, effort: Option<Effort>) -> bool {
         self.client == row.client
             && self.model == row.model
             && (self.effort == row.effort
@@ -205,7 +209,8 @@ impl Request {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Pool {
     Primary,
     Overflow,
@@ -236,6 +241,31 @@ pub struct PlanAccount {
 }
 
 impl PlanAccount {
+    /// Subscription room in at least one model group. An unknown or stale reading supplies none.
+    pub(crate) fn has_subscription_room(&self, at: i64, fresh_ms: i64, room: u8) -> bool {
+        if !self.reading.as_ref().is_some_and(|reading| {
+            reading.verdict != LimitVerdict::Unknown
+                && reading
+                    .age_ms(at)
+                    .is_some_and(|age| (0..=fresh_ms).contains(&age))
+        }) || self.gates.iter().any(|check| gate_blocker(check).is_some())
+        {
+            return false;
+        }
+        let ceiling = room.min(self.ceiling.unwrap_or(100));
+        let available = |model| {
+            let windows = self.windows(model);
+            !windows.is_empty()
+                && windows.iter().all(|window| {
+                    !window.reached
+                        && reset(window).is_none_or(|reset| reset > at)
+                        && gate::percent(window)
+                            .is_some_and(|used| used < 100.0 && used <= f64::from(ceiling))
+                })
+        };
+        available("gemini-") || self.client == AccountClient::Antigravity && available("claude-")
+    }
+
     /// The windows that bind a model. Antigravity reports its limits per model group, named as in
     /// `agy usage --json`; a group this core does not know binds every model.
     fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
@@ -528,7 +558,8 @@ fn gates(
 }
 
 /// When a blocker goes away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Lifts {
     /// At a known time, when the pick is worth asking again.
     At(i64),
@@ -547,9 +578,10 @@ impl Lifts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Blocker {
-    pub reason: &'static str,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Blocker<R = &'static str> {
+    pub reason: R,
     pub lifts: Lifts,
 }
 
@@ -570,7 +602,8 @@ impl Blocker {
 }
 
 /// A projection that moved rows back in the order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct Pace {
     pub account_id: String,
     pub window: String,
@@ -579,7 +612,8 @@ pub struct Pace {
 }
 
 /// Why the Claude rows went behind the others.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct Reserve {
     pub pace: Pace,
     /// The held Claude account that comes back after `pace.stops_at`.
@@ -588,14 +622,16 @@ pub struct Reserve {
 }
 
 /// A vendor window as it was read.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct WindowUse {
     pub name: String,
     pub used_percent: Option<f64>,
     pub resets_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionUse {
     New,
     /// The verified session on its own account.
@@ -605,8 +641,9 @@ pub enum SessionUse {
 }
 
 /// One considered tuple on one account, or a tuple no plan account can run.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Candidate {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Candidate<R = &'static str> {
     /// The table the row came from: the kind's own, or the fallback's.
     pub kind: Kind,
     pub tuple: Tuple,
@@ -619,7 +656,7 @@ pub struct Candidate {
     pub account_id: Option<String>,
     pub pool: Option<Pool>,
     pub session: SessionUse,
-    pub blockers: Vec<Blocker>,
+    pub blockers: Vec<Blocker<R>>,
     pub windows: Vec<WindowUse>,
     pub read_at: Option<String>,
     pub gates: Vec<AccountPlanGate>,
@@ -635,7 +672,8 @@ impl Candidate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct Selection {
     /// With the effort the model runs at: what a later attempt starts from.
     pub tuple: Tuple,

@@ -24,6 +24,7 @@ pub mod events;
 pub mod lan;
 pub mod local_models;
 pub mod meetings;
+pub mod pick;
 pub mod project_run;
 pub mod projects;
 pub mod remote;

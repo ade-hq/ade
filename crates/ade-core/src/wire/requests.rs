@@ -5,8 +5,8 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, local_models, meetings, projects, remote, session, settings, sprints, tasks, telemetry,
-    terminals, usage, worktrees,
+    lan, local_models, meetings, pick, projects, remote, session, settings, sprints, tasks,
+    telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +189,13 @@ requests! {
     OperationGet(Call<session::OperationGetArgs>) => "operation.get", "session", "operation_get_request";
     ProjectCi(Call<telemetry::ProjectCiArgs>) => "project.ci", "projects", "ci_request";
     ProjectList(Call<EmptyArgs>) => "project.list", "projects", "list_request";
+    PickPolicyGet(Call<EmptyArgs>) => "pick.policy.get", "pick", "policy_get_request";
+    PickPolicyReplace(IdempotentCall<pick::ReplaceArgs>) => "pick.policy.replace", "pick", "policy_replace_request";
+    PickHoldList(Call<pick::HoldListArgs>) => "pick.hold.list", "pick", "hold_list_request";
+    PickHoldSet(IdempotentCall<pick::HoldSetArgs>) => "pick.hold.set", "pick", "hold_set_request";
+    PickHoldLift(IdempotentCall<pick::HoldLiftArgs>) => "pick.hold.lift", "pick", "hold_lift_request";
+    PickExceptionRecord(IdempotentCall<pick::ExceptionArgs>) => "pick.exception.record", "pick", "exception_record_request";
+    PickHistory(Call<pick::HistoryArgs>) => "pick.history", "pick", "history_request";
     ProjectRunShow(Call<super::project_run::ProjectArgs>) => "project.run.show", "projects", "run_show_request";
     ProjectRunSet(IdempotentCall<super::project_run::SetArgs>) => "project.run.set", "projects", "run_set_request";
     ProjectRunClear(IdempotentCall<super::project_run::ProjectArgs>) => "project.run.clear", "projects", "run_clear_request";

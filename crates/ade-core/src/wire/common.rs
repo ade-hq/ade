@@ -44,6 +44,8 @@ wire_enum!(ErrorCode {
     ApprovalRequired,
     ApprovalInvalid,
     SessionExpired,
+    InvalidPickPolicy,
+    HoldLastRoom,
     OpIdConflict,
     OpInProgress,
     OpIdExpired,

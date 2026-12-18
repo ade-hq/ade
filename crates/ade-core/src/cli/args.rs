@@ -6,7 +6,7 @@ use uuid::{Uuid, Version};
 use crate::wire::control::ControlSessionSet;
 
 use super::{
-    Failure, events, mail, merge, reviews, roles, settings, sprints, tasks, terminals::Wait,
+    Failure, events, mail, merge, pick, reviews, roles, settings, sprints, tasks, terminals::Wait,
     worktrees,
 };
 
@@ -14,6 +14,10 @@ pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   context
   project list | ci
+  pick policy get | replace FILE DIGEST ENGINE
+  pick hold list | set ACCOUNT UNTIL WHY [CONFIRM_IMPACT] | lift ACCOUNT HOLD
+  pick exception record START_OP CLIENT MODEL EFFORT|- SAID_AT OWNER_WORDS
+  pick history [--task ID] [--role ID] [--after SEQ] [--limit N]
   project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
@@ -114,12 +118,16 @@ pub(super) enum Command {
     Spend,
     Models,
     Settings(settings::Command),
+    Pick(pick::Command),
     Operation(Uuid),
     SessionOpen(String, ControlSessionSet),
 }
 
 impl Command {
     pub fn needs_project(&self) -> bool {
+        if let Self::Pick(command) = self {
+            return command.needs_project();
+        }
         matches!(
             self,
             Self::ProjectCi
@@ -241,6 +249,9 @@ impl Args {
             ["worktree", action @ ("create" | "remove"), rest @ ..] => {
                 Command::WorktreeWrite(worktrees::Write::parse(action, rest)?)
             }
+            ["pick", rest @ ..] => {
+                Command::Pick(pick::Command::parse(rest, &mut after, &mut limit)?)
+            }
             ["settings", rest @ ..] => Command::Settings(settings::Command::parse(rest)?),
             ["task", action, rest @ ..] => Command::Tasks(tasks::Command::parse(action, rest)?),
             ["sprint", action, rest @ ..] => Command::Sprints(sprints::Command::parse(
@@ -298,6 +309,7 @@ impl Args {
         }
         if op_id.is_some()
             && !match &command {
+                Command::Pick(command) => command.receipt(),
                 Command::Tasks(command) => command.receipt(),
                 Command::Sprints(command) => command.receipt(),
                 Command::Mail(command) => command.receipt(),

@@ -129,7 +129,9 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade worktree create <task> [--branch <name> \| --existing-branch <name>] [--base <ref>]` | `worktree.create` (below) |
 | `ade worktree remove <worktree> [--delete-branch] [--accept-ignored <digest>] [--external]` | `worktree.remove` |
 | `ade limits`, `ade spend`, `ade models` | `usage.limits`, `usage.spend`, `usage.models` |
-| `ade project run show`, `ade project run set --label <label> --command <command> [--cwd main\|worktree]`, `ade project run clear` | `project.run.show`, `project.run.set`, `project.run.clear` |
+| `ade project run show`, `ade project run set --label <label> --command <command> [--cwd main\|worktree]`, `ade project run clear` | `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
+| `pick.history` | P | P | P | P | P | P | no |
+| `project.run.show`, `project.run.set`, `project.run.clear` |
 | `ade session open <name> --project <key> --set <set>` | `control.session.open` |
 | `ade operation <op_id>` | `operation.get` |
 
@@ -322,18 +324,7 @@ A paired phone keeps its present list (`PHONE_OPS` and the feature families `gra
 
 The ADE-228 implementation adds `role.set_sandbox` to the operation matrix and the paired phone grants when it wires up the setter. Its matrix grants are P for `pm` and T for `lead`, restricted to workers and reviewers under 4.1. Duty, workers, reviewers, agents and outside callers without a session have no grant for the setter. The window and paired phone act under the owner's authority.
 
-### 4.5 Planned native pick grants
-
-The [pick contract](pick.md#policy-holds-and-exceptions-operations) defines these grants for R5a.
-R5a adds the rows to §4.3 in the same change as the Rust grants, IPC handlers and scoped
-request examples. Until then, §4.3 records the implemented operation matrix.
-
-| Planned operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
-| `pick.history` | P | P | P | P | P | P | no |
-
-The local owner also gets these operations and the local-owner-only `pick.policy.get`
+The local owner gets the Pick operations in §4.3 and the local-owner-only `pick.policy.get`
 and `pick.policy.replace`. A PM manages holds and records exceptions in its own project.
 
 ## 5. Approvals
