@@ -26,11 +26,10 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
-pub(crate) const PLAN_OPS: &[&str] = &[
-    "account.plan.get",
-    "account.plan.set",
-    "account.plan.preview",
-];
+const PLAN_GET: &str = "account.plan.get";
+const PLAN_SET: &str = "account.plan.set";
+const PLAN_PREVIEW: &str = "account.plan.preview";
+pub(crate) const PLAN_OPS: &[&str] = &[PLAN_GET, PLAN_SET, PLAN_PREVIEW];
 pub(crate) const MODEL_CATALOG_FEATURE: &str = "account_model_catalog";
 pub(crate) const MODEL_CATALOG_REFRESH: &str = "account.model_options_refresh";
 pub(crate) const OPS: &[&str] = &[
@@ -52,6 +51,9 @@ pub(crate) const OPS: &[&str] = &[
     "account.model_options",
     "account.project.get",
     "account.project.set",
+    PLAN_GET,
+    PLAN_SET,
+    PLAN_PREVIEW,
     "account.move",
     "account.move.get",
     "account.move.preview",

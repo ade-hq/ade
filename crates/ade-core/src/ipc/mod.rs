@@ -445,16 +445,14 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     .flatten(),
             )
             .chain(usage_ops)
-            .chain(account_ops)
+            .chain(
+                account_ops
+                    .iter()
+                    .filter(|op| account_plan || !crate::wire::accounts::PLAN_OPS.contains(op)),
+            )
             .chain(
                 (account_model_catalog && principal.kind == PrincipalKind::Phone)
                     .then_some(&crate::wire::accounts::MODEL_CATALOG_REFRESH),
-            )
-            .chain(
-                (account_plan && principal.kind == PrincipalKind::Phone)
-                    .then_some(crate::wire::accounts::PLAN_OPS)
-                    .into_iter()
-                    .flatten(),
             )
             .chain(agent_ops)
             .chain(create_ops)
@@ -573,7 +571,6 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
             PHONE_OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
                 || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
-                || crate::wire::accounts::PLAN_OPS.contains(&op)
                 || crate::wire::agents::OPS.contains(&op)
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
