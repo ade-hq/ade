@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    homes::codex_process::{ProcessStamp, Recorded},
     pty::GateScope,
     store::account_plan::{AccountOverflowEntry, AccountPlan, AccountPlanEntry},
     supervisor::timestamp,
@@ -201,7 +202,9 @@ fn fake_codex_with_probe(
     on_sign_in: impl Fn(&ProcCtx) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
-    fs::write(&program, "#!/bin/sh\n").unwrap();
+    // The fake process table runs this program. Give the launcher a native shape
+    // so the test can supply its observation of the spawned Codex process.
+    fs::write(&program, "fixture Codex executable").unwrap();
     let (send, receive) = mpsc::channel();
     core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
         if args == ["--version"] {
@@ -919,13 +922,42 @@ fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
 }
 
 async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: bool) -> Client {
-    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    let host = ProcessStamp {
+        pid: launch.pid,
+        start: 1,
+    };
+    assert!(
+        core.service()
+            .pty
+            .test_set_prompt_codex_host(terminal["id"].as_str().unwrap(), Recorded::Native(host),)
+    );
+    let (client, server) = tokio::io::duplex(65_536);
+    let mut peer = Client {
+        stream: client,
+        id: 0,
+    };
+    tokio::spawn(ipc::connection(
+        core.service(),
+        Local::new(server),
+        Authentication::LocalPeer {
+            pid: Some(launch.pid),
+            parent: Some(host),
+        },
+        BOUND,
+    ));
+    peer.send(&json!({
+        "t":"hello", "protocol":{"versions":[1]}, "client":{"name":"ade-hook","version":"1"},
+        "features":["agents"], "auth":{"scheme":"peer"},
+    }))
+    .await;
+    assert_eq!(peer.read().await["principal"]["kind"], "role");
     let payload =
         json!({"session_id":launch.session,"source":if resume {"resume"} else {"startup"}});
     peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
         "terminal_id":terminal["id"], "generation":terminal["generation"],
         "source":"codex_hook", "event":"SessionStart", "payload":payload,
-        "truncated":false, "payload_bytes":payload.to_string().len()
+        "truncated":false, "payload_bytes":payload.to_string().len(),
+        "host":{"pid":host.pid,"start":host.start},
     }}))
     .await;
     peer
@@ -1251,14 +1283,14 @@ async fn a_verified_limit_with_both_pools_exhausted_stops_and_notifies_once() {
         &[&pair.second],
         true,
     );
+    let reset = now() / 1000 + 3600;
+    pair.first.reading(&core, 100, reset * 1000);
     let response = start(&mut owner, &pair.project, "worker").await;
     let started = ok(&response);
     let launch = last_launch(&core);
-    assert_account(started, &pair.first);
+    assert_account(started, &pair.second);
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
-    let reset = now() / 1000 + 3600;
-    pair.second.reading(&core, 100, reset * 1000);
     hook(
         &mut peer,
         terminal,
@@ -1284,6 +1316,7 @@ async fn a_verified_limit_with_both_pools_exhausted_stops_and_notifies_once() {
         (adapter(&core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
     })
     .await;
+    pair.second.reading(&core, 100, reset * 1000);
     hook(&mut peer, terminal, "Notification", json!({
         "hook_event_name":"Notification", "notification_type":"idle_prompt", "session_id":launch.session,
     })).await;
@@ -1302,21 +1335,29 @@ async fn a_verified_limit_with_both_pools_exhausted_stops_and_notifies_once() {
         (notices() == 1).then_some(())
     })
     .await;
-    let skipped: String = core
-        .db()
-        .query_row(
-            "SELECT skipped FROM account_move_blocks WHERE terminal_id=?1",
-            [terminal["id"].as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let skipped: Value = serde_json::from_str(&skipped).unwrap();
-    assert!(
-        skipped.as_array().unwrap().iter().any(|skip| {
-            skip["account_id"] == pair.second.id && skip["reason"] == "reading_full"
-        }),
-        "{skipped}"
+    let ended = adapter(&core, terminal).unwrap();
+    assert_eq!(ended["binding"]["gate_stop"]["gate"], "vendor_limit");
+    assert_eq!(
+        ended["binding"]["gate_stop"]["resets_at"],
+        timestamp(reset * 1000)
     );
+    let refused = start(&mut owner, &pair.project, "second-worker").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    for account in [&pair.first, &pair.second] {
+        assert!(
+            refused["error"]["details"]["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|candidate| candidate["account_id"] == account.id
+                    && candidate["reasons"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|reason| reason == "vendor_limit_reached")),
+            "{refused}"
+        );
+    }
     check_gates(&core, &pair.project);
     assert!(
         core.launches
