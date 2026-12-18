@@ -835,8 +835,14 @@ for (const language of ["ru", "en"] as const) {
         };
 
         // «Здесь» on the project: the bound command, which asks first.
+        // «Недавние» lists it too once it has run, so the rows are read in
+        // «Здесь».
         await open();
-        const bound = palette.getByRole("option", {
+        const here = palette.getByRole("group", {
+          name: ru ? "Здесь: Reverie" : "Here: Reverie",
+          exact: true,
+        });
+        const bound = here.getByRole("option", {
           name: run.bound,
           exact: true,
         });
@@ -887,7 +893,7 @@ for (const language of ["ru", "en"] as const) {
           }),
         ).toBeVisible();
         await open();
-        const stop = palette.getByRole("option", {
+        const stop = here.getByRole("option", {
           name: run.stop,
           exact: true,
         });
@@ -1068,7 +1074,10 @@ for (const language of ["ru", "en"] as const) {
       await page.goto("/?data=demo&project=demo-lotos&tab=overview");
       await expect(page.locator(".project-head-ide")).toBeVisible();
       const palette = page.getByRole("dialog", { name: text.palette });
-      const row = palette.getByRole("option", { name: ide.label, exact: true });
+      // «Недавние» lists it too once it has run.
+      const row = palette
+        .getByRole("group", { name: ru ? /^Здесь: / : /^Here: / })
+        .getByRole("option", { name: ide.label, exact: true });
       const opened = () =>
         page.evaluate(() =>
           window.adePaletteEditor.opened.map((each) => each.id),
