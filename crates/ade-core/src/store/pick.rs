@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{
     Millis, Store, StoreError,
-    entities::{read_many, read_one, to_json},
+    entities::{read_many, read_one, to_json, unsigned},
 };
 use crate::wire::pick::{
     DecisionRecord, DecisionResult, ExceptionRecord, HistoryArgs, HistoryEntry, HistoryPage,
@@ -28,7 +28,7 @@ impl Store {
             [at],
             |row| super::entities::from_json(row, "data"),
         )?;
-        Ok((revision, holds))
+        Ok((unsigned(revision)?, holds))
     }
 
     pub(crate) fn latest_pick_hold(&self, account: &str) -> Result<Option<HoldRecord>, StoreError> {
@@ -97,7 +97,7 @@ impl Store {
             ],
             |row| {
                 Ok(HistoryEntry {
-                    seq: row.get(0)?,
+                    seq: unsigned(row.get(0)?)?,
                     entry: super::entities::from_json(row, "data")?,
                 })
             },

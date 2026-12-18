@@ -2985,7 +2985,9 @@ export type Common_ErrorCode =
   | "spawn_failed"
   | "input_busy"
   | "pty_io"
-  | "pairing_code_invalid";
+  | "pairing_code_invalid"
+  | "invalid_pick_policy"
+  | "hold_last_room";
 
 export type Common_Cursor = {
   epoch: Common_Uuid7;

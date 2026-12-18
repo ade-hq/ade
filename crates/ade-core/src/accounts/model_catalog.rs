@@ -204,7 +204,7 @@ impl Service {
         &self,
         store: &crate::store::Store,
         tuple: &crate::pick::Tuple,
-    ) -> Result<bool, crate::store::StoreError> {
+    ) -> std::result::Result<bool, crate::store::StoreError> {
         let client = tuple.client;
         let adapter = client.definition();
         let effort = tuple.effective();

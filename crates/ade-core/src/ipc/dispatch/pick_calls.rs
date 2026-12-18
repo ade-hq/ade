@@ -495,7 +495,7 @@ fn policy_get(paths: &dyn ade_platform::Paths, store: &Store) -> Result<JsonObje
 }
 
 fn revision(paths: &dyn ade_platform::Paths, store: &Store) -> Result<Revision> {
-    pick::for_edit(&service.platform.paths.dirs().config, store)
+    pick::for_edit(&paths.dirs().config, store)
         .map_err(|_| policy_io())
         .map(|state| match state {
             Ok(policy) => policy.revision().clone(),
