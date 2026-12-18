@@ -31,7 +31,7 @@ const answer = "Hello from the agent";
 
 type Fixture = {
   release: (() => void) | undefined;
-  title(value: string): void;
+  title(value: string, observed?: boolean): void;
   exchange(): void;
 };
 
@@ -105,11 +105,11 @@ function bridge(
 
   const fixture: Fixture = {
     release: undefined,
-    title(value) {
+    title(value, observed = true) {
       recognized =
-        value === "Codex"
+        observed && value === "Codex"
           ? "codex"
-          : value.includes("Claude")
+          : observed && value.includes("Claude")
             ? "claude_code"
             : undefined;
       const terminal = {
@@ -289,6 +289,20 @@ function bridge(
               case "terminal.detach":
                 return reply(id, {});
               case "dialogue.read":
+                if (!recognized && frame.args.terminal_id === setup.shell.id)
+                  return send({
+                    t: "res",
+                    id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "not_found",
+                      message: "No observed hand session",
+                      retryable: false,
+                      admitted: false,
+                      details: { kind: "role_tab", id: setup.shell.id },
+                    },
+                  });
                 return reply(
                   id,
                   exchanged && recognized
@@ -410,6 +424,7 @@ async function capture(page: Page, info: TestInfo, name: string) {
         projectTabs: box(projectTabs),
         terminalTabs: box(".terminal-tabs-row"),
         terminalFrame: box(terminalScreen),
+        dialogueFrame: box(".role-view-dialogue:not([hidden])"),
         scroll: {
           page: { x: window.scrollX, y: window.scrollY },
           pane: scroll(".pane"),
@@ -508,8 +523,23 @@ for (const width of [390, 1024, 1200, 1440, 3433]) {
   }
 }
 
-for (const width of [1440, 3433]) {
-  for (const locale of ["ru", "en"]) {
+function expectSplit(layout: Awaited<ReturnType<typeof capture>>) {
+  const { terminalFrame, dialogueFrame } = layout;
+  expect(terminalFrame, "terminal frame is visible").not.toBeNull();
+  expect(dialogueFrame, "Dialogue pane is visible").not.toBeNull();
+  expect(terminalFrame!.x + terminalFrame!.width).toBeLessThan(
+    dialogueFrame!.x,
+  );
+  expect(terminalFrame!.y).toBeLessThan(
+    dialogueFrame!.y + dialogueFrame!.height,
+  );
+  expect(dialogueFrame!.y).toBeLessThan(
+    terminalFrame!.y + terminalFrame!.height,
+  );
+}
+
+for (const width of [1024, 1440, 3433]) {
+  for (const locale of width === 1024 ? ["ru"] : ["ru", "en"]) {
     for (const title of ["✳ Claude Code", "Codex"]) {
       test(`${title} offers dialogue on recognition at ${width}px in ${locale}`, async ({
         page,
@@ -528,20 +558,31 @@ for (const width of [1440, 3433]) {
             ).ADE_TERMINAL_OPEN_FIXTURE.title(value),
           title,
         );
-        const dialogue = view.getByRole("button", {
-          name: locale === "ru" ? "Диалог" : "Dialogue",
-          exact: true,
-        });
-        await expect(dialogue).toBeVisible();
-        await dialogue.click();
-        await expect(dialogue).toHaveAttribute("aria-pressed", "true");
+        const split = width >= 1440;
+        const screen = page.locator(terminalScreen);
+        if (split) {
+          await expect(screen).toHaveAttribute("data-attachment", "attached");
+        } else {
+          const dialogue = view.getByRole("button", {
+            name: "Диалог",
+            exact: true,
+          });
+          await expect(dialogue).toBeVisible();
+          await dialogue.click();
+          await expect(dialogue).toHaveAttribute("aria-pressed", "true");
+          await expect(screen).toBeHidden();
+        }
         const pane = page.locator(".role-view-dialogue:visible");
         await expect(pane).toContainText(
           locale === "ru"
             ? "Записи сессии пока нет."
             : "There is no session record yet.",
         );
-        await capture(page, info, "01-empty-dialogue");
+        const empty = await capture(page, info, "01-empty-dialogue");
+        if (split) {
+          expectSplit(empty);
+          await expect(view).toBeHidden();
+        }
         await page.evaluate(() =>
           (
             window as unknown as { ADE_TERMINAL_OPEN_FIXTURE: Fixture }
@@ -549,18 +590,45 @@ for (const width of [1440, 3433]) {
         );
         await expect(pane.getByRole("log")).toContainText(prompt);
         await expect(pane.getByRole("log")).toContainText(answer);
-        await capture(page, info, "02-first-exchange");
-        await view
-          .getByRole("button", {
-            name: locale === "ru" ? "Терминал" : "Terminal",
-            exact: true,
-          })
-          .click();
-        await expect(page.locator(terminalScreen)).toHaveAttribute(
-          "data-attachment",
-          "attached",
-        );
+        const filled = await capture(page, info, "02-first-exchange");
+        if (split) {
+          expectSplit(filled);
+          await expect(view).toBeHidden();
+        } else {
+          await view
+            .getByRole("button", { name: "Терминал", exact: true })
+            .click();
+          await expect(screen).toHaveAttribute("data-attachment", "attached");
+        }
       });
     }
   }
+}
+
+for (const [title, width] of [
+  ["✳ Claude Code", 1024],
+  ["Codex", 3433],
+] as const) {
+  test(`${title} stays terminal-only when detected by title at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: width === 3433 ? 1286 : 900 });
+    await open(page, "terminals");
+    await page.evaluate(
+      (value) =>
+        (
+          window as unknown as { ADE_TERMINAL_OPEN_FIXTURE: Fixture }
+        ).ADE_TERMINAL_OPEN_FIXTURE.title(value, false),
+      title,
+    );
+    await expect(
+      page.locator(".terminal-tabs [aria-selected=true]"),
+    ).toContainText(title.replace("✳ ", ""));
+    await expect(page.locator(terminalScreen)).toHaveAttribute(
+      "data-attachment",
+      "attached",
+    );
+    await expect(page.locator(".role-views")).toHaveCount(0);
+    await expect(page.locator(".role-view-dialogue")).toBeHidden();
+  });
 }
