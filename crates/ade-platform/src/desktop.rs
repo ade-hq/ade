@@ -63,9 +63,9 @@ macro_rules! system_window_frame {
     ($builder:expr) => {
         // The traffic lights' inset from the window's top left corner centres them on the first
         // row of the header, whose start leaves them room (ui/src/shell/shell.css). The first
-        // press on an inactive window reaches the page, so a move from the header starts on it
-        // as from a system title bar (tauri#4316); the page lets a first press elsewhere only
-        // activate the window (ui/src/shell/WindowControls.tsx, platform.md 8).
+        // press on an inactive window reaches the page and acts there as on an active window:
+        // from the header it starts a move as from a system title bar (tauri#4316), and on a
+        // control it acts (platform.md 8).
         $builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
