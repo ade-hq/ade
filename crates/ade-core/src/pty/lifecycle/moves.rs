@@ -604,7 +604,7 @@ impl Manager {
                 store: store.clone(),
                 session: session.clone(),
                 record,
-                project: role.project_id,
+                project: role.project_id.clone(),
                 binding: binding.clone(),
                 limit_until: until,
                 spawned: None,
@@ -1118,7 +1118,9 @@ impl Manager {
                 idle_at_limit(
                     &adapter,
                     running,
-                    process.and_then(|process| process.writer.last_write()),
+                    process
+                        .as_ref()
+                        .and_then(|process| process.writer.last_write()),
                     at,
                 )
                 .map_err(unsupported)?

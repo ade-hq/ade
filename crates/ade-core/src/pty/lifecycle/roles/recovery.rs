@@ -373,7 +373,6 @@ impl Manager {
         let ExactResume {
             role,
             row,
-            location,
             project,
             binding,
             source,
