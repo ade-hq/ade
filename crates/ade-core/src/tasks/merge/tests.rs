@@ -1068,7 +1068,26 @@ fn merge_carries_review_to_a_tree_equal_head_and_requires_fresh_ci() {
             json!({"task_id":id,"head":changed}),
         )
         .unwrap();
-        failure(&repo.check(&[&id]), "review_approved", "stale");
+        let check = repo.check(&[&id]);
+        let failed = check["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(check["members"][0]["items"].as_array().unwrap())
+            .filter(|item| matches!(item["state"].as_str(), Some("fail" | "pending")))
+            .map(|item| {
+                (
+                    item["name"].as_str().unwrap(),
+                    item["reason"].as_str().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failed,
+            [("ci_passed", "missing"), ("review_approved", "stale")],
+            "{check}"
+        );
+        assert_eq!(check["ready"], false);
     });
 }
 

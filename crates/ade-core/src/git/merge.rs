@@ -159,8 +159,7 @@ impl MergeRead<'_> {
             let last = |key: &str| {
                 text.lines()
                     .filter_map(|line| line.strip_prefix(key))
-                    .filter(|value| !value.is_empty())
-                    .next_back()
+                    .rfind(|value| !value.is_empty())
             };
             last("core.commentstring ")
                 .or_else(|| last("core.commentchar "))
