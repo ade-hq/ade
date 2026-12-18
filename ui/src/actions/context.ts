@@ -55,6 +55,18 @@ export interface SettingItem {
   needsCore: boolean;
 }
 
+/** A project's «Запустить» (ADE-269) as its header button holds it. */
+export interface ProjectRunItem {
+  /** The bound command's name; null while nothing is bound. */
+  label: string | null;
+  /** A run of it is going: the button stops it. */
+  live: boolean;
+  /** The owner has confirmed the command, so it runs without asking. */
+  confirmed: boolean;
+  /** The button's own request waits for the core. */
+  busy: boolean;
+}
+
 /** Where the owner is: the palette's «Здесь». */
 export interface Place {
   section: string;
@@ -86,6 +98,13 @@ export interface PaletteData {
   sandbox: { exists: boolean } | null;
   /** The restore's notices waiting to be read; null without a core. */
   notices: number | null;
+  /** The core runs a project's bound command: «Запустить» (ADE-269). */
+  projectRuns: boolean;
+  /**
+   * The project's «Запустить»: "reading" until the core answers, "unknown"
+   * when it could not; the button then decides on its press.
+   */
+  projectRun(projectId: string): ProjectRunItem | "reading" | "unknown";
   /** One of the project's terminal operations waits for the core. */
   busy(projectId: string): boolean;
   /** Starting the client's CLI in a new tab of the project. */
@@ -115,6 +134,11 @@ export interface PaletteEffects {
   startRole(projectId: string, roleId: string): void;
   /** Brings the role's header on screen and runs the action there. */
   roleAction(projectId: string, roleId: string, id: RoleActionId): void;
+  /**
+   * Brings the project's header on screen and presses its «Запустить»: the
+   * command runs, asks first, or the run going stops.
+   */
+  runProject(projectId: string): void;
   newProject(): void;
   sandbox(): void;
   removeProject(projectId: string): void;

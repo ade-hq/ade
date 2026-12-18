@@ -5492,6 +5492,9 @@ export const en = {
         effort ? `Now ${model}, ${effort}` : `Now ${model}`,
       account: (label: string) => `Now “${label}”`,
       terminal: (state: string) => `Terminal · ${state}`,
+      /** «Run» whose command the owner has not confirmed yet. */
+      runAsks: "Asks before it runs",
+      runLive: "Running",
     },
     reasons: {
       running: "The agent is already running.",
@@ -5502,6 +5505,9 @@ export const en = {
       notReady: "The project's folder is not available.",
       noRecent: "Nothing recent yet.",
       checkingClient: "Checking that the client is installed.",
+      checkingRun: "Checking which command Run is bound to.",
+      runUnbound:
+        "No command has been chosen for Run yet. Choose one in the project's settings.",
     },
     labels: {
       settingsPage: (page: string) => `Settings › ${page}`,
@@ -5524,6 +5530,10 @@ export const en = {
       clearRecent: "Clear recent",
       /** The project's «Settings» tab, told from the app's. */
       projectSettings: "Project settings",
+      /** The project's «Run» (ADE-269), by its bound command. */
+      projectRun: "Run",
+      projectRunBound: (label: string) => `Run: ${label}`,
+      projectRunStop: (label: string) => `Stop: ${label}`,
     },
     keywords: {
       project: ["project", "open"],
@@ -5544,6 +5554,7 @@ export const en = {
       dialogue: ["dialogue", "chat", "messages"],
       settings: ["settings", "preferences", "options"],
       notices: ["notifications", "alerts"],
+      run: ["command", "button", "bind"],
     },
   },
 };

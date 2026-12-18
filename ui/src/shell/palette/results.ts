@@ -343,6 +343,7 @@ function mainActions(ctx: ActionContext, noun: Target): Row[] {
   if (noun.kind === "project")
     return [
       ...pick("terminal.new", noun),
+      ...pick("project.run", noun),
       ...(actionEntry("terminal.launchClient")
         ?.targets(ctx)
         .filter(

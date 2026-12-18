@@ -175,6 +175,19 @@ function launchLabel(program: keyof typeof agents): string {
   return strings.shell.palette.actions[agents[program].command];
 }
 
+/** «Запустить» as its button reads: the bound command, or the stop of its run. */
+function runLabel(target: TargetOf<"project">, ctx: ActionContext): string {
+  const run = ctx.projectRun(target.projectId);
+  if (run === "reading" || run === "unknown") return text.labels.projectRun;
+  if (run.live)
+    return run.label === null
+      ? strings.projectRun.stop
+      : text.labels.projectRunStop(run.label);
+  return run.label === null
+    ? text.labels.projectRun
+    : text.labels.projectRunBound(run.label);
+}
+
 export const actionRegistry: readonly ActionEntry[] = [
   {
     id: "nav.section",
@@ -376,6 +389,55 @@ export const actionRegistry: readonly ActionEntry[] = [
     run: (ctx, target) => ctx.do.removeProject(target.projectId),
     surfaces: everywhere,
     ops: ["project.remove", "project.remove_sandbox"],
+  } satisfies ActionEntry<"project">,
+  {
+    // ADE-269's «Запустить» in the project's header: the palette presses
+    // it, so a command the owner has not confirmed still asks first.
+    id: "project.run",
+    group: "project",
+    target: "project",
+    step: true,
+    label: runLabel,
+    paletteLabel: runLabel,
+    keywords: () => [
+      ...text.keywords.start,
+      ...text.keywords.stop,
+      ...text.keywords.run,
+    ],
+    effect: "run",
+    targets: (ctx) =>
+      ctx.projectRuns
+        ? ctx.projects.map((project) => ({
+            kind: "project",
+            projectId: project.id,
+          }))
+        : [],
+    state: (ctx, target) => {
+      if (!ctx.connected) return unavailable(disconnected());
+      const run = ctx.projectRun(target.projectId);
+      if (run === "reading")
+        return { kind: "busy", reason: text.reasons.checkingRun };
+      if (run === "unknown") return ready();
+      if (run.busy) return { kind: "busy", reason: strings.terminal.role.busy };
+      if (run.live) return ready(text.details.runLive);
+      if (run.label === null)
+        return {
+          kind: "unavailable",
+          reason: text.reasons.runUnbound,
+          fix: {
+            id: "project.tab",
+            target: {
+              kind: "tab",
+              projectId: target.projectId,
+              tab: "settings",
+            },
+          },
+        };
+      return ready(run.confirmed ? undefined : text.details.runAsks);
+    },
+    run: (ctx, target) => ctx.do.runProject(target.projectId),
+    surfaces: computer,
+    ops: ["project.run.start", "project.run.stop"],
   } satisfies ActionEntry<"project">,
   {
     id: "terminal.new",

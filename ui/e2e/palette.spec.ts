@@ -2,7 +2,12 @@
 // its reason, a project's actions, the phone's sheet, and its four states at
 // four widths in both languages for the PM's read.
 import { expect, test, type Page } from "@playwright/test";
-import { shot } from "./support/core-build";
+import type { Result } from "../src/ipc/wire";
+import type {
+  Common_Project,
+  Projects_run_binding,
+} from "../src/ipc/wire.generated";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { addControlCore, teamId, workerTerminal } from "./support/control-core";
 
 const words = {
@@ -419,3 +424,445 @@ test.describe("a role's forms from the palette", () => {
     await expect(first).toBeFocused();
   });
 });
+
+// Review B22: ADE-269's «Запустить» from the palette. A core with two
+// projects: Reverie has a bound command the owner has not confirmed yet,
+// Atlas has none.
+type RunSetup = FixtureBuild & {
+  locale: "ru" | "en";
+  at: string;
+  projects: Common_Project[];
+  binding: Projects_run_binding;
+};
+
+declare global {
+  interface Window {
+    adePaletteRun: {
+      starts: Record<string, unknown>[];
+      stops: Record<string, unknown>[];
+      /** A run of the bound command starts going. */
+      goLive(): void;
+    };
+  }
+}
+
+/** Runs in the page: everything it needs comes in `setup`. */
+function runBridge(setup: RunSetup) {
+  localStorage.setItem("ade.ui.language.v1", setup.locale);
+  const epoch = "01a254bc-f780-7000-8000-b22000000000";
+  const core = {
+    version: setup.build,
+    build: setup.build,
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: setup.at,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: {
+      state: "ok",
+      schema_version: 24,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: setup.at },
+    git: { available: true, version: null },
+    projects_root: "/home/user/project",
+  };
+  const bound = setup.projects[0]!;
+  let binding = setup.binding;
+  let run: Result<"project.run.show">["run"] = null;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const subscriptions = new Set<number>();
+  let nextCallback = 0;
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const send = (frame: object) => {
+    const body = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(body.length + 1);
+    message.set(body, 1);
+    channel?.({ message, index: index++ });
+  };
+  const updated = () => {
+    ++ev;
+    for (const sub of subscriptions)
+      send({
+        t: "evt",
+        sub,
+        ev,
+        name: "project.updated",
+        data: { project: bound },
+      });
+  };
+  window.adePaletteRun = {
+    starts: [],
+    stops: [],
+    goLive() {
+      run = {
+        id: "01a254bc-f780-7002-8001-b22000000001",
+        terminal_id: null,
+        state: "active",
+        exit_code: null,
+        signal: null,
+        start_error: null,
+        finished_at: null,
+        delivery: "none",
+        recipient: null,
+      };
+      updated();
+    },
+  };
+  Object.assign(window, {
+    isTauri: true,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = ++nextCallback;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return setup.desktop;
+          case "list_repositories":
+            return [];
+          case "core_send":
+            break;
+          default:
+            return null;
+        }
+        const data = JSON.parse(
+          decoder.decode((args as Uint8Array).subarray(1)),
+        ) as {
+          t: string;
+          op: string;
+          id: number;
+          args: Record<string, unknown>;
+        };
+        if (data.t === "hello") {
+          send({
+            t: "welcome",
+            protocol: 1,
+            core,
+            features: ["project_run"],
+            limits,
+            principal: { kind: "owner", via: "peer" },
+            grants: [{ ops: ["*"], scope: { kind: "all" } }],
+          });
+          return null;
+        }
+        if (data.t !== "req") return null;
+        const reply = (result: object) =>
+          send({ t: "res", id: data.id, ev, ok: true, result });
+        const refuse = (code: string, admitted: boolean) =>
+          send({
+            t: "res",
+            id: data.id,
+            ev,
+            ok: false,
+            error: {
+              code,
+              message: `fixture: ${code}`,
+              retryable: false,
+              admitted,
+              details: {},
+            },
+          });
+        const mine = data.args.project_id === bound.id;
+        switch (data.op) {
+          case "core.status":
+            reply(status);
+            break;
+          case "events.subscribe":
+            subscriptions.add(data.id);
+            reply({
+              sub: data.id,
+              cursor: { epoch, ev },
+              snapshot: {
+                core: status,
+                projects: setup.projects,
+                terminals: [],
+                operations: [],
+                worktrees: [],
+              },
+            });
+            break;
+          case "events.unsubscribe":
+            subscriptions.delete(Number(data.args.sub));
+            reply({});
+            break;
+          case "project.list":
+            reply({ projects: setup.projects });
+            break;
+          case "terminal.list":
+            reply({ terminals: [] });
+            break;
+          case "role.list":
+            reply({ roles: [] });
+            break;
+          case "worktree.list":
+            reply({ worktrees: [] });
+            break;
+          case "project.run.show":
+            reply(mine ? { binding, run } : { binding: null, run: null });
+            break;
+          case "project.run.start":
+            // The start is recorded; the command itself is not run here.
+            window.adePaletteRun.starts.push(data.args);
+            binding = { ...binding, confirmed: true };
+            refuse("unavailable", true);
+            break;
+          case "project.run.stop":
+            window.adePaletteRun.stops.push(data.args);
+            if (run) run = { ...run, state: "stopped", finished_at: 1 };
+            reply({});
+            updated();
+            break;
+          default:
+            refuse("unsupported", false);
+        }
+        return null;
+      },
+    },
+  });
+}
+
+/** The desktop rails open, as the owner runs adehq (shots rule). */
+async function openRails(page: Page, width: number) {
+  if (width === 390) return;
+  if (width === 1024)
+    await page.addStyleTag({
+      content: `
+      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+      .sections { grid-row: 2; grid-column: 1; display: flex; }
+      .shell { grid-row: 2; grid-column: 2; }
+      .topbar-menu { display: none; }
+    `,
+    });
+  await expect(page.locator(".sections")).toBeVisible();
+  await expect(page.locator(".rail .project-list")).toBeVisible();
+}
+
+const runProject = (
+  id: string,
+  key: string,
+  name: string,
+  at: string,
+): Common_Project => ({
+  id,
+  key,
+  name,
+  path: `/home/user/project/${name}`,
+  canonical_path: `/home/user/project/${name}`,
+  common_dir: `/home/user/project/${name}/.git`,
+  default_branch: "main",
+  agent_mode: "team",
+  state: "ok",
+  summary: {
+    worktrees: {
+      total: 1,
+      sibling: 0,
+      external: 0,
+      missing: 0,
+      possible_survivors: 0,
+    },
+    terminals: { running: 0 },
+  },
+  added_at: at,
+});
+
+for (const language of ["ru", "en"] as const) {
+  const text = words[language];
+  const ru = language === "ru";
+  const run = {
+    label: "Dev server",
+    bound: ru ? "Запустить: Dev server" : "Run: Dev server",
+    stop: ru ? "Остановить: Dev server" : "Stop: Dev server",
+    unbound: ru ? "Запустить" : "Run",
+    asks: ru ? "Сначала спросит подтверждение" : "Asks before it runs",
+    live: ru ? "Выполняется" : "Running",
+    // No desktop window here: the browser runs it on the computer.
+    computer: ru ? "на компьютере" : "on the computer",
+    why: ru
+      ? "Команду для «Запустить» ещё не выбрали. Выберите её в настройках проекта."
+      : "No command has been chosen for Run yet. Choose one in the project's settings.",
+    confirm: ru ? "Запустить «Dev server»?" : "Run “Dev server”?",
+    start: ru ? "Запустить" : "Run",
+    more: (name: string) => (ru ? `Действия: ${name}` : `Actions: ${name}`),
+    settings: ru ? "Кнопка «Запустить»" : "Project Run button",
+  };
+  for (const width of [390, 1024, 1200, 1440]) {
+    test.describe(`the project's «Запустить» in ${language} at ${width}px (review B22)`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width, height: width === 390 ? 844 : 900 },
+      });
+
+      test("runs, asks first, stops, and says what to do when nothing is bound", async ({
+        page,
+      }, info) => {
+        const at = "2026-12-18T02:00:00.000Z";
+        const reverie = runProject(
+          "01a254bc-f780-7001-8001-b22000000001",
+          "reverie",
+          "Reverie",
+          at,
+        );
+        const atlas = runProject(
+          "01a254bc-f780-7001-8001-b22000000002",
+          "atlas",
+          "Atlas",
+          at,
+        );
+        await addCoreBridge(page, runBridge, {
+          locale: language,
+          at,
+          projects: [reverie, atlas],
+          binding: {
+            revision: "01a254bc-f780-7003-8001-b22000000001",
+            label: run.label,
+            command: "bun run dev",
+            worktree_id: null,
+            bound_by: null,
+            bound_at: Date.parse(at),
+            terms: { cwd: reverie.path, shell: "/bin/bash" },
+            confirmed: false,
+          },
+        });
+        await page.goto(`/?project=${reverie.id}`);
+        await openRails(page, width);
+        // The header's own button, which the palette presses.
+        await expect(
+          page.locator(".run-control").getByRole("button", { name: run.label }),
+        ).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        const field = palette.getByRole("combobox");
+        const open = async () => {
+          await page.getByRole("button", { name: text.palette }).click();
+          await expect(field).toBeFocused();
+        };
+        const capture = async (state: string) => {
+          await page.evaluate(() => document.fonts.ready);
+          await noSideScroll(page, width);
+          await wholeWords(page);
+          await shot(page, {
+            path: info.outputPath(`palette-${state}-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        };
+
+        // «Здесь» on the project: the bound command, which asks first.
+        await open();
+        const bound = palette.getByRole("option", {
+          name: run.bound,
+          exact: true,
+        });
+        await expect(bound).toHaveAccessibleDescription(
+          `${run.asks} · ${run.computer}`,
+        );
+        await expect(bound).not.toHaveAttribute("aria-disabled", "true");
+        await capture("run");
+        await bound.click();
+        await expect(palette).toBeHidden();
+        const confirm = page.getByRole("dialog", { name: run.confirm });
+        await expect(confirm).toBeVisible();
+        await confirm
+          .getByRole("button", { name: run.start, exact: true })
+          .click();
+        await expect
+          .poll(() => page.evaluate(() => window.adePaletteRun.starts.length))
+          .toBe(1);
+        expect(
+          await page.evaluate(() => window.adePaletteRun.starts[0]?.confirm),
+        ).toBeTruthy();
+
+        // Confirmed now, once the button's request has settled: it runs at
+        // once.
+        await open();
+        await expect(bound).toHaveAccessibleDescription(run.computer);
+        await expect(bound).not.toHaveAttribute("aria-disabled", "true");
+        await bound.click();
+        await expect
+          .poll(() => page.evaluate(() => window.adePaletteRun.starts.length))
+          .toBe(2);
+        expect(
+          await page.evaluate(
+            () => "confirm" in window.adePaletteRun.starts[1]!,
+          ),
+        ).toBe(false);
+        await expect(confirm).toBeHidden();
+
+        // A run going: the row stops it, as the button does.
+        await page.evaluate(() => window.adePaletteRun.goLive());
+        await expect(
+          page.locator(".run-control").getByRole("button", {
+            name: ru ? "Остановить" : "Stop",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await open();
+        const stop = palette.getByRole("option", {
+          name: run.stop,
+          exact: true,
+        });
+        await expect(stop).toHaveAccessibleDescription(
+          `${run.live} · ${run.computer}`,
+        );
+        await stop.click();
+        await expect
+          .poll(() => page.evaluate(() => window.adePaletteRun.stops.length))
+          .toBe(1);
+
+        // Atlas has nothing bound: its row stays, says what to do, and
+        // leads to the project's settings.
+        await open();
+        await field.fill("Atlas");
+        await palette.getByRole("button", { name: run.more("Atlas") }).click();
+        const unbound = palette.getByRole("option", {
+          name: run.unbound,
+          exact: true,
+        });
+        await expect(unbound).toHaveAttribute("aria-disabled", "true");
+        await expect(unbound).toHaveAccessibleDescription(run.why);
+        await unbound.scrollIntoViewIfNeeded();
+        await capture("run-unbound");
+        await unbound.click();
+        await expect(palette).toBeHidden();
+        await expect(page).toHaveURL(
+          new RegExp(`[?&]project=${atlas.id}(?:&|$)`),
+        );
+        await expect(page).toHaveURL(/[?&]tab=settings(?:&|$)/);
+        await expect(
+          page.getByRole("heading", { name: run.settings, exact: true }),
+        ).toBeVisible();
+      });
+    });
+  }
+}
