@@ -54,7 +54,8 @@ const labels = {
     removeRule: "Remove",
     moveUp: "Move up",
     row: "Rule",
-    modelError: "This value has the wrong format.",
+    modelError: "Choose a model",
+    returnToForm: "Close the JSON view to return to the form.",
   },
   ru: {
     heading: "Выбор моделей",
@@ -86,7 +87,8 @@ const labels = {
     removeRule: "Удалить",
     moveUp: "Выше",
     row: "Правило",
-    modelError: "Значение имеет неверный формат.",
+    modelError: "Выберите модель",
+    returnToForm: "Закройте JSON, чтобы вернуться к форме.",
   },
 } as const;
 
@@ -518,6 +520,9 @@ for (const language of ["en", "ru"] as const) {
       await editor.getByRole("button", { name: text.save }).click();
       const alert = third.getByRole("alert");
       await expect(alert).toContainText(text.modelError);
+      await expect(
+        third.getByRole("combobox", { name: text.model }),
+      ).toHaveAccessibleDescription(text.modelError);
       await capture(page, info, `${language}-${width}-rule-error`, alert);
       await third
         .getByRole("button", { name: text.removeRule, exact: true })
@@ -525,6 +530,10 @@ for (const language of ["en", "ru"] as const) {
       await expect(third).toHaveCount(0);
 
       const advanced = await openAdvanced(editor, text);
+      await expect(standing).toBeHidden();
+      await expect(
+        advanced.getByText(text.returnToForm, { exact: true }),
+      ).toBeVisible();
       const json = advanced.getByRole("textbox", { name: text.document });
       await expect(json).toHaveValue(
         /"standing":\s*\[\s*\{[^}]*"model": "claude-sonnet-5-5"/,
@@ -635,15 +644,23 @@ test("saves one policy with edits from both the form and JSON", async ({
     "Fixture Claude",
     page,
   );
-  await expect(
-    rule.getByText("Strength tier 3", { exact: true }),
-  ).toBeVisible();
+  await expect(rule.getByRole("spinbutton")).toHaveCount(0);
+  const advanced = await openAdvanced(editor, text);
+  const json = advanced.getByRole("textbox", { name: text.document });
+  const derived = JSON.parse(await json.inputValue()) as typeof policy;
+  expect(derived.kinds.standing[0]).toMatchObject({
+    model: "claude-sonnet-5-5",
+    tier: 3,
+  });
+  await advanced.locator("summary").click();
   await choose(
     rule.getByRole("combobox", { name: text.model }),
     "Fixture Unrated",
     page,
   );
-  const strength = rule.getByRole("spinbutton", { name: "Strength tier" });
+  const strength = rule.getByRole("spinbutton", {
+    name: "Model strength for retries",
+  });
   await expect(strength).toHaveValue("");
   await strength.fill("2");
   await choose(
@@ -651,8 +668,7 @@ test("saves one policy with edits from both the form and JSON", async ({
     "Chosen by adehq",
     page,
   );
-  const advanced = await openAdvanced(editor, text);
-  const json = advanced.getByRole("textbox", { name: text.document });
+  await openAdvanced(editor, text);
   const formDraft = JSON.parse(await json.inputValue()) as typeof policy;
   const expected = {
     ...policy,

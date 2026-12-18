@@ -474,8 +474,8 @@
       "ru": "Выбор моделей"
     },
     "description": {
-      "en": "Set the rules adehq uses to choose a model, effort and account for routed agent starts.",
-      "ru": "Задайте правила, по которым adehq выбирает модель, усилие и аккаунт при запуске агента."
+      "en": "Set the rules adehq uses to choose a model and effort for routed agent starts.",
+      "ru": "Задайте правила, по которым adehq выбирает модель и усилие при запуске агента."
     },
     "effect": {
       "en": "Changes which model and account options adehq considers when routing a start.",

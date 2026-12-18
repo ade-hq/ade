@@ -256,8 +256,8 @@ export const en = {
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
-      strength: "Strength tier",
-      strengthValue: (tier: number) => `Strength tier ${tier}`,
+      strength: "Model strength for retries",
+      strengthHelp: "Higher values mean a stronger model.",
       addRule: "Add rule",
       removeRule: "Remove",
       moveUp: "Move up",
@@ -267,6 +267,9 @@ export const en = {
       row: (number: number) => `Rule ${number}`,
       editJson: "Correct the draft in the JSON view to edit these rules here.",
       accountPlan: "adehq picks accounts from each project's account plan.",
+      ruleOrder:
+        "adehq checks each group from top to bottom and uses the first rule it can run.",
+      returnToForm: "Close the JSON view to return to the form.",
       jsonOnly:
         "Override known model strength tiers and edit risk, weekly pace, owner limits, fallback, paused models, account rules, Claude reserve and project overrides in the JSON view.",
       untilFormat: "YYYY-MM-DD HH:mm",

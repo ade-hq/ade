@@ -163,12 +163,15 @@ function ruleIssue(error: unknown): RuleIssue | undefined {
     return;
   const { pointer, reason } = error.payload.details;
   if (typeof pointer !== "string" || typeof reason !== "string") return;
-  const match = /^\/kinds\/([^/]+)(?:\/(\d+))?(?:\/|$)/.exec(pointer);
+  const match = /^\/kinds\/([^/]+)(?:\/(\d+)(?:\/([^/]+))?)?(?:\/|$)/.exec(
+    pointer,
+  );
   const kind = match?.[1];
   if (match && kind && Object.hasOwn(text.kinds, kind)) {
     return {
       kind,
       index: match[2] === undefined ? undefined : Number(match[2]),
+      field: match[3],
       message: reasonLabel(reason),
     };
   }
@@ -375,6 +378,8 @@ function PolicyEditor(props: { core: CoreActions }) {
         <summary>{text.advanced}</summary>
         <div>
           <Show when={base()}>
+            <p class="muted">{text.returnToForm}</p>
+            <p class="muted">{text.jsonOnly}</p>
             <div
               class="pick-policy-documents"
               data-comparing={comparison() ? "" : undefined}

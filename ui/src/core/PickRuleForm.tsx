@@ -31,7 +31,14 @@ export function isPolicyObject(value: unknown): value is Policy {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export type RuleIssue = { kind: string; index?: number; message: string };
+export type RuleIssue = {
+  kind: string;
+  index?: number;
+  field?: string;
+  message: string;
+};
+
+type TierLookup = (client: string, model: string) => number | null;
 
 type Catalogs = ReadonlyMap<
   Common_AccountClient,
@@ -75,8 +82,8 @@ function RuleRow(props: {
   index: number;
   count: number;
   disabled: boolean;
-  issue?: string;
-  tierFor: (client: string, model: string) => number | null;
+  issue?: RuleIssue;
+  tierFor: TierLookup;
   onChange: (row: Policy) => void;
   onMove: (step: number) => void;
   onRemove: () => void;
@@ -102,8 +109,21 @@ function RuleRow(props: {
     return efforts.filter((level) => levels.includes(level));
   };
   const allowedEfforts = () => availableEfforts(model());
-  const knownTier = () => shippedTiers.get(modelKey(client(), model())) != null;
+  const [editingTier, setEditingTier] = createSignal(false);
+  const needsTier = () =>
+    model() && (editingTier() || !validTier(props.row.tier));
+  const missingModel = () => props.issue?.field === "model" && !model();
   const describe = () => (props.issue ? id + "-issue" : undefined);
+  const issueNotice = () => (
+    <p
+      class="core-error pick-rule-issue"
+      id={id + "-issue"}
+      role="alert"
+      tabindex={-1}
+    >
+      {missingModel() ? text.chooseModel : props.issue?.message}
+    </p>
+  );
   const clientOptions = () => [
     { value: "", label: text.chooseClient, disabled: true },
     ...clients.map((value) => ({
@@ -164,7 +184,7 @@ function RuleRow(props: {
             value={client()}
             options={clientOptions()}
             disabled={props.disabled}
-            describedBy={describe()}
+            describedBy={missingModel() ? undefined : describe()}
             onChange={(value) => {
               if (value === client()) return;
               props.onChange({
@@ -199,6 +219,7 @@ function RuleRow(props: {
               });
             }}
           />
+          <Show when={missingModel()}>{issueNotice()}</Show>
         </div>
         <div>
           <label for={id + "-effort"}>{strings.modelPicker.effort}</label>
@@ -208,45 +229,41 @@ function RuleRow(props: {
             value={effort()}
             options={effortOptions()}
             disabled={props.disabled || !allowedEfforts().length}
-            describedBy={describe()}
+            describedBy={missingModel() ? undefined : describe()}
             onChange={(value) =>
               props.onChange({ ...props.row, effort: value || null })
             }
           />
         </div>
       </div>
-      <Show when={model()}>
-        <Show
-          when={knownTier()}
-          fallback={
-            <div class="pick-rule-tier-input">
-              <label for={id + "-tier"}>{text.strength}</label>
-              <input
-                id={id + "-tier"}
-                type="number"
-                min={0}
-                max={maxTier}
-                step={1}
-                value={tier() ?? ""}
-                disabled={props.disabled}
-                aria-describedby={describe()}
-                onInput={(event) => {
-                  const value = event.currentTarget.valueAsNumber;
-                  props.onChange({
-                    ...props.row,
-                    tier: Number.isFinite(value) ? value : null,
-                  });
-                }}
-              />
-            </div>
-          }
-        >
-          <span class="muted">
-            {validTier(props.row.tier)
-              ? text.strengthValue(props.row.tier)
-              : text.editJson}
+      <Show when={needsTier()}>
+        <div class="pick-rule-tier-input">
+          <label for={id + "-tier"}>{text.strength}</label>
+          <input
+            id={id + "-tier"}
+            type="number"
+            min={0}
+            max={maxTier}
+            step={1}
+            value={tier() ?? ""}
+            disabled={props.disabled}
+            aria-describedby={[id + "-tier-help", describe()]
+              .filter(Boolean)
+              .join(" ")}
+            onFocus={() => setEditingTier(true)}
+            onBlur={() => setEditingTier(false)}
+            onInput={(event) => {
+              const value = event.currentTarget.valueAsNumber;
+              props.onChange({
+                ...props.row,
+                tier: Number.isFinite(value) ? value : null,
+              });
+            }}
+          />
+          <span class="muted" id={id + "-tier-help"}>
+            {text.strengthHelp}
           </span>
-        </Show>
+        </div>
       </Show>
       <div class="pick-rule-actions">
         <button
@@ -276,16 +293,7 @@ function RuleRow(props: {
           {text.removeRule}
         </button>
       </div>
-      <Show when={props.issue}>
-        <p
-          class="core-error pick-rule-issue"
-          id={id + "-issue"}
-          role="alert"
-          tabindex={-1}
-        >
-          {props.issue}
-        </p>
-      </Show>
+      <Show when={props.issue && !missingModel()}>{issueNotice()}</Show>
     </div>
   );
 }
@@ -296,7 +304,7 @@ function RuleKind(props: {
   catalogs: Catalogs;
   disabled: boolean;
   issue?: RuleIssue;
-  tierFor: (client: string, model: string) => number | null;
+  tierFor: TierLookup;
   onChange: (rows: unknown[]) => void;
 }) {
   const rows = (): unknown[] => (Array.isArray(props.rows) ? props.rows : []);
@@ -309,7 +317,7 @@ function RuleKind(props: {
   const issue = () =>
     props.issue?.kind === props.kind ? props.issue : undefined;
   const rowIssue = (index: number) =>
-    issue()?.index === index ? issue()?.message : undefined;
+    issue()?.index === index ? issue() : undefined;
   const kindIssue = () => {
     const problem = issue();
     if (
@@ -377,7 +385,7 @@ function RuleKind(props: {
                     tabindex={-1}
                     role="alert"
                   >
-                    {rowIssue(index) ?? text.editJson}
+                    {rowIssue(index)?.message ?? text.editJson}
                   </p>
                 }
               >
@@ -446,13 +454,16 @@ export function PickRuleForm(props: {
   const tables = () =>
     isPolicyObject(props.policy.kinds) ? props.policy.kinds : undefined;
   const tiers = createMemo(() => modelTiers(tables()));
-  const tierFor = (client: string, model: string) => {
+  const tierFor: TierLookup = (client, model) => {
     const key = modelKey(client, model);
     return shippedTiers.get(key) ?? tiers().get(key) ?? null;
   };
 
   return (
     <div class="pick-rule-form">
+      <Show when={tables()}>
+        <p class="muted">{text.ruleOrder}</p>
+      </Show>
       <Show when={tables()} fallback={<p class="muted">{text.editJson}</p>}>
         {(tables) => (
           <For each={kinds}>
@@ -476,7 +487,6 @@ export function PickRuleForm(props: {
         )}
       </Show>
       <p class="muted">{text.accountPlan}</p>
-      <p class="muted">{text.jsonOnly}</p>
     </div>
   );
 }
