@@ -756,15 +756,7 @@ export function RoleTabHeader(props: {
     if (request.interrupts) guarded(strings.handover.submit, send)();
     else send(target());
   };
-  const toggleMenu = () => {
-    if (optionsOpen()) {
-      closeOptions();
-      return;
-    }
-    if (menuOpen()) {
-      closeMenu();
-      return;
-    }
+  const openMenu = () => {
     const available = !busyReason();
     const running = lead() === "stop";
     setMenu({
@@ -774,6 +766,17 @@ export function RoleTabHeader(props: {
       replace: available,
       move: !props.sandbox && !moveReason(),
     });
+  };
+  const toggleMenu = () => {
+    if (optionsOpen()) {
+      closeOptions();
+      return;
+    }
+    if (menuOpen()) {
+      closeMenu();
+      return;
+    }
+    openMenu();
   };
   // Session verification can finish while the menu is open. Add Restart
   // when ready, and keep its slot for this opening if it becomes unavailable.
@@ -1010,9 +1013,15 @@ export function RoleTabHeader(props: {
         case "role.dialogue":
           return props.onDialog ? answer(undefined) : undefined;
         case "role.start":
-          return props.terminal.state === "running"
-            ? { kind: "unavailable", reason: strings.actions.reasons.running }
-            : answer(startsResume() ? resumeReason() : busyReason());
+          if (props.terminal.state === "running")
+            return {
+              kind: "unavailable",
+              reason: strings.actions.reasons.running,
+            };
+          // While the managed copy is fetched, «Запустить» starts the role
+          // in its terminal (ADE-266 B11), as the button does.
+          if (managedFallback()) return answer(undefined);
+          return answer(startsResume() ? resumeReason() : busyReason());
         case "role.stop":
           return answer(stopReason());
         case "role.resume":
@@ -1025,11 +1034,13 @@ export function RoleTabHeader(props: {
         case "role.remove":
           return props.sandbox ? undefined : answer(busyReason());
         case "role.changeSet":
-          return !props.sandbox && control() ? answer(undefined) : undefined;
+          return !props.sandbox && control() && canChangeSet()
+            ? answer(undefined)
+            : undefined;
       }
     },
     run(id) {
-      setMenu(undefined);
+      closeMenu();
       switch (id) {
         case "role.terminal":
           props.onScreen?.();
@@ -1038,6 +1049,11 @@ export function RoleTabHeader(props: {
           props.onDialog?.();
           return;
         case "role.start": {
+          const fallback = managedFallback();
+          if (fallback) {
+            fallback();
+            return;
+          }
           const session = startsResume() ? "resume" : "new";
           guarded(session === "resume" ? text.resume : text.newSession, (at) =>
             relaunch(at, session),
@@ -1052,9 +1068,12 @@ export function RoleTabHeader(props: {
             }),
           )();
           return;
-        case "role.resume":
-          guarded(text.resume, (at) => relaunch(at, "resume"))();
+        case "role.resume": {
+          // A working agent's «⋯» names this «Перезапустить ту же сессию».
+          const label = lead() === "stop" ? text.restartSession : text.resume;
+          guarded(label, (at) => relaunch(at, "resume"))();
           return;
+        }
         case "role.restart":
           guarded(text.newSession, (at) => relaunch(at, "new"))();
           return;
@@ -1078,6 +1097,9 @@ export function RoleTabHeader(props: {
           else focusOptions();
           return;
         case "role.changeSet":
+          // The set's choices open inside «⋯» and take the focus there.
+          closeOptions(false);
+          openMenu();
           setSetForm(true);
           return;
         case "role.remove":

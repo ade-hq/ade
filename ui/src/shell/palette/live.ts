@@ -21,6 +21,7 @@ import type {
 } from "../../actions/types";
 import { teamClientIcon } from "../../clients/marks";
 import { unfinished } from "../../core/handover";
+import { roleSetsOf } from "../../core/RoleControl";
 import { roleStateLabel } from "../../core/RoleTabHeader";
 import { settingText, settingsRegistry } from "../../core/settings-registry";
 import {
@@ -471,10 +472,16 @@ export function createPaletteContext(deps: {
       false,
     launch: launchState,
     roleHeader: (roleId, id) => roleHosts.get(roleId)?.state(id),
-    roleSet: (roleId) => {
+    // As in «⋯»: only while the project's mode leaves another set.
+    roleSet: (roleId, projectId) => {
       const control = source.control?.();
+      if (control?.offered !== true) return false;
+      const current = control.actions.role(roleId)?.set;
       return (
-        control?.offered === true && control.actions.role(roleId) !== undefined
+        current !== undefined &&
+        roleSetsOf(control.actions.agentMode(projectId)).some(
+          (set) => set !== current,
+        )
       );
     },
     get recent() {

@@ -4,6 +4,7 @@
 // owner's change of the set from the role's menu (`role.set_control`).
 import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type {
+  Common_AdapterAgentMode,
   Common_ControlLaunch,
   Common_ControlRole,
   Common_ControlSet,
@@ -109,14 +110,18 @@ const sets: readonly Common_ControlSet[] = [
   "agent",
 ];
 
+/** The sets a role of a project in `mode` may take. */
+export function roleSetsOf(
+  mode: Common_AdapterAgentMode | undefined,
+): readonly Common_ControlSet[] {
+  if (mode === "single") return ["agent"];
+  if (mode === "team") return sets.filter((set) => set !== "agent");
+  return sets;
+}
+
 export function useRoleSets(projectId: () => string) {
   const actions = useControlActions();
-  return () => {
-    const mode = actions()?.agentMode(projectId());
-    if (mode === "single") return ["agent"] as const;
-    if (mode === "team") return sets.filter((set) => set !== "agent");
-    return sets;
-  };
+  return () => roleSetsOf(actions()?.agentMode(projectId()));
 }
 
 export function RoleSetOptions(props: {

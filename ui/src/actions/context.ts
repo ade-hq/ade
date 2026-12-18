@@ -92,8 +92,8 @@ export interface PaletteData {
   launch(projectId: string, program: AgentProgram): ActionState;
   /** What a role tab's header on screen says of the action; undefined without one. */
   roleHeader(roleId: string, id: RoleActionId): ActionState | undefined;
-  /** The role has a set to change (control.md 10). */
-  roleSet(roleId: string): boolean;
+  /** The role has another set to take in its project's mode (control.md 10). */
+  roleSet(roleId: string, projectId: string): boolean;
   recent: readonly RecentItem[];
 }
 
