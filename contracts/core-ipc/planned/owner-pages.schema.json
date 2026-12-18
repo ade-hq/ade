@@ -191,8 +191,13 @@
     },
     "verdict": {
       "type": "object",
-      "required": ["option_id", "words", "at", "by"],
+      "required": ["revision", "option_id", "words", "at", "by"],
       "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
         "option_id": {
           "type": "string",
           "maxLength": 32,
@@ -777,6 +782,7 @@
                 "project_id",
                 "proposal_id",
                 "expected_round",
+                "expected_verdict_revision",
                 "description",
                 "options",
                 "links"
@@ -789,6 +795,11 @@
                   "$ref": "common.schema.json#/$defs/Uuid7"
                 },
                 "expected_round": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "expected_verdict_revision": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 4294967295
@@ -931,9 +942,15 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295
+            },
+            "verdict_cursor": {
+              "$ref": "#/$defs/cursor"
             }
           },
-          "additionalProperties": false
+          "additionalProperties": false,
+          "dependentRequired": {
+            "verdict_cursor": ["round"]
+          }
         },
         "op_id": false,
         "approval": false
@@ -945,13 +962,36 @@
       "properties": {
         "result": {
           "type": "object",
-          "required": ["proposal", "round"],
+          "required": [
+            "proposal",
+            "round",
+            "verdict_history",
+            "next_verdict_cursor"
+          ],
           "properties": {
             "proposal": {
               "$ref": "#/$defs/proposal"
             },
             "round": {
               "$ref": "#/$defs/round"
+            },
+            "verdict_history": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/verdict"
+              },
+              "minItems": 0,
+              "maxItems": 10
+            },
+            "next_verdict_cursor": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/cursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -1041,6 +1081,7 @@
             "project_id",
             "proposal_id",
             "round",
+            "expected_verdict_revision",
             "option_id",
             "words"
           ],
@@ -1055,6 +1096,9 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295
+            },
+            "expected_verdict_revision": {
+              "$ref": "common.schema.json#/$defs/U32"
             },
             "option_id": {
               "type": "string",
@@ -1353,7 +1397,20 @@
           "oneOf": [
             {
               "type": "object",
-              "required": ["project_id", "verdict_journal"],
+              "required": ["project_id", "decision_file"],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "decision_file": {
+                  "$ref": "common.schema.json#/$defs/PathArg"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["project_id", "proposal_folder", "verdict_journal"],
               "properties": {
                 "project_id": {
                   "$ref": "common.schema.json#/$defs/Uuid7"
@@ -1368,19 +1425,15 @@
                   "$ref": "common.schema.json#/$defs/PathArg"
                 }
               },
-              "additionalProperties": false,
-              "anyOf": [
-                {
-                  "required": ["decision_file"]
-                },
-                {
-                  "required": ["proposal_folder"]
-                }
-              ]
+              "additionalProperties": false
             },
             {
               "type": "object",
-              "required": ["project_id", "no_verdict_journal"],
+              "required": [
+                "project_id",
+                "proposal_folder",
+                "no_verdict_journal"
+              ],
               "properties": {
                 "project_id": {
                   "$ref": "common.schema.json#/$defs/Uuid7"
@@ -1395,15 +1448,7 @@
                   "const": true
                 }
               },
-              "additionalProperties": false,
-              "anyOf": [
-                {
-                  "required": ["decision_file"]
-                },
-                {
-                  "required": ["proposal_folder"]
-                }
-              ]
+              "additionalProperties": false
             }
           ]
         },
@@ -1449,7 +1494,7 @@
               "type": "boolean"
             },
             "verdict_source": {
-              "enum": ["journal", "declared_absent"]
+              "enum": ["journal", "declared_absent", "not_applicable"]
             },
             "counts": {
               "$ref": "#/$defs/preview_counts"
@@ -1512,6 +1557,7 @@
           "type": "object",
           "required": [
             "project_id",
+            "imported_sources",
             "imported_proposals",
             "imported_decisions",
             "imported_media"
@@ -1519,6 +1565,15 @@
           "properties": {
             "project_id": {
               "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "imported_sources": {
+              "type": "array",
+              "items": {
+                "enum": ["decisions", "proposals"]
+              },
+              "minItems": 1,
+              "maxItems": 2,
+              "uniqueItems": true
             },
             "imported_proposals": {
               "$ref": "common.schema.json#/$defs/U32"
@@ -1670,12 +1725,17 @@
         },
         "proposal_verdict": {
           "type": "object",
-          "required": ["proposal_id", "round", "option_id"],
+          "required": ["proposal_id", "round", "revision", "option_id"],
           "properties": {
             "proposal_id": {
               "$ref": "common.schema.json#/$defs/Uuid7"
             },
             "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "revision": {
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295
@@ -1721,7 +1781,7 @@
                   "required": ["reason"],
                   "properties": {
                     "reason": {
-                      "enum": ["owner_only", "outside_scope"]
+                      "enum": ["owner_only", "outside_scope", "not_in_set"]
                     }
                   }
                 }
@@ -1738,7 +1798,7 @@
                     "reason": {
                       "enum": [
                         "stale_round",
-                        "already_answered",
+                        "stale_verdict",
                         "round_open",
                         "decision_not_head",
                         "decision_withdrawn",
@@ -1747,7 +1807,20 @@
                         "destination_changed",
                         "already_imported"
                       ]
+                    },
+                    "source_kind": {
+                      "enum": ["decisions", "proposals"]
                     }
+                  },
+                  "if": {
+                    "properties": {
+                      "reason": {
+                        "const": "already_imported"
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": ["source_kind"]
                   }
                 }
               }
