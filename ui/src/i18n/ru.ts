@@ -1781,7 +1781,7 @@ export const ru: typeof en = {
     owner: "Вы",
     unknownAgent: "неизвестный агент",
     missing: "Этого больше нет в команде проекта.",
-    /** A task opened from a search whose read the core refused. */
+    /** A task opened from a search whose read was refused. */
     taskLoadFailed: "Не удалось загрузить задачу.",
     /** Local time of an event the concept adds, `HH:MM`. */
     now: () => clock.format(new Date()),

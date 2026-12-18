@@ -638,8 +638,8 @@ export interface TeamLink {
    * A task the board's window does not hold, as a search finds an older
    * one: its row read by key. True once the team has it (review B19), false
    * only when the core says it has no such task; a read the connection
-   * drops is made again on the next one, and any other refusal rejects
-   * (review B21).
+   * drops is made again on the next one, and a refusal on a connection
+   * still open rejects, the core's or the client's own (review B21).
    */
   find(taskId: string): Promise<boolean>;
   /** The text of a report, to read on tap. */
