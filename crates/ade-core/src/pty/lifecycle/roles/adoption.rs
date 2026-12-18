@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    pty::hand_session::adoption::PlainAgent,
+    pty::hand_session::adoption::{PlainAgent, RecentTranscript},
     wire::{
         common::PrincipalKind,
         terminals::{AdoptionPreview, AdoptionQuery},
@@ -53,32 +53,50 @@ pub(super) struct Source {
     pub row: TerminalRecord,
     pub cwd: Cwd,
     pub binding: Option<AdapterSession>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
     pub account_id: String,
     agent: PlainAgent,
+    transcript: Option<RecentTranscript>,
+}
+
+pub(super) struct Scan<'a> {
+    terminal_id: &'a str,
+    generation: u64,
+    observed: Result<(PlainAgent, std::io::Result<Vec<RecentTranscript>>)>,
+}
+
+impl<'a> Scan<'a> {
+    pub(super) fn read(
+        manager: &Manager,
+        service: &Service,
+        terminal_id: &'a str,
+        generation: u64,
+    ) -> Self {
+        let observed = (|| {
+            if ade_platform::host_os() == ade_platform::HostOs::Windows {
+                return Err(not_resumable("adoption_windows"));
+            }
+            let session = manager
+                .get(terminal_id)
+                .ok_or_else(|| not_resumable("adoption_foreground_unavailable"))?;
+            let agent = foreground(service, &session, generation)?;
+            let transcripts = agent.transcripts();
+            Ok((agent, transcripts))
+        })();
+        Self {
+            terminal_id,
+            generation,
+            observed,
+        }
+    }
 }
 
 fn stale() -> Failure {
     not_resumable("adoption_source_changed")
 }
 
-fn foreground(
-    service: &Service,
-    store: &Store,
-    session: &Session,
-    row: &TerminalRecord,
-) -> Result<PlainAgent> {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return Err(not_resumable("adoption_windows"));
-    }
-    if row.state != State::Running || store.role_id(&row.id).map_err(store_failure)?.is_some() {
-        return Err(stale());
-    }
-    let process = session
-        .running()
-        .filter(|process| process.generation == row.generation)
-        .ok_or_else(stale)?;
+fn foreground(service: &Service, session: &Session, generation: u64) -> Result<PlainAgent> {
+    let process = session.running().ok_or_else(stale)?;
+    expect_generation(process.generation, Some(generation))?;
     PlainAgent::read(&process, service.platform.paths.home())
         .ok_or_else(|| not_resumable("adoption_foreground_unavailable"))
 }
@@ -127,15 +145,15 @@ impl Source {
         service: &Service,
         store: &Store,
         project: &str,
-        (id, generation): (&str, u64),
+        scan: Scan<'_>,
         terminal_argument: &str,
     ) -> Result<Self> {
-        let row = terminal(store, id)?;
+        let row = terminal(store, scan.terminal_id)?;
         if row.project_id.as_deref() != Some(project) {
             return Err(invalid(terminal_argument));
         }
-        expect_generation(row.generation, Some(generation))?;
-        Self::capture(manager, service, store, project, row)
+        expect_generation(row.generation, Some(scan.generation))?;
+        Self::capture(manager, service, store, project, row, scan)
     }
 
     fn capture(
@@ -144,11 +162,18 @@ impl Source {
         store: &Store,
         project: &str,
         row: TerminalRecord,
+        scan: Scan<'_>,
     ) -> Result<Self> {
+        if row.state != State::Running || store.role_id(&row.id).map_err(store_failure)?.is_some() {
+            return Err(stale());
+        }
         let session = manager
             .get(&row.id)
             .ok_or_else(|| not_resumable("adoption_foreground_unavailable"))?;
-        let agent = foreground(service, store, &session, &row)?;
+        let (agent, transcripts) = scan.observed?;
+        if foreground(service, &session, row.generation)? != agent {
+            return Err(stale());
+        }
         let account_id = agent
             .account(store)
             .map_err(store_failure)?
@@ -163,26 +188,31 @@ impl Source {
         };
         checkout(service, store, project, &cwd)?;
         check_plan(store, project, &account_id)?;
-        let transcript = agent
-            .latest()
-            .map_err(|_| not_resumable("adoption_transcript_unavailable"))?;
-        let (model, effort) = transcript
-            .as_ref()
-            .map_or((None, None), |file| file.preferences(agent.client));
+        let transcripts =
+            transcripts.map_err(|_| not_resumable("adoption_transcript_unavailable"))?;
+        let transcript = if transcripts.is_empty() {
+            None
+        } else {
+            let owned = store
+                .role_session_ids(agent.client)
+                .map_err(store_failure)?;
+            RecentTranscript::latest_unowned(transcripts, &owned)
+        };
         let binding = transcript
+            .as_ref()
             .map(|transcript| {
                 if manager.other_plain_session(
                     &row.id,
                     service.platform.paths.home(),
                     &agent,
-                    &transcript,
+                    transcript,
                 ) {
                     return Err(not_resumable("adoption_session_ambiguous"));
                 }
                 // The new generation still has to prove its own binding.
                 Ok(AdapterSession {
                     client: agent.client,
-                    id: Some(transcript.file.id),
+                    id: Some(transcript.file.id.clone()),
                     bound_by: None,
                     verification: AdapterVerification::Verified,
                     resumable: true,
@@ -190,18 +220,23 @@ impl Source {
                 })
             })
             .transpose()?;
-        if foreground(service, store, &session, &row)? != agent {
+        if foreground(service, &session, row.generation)? != agent {
             return Err(stale());
         }
         Ok(Self {
             row,
             cwd,
             binding,
-            model,
-            effort,
             account_id,
             agent,
+            transcript,
         })
+    }
+
+    pub(super) fn preferences(&self) -> (Option<String>, Option<String>) {
+        self.transcript
+            .as_ref()
+            .map_or((None, None), |file| file.preferences(self.agent.client))
     }
 
     fn session_id(&self) -> Option<&str> {
@@ -220,11 +255,12 @@ impl Source {
         service: &Service,
         store: &Store,
         launch: &RoleLaunch,
+        scan: Scan<'_>,
     ) -> Result<()> {
         let row = terminal(store, &self.row.id)?;
         expect_generation(row.generation, Some(self.row.generation))?;
         let project = &launch.role.project_id;
-        let current = Self::capture(manager, service, store, project, row)?;
+        let current = Self::capture(manager, service, store, project, row, scan)?;
         current.expect(self.agent.client, self.session_id())?;
         let location = checkout(service, store, project, &current.cwd)?;
         if current.agent != self.agent
@@ -241,6 +277,18 @@ impl Source {
     }
 }
 
+pub(super) fn check_unowned(store: &Store, binding: &AdapterSession) -> Result<()> {
+    let id = binding.id.as_deref().ok_or_else(internal)?;
+    if store
+        .role_session_ids(binding.client)
+        .map_err(store_failure)?
+        .contains(id)
+    {
+        return Err(not_resumable("lease_held"));
+    }
+    Ok(())
+}
+
 impl Manager {
     pub(crate) fn adoption_preview(
         &self,
@@ -252,6 +300,7 @@ impl Manager {
     ) -> Result<AdoptionPreview> {
         owner_only(principal, "terminal.list")?;
         let project = project.ok_or_else(|| invalid("/args/project_id"))?;
+        let scan = Scan::read(self, service, &query.terminal_id, query.expect_generation);
         let store = store.lock().expect("store poisoned");
         if role_project_record(&store, project)?.origin == ProjectOrigin::Sandbox
             || store.agent_mode(project).map_err(store_failure)? != Some(AdapterAgentMode::Team)
@@ -263,7 +312,7 @@ impl Manager {
             service,
             &store,
             project,
-            (&query.terminal_id, query.expect_generation),
+            scan,
             "/args/adoption/terminal_id",
         )?;
         let session_id = source.session_id().map(str::to_owned);
@@ -294,6 +343,7 @@ impl Manager {
         }
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
         let progress = progress("stopping");
+        let scan = Scan::read(self, service, &source.row.id, source.row.generation);
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -314,7 +364,7 @@ impl Manager {
                     .approvals
                     .check(service, &store, &approval.request, terms.clone())?;
             LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
-            source.recheck(self, service, &store, &launch)?;
+            source.recheck(self, service, &store, &launch, scan)?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }

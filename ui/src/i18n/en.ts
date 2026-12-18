@@ -2276,7 +2276,7 @@ export const en = {
           "Could not identify the session in this plain terminal. You can start a new role with this client.",
         resumeAsRole: "Resume as a role",
         adoptionHint:
-          "The terminal will stop, and the role will resume this conversation. Wait for the current reply to finish if you want to keep it.",
+          "The terminal will stop, and the role will resume this conversation. Wait for the current reply to finish if you want to keep it. The newest conversation may belong to an agent launched outside adehq with the same account and folder.",
         adoptionFreshHint:
           "This agent has no conversation yet. The terminal will stop, and the role will start a new session with the same client, account, and folder.",
         confirmStop: "Stop the terminal even if the agent is still working",
@@ -2301,6 +2301,10 @@ export const en = {
             "This Codex installation cannot verify the resumed session.",
           adoption_survivors:
             "The old process may still be running. The conversation is saved on disk.",
+          lease_held: "Another role already holds this session.",
+          session_busy: "Another role is using this session. Try again later.",
+          outside_authority:
+            "This session is managed by a launcher outside adehq.",
         } as Record<string, string>,
         startNew: "Start a new role",
         launchUnavailable: (client: string) =>

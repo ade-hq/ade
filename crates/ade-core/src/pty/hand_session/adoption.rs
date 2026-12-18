@@ -1,6 +1,8 @@
 //! On-demand transcript selection for adopting a live plain terminal.
 
-use std::{io, time::SystemTime};
+use std::{collections::BTreeSet, io, time::SystemTime};
+
+use chrono::Datelike;
 
 use super::*;
 use crate::pty::Manager;
@@ -43,9 +45,10 @@ impl PlainAgent {
         ))
     }
 
-    pub(in crate::pty) fn latest(&self) -> io::Result<Option<RecentTranscript>> {
+    pub(in crate::pty) fn transcripts(&self) -> io::Result<Vec<RecentTranscript>> {
         let cwd = &self.foreground.cwd;
-        let (root, folder, depth) = match self.client {
+        let mut transcripts = Vec::new();
+        match self.client {
             AccountClient::ClaudeCode => {
                 let root = self.home.join("projects");
                 let encoded = cwd
@@ -54,46 +57,79 @@ impl PlainAgent {
                     .chars()
                     .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
                     .collect::<String>();
-                let folder = root.join(encoded);
-                (root, folder, 0)
+                if real_directory(&root)? {
+                    self.scan(&root, &root.join(encoded), &[], &mut transcripts)?;
+                }
             }
             AccountClient::Codex => {
                 let root = self.home.join("sessions");
-                (root.clone(), root, 3)
+                let cutoff = DateTime::<Utc>::from_timestamp_millis(self.foreground.started_ms)
+                    .and_then(|start| start.date_naive().pred_opt())
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                let floor = [
+                    cutoff
+                        .year()
+                        .try_into()
+                        .map_err(|_| io::ErrorKind::InvalidData)?,
+                    cutoff.month(),
+                    cutoff.day(),
+                ];
+                self.scan(&root, &root, &floor, &mut transcripts)?;
             }
             _ => return Err(io::ErrorKind::Unsupported.into()),
-        };
-        let mut newest = None;
-        if real_directory(&root)? {
-            self.scan(&root, &folder, depth, &mut newest)?;
         }
-        Ok(newest)
+        Ok(transcripts)
+    }
+
+    #[cfg(test)]
+    fn latest(&self) -> io::Result<Option<RecentTranscript>> {
+        Ok(RecentTranscript::latest_unowned(
+            self.transcripts()?,
+            &BTreeSet::new(),
+        ))
     }
 
     fn scan(
         &self,
         root: &Path,
         folder: &Path,
-        depth: u8,
-        newest: &mut Option<RecentTranscript>,
+        date_floor: &[u32],
+        transcripts: &mut Vec<RecentTranscript>,
     ) -> io::Result<()> {
         if !real_directory(folder)? {
             return Ok(());
         }
-        for entry in fs::read_dir(folder)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
+        let Some(entries) = present(fs::read_dir(folder))? else {
+            return Ok(());
+        };
+        for entry in entries {
+            let Some(entry) = present(entry)? else {
+                continue;
+            };
+            let Some(kind) = present(entry.file_type())? else {
+                continue;
+            };
             let path = entry.path();
-            if depth > 0 {
-                if kind.is_dir() && !kind.is_symlink() {
-                    self.scan(root, &path, depth - 1, newest)?;
+            let name = entry.file_name();
+            if let Some((&floor, rest)) = date_floor.split_first() {
+                let width = if date_floor.len() == 3 { 4 } else { 2 };
+                if kind.is_dir()
+                    && let Some(part) = name.to_str().filter(|name| name.len() == width)
+                    && let Ok(part) = part.parse::<u32>()
+                    && part >= floor
+                {
+                    let child_floor = if part == floor {
+                        rest
+                    } else {
+                        &[0, 0][..rest.len()]
+                    };
+                    self.scan(root, &path, child_floor, transcripts)?;
                 }
                 continue;
             }
             if !kind.is_file() || kind.is_symlink() {
                 continue;
             }
-            let name = entry.file_name();
             let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
                 continue;
             };
@@ -102,17 +138,17 @@ impl PlainAgent {
                 AccountClient::Codex if stem.starts_with("rollout-") => None,
                 _ => continue,
             };
-            let modified = entry.metadata()?.modified()?;
-            if DateTime::<Utc>::from(modified).timestamp_millis() < self.foreground.started_ms
-                || newest
-                    .as_ref()
-                    .is_some_and(|latest| modified < latest.modified)
-            {
+            let Some(metadata) = present(entry.metadata())? else {
+                continue;
+            };
+            let modified = metadata.modified()?;
+            if DateTime::<Utc>::from(modified).timestamp_millis() < self.foreground.started_ms {
                 continue;
             }
-            let Some((cwd, started_ms, id)) =
-                read_session_header(open_regular_nofollow(&path)?, claude_id)
-            else {
+            let Some(file) = present(open_regular_nofollow(&path))? else {
+                continue;
+            };
+            let Some((cwd, started_ms, id)) = read_session_header(file, claude_id) else {
                 continue;
             };
             if uuid::Uuid::parse_str(&id).is_err()
@@ -121,7 +157,7 @@ impl PlainAgent {
             {
                 continue;
             }
-            let transcript = RecentTranscript {
+            transcripts.push(RecentTranscript {
                 file: SessionFile {
                     root: root.to_owned(),
                     path,
@@ -129,13 +165,7 @@ impl PlainAgent {
                 },
                 modified,
                 started_ms,
-            };
-            if newest
-                .as_ref()
-                .is_none_or(|current| transcript.order() > current.order())
-            {
-                *newest = Some(transcript);
-            }
+            });
         }
         Ok(())
     }
@@ -146,6 +176,13 @@ impl PlainAgent {
             && self.foreground.cwd == source.foreground.cwd
             && self.foreground.started_ms
                 <= DateTime::<Utc>::from(transcript.modified).timestamp_millis()
+    }
+}
+
+fn present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
     }
 }
 
@@ -165,6 +202,16 @@ pub(in crate::pty) struct RecentTranscript {
 }
 
 impl RecentTranscript {
+    pub(in crate::pty) fn latest_unowned(
+        transcripts: Vec<Self>,
+        owned: &BTreeSet<String>,
+    ) -> Option<Self> {
+        transcripts
+            .into_iter()
+            .filter(|transcript| !owned.contains(&transcript.file.id))
+            .max_by(|left, right| left.order().cmp(&right.order()))
+    }
+
     fn order(&self) -> (SystemTime, i64, &Path) {
         (self.modified, self.started_ms, &self.file.path)
     }
