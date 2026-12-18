@@ -1,0 +1,605 @@
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+} from "solid-js";
+import { CoreError, prepareOperation, type CoreClient } from "../ipc/client";
+import type { Result } from "../ipc/wire";
+import type {
+  Owner_pages_link as Link,
+  Owner_pages_media_attachment as Attachment,
+  Owner_pages_proposal as Proposal,
+  Owner_pages_round as Round,
+  Owner_pages_verdict as Verdict,
+} from "../ipc/wire.generated";
+import { language, strings } from "../strings";
+
+const text = strings.ownerPages;
+
+export function dateTime(value: string | number) {
+  return new Intl.DateTimeFormat(language(), {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
+}
+
+export function OwnerLinks(props: { links: readonly Link[] }) {
+  return (
+    <Show when={props.links.length > 0}>
+      <ul class="owner-pages-links">
+        <For each={props.links}>
+          {(link) => (
+            <li>
+              <a href={link.url} target="_blank" rel="noreferrer">
+                {link.label}
+              </a>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
+export type Draft = { words: string; changed: boolean; roundKey?: string };
+export type VerdictOperation = ReturnType<
+  typeof prepareOperation<"proposal.verdict">
+>;
+
+export function ProposalCard(props: {
+  proposal(): Proposal | undefined;
+  client(): CoreClient;
+  draft: Map<string, Draft>;
+  pending(): VerdictOperation | undefined;
+  setPending(operation: VerdictOperation | undefined): void;
+  onChanged(): void;
+}) {
+  const id = props.proposal()?.id ?? "";
+  const wordsId = createUniqueId();
+  const [detail, setDetail] = createSignal(false);
+  const [words, setWords] = createSignal(props.draft.get(id)?.words ?? "");
+  const [selected, setSelected] = createSignal<string>();
+  const roundKey = () => {
+    const round = props.proposal()?.current_round;
+    return round && `${round.number}:${round.verdict?.revision ?? 0}`;
+  };
+  const savedDraft = props.draft.get(id);
+  const [changed, setChanged] = createSignal(
+    Boolean(
+      savedDraft && (savedDraft.changed || savedDraft.roundKey !== roundKey()),
+    ),
+  );
+  const [problem, setProblem] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const pending = props.pending;
+  const [history, setHistory] = createSignal<Result<"proposal.get">>();
+  const [historyLoading, setHistoryLoading] = createSignal(false);
+  const [historyProblem, setHistoryProblem] = createSignal(false);
+  let requestNumber = 0;
+  let active = true;
+  onCleanup(() => {
+    active = false;
+    requestNumber++;
+  });
+
+  function storeDraft(next: string, stale = changed()) {
+    props.draft.set(id, { words: next, changed: stale, roundKey: roundKey() });
+    if (active) {
+      setWords(next);
+      setChanged(stale);
+    }
+  }
+
+  let previous: string | undefined;
+  createEffect(roundKey, (revision) => {
+    if (previous && revision !== previous && !pending() && selected()) {
+      setSelected(undefined);
+      storeDraft(words(), true);
+    }
+    previous = revision;
+  });
+
+  async function save() {
+    if (busy()) return;
+    const proposal = props.proposal();
+    if (!proposal) return;
+    const round = proposal.current_round;
+    let operation = pending();
+    if (!operation) {
+      const option = round.options.find((choice) => choice.id === selected());
+      if (!option) return;
+      if (option.action === "rework" && !words().trim()) {
+        setProblem(text.reworkWords);
+        return;
+      }
+      operation = prepareOperation("proposal.verdict", {
+        project_id: proposal.project_id,
+        proposal_id: proposal.id,
+        round: round.number,
+        expected_verdict_revision: round.verdict?.revision ?? 0,
+        option_id: option.id,
+        words: words(),
+      });
+      props.setPending(operation);
+    }
+    setBusy(true);
+    setProblem("");
+    try {
+      await operation.attempt(props.client());
+      props.setPending(undefined);
+      props.draft.delete(id);
+      if (active) {
+        setSelected(undefined);
+        setWords("");
+        setChanged(false);
+      }
+      props.onChanged();
+    } catch (error) {
+      if (error instanceof CoreError) {
+        props.setPending(undefined);
+        if (
+          error.payload.details.reason === "stale_round" ||
+          error.payload.details.reason === "stale_verdict"
+        ) {
+          storeDraft(words(), true);
+          if (active) setSelected(undefined);
+          props.onChanged();
+        } else if (active) setProblem(text.saveFailed);
+      } else if (active) {
+        setProblem(text.retryVerdict);
+      }
+    } finally {
+      if (active) setBusy(false);
+    }
+  }
+
+  async function openHistory(number: number, cursor?: string) {
+    const proposal = props.proposal();
+    if (!proposal) return;
+    const request = ++requestNumber;
+    if (!cursor) setHistory(undefined);
+    setHistoryProblem(false);
+    setHistoryLoading(true);
+    try {
+      const reply = await props.client().request("proposal.get", {
+        project_id: proposal.project_id,
+        proposal_id: proposal.id,
+        round: number,
+        verdict_cursor: cursor,
+      });
+      if (request !== requestNumber) return;
+      setHistory((previous) => ({
+        ...reply,
+        verdict_history: cursor
+          ? [...(previous?.verdict_history ?? []), ...reply.verdict_history]
+          : reply.verdict_history,
+      }));
+    } catch {
+      if (request === requestNumber) setHistoryProblem(true);
+    } finally {
+      if (request === requestNumber) setHistoryLoading(false);
+    }
+  }
+
+  function closeHistory() {
+    requestNumber++;
+    setHistory(undefined);
+    setHistoryLoading(false);
+    setHistoryProblem(false);
+  }
+
+  const locked = () => busy() || !!pending();
+  return (
+    <Show when={props.proposal()}>
+      {(proposal) => {
+        const round = () => proposal().current_round;
+        const hasEarlier = () =>
+          !!proposal().asked_by.role_id && round().number > 1;
+        return (
+          <article class="owner-page-card">
+            <header class="owner-pages-stack tight">
+              <h3>{proposal().title}</h3>
+              <div class="owner-pages-meta">
+                <span>{proposal().area}</span>
+                <span>{proposal().asked_by.label}</span>
+                <span>
+                  {text.round} {round().number}
+                </span>
+                <time datetime={round().submitted_at}>
+                  {dateTime(round().submitted_at)}
+                </time>
+              </div>
+            </header>
+            <Show when={round().verdict}>
+              {(verdict) => (
+                <VerdictSummary round={round()} verdict={verdict()} />
+              )}
+            </Show>
+            <Show
+              when={
+                detail() ||
+                proposal().state === "open" ||
+                !!pending() ||
+                changed()
+              }
+            >
+              <RoundContent
+                client={props.client}
+                project={proposal().project_id}
+                proposal={proposal().id}
+                round={round()}
+              />
+              <fieldset class="owner-pages-verdict" disabled={locked()}>
+                <legend>
+                  {round().verdict ? text.changeVerdict : text.chooseVerdict}
+                </legend>
+                <div class="owner-pages-row">
+                  <For each={round().options}>
+                    {(option) => (
+                      <button
+                        type="button"
+                        class="owner-page-button"
+                        aria-pressed={
+                          selected() === option.id ? "true" : "false"
+                        }
+                        onClick={() => {
+                          setSelected(option.id);
+                          setProblem("");
+                          storeDraft(words(), false);
+                        }}
+                      >
+                        {option.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <label for={wordsId}>{text.ownerWords}</label>
+                <textarea
+                  id={wordsId}
+                  rows={3}
+                  maxlength={2000}
+                  value={words()}
+                  onInput={(event) => storeDraft(event.currentTarget.value)}
+                />
+              </fieldset>
+              <Show when={changed()}>
+                <p role="status">{text.stale}</p>
+              </Show>
+              <Show when={problem()}>
+                {(message) => <p role="alert">{message()}</p>}
+              </Show>
+              <button
+                type="button"
+                class="owner-page-button owner-page-primary"
+                disabled={busy() || (!pending() && !selected())}
+                onClick={() => void save()}
+              >
+                {busy()
+                  ? text.saving
+                  : pending()
+                    ? text.retrySave
+                    : text.saveVerdict}
+              </button>
+            </Show>
+            <div class="owner-pages-row">
+              <Show
+                when={
+                  proposal().state === "answered" && !changed() && !pending()
+                }
+              >
+                <button
+                  type="button"
+                  class="owner-page-button"
+                  aria-expanded={detail() ? "true" : "false"}
+                  onClick={() => setDetail((value) => !value)}
+                >
+                  {detail() ? text.hideRound : text.openRound}
+                </button>
+              </Show>
+              <Show when={round().verdict || hasEarlier()}>
+                <button
+                  type="button"
+                  class="owner-page-button"
+                  aria-expanded={history() ? "true" : "false"}
+                  disabled={historyLoading()}
+                  onClick={() =>
+                    history()
+                      ? closeHistory()
+                      : void openHistory(round().number)
+                  }
+                >
+                  {history() ? text.hideHistory : text.roundHistory}
+                </button>
+              </Show>
+            </div>
+            <Show when={historyProblem()}>
+              <p role="alert">{text.loadFailed}</p>
+            </Show>
+            <Show when={historyLoading()}>
+              <p role="status">{text.loading}</p>
+            </Show>
+            <Show when={history()}>
+              {(page) => (
+                <section class="owner-pages-history">
+                  <div class="owner-pages-row">
+                    <h4>
+                      {text.round} {page().round.number}
+                    </h4>
+                    <Show when={hasEarlier() && page().round.number > 1}>
+                      <button
+                        type="button"
+                        class="owner-page-button"
+                        onClick={() =>
+                          void openHistory(page().round.number - 1)
+                        }
+                      >
+                        {text.previousRound}
+                      </button>
+                    </Show>
+                    <Show when={page().round.number < round().number}>
+                      <button
+                        type="button"
+                        class="owner-page-button"
+                        onClick={() =>
+                          void openHistory(page().round.number + 1)
+                        }
+                      >
+                        {text.nextRound}
+                      </button>
+                    </Show>
+                  </div>
+                  <Show when={page().round.number !== round().number}>
+                    <RoundContent
+                      client={props.client}
+                      project={proposal().project_id}
+                      proposal={proposal().id}
+                      round={page().round}
+                    />
+                  </Show>
+                  <For each={page().verdict_history}>
+                    {(verdict) => (
+                      <VerdictSummary round={page().round} verdict={verdict} />
+                    )}
+                  </For>
+                  <Show when={page().next_verdict_cursor}>
+                    {(cursor) => (
+                      <button
+                        type="button"
+                        class="owner-page-button"
+                        disabled={historyLoading()}
+                        onClick={() =>
+                          void openHistory(page().round.number, cursor())
+                        }
+                      >
+                        {text.more}
+                      </button>
+                    )}
+                  </Show>
+                </section>
+              )}
+            </Show>
+          </article>
+        );
+      }}
+    </Show>
+  );
+}
+
+function VerdictSummary(props: { round: Round; verdict: Verdict }) {
+  return (
+    <div class="owner-pages-verdict-summary">
+      <strong>
+        {props.round.options.find(
+          (choice) => choice.id === props.verdict.option_id,
+        )?.label ?? props.verdict.option_id}
+      </strong>
+      <div class="owner-pages-meta">
+        <span>
+          {text.revision} {props.verdict.revision}
+        </span>
+        <span>
+          {props.verdict.by.surface === "phone"
+            ? text.ownerPhone
+            : text.ownerDesktop}
+        </span>
+        <time datetime={props.verdict.at}>{dateTime(props.verdict.at)}</time>
+      </div>
+      <Show when={props.verdict.words}>
+        <blockquote>{props.verdict.words}</blockquote>
+      </Show>
+    </div>
+  );
+}
+
+function RoundContent(props: {
+  client(): CoreClient;
+  project: string;
+  proposal: string;
+  round: Round;
+}) {
+  return (
+    <>
+      <p class="owner-pages-description">{props.round.description}</p>
+      <OwnerLinks links={props.round.links} />
+      <Show when={props.round.media.length}>
+        <div class="owner-pages-media">
+          <For each={props.round.media.map((item) => item.id)}>
+            {(id) => {
+              const media = () =>
+                props.round.media.find((item) => item.id === id);
+              return (
+                <Show when={media()}>
+                  {(item) => (
+                    <RoundMedia
+                      client={props.client}
+                      project={props.project}
+                      proposal={props.proposal}
+                      round={props.round.number}
+                      media={item()}
+                    />
+                  )}
+                </Show>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+function RoundMedia(props: {
+  client(): CoreClient;
+  project: string;
+  proposal: string;
+  round: number;
+  media: Attachment;
+}) {
+  const [target, setTarget] = createSignal<HTMLElement>();
+  const [url, setUrl] = createSignal<string>();
+  const [loading, setLoading] = createSignal(false);
+  const [problem, setProblem] = createSignal(false);
+  const image = () => props.media.media_type.startsWith("image/");
+  const audio = () => props.media.media_type.startsWith("audio/");
+  let controller: AbortController | undefined;
+  let objectUrl: string | undefined;
+
+  const cancel = () => {
+    controller?.abort();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  };
+  onCleanup(cancel);
+
+  async function load() {
+    if (loading() || url()) return;
+    const live = props.client();
+    const controllerForRead = new AbortController();
+    controller = controllerForRead;
+    setLoading(true);
+    setProblem(false);
+    try {
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      let offset: number | null = 0;
+      while (offset !== null) {
+        const chunk: Result<"proposal.media.read"> = await live.request(
+          "proposal.media.read",
+          {
+            project_id: props.project,
+            proposal_id: props.proposal,
+            round: props.round,
+            media_id: props.media.id,
+            offset,
+          },
+        );
+        if (controllerForRead.signal.aborted) return;
+        const binary = atob(chunk.data);
+        if (
+          chunk.offset !== offset ||
+          offset + binary.length > props.media.size_bytes ||
+          (chunk.next_offset !== null &&
+            (binary.length === 0 ||
+              chunk.next_offset !== offset + binary.length))
+        ) {
+          throw new Error("Invalid media range");
+        }
+        chunks.push(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+        offset = chunk.next_offset;
+      }
+      if (
+        chunks.reduce((size, chunk) => size + chunk.length, 0) !==
+        props.media.size_bytes
+      )
+        throw new Error("Incomplete media");
+      objectUrl = URL.createObjectURL(
+        new Blob(chunks, { type: props.media.media_type }),
+      );
+      setUrl(objectUrl);
+    } catch {
+      if (!controllerForRead.signal.aborted) setProblem(true);
+    } finally {
+      if (!controllerForRead.signal.aborted) setLoading(false);
+    }
+  }
+
+  createEffect(target, (node) => {
+    if (!node || !image()) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        void load();
+      }
+    });
+    observer.observe(node);
+    onCleanup(() => observer.disconnect());
+  });
+
+  const label = () => props.media.label ?? props.media.name;
+  return (
+    <figure ref={setTarget}>
+      <figcaption>
+        <span>{label()}</span>
+        <span class="owner-pages-meta">
+          {text.mediaViews[props.media.view]}{" "}
+          {props.media.before ? text.before : ""}
+        </span>
+      </figcaption>
+      <Show
+        when={url()}
+        fallback={
+          <Show when={!image() || problem()}>
+            <button
+              class="owner-page-button"
+              type="button"
+              disabled={loading()}
+              onClick={() => void load()}
+            >
+              {loading()
+                ? text.loading
+                : problem()
+                  ? text.retryMedia
+                  : text.openMedia}
+            </button>
+          </Show>
+        }
+      >
+        {(src) => (
+          <Show
+            when={image()}
+            fallback={
+              <Show
+                when={audio()}
+                fallback={
+                  <video
+                    controls
+                    playsinline
+                    preload="metadata"
+                    src={src()}
+                    onError={() => setProblem(true)}
+                  />
+                }
+              >
+                <audio
+                  controls
+                  preload="metadata"
+                  src={src()}
+                  onError={() => setProblem(true)}
+                />
+              </Show>
+            }
+          >
+            <img src={src()} alt={label()} onError={() => setProblem(true)} />
+          </Show>
+        )}
+      </Show>
+      <Show when={image() && loading()}>
+        <span role="status">{text.loading}</span>
+      </Show>
+      <Show when={problem()}>
+        <span role="alert">{text.mediaFailed}</span>
+      </Show>
+    </figure>
+  );
+}

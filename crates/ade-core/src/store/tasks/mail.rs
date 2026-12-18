@@ -132,6 +132,7 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
         },
         from: author.actor,
         owner_source: author.owner_source,
+        proposal_verdict: optional_json(row, "proposal_verdict")?,
         to: match (row.get("to_role_id")?, row.get("to_session")?) {
             (Some(role_id), _) => TaskMailbox::Role { role_id },
             (_, Some(session)) => TaskMailbox::Cli { session },
@@ -183,7 +184,7 @@ impl Store {
     pub(crate) fn mail(&self, id: &str) -> Result<Option<TaskMail>, StoreError> {
         read_one(
             &self.connection,
-            "SELECT * FROM messages WHERE id = ?1",
+            "SELECT * FROM messages_with_verdict WHERE id = ?1",
             [id],
             row,
         )
@@ -201,10 +202,11 @@ impl Store {
         let except = to_json(&except)?;
         read_many(
             &self.connection,
-            "SELECT * FROM messages WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
+            "SELECT * FROM messages_with_verdict WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
                  AND (?4 IS NULL OR task_id = ?4)
                  AND (state = 'queued' OR (state = 'delivered' AND NOT ?5))
                  AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
+                      OR proposal_verdict IS NOT NULL
                       OR id IN (SELECT message_id FROM project_run_mail))
                  AND id NOT IN (SELECT value FROM json_each(?7))
              ORDER BY id LIMIT ?6",
@@ -245,10 +247,11 @@ impl Store {
         let (role, session) = holder_columns(Some(inbox.holder));
         let except = to_json(&except)?;
         unsigned(self.connection.query_row(
-            "SELECT count(*) FROM messages WHERE project_id = ?1
+            "SELECT count(*) FROM messages_with_verdict WHERE project_id = ?1
                  AND (to_role_id = ?2 OR to_session = ?3) AND (?4 IS NULL OR task_id = ?4)
                  AND state IN ('queued', 'delivered')
                  AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
+                      OR proposal_verdict IS NOT NULL
                       OR id IN (SELECT message_id FROM project_run_mail))
                  AND id NOT IN (SELECT value FROM json_each(?5))",
             params![inbox.project_id, role, session, inbox.task_id, except],
@@ -393,7 +396,7 @@ impl Store {
     pub(crate) fn role_queued_mail(&self, role: &str) -> Result<Vec<TaskMail>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT * FROM messages WHERE to_role_id = ?1 AND state = 'queued'",
+            "SELECT * FROM messages_with_verdict WHERE to_role_id = ?1 AND state = 'queued'",
             [role],
             row,
         )
@@ -404,7 +407,7 @@ impl Store {
         let limit = args.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT);
         let mut messages = read_many(
             &self.connection,
-            "SELECT * FROM messages WHERE project_id = ?1
+            "SELECT * FROM messages_with_verdict WHERE project_id = ?1
                  AND (?2 IS NULL OR task_id = ?2)
                  AND (?3 IS NULL OR to_role_id = ?3 OR from_role_id = ?3)
                  AND (?4 IS NULL OR to_session = ?4
@@ -436,7 +439,7 @@ impl Store {
     pub(crate) fn take_mail_changes(&self) -> Result<Vec<TaskMail>, StoreError> {
         let changed = read_many(
             &self.connection,
-            "SELECT m.* FROM mail_changes c JOIN messages m ON m.id = c.id ORDER BY m.id",
+            "SELECT m.* FROM mail_changes c JOIN messages_with_verdict m ON m.id = c.id ORDER BY m.id",
             [],
             row,
         )?;
@@ -488,7 +491,7 @@ fn fail(
     )?;
     let Some(message) = read_one(
         connection,
-        "SELECT * FROM messages WHERE id = ?1",
+        "SELECT * FROM messages_with_verdict WHERE id = ?1",
         [id],
         row,
     )?

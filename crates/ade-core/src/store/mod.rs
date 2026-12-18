@@ -24,6 +24,7 @@ mod entities;
 mod handovers;
 mod moves;
 mod operations;
+pub(crate) mod owner_pages;
 mod pick;
 mod project_run;
 mod recovery;
@@ -431,6 +432,15 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    OwnerRound(&'a serde_json::Value),
+    OwnerVerdict(
+        &'a str,
+        u32,
+        &'a serde_json::Value,
+        Option<&'a tasks::NewMail>,
+    ),
+    OwnerDecision(&'a serde_json::Value),
+    OwnerImport(&'a str, &'a str, &'a str),
     SetPickHold(&'a crate::wire::pick::HoldRecord, Millis),
     LiftPickHold(&'a crate::wire::pick::HoldRecord, Millis),
     PutPickException(&'a crate::wire::pick::ExceptionRecord),

@@ -1665,6 +1665,7 @@
     },
     "changed_event": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "required": ["name", "data"],
       "properties": {
         "name": {
           "const": "owner_pages.changed"

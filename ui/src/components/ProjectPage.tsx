@@ -48,6 +48,7 @@ import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { strings } from "../strings";
 import { createProjectTeam, roleTask } from "../team/project-team";
+import { OwnerPages } from "../team/OwnerPages";
 import { ProjectTabBar, createProjectTabs } from "../team/ProjectTabs";
 import { showRosterTarget } from "../team/roster-target";
 import { TeamPanels, type TeamTarget } from "../team/TeamWork";
@@ -85,6 +86,21 @@ export function ProjectPage(props: {
   const ci = useContext(OverviewSourceContext).watchCi?.(() =>
     props.active ? projectId : null,
   );
+  const [ownerPages, setOwnerPages] = createSignal({
+    enabled: false,
+    canImport: false,
+  });
+  createEffect(
+    () => core?.terminalClient()?.welcome,
+    (welcome) => {
+      if (welcome)
+        setOwnerPages({
+          enabled: welcome.features.includes("owner_pages"),
+          canImport:
+            desktopWindow() !== null && welcome.principal.kind === "owner",
+        });
+    },
+  );
   // ADE-73: «Терминалы» holds the core's terminals, so only with the core.
   const tabs = createProjectTabs(
     () => props.navigation.tab(projectId),
@@ -93,6 +109,9 @@ export function ProjectPage(props: {
       ...(single() ? (["agents"] as const) : []),
       ...(core ? [] : (["terminals"] as const)),
       ...(meetings ? [] : (["meetings"] as const)),
+      ...(!props.project.sandbox && ownerPages().enabled
+        ? []
+        : (["team"] as const)),
     ],
   );
   // The team panels hand over how to open a task or an agent in them.
@@ -481,6 +500,17 @@ export function ProjectPage(props: {
                 </Show>
               )}
             </Show>
+          </TabSlot>
+        </Show>
+        <Show when={core && tabs.selected() === "team" && props.active}>
+          <TabSlot tab="team" tabs={tabs}>
+            <OwnerPages
+              core={core!}
+              project={projectId}
+              projectName={props.project.name}
+              canImport={ownerPages().canImport}
+              openTerminal={openTerminal}
+            />
           </TabSlot>
         </Show>
         <TabSlot tab="settings" tabs={tabs}>

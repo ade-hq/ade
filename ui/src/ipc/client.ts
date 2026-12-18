@@ -152,6 +152,7 @@ export class CoreClient {
         // tasks.md 7.1: the task journal, role mail and receipts.
         "tasks",
         "project_run",
+        "owner_pages",
       ],
       ...(auth ? { auth } : {}),
     };
