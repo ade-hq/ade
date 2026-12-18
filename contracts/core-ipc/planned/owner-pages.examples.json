@@ -2,7 +2,7 @@
   "$comment": "Planned ADE-309 schema cases. Validity covers wire shape; enforcement of grants, state and scope requires a running core.",
   "cases": [
     {
-      "name": "Role submits a proposal",
+      "name": "Role submits a proposal with a phone capture",
       "ref": "owner-pages.schema.json#/$defs/submit_request",
       "valid": true,
       "message": {
@@ -31,13 +31,21 @@
               "label": "Draft checklist",
               "url": "https://example.com/checklist"
             }
+          ],
+          "media": [
+            {
+              "path": "/projects/example/review/phone.png",
+              "label": "Phone view",
+              "view": "phone",
+              "before": false
+            }
           ]
         },
         "op_id": "01a254bc-f780-700c-800c-5eed00000001"
       }
     },
     {
-      "name": "Role submits a proposal result",
+      "name": "Role submits a proposal with a phone capture result",
       "ref": "owner-pages.schema.json#/$defs/submit_response",
       "valid": true,
       "message": {
@@ -77,6 +85,17 @@
                 {
                   "label": "Draft checklist",
                   "url": "https://example.com/checklist"
+                }
+              ],
+              "media": [
+                {
+                  "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                  "name": "phone.png",
+                  "media_type": "image/png",
+                  "size_bytes": 68,
+                  "label": "Phone view",
+                  "view": "phone",
+                  "before": false
                 }
               ],
               "verdict": null
@@ -144,6 +163,17 @@
                 {
                   "label": "Draft checklist",
                   "url": "https://example.com/checklist"
+                }
+              ],
+              "media": [
+                {
+                  "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                  "name": "phone.png",
+                  "media_type": "image/png",
+                  "size_bytes": 68,
+                  "label": "Phone view",
+                  "view": "phone",
+                  "before": false
                 }
               ],
               "verdict": {
@@ -219,6 +249,17 @@
                     "url": "https://example.com/checklist"
                   }
                 ],
+                "media": [
+                  {
+                    "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                    "name": "phone.png",
+                    "media_type": "image/png",
+                    "size_bytes": 68,
+                    "label": "Phone view",
+                    "view": "phone",
+                    "before": false
+                  }
+                ],
                 "verdict": {
                   "option_id": "approve",
                   "words": "Use it for the next release.",
@@ -237,7 +278,7 @@
       }
     },
     {
-      "name": "Owner opens a proposal round",
+      "name": "Asking role reads the round named in its mail",
       "ref": "owner-pages.schema.json#/$defs/proposal_get_request",
       "valid": true,
       "message": {
@@ -246,12 +287,13 @@
         "op": "proposal.get",
         "args": {
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
-          "proposal_id": "01a254bc-f780-7009-8009-5eed00000009"
+          "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
+          "round": 1
         }
       }
     },
     {
-      "name": "Owner opens a proposal round result",
+      "name": "Asking role reads the round named in its mail result",
       "ref": "owner-pages.schema.json#/$defs/proposal_get_response",
       "valid": true,
       "message": {
@@ -293,6 +335,17 @@
                   "url": "https://example.com/checklist"
                 }
               ],
+              "media": [
+                {
+                  "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                  "name": "phone.png",
+                  "media_type": "image/png",
+                  "size_bytes": 68,
+                  "label": "Phone view",
+                  "view": "phone",
+                  "before": false
+                }
+              ],
               "verdict": {
                 "option_id": "approve",
                 "words": "Use it for the next release.",
@@ -325,6 +378,17 @@
               {
                 "label": "Draft checklist",
                 "url": "https://example.com/checklist"
+              }
+            ],
+            "media": [
+              {
+                "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                "name": "phone.png",
+                "media_type": "image/png",
+                "size_bytes": 68,
+                "label": "Phone view",
+                "view": "phone",
+                "before": false
               }
             ],
             "verdict": {
@@ -393,7 +457,12 @@
               "label": "Project lead"
             },
             "created_at": "2026-12-14T09:30:00.000Z",
-            "source_reference": null
+            "source_reference": null,
+            "legacy_id": null,
+            "replaces": null,
+            "replaced_by": null,
+            "withdrawn": false,
+            "current": true
           }
         }
       }
@@ -441,7 +510,12 @@
                 "label": "Project lead"
               },
               "created_at": "2026-12-14T09:30:00.000Z",
-              "source_reference": null
+              "source_reference": null,
+              "legacy_id": null,
+              "replaces": null,
+              "replaced_by": null,
+              "withdrawn": false,
+              "current": true
             }
           ],
           "next_cursor": null
@@ -481,9 +555,10 @@
           "verdict_source": "journal",
           "counts": {
             "proposals": 1,
-            "decisions": 1,
+            "decisions": 2,
             "excluded_proposals": 2,
-            "omitted_attachments": 1
+            "media_count": 1,
+            "media_bytes": 68
           },
           "candidates": [
             {
@@ -492,14 +567,30 @@
               "title": "Release checklist",
               "area": "release",
               "round": 3,
-              "omitted_attachments": 1
+              "media_count": 1,
+              "media_bytes": 68
             },
             {
               "kind": "decision",
               "line": 1,
               "title": "Release checklist review",
               "date": "2026-12-14",
-              "topics": ["release"]
+              "topics": ["release"],
+              "legacy_id": "drelease01",
+              "replaces_legacy_id": null,
+              "current": false,
+              "withdrawn": false
+            },
+            {
+              "kind": "decision",
+              "line": 2,
+              "title": "Release checklist review",
+              "date": "2026-12-14",
+              "topics": ["release"],
+              "legacy_id": "drelease02",
+              "replaces_legacy_id": "drelease01",
+              "current": true,
+              "withdrawn": false
             }
           ],
           "issues": [],
@@ -534,7 +625,8 @@
         "result": {
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
           "imported_proposals": 1,
-          "imported_decisions": 1
+          "imported_decisions": 2,
+          "imported_media": 1
         }
       }
     },
@@ -802,6 +894,17 @@
                     "url": "https://example.com/checklist"
                   }
                 ],
+                "media": [
+                  {
+                    "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                    "name": "phone.png",
+                    "media_type": "image/png",
+                    "size_bytes": 68,
+                    "label": "Phone view",
+                    "view": "phone",
+                    "before": false
+                  }
+                ],
                 "verdict": {
                   "option_id": "approve",
                   "words": "Use it for the next release.",
@@ -887,6 +990,519 @@
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
           "section": "proposals",
           "words": "Review the checklist after the next release."
+        }
+      }
+    },
+    {
+      "name": "Paired phone reads a round capture",
+      "ref": "owner-pages.schema.json#/$defs/media_read_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 20,
+        "op": "proposal.media.read",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
+          "round": 1,
+          "media_id": "01a254bc-f780-700f-800f-5eed0000000f"
+        }
+      }
+    },
+    {
+      "name": "Paired phone reads a round capture result",
+      "ref": "owner-pages.schema.json#/$defs/media_read_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 20,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "offset": 0,
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfcAAAAASUVORK5CYII=",
+          "next_offset": null
+        }
+      }
+    },
+    {
+      "name": "Role replaces a decision",
+      "ref": "owner-pages.schema.json#/$defs/decision_add_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 21,
+        "op": "decision.add",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "topics": ["release"],
+          "title": "Release checklist review",
+          "words": "Review the checklist before the next release.",
+          "date": "2026-12-14",
+          "links": [
+            {
+              "label": "Draft checklist",
+              "url": "https://example.com/checklist"
+            }
+          ],
+          "replaces": "01a254bc-f780-700a-800a-5eed0000000a"
+        },
+        "op_id": "01a254bc-f780-700c-800c-5eed00000015"
+      }
+    },
+    {
+      "name": "Role replaces a decision result",
+      "ref": "owner-pages.schema.json#/$defs/decision_add_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 21,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "decision": {
+            "id": "01a254bc-f780-700d-800d-5eed0000000d",
+            "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "topics": ["release"],
+            "title": "Release checklist review",
+            "words": "Review the checklist before the next release.",
+            "date": "2026-12-14",
+            "links": [
+              {
+                "label": "Draft checklist",
+                "url": "https://example.com/checklist"
+              }
+            ],
+            "recorded_by": {
+              "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+              "label": "Project lead"
+            },
+            "created_at": "2026-12-14T09:30:00.000Z",
+            "source_reference": null,
+            "legacy_id": null,
+            "replaces": "01a254bc-f780-700a-800a-5eed0000000a",
+            "replaced_by": null,
+            "withdrawn": false,
+            "current": true
+          }
+        }
+      }
+    },
+    {
+      "name": "Role withdraws the current decision",
+      "ref": "owner-pages.schema.json#/$defs/decision_withdraw_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 22,
+        "op": "decision.withdraw",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "words": "Withdraw the review requirement.",
+          "date": "2026-12-15",
+          "links": [],
+          "decision_id": "01a254bc-f780-700d-800d-5eed0000000d"
+        },
+        "op_id": "01a254bc-f780-700c-800c-5eed00000016"
+      }
+    },
+    {
+      "name": "Role withdraws the current decision result",
+      "ref": "owner-pages.schema.json#/$defs/decision_withdraw_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 22,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "decision": {
+            "id": "01a254bc-f780-700e-800e-5eed0000000e",
+            "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "topics": ["release"],
+            "title": "Release checklist review",
+            "words": "Withdraw the review requirement.",
+            "date": "2026-12-15",
+            "links": [],
+            "recorded_by": {
+              "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+              "label": "Project lead"
+            },
+            "created_at": "2026-12-14T09:30:00.000Z",
+            "source_reference": null,
+            "legacy_id": null,
+            "replaces": "01a254bc-f780-700d-800d-5eed0000000d",
+            "replaced_by": null,
+            "withdrawn": true,
+            "current": false
+          }
+        }
+      }
+    },
+    {
+      "name": "Owner reads the entire decision chain in order",
+      "ref": "owner-pages.schema.json#/$defs/decision_list_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 23,
+        "op": "decision.list",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "history_of": {
+            "decision_id": "01a254bc-f780-700a-800a-5eed0000000a"
+          }
+        }
+      }
+    },
+    {
+      "name": "Owner reads the entire decision chain in order result",
+      "ref": "owner-pages.schema.json#/$defs/decision_list_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 23,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "decisions": [
+            {
+              "id": "01a254bc-f780-700a-800a-5eed0000000a",
+              "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+              "topics": ["release"],
+              "title": "Release checklist review",
+              "words": "Review the checklist after the next release.",
+              "date": "2026-12-14",
+              "links": [
+                {
+                  "label": "Draft checklist",
+                  "url": "https://example.com/checklist"
+                }
+              ],
+              "recorded_by": {
+                "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+                "label": "Project lead"
+              },
+              "created_at": "2026-12-14T09:30:00.000Z",
+              "source_reference": null,
+              "legacy_id": "drelease01",
+              "replaces": null,
+              "replaced_by": "01a254bc-f780-700d-800d-5eed0000000d",
+              "withdrawn": false,
+              "current": false
+            },
+            {
+              "id": "01a254bc-f780-700d-800d-5eed0000000d",
+              "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+              "topics": ["release"],
+              "title": "Release checklist review",
+              "words": "Review the checklist before the next release.",
+              "date": "2026-12-14",
+              "links": [
+                {
+                  "label": "Draft checklist",
+                  "url": "https://example.com/checklist"
+                }
+              ],
+              "recorded_by": {
+                "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+                "label": "Project lead"
+              },
+              "created_at": "2026-12-14T09:30:00.000Z",
+              "source_reference": null,
+              "legacy_id": "drelease02",
+              "replaces": "01a254bc-f780-700a-800a-5eed0000000a",
+              "replaced_by": "01a254bc-f780-700e-800e-5eed0000000e",
+              "withdrawn": false,
+              "current": false
+            },
+            {
+              "id": "01a254bc-f780-700e-800e-5eed0000000e",
+              "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+              "topics": ["release"],
+              "title": "Release checklist review",
+              "words": "Withdraw the review requirement.",
+              "date": "2026-12-15",
+              "links": [],
+              "recorded_by": {
+                "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+                "label": "Project lead"
+              },
+              "created_at": "2026-12-14T09:30:00.000Z",
+              "source_reference": null,
+              "legacy_id": null,
+              "replaces": "01a254bc-f780-700d-800d-5eed0000000d",
+              "replaced_by": null,
+              "withdrawn": true,
+              "current": false
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    },
+    {
+      "name": "Role can look up an imported decision chain using the old ID",
+      "ref": "owner-pages.schema.json#/$defs/decision_list_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 24,
+        "op": "decision.list",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "history_of": {
+            "legacy_id": "drelease01"
+          }
+        }
+      }
+    },
+    {
+      "name": "A waiting role receives verdict mail with the exact round",
+      "ref": "owner-pages.schema.json#/$defs/verdict_wait_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 25,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "state": "met",
+          "met": [],
+          "now": "2026-12-14T09:30:00.000Z",
+          "messages": [
+            {
+              "id": "01a254bc-f780-7010-8010-5eed00000010",
+              "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+              "task_id": null,
+              "origin": {
+                "installation_id": "01a254bc-f780-7011-8011-5eed00000011"
+              },
+              "from": {
+                "kind": "owner"
+              },
+              "owner_source": "phone",
+              "to": {
+                "kind": "role",
+                "role_id": "01a254bc-f780-7007-8007-5eed00000007"
+              },
+              "kind": "note",
+              "notice": null,
+              "reply_to": null,
+              "sent_at": "2026-12-14T09:30:00.000Z",
+              "text": "Proposal 01a254bc-f780-7009-8009-5eed00000009, round 1: selected approve. Read it with ade proposal get 01a254bc-f780-7009-8009-5eed00000009 --round 1.",
+              "proposal_verdict": {
+                "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
+                "round": 1,
+                "option_id": "approve"
+              },
+              "delivery": {
+                "state": "delivered",
+                "reach": "waiting",
+                "deliveries": 1,
+                "delivered_at": "2026-12-14T09:30:00.000Z",
+                "acked_at": null,
+                "nudge": null,
+                "failed": null
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "An attachment input cannot provide a core file ID",
+      "ref": "owner-pages.schema.json#/$defs/submit_request",
+      "valid": false,
+      "message": {
+        "t": "req",
+        "id": 26,
+        "op": "proposal.submit",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "title": "Release checklist",
+          "area": "release",
+          "description": "Use the same release checklist in the window and phone.",
+          "options": [
+            {
+              "id": "approve",
+              "label": "Use the shared checklist",
+              "action": "yes"
+            },
+            {
+              "id": "revise",
+              "label": "Request a revision",
+              "action": "rework"
+            }
+          ],
+          "links": [
+            {
+              "label": "Draft checklist",
+              "url": "https://example.com/checklist"
+            }
+          ],
+          "media": [
+            {
+              "path": "/projects/example/review/phone.png",
+              "label": "Phone view",
+              "view": "phone",
+              "before": false,
+              "id": "01a254bc-f780-700f-800f-5eed0000000f"
+            }
+          ]
+        },
+        "op_id": "01a254bc-f780-700c-800c-5eed0000001a"
+      }
+    },
+    {
+      "name": "A withdrawal cannot also be current",
+      "ref": "owner-pages.schema.json#/$defs/decision_withdraw_response",
+      "valid": false,
+      "message": {
+        "t": "res",
+        "id": 27,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "decision": {
+            "id": "01a254bc-f780-700e-800e-5eed0000000e",
+            "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "topics": ["release"],
+            "title": "Release checklist review",
+            "words": "Withdraw the review requirement.",
+            "date": "2026-12-15",
+            "links": [],
+            "recorded_by": {
+              "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+              "label": "Project lead"
+            },
+            "created_at": "2026-12-14T09:30:00.000Z",
+            "source_reference": null,
+            "legacy_id": null,
+            "replaces": "01a254bc-f780-700d-800d-5eed0000000d",
+            "replaced_by": null,
+            "withdrawn": true,
+            "current": true
+          }
+        }
+      }
+    },
+    {
+      "name": "A chain read cannot also filter rows by topic",
+      "ref": "owner-pages.schema.json#/$defs/decision_list_request",
+      "valid": false,
+      "message": {
+        "t": "req",
+        "id": 28,
+        "op": "decision.list",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "history_of": {
+            "decision_id": "01a254bc-f780-700a-800a-5eed0000000a"
+          },
+          "topic": "release"
+        }
+      }
+    },
+    {
+      "name": "Media read is owner-only",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 29,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "permission_denied",
+          "message": "Owner access required",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "op": "proposal.media.read",
+            "reason": "owner_only"
+          }
+        }
+      }
+    },
+    {
+      "name": "A decision predecessor cannot acquire a second successor",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 30,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "conflict",
+          "message": "Decision chain head changed",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "reason": "decision_not_head"
+          }
+        }
+      }
+    },
+    {
+      "name": "Answering a stale round fails before admission",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 31,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "conflict",
+          "message": "Proposal round changed",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "reason": "stale_round"
+          }
+        }
+      }
+    },
+    {
+      "name": "Changed media invalidates the import preview",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 32,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "conflict",
+          "message": "Import source changed",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "reason": "source_changed"
+          }
+        }
+      }
+    },
+    {
+      "name": "Broken media identifies its input item",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 33,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "invalid_argument",
+          "message": "Invalid media",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "pointer": "/args/media/0",
+            "reason": "invalid_media"
+          }
         }
       }
     }

@@ -1976,3 +1976,7 @@ and event frames have no pending session or role read paths. The receipt contain
 The planned [owner pages contract](owner-pages.md) adds project proposals with owner verdicts,
 the decision log and a status view fed by existing role and terminal state. It defines the
 `owner_pages` feature, its grants and event topic, and the one-time desktop import.
+
+The proposal round holds ADE-stored media with authenticated byte reads. Decision entries
+keep replacement and withdrawal history, including imported legacy IDs. Verdicts write
+a message through the role mailbox in the same commit as the answer.
