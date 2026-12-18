@@ -651,7 +651,8 @@ export const actionRegistry: readonly ActionEntry[] = [
     id: "role.changeSet",
     label: () => strings.control.role.changeSet,
     effect: "open",
-    keep: (role, ctx) => !role.sandbox && ctx.roleSet(role.roleId),
+    keep: (role, ctx) =>
+      !role.sandbox && ctx.roleSet(role.roleId, role.projectId),
     own: () => ready(),
     ops: ["role.set_control"],
   }),
