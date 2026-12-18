@@ -416,6 +416,10 @@ impl Manager {
                         // The role header shows the reason the core recorded.
                         if let (Some(mut adapter), Some(check)) = (adapter, &check) {
                             adapter.binding.gate_stop = Some(check.stop_record());
+                            adapter.failback_plan = plan
+                                .as_ref()
+                                .filter(|plan| plan.plan.auto_move)
+                                .map(|plan| plan.revision());
                             store
                                 .save_claude(&session.id, &adapter)
                                 .map_err(store_failure)?;
@@ -507,7 +511,37 @@ impl Manager {
             return Ok(());
         };
         let input = process.writer.last_write();
-        let candidate = {
+        let reset_proved = |db: &Store, source: &str, reset: i64, window: &str| -> Result<bool> {
+            let at = now();
+            Ok(db
+                .account(source)
+                .map_err(store_failure)?
+                .and_then(|row| row.account.limits)
+                .is_some_and(|reading| {
+                    reading.verdict_at(at, Some(service.accounts.limits.fresh_ms))
+                        == LimitVerdict::Room
+                        && parse_limit_timestamp(&reading.read_at)
+                            .is_some_and(|read| read > reset && read <= at)
+                        && reading.windows.iter().any(|observed| {
+                            !observed.reached
+                                && observed.used_percent.is_some()
+                                && observed.name == window
+                                && observed
+                                    .resets_at
+                                    .as_deref()
+                                    .and_then(parse_limit_timestamp)
+                                    .zip(
+                                        observed
+                                            .window_minutes
+                                            .and_then(|minutes| i64::try_from(minutes).ok()),
+                                    )
+                                    .is_some_and(|(ends, minutes)| {
+                                        ends.saturating_sub(minutes.saturating_mul(60_000)) == reset
+                                    })
+                        })
+                }))
+        };
+        let (project, source, generation, revision, reset, window, proved) = {
             let db = store.lock().expect("store poisoned");
             let Some(target) = GateTarget::read(&db, &session.id, process.generation)
                 .map_err(store_failure)?
@@ -515,11 +549,11 @@ impl Manager {
             else {
                 return Ok(());
             };
-            if !super::managed_plan::read(&db, &target.project)?
-                .is_some_and(|plan| plan.plan.auto_move)
-            {
+            let Some(plan) =
+                super::managed_plan::read(&db, &target.project)?.filter(|plan| plan.plan.auto_move)
+            else {
                 return Ok(());
-            }
+            };
             let Some(role) = db.role_id(&session.id).map_err(store_failure)? else {
                 return Ok(());
             };
@@ -536,15 +570,9 @@ impl Manager {
             else {
                 return Ok(());
             };
-            let idle = match target.client {
-                AccountClient::Codex => process.turn_ended(input),
-                AccountClient::ClaudeCode => matches!(
-                    self.role_rest(&session.id, &adapter),
-                    crate::pty::rest::Rest::Ready { .. }
-                ),
-                _ => false,
-            };
-            if !idle || !process.writer.resting_since(input) {
+            if !super::moves::managed_idle(self, session, &process, &adapter, input)
+                || !process.writer.resting_since(input)
+            {
                 return Ok(());
             }
             let moved = db
@@ -552,107 +580,105 @@ impl Manager {
                 .map_err(store_failure)?
                 .into_iter()
                 .rev()
-                .find(|row| row.state == MoveState::Done && row.to_account_id == account);
+                .find(|row| row.state == MoveState::Done);
             let fresh = db
                 .handovers_of(&role)
                 .map_err(store_failure)?
                 .into_iter()
                 .rev()
-                .find(|row| {
-                    row.phase == crate::wire::agents::AdapterHandoverPhase::Done
-                        && row.request.to.account_id.as_deref() == Some(account)
-                });
+                .find(|row| row.phase == crate::wire::agents::AdapterHandoverPhase::Done);
             let departed = match (moved, fresh) {
                 (Some(row), fresh)
                     if fresh
                         .as_ref()
                         .is_none_or(|fresh| row.generation >= fresh.from_generation) =>
                 {
-                    let until = db
-                        .departure(&role, &row.from_account_id)
-                        .map_err(store_failure)?
-                        .flatten();
-                    let windows = row
-                        .evidence
-                        .as_ref()
-                        .and_then(|evidence| evidence.reading.as_ref())
-                        .into_iter()
-                        .flat_map(|reading| &reading.windows)
-                        .filter(|window| window.reached)
-                        .map(|window| window.name.clone())
-                        .collect::<Vec<_>>();
-                    Some((row.from_account_id, row.generation, until, windows))
+                    (row.to_account_id == account).then_some((row.from_account_id, row.generation))
                 }
-                (_, Some(row)) => row
+                (_, Some(row)) if row.request.to.account_id.as_deref() == Some(account) => row
                     .request
                     .from
                     .account_id
-                    .map(|account| (account, row.from_generation, None, Vec::new())),
+                    .map(|account| (account, row.from_generation)),
                 _ => None,
             };
-            let Some((source, generation, until, mut windows)) = departed else {
+            let Some((source, generation)) = departed else {
                 return Ok(());
             };
+            let revision = plan.revision();
             let stop = db
                 .claude_generation(&session.id, generation)
                 .map_err(store_failure)?
+                .filter(|adapter| adapter.failback_plan == Some(revision))
                 .and_then(|adapter| adapter.binding.gate_stop);
-            let reset = until.or_else(|| {
-                stop.as_ref()
-                    .and_then(|stop| stop.resets_at.as_deref())
-                    .and_then(parse_limit_timestamp)
-            });
-            let Some(reset) = reset.filter(|reset| *reset <= now()) else {
+            let Some((reset, window)) = stop
+                .and_then(|stop| {
+                    let reset = parse_limit_timestamp(stop.resets_at.as_deref()?)?;
+                    Some((reset, stop.window?))
+                })
+                .filter(|(reset, _)| *reset <= now())
+            else {
                 return Ok(());
             };
-            if let Some(window) = stop.and_then(|stop| stop.window) {
-                windows.push(window);
-            }
-            (source, reset, windows)
+            let proved = reset_proved(&db, &source, reset, &window)?;
+            (
+                target.project,
+                source,
+                generation,
+                revision,
+                reset,
+                window,
+                proved,
+            )
         };
-        let (source, reset, windows) = candidate;
-        let _ = service.read_account_limits(&source);
-        let proved = {
-            let db = store.lock().expect("store poisoned");
-            db.account(&source)
-                .map_err(store_failure)?
-                .and_then(|row| row.account.limits)
-                .is_some_and(|reading| {
-                    reading.verdict_at(now(), Some(service.accounts.limits.fresh_ms))
-                        == LimitVerdict::Room
-                        && parse_limit_timestamp(&reading.read_at)
-                            .is_some_and(|read| read > reset && read <= now())
-                        && reading.windows.iter().any(|window| {
-                            !window.reached
-                                && window.used_percent.is_some()
-                                && (windows.is_empty() || windows.contains(&window.name))
-                                && window
-                                    .resets_at
-                                    .as_deref()
-                                    .and_then(parse_limit_timestamp)
-                                    .zip(
-                                        window
-                                            .window_minutes
-                                            .and_then(|minutes| i64::try_from(minutes).ok()),
-                                    )
-                                    .is_some_and(|(ends, minutes)| {
-                                        ends.saturating_sub(minutes.saturating_mul(60_000)) >= reset
-                                    })
-                        })
-                })
-        };
-        if proved {
-            self.move_at_boundary(
-                service,
-                store,
-                &session.id,
-                process.generation,
-                super::moves::ManagedBoundary::Failback {
-                    account: source,
-                    input,
-                },
-            )?;
+        if !proved {
+            let _ = service.read_account_limits(&source);
         }
+        {
+            let operations = self.project_role_operations(&project);
+            let _order = operations.lock().expect("role operations poisoned");
+            let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            let db = store.lock().expect("store poisoned");
+            let Some(adapter) = db
+                .claude_generation(&session.id, process.generation)
+                .map_err(store_failure)?
+                .filter(|_| {
+                    session.moving().is_none()
+                        && session
+                            .running()
+                            .is_some_and(|current| current.generation == process.generation)
+                })
+            else {
+                return Ok(());
+            };
+            if !super::moves::managed_idle(self, session, &process, &adapter, input)
+                || !process.writer.resting_since(input)
+                || !super::managed_plan::read(&db, &project)?
+                    .is_some_and(|plan| plan.revision() == revision)
+            {
+                return Ok(());
+            }
+            // Consume before ranking or launching. The original reset and
+            // stop evidence remain available in the ended generation.
+            if !reset_proved(&db, &source, reset, &window)?
+                || !db
+                    .consume_failback(&session.id, generation)
+                    .map_err(store_failure)?
+            {
+                return Ok(());
+            }
+        }
+        self.move_at_boundary(
+            service,
+            store,
+            &session.id,
+            process.generation,
+            super::moves::ManagedBoundary::Failback {
+                account: source,
+                input,
+                revision,
+            },
+        )?;
         Ok(())
     }
 }

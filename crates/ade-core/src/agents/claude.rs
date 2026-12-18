@@ -85,6 +85,9 @@ fn default_move_confirm_ms() -> u64 {
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
+    /// A managed limit stop's one pending failback under the departure plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +178,7 @@ impl Generation {
         Self {
             binding,
             generation,
+            failback_plan: None,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,

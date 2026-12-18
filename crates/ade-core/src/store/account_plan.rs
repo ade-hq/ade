@@ -73,7 +73,7 @@ impl ProjectAccountPlan {
 }
 
 /// Where a project's effective plan comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountPlanSource {
     /// The plan saved for the project.
@@ -84,12 +84,27 @@ pub enum AccountPlanSource {
     Legacy,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AccountPlanRevision {
+    source: AccountPlanSource,
+    revision: i64,
+}
+
 /// The accounts a routed start may use, in order (pick.md, step 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveAccountPlan {
     pub source: AccountPlanSource,
     pub revision: i64,
     pub plan: AccountPlan,
+}
+
+impl EffectiveAccountPlan {
+    pub(crate) fn revision(&self) -> AccountPlanRevision {
+        AccountPlanRevision {
+            source: self.source,
+            revision: self.revision,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
