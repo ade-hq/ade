@@ -1358,13 +1358,15 @@ export function RoleTabHeader(props: {
                     else the handover form opens at its account. While the
                     role is busy it stays in view, disabled, and says why
                     in words touch can read (review B14), on a line the row
-                    keeps at all times, so nothing below it moves (B9). */}
+                    keeps at all times, so nothing below it moves (B9);
+                    while idle the line says what the click does. */}
                 <Show when={menu()?.account}>
                   <RoleAction
                     label={strings.actions.labels.roleAccount}
                     icon={<SwapIcon />}
                     reason={busyReason()}
                     showReason
+                    note={text.accountNote[accountPanel()]}
                     hint={accountHint()}
                     run={closeThen(() => {
                       const kind = accountPanel();
@@ -1733,15 +1735,24 @@ export function RoleAction(props: {
    * a line kept while there is none, so the rows below stay put.
    */
   showReason?: boolean;
+  /**
+   * What running it does, said on that line while there is no reason; it
+   * describes the action unless the hint does.
+   */
+  note?: string;
 }) {
   const reason = createUniqueId();
   const hint = createUniqueId();
   const hinted = () => !props.reason && Boolean(props.hint);
+  const line = () =>
+    props.reason ?? (props.showReason ? props.note : undefined);
+  const lineDescribes = () =>
+    Boolean(props.reason) || (!hinted() && Boolean(line()));
   const accessibleLabel = () =>
     props.shortLabel || (props.compact && props.icon) ? props.label : undefined;
   const description = () =>
     [
-      props.reason ? reason : undefined,
+      lineDescribes() ? reason : undefined,
       hinted() ? hint : undefined,
       props.describedBy,
     ]
@@ -1782,9 +1793,10 @@ export function RoleAction(props: {
         <small
           id={reason}
           class={props.showReason ? "role-action-reason" : "visually-hidden"}
-          title={props.showReason ? props.reason : undefined}
+          title={props.showReason ? line() : undefined}
+          aria-hidden={line() && !lineDescribes() ? "true" : undefined}
         >
-          {props.reason}
+          {line()}
         </small>
       </Show>
       <Show when={hinted()}>
