@@ -53,6 +53,7 @@ function project(
     default_branch: "main",
     state: "ok",
     agent_mode: mode,
+    terminal_history_lines: 1000,
     summary: {
       worktrees: {
         total: 1,
@@ -637,7 +638,8 @@ function controlBridge(setup: BridgeSetup) {
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
       op === "role.recovery.set" ||
-      op === "project.set_agent_mode"
+      op === "project.set_agent_mode" ||
+      (op === "settings.set" && args.id === "terminal_history_lines")
     )
       requests.push({ op, args });
     switch (op) {
@@ -767,6 +769,26 @@ function controlBridge(setup: BridgeSetup) {
         found.agent_mode = args.mode as never;
         publish("project.updated", { project: found });
         return reply(id, { project: found });
+      }
+      case "settings.set": {
+        // core-ipc 23.1: the bridge answers the terminal history only.
+        if (args.id !== "terminal_history_lines")
+          return refuse(id, "unsupported", { what: op });
+        const found = projects.find((item) => item.id === args.project_id);
+        if (!found) return refuse(id, "not_found");
+        const lines = args.value;
+        if (
+          typeof lines !== "number" ||
+          !Number.isInteger(lines) ||
+          lines < 0 ||
+          lines > 10_000
+        )
+          return refuse(id, "invalid_argument", {
+            expected: "an integer from 0 to 10000",
+          });
+        found.terminal_history_lines = lines;
+        publish("project.updated", { project: found });
+        return reply(id, { value: lines, configured: true });
       }
       default:
         return refuse(id, "unsupported", { what: op });

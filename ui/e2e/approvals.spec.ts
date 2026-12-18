@@ -1354,3 +1354,56 @@ for (const language of ["ru", "en"] as const) {
     }
   });
 }
+
+for (const width of widths) {
+  // ADE-193: the terminal history length on the project's «Настройки».
+  test(`the terminal history length in the project settings at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${teamId}&tab=settings`);
+    const section = page.getByRole("region", { name: "Терминалы" });
+    const field = section.getByRole("spinbutton", {
+      name: "Длина истории терминала, строк",
+    });
+    await expect(field).toHaveValue("1000");
+    await expect(section).toContainText(
+      /По умолчанию 1\s000, не больше 10\s000/,
+    );
+    await expect(section).toContainText(
+      "Новое значение действует для терминалов, открытых после изменения.",
+    );
+    await noSideScroll(page, width);
+    await section.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`settings-terminal-history-${String(width)}.png`),
+      animations: "disabled",
+    });
+
+    // Past the bound the form does not send the value.
+    const save = section.getByRole("button", { name: "Сохранить" });
+    await field.fill("10001");
+    await save.click();
+    expect(
+      await field.evaluate(
+        (input) =>
+          input instanceof HTMLInputElement && input.validity.rangeOverflow,
+      ),
+    ).toBe(true);
+    await field.fill("2500");
+    await save.click();
+    await expect
+      .poll(() => writes(page))
+      .toEqual([
+        {
+          op: "settings.set",
+          args: {
+            id: "terminal_history_lines",
+            project_id: teamId,
+            value: 2500,
+          },
+        },
+      ]);
+    await expect(field).toHaveValue("2500");
+  });
+}
