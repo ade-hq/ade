@@ -318,37 +318,39 @@ export function ProjectPage(props: {
         <Show when={terminals}>
           {(terminalControls) => (
             <TabSlot tab="terminals" tabs={tabs}>
-              <Show
-                when={
-                  terminalControls().roleAvailable() &&
-                  (!single() || controls() || ownerConnection())
-                }
-              >
-                <div class="project-role-entry">
-                  <button
-                    type="button"
-                    class="ov-button"
-                    disabled={modeChange.running() || terminalControls().busy()}
-                    onClick={openAddRole}
-                  >
-                    {single()
-                      ? strings.team.roster.live.enableTeam
-                      : strings.team.roster.add}
-                  </button>
-                  <Show when={single()}>
-                    <p class="muted">
-                      {strings.team.roster.live.enableTeamHint}
-                    </p>
-                  </Show>
-                  <Show when={modeChange.error()}>
-                    {(error) => <ErrorMessage error={error()} />}
-                  </Show>
-                </div>
+              <Show when={modeChange.error()}>
+                {(error) => <ErrorMessage error={error()} />}
               </Show>
               <ProjectTerminals
                 controls={terminalControls()}
                 open={props.active && tabs.selected() === "terminals"}
                 sandbox={props.project.sandbox}
+                roleEntry={() => (
+                  <Show
+                    when={
+                      terminalControls().roleAvailable() &&
+                      (!single() || controls() || ownerConnection())
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="terminal-role-entry ov-button"
+                      disabled={
+                        modeChange.running() || terminalControls().busy()
+                      }
+                      title={
+                        single()
+                          ? strings.team.roster.live.enableTeamHint
+                          : undefined
+                      }
+                      onClick={openAddRole}
+                    >
+                      {single()
+                        ? strings.team.roster.live.enableTeam
+                        : strings.team.roster.add}
+                    </button>
+                  </Show>
+                )}
                 agentTab={
                   single()
                     ? strings.projectTabs.tabs.overview

@@ -2237,18 +2237,21 @@ export const en = {
         starting: "Starting role",
         makeRole: "Make a role",
         makeRoleReason:
-          "Could not identify the session in this plain terminal. You can start a new role with this client.",
+          "We couldn’t find a conversation to continue from this plain terminal.",
+        makeRoleAlternative: "You can start a new role with the same client.",
         resumeAsRole: "Resume as a role",
         adoptionHint:
-          "The terminal will stop, and the role will resume this conversation. Wait for the current reply to finish if you want to keep it. The newest conversation may belong to an agent launched outside adehq with the same account and folder.",
+          "The terminal will stop, and the role will resume the conversation.",
         adoptionFreshHint:
           "adehq found no conversation it can continue in this terminal. The terminal will stop, and the role will start a new session with the same client, account, and folder.",
         confirmStop: "Stop the terminal even if the agent is still working",
+        confirmStopHint:
+          "Leave this unchecked to keep the terminal running. You can confirm after the reply finishes.",
         adoptionErrors: {
           adoption_source_changed:
             "The terminal's session changed. Reopen this form from the agent's row.",
           adoption_account_unknown:
-            "Could not match the session to a registered account.",
+            "adehq couldn’t match this agent to a registered account.",
           adoption_foreground_unavailable:
             "Could not identify the foreground agent in this plain terminal.",
           adoption_windows:
@@ -2495,6 +2498,7 @@ export const en = {
         "A standing role works continuously in its own area. The lead starts workers as tasks come up.",
       area: "Area",
       areas: {
+        development: "Development",
         design: "Design",
         marketing: "Marketing",
         content: "Content",
@@ -2503,6 +2507,7 @@ export const en = {
         other: "Other",
       } satisfies Record<RoleArea, string>,
       areaHints: {
+        development: "code, fixes, and features",
         design: "screen designs and approvals",
         marketing: "ads, campaigns, and results",
         content: "copy, images, and posts",

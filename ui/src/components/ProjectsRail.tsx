@@ -102,7 +102,11 @@ function ProjectLine(props: { project: Project }) {
   // The client shows as its mark, its name is read; the state is the words.
   return (
     <span class="project-item-line">
-      <span class="project-item-branch" translate="no">
+      <span
+        class="project-item-branch"
+        translate="no"
+        title={props.project.default_branch ?? undefined}
+      >
         {props.project.default_branch ?? cardText.noBranch}
       </span>
       <span class="project-item-agent">

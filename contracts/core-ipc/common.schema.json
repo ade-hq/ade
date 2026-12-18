@@ -4485,7 +4485,7 @@
       "required": ["area", "reason"],
       "properties": {
         "area": {
-          "enum": ["design", "marketing", "content", "outreach", "devops", "other"]
+          "enum": ["development", "design", "marketing", "content", "outreach", "devops", "other"]
         },
         "reason": {
           "enum": ["account", "channel", "schedule", "queue", "approval"]

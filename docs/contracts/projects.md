@@ -64,7 +64,7 @@ ProjectCreateRole = {
   key: Slug, title: string 1..80, client: AccountClient,
   model?: AdapterModel, effort?: AdapterEffort, account_id?: Uuid7,
   start: "now" | "later",
-  standing?: {area: "design"|"marketing"|"content"|"outreach"|"devops"|"other",
+  standing?: {area: "development"|"design"|"marketing"|"content"|"outreach"|"devops"|"other",
               reason: "account"|"channel"|"schedule"|"queue"|"approval"},
   prompt?: AdapterPrompt
 }
