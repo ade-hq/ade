@@ -1355,12 +1355,14 @@ export function RoleTabHeader(props: {
                 </Show>
                 {/* ADE-281 (PM point b): one way to change the account, at
                     any time: the session moves where the client allows,
-                    else the handover form opens at its account. */}
+                    else the handover form opens at its account. While the
+                    role is busy it stays in view, disabled, and says why
+                    (review B14). */}
                 <Show when={menu()?.account}>
                   <RoleAction
                     label={strings.actions.labels.roleAccount}
                     icon={<SwapIcon />}
-                    unavailable={Boolean(busyReason())}
+                    reason={busyReason()}
                     hint={accountHint()}
                     run={closeThen(() => {
                       const kind = accountPanel();

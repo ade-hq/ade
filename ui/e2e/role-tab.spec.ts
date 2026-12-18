@@ -1659,7 +1659,10 @@ test.describe("role menu during a state change", () => {
     await header.getByRole("button", { name: "Ещё действия" }).click();
     const menu = header.getByRole("group", { name: "Ещё действия" });
     const account = menu.getByRole("button", { name: "Сменить аккаунт…" });
+    // In view and disabled while it starts, saying why.
+    await expect(account).toBeVisible();
     await expect(account).toBeDisabled();
+    await expect(account).toHaveAccessibleDescription("Агент запускается.");
     await page.evaluate((next) => {
       const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
         terminal: Common_Terminal,
