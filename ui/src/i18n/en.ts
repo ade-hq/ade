@@ -1628,6 +1628,8 @@ export const en = {
     owner: "You",
     unknownAgent: "unknown agent",
     missing: "This item is no longer in the project team.",
+    /** A task opened from a search whose read the core refused. */
+    taskLoadFailed: "Could not load the task.",
     /** Local time of an event the concept adds, `HH:MM`. */
     now: () => clock.format(new Date()),
     /** A time the core recorded: «2:05 PM» today, «Dec 12, 2:05 PM» before. */
