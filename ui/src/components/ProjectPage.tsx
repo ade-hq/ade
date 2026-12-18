@@ -102,19 +102,17 @@ export function ProjectPage(props: {
         });
     },
   );
-  const hasOwnerPages = () => !props.project.sandbox && ownerPages().enabled;
-  const agentSection = () => {
-    const section = props.navigation.agentSection(projectId);
-    if (section && (section !== "roles" || !single())) return section;
-    return single() ? "proposals" : "roles";
-  };
+  const hasOwnerPages = () =>
+    !single() && !props.project.sandbox && ownerPages().enabled;
+  const agentSection = () =>
+    props.navigation.agentSection(projectId) ?? "roles";
   const rolesOpen = () => !hasOwnerPages() || agentSection() === "roles";
   // ADE-73: «Терминалы» holds the core's terminals, so only with the core.
   const tabs = createProjectTabs(
     () => props.navigation.tab(projectId),
     (tab) => props.navigation.selectTab(projectId, tab),
     () => [
-      ...(single() && !hasOwnerPages() ? (["agents"] as const) : []),
+      ...(single() ? (["agents"] as const) : []),
       ...(core ? [] : (["terminals"] as const)),
       ...(meetings ? [] : (["meetings"] as const)),
     ],
@@ -196,7 +194,7 @@ export function ProjectPage(props: {
         active={props.active && tabs.selected() === "agents"}
         canImport={ownerPages().canImport}
         section={agentSection()}
-        roles={single() ? undefined : roles}
+        roles={roles}
         href={(section) => props.navigation.href(projectId, "agents", section)}
         select={(section) =>
           props.navigation.selectTab(projectId, "agents", section)

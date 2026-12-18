@@ -960,33 +960,10 @@
         )
       ).click();
       const tabs = all('[role="tab"]').filter(shown).map(text);
-      if (!tabs.includes("Задачи"))
-        throw new Error(`the Tasks tab is missing: ${tabs.join(", ")}`);
+      if (!tabs.includes("Задачи") || tabs.includes("Агенты"))
+        throw new Error(`team tabs in single-agent mode: ${tabs.join(", ")}`);
       if (document.querySelector('.ov [data-block="pm"]'))
         throw new Error("the PM block is shown in single-agent mode");
-      await press("Агенты");
-      try {
-        const sections = await until("the Agents sections", () => {
-          const nav = document.querySelector(".owner-pages-nav");
-          return shown(nav) && nav;
-        });
-        const labels = all("a", sections).map(text);
-        if (labels.join(", ") !== "Предложения, Решения, Статус")
-          throw new Error(`unexpected Agents sections: ${labels.join(", ")}`);
-        if (
-          text(sections.querySelector('[aria-current="page"]')) !==
-          "Предложения"
-        )
-          throw new Error("the Agents tab did not open Proposals");
-        if (document.querySelector(".roster-item"))
-          throw new Error("a role roster row is shown in single-agent mode");
-        if (button("Добавить роль"))
-          throw new Error("Add role is shown in single-agent mode");
-        if (document.querySelector('.ov [data-block="pm"]'))
-          throw new Error("the PM block is shown on the Agents tab");
-      } finally {
-        await press("Обзор");
-      }
     });
     await separately(
       `one button starts the single agent at ${width}px`,

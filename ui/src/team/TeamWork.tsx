@@ -457,11 +457,7 @@ export function TeamPanels(props: {
 
   return (
     <>
-      <For
-        each={
-          props.single && !props.agentsLayout ? (["tasks"] as const) : teamTabs
-        }
-      >
+      <For each={props.single ? (["tasks"] as const) : teamTabs}>
         {(tab) => {
           const content = () => (
             <>

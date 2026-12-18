@@ -960,17 +960,6 @@ process.stdin.resume();
     const ownerPagesAction = async (action) => {
       if (!ownerPages) throw new Error("Owner pages fixture is disabled");
       switch (action) {
-        case "team-mode":
-          return withOwner(
-            owner,
-            origin,
-            (request) =>
-              request("project.set_agent_mode", {
-                project_id: projectId,
-                mode: "team",
-              }),
-            ["agents", "control"],
-          );
         case "seed": {
           await mkdir(fixtureDir);
           await writeFile(
@@ -986,7 +975,7 @@ process.stdin.resume();
             async (request) => {
               await request("project.set_agent_mode", {
                 project_id: projectId,
-                mode: "single",
+                mode: "team",
               });
               const { accounts: live } = await request("account.list", {});
               const account = live.find(
@@ -1003,11 +992,11 @@ process.stdin.resume();
                 "agent.start",
                 {
                   project_id: projectId,
-                  role: { key: "agent", title: "Release agent" },
+                  role: { key: "pm", title: "Release PM" },
                   client: "claude_code",
                   account_id: account.id,
                   cwd: { kind: "project" },
-                  control: { set: "agent" },
+                  control: { set: "pm" },
                 },
                 uuidv7(),
               );
