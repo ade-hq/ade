@@ -84,7 +84,8 @@
   margin: 0;
 }
 
-.pick-rule-field .dropdown-button:disabled .dropdown-value {
+.pick-rule-field .dropdown-button:disabled .dropdown-value,
+.pick-rule-placeholder .dropdown-value {
   white-space: normal;
 }
 

@@ -250,7 +250,7 @@ export const en = {
         design: "Design",
       },
       client: "Client",
-      chooseClient: "Choose a client",
+      chooseClient: "Client…",
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
       fixedEffort: "Fixed by model",
