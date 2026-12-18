@@ -206,7 +206,7 @@ impl Store {
         &self,
         client: AccountClient,
     ) -> Result<BTreeSet<String>, StoreError> {
-        let mut query = self.connection.prepare_cached(
+        let mut query = self.connection.prepare(
             "WITH launches AS (
                  SELECT g.launch FROM generations g JOIN terminals t ON t.id = g.terminal_id
                  WHERE t.role_id IS NOT NULL AND json_extract(g.launch, '$.client') = ?1

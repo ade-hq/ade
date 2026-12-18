@@ -2278,7 +2278,7 @@ export const en = {
         adoptionHint:
           "The terminal will stop, and the role will resume this conversation. Wait for the current reply to finish if you want to keep it. The newest conversation may belong to an agent launched outside adehq with the same account and folder.",
         adoptionFreshHint:
-          "This agent has no conversation yet. The terminal will stop, and the role will start a new session with the same client, account, and folder.",
+          "adehq found no conversation it can continue in this terminal. The terminal will stop, and the role will start a new session with the same client, account, and folder.",
         confirmStop: "Stop the terminal even if the agent is still working",
         adoptionErrors: {
           adoption_source_changed:

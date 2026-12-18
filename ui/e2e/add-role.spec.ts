@@ -567,7 +567,9 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         const form = panel.getByRole("form", { name: action });
         if (adoption === "fresh") {
           await expect(form).toContainText(
-            ru ? "пока нет диалога" : "has no conversation yet",
+            ru
+              ? "adehq не нашёл в этом терминале диалог, который можно продолжить."
+              : "adehq found no conversation it can continue in this terminal.",
           );
         }
         await form
