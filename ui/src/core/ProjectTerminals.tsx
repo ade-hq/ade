@@ -1177,6 +1177,8 @@ export function ProjectTerminals(props: {
       focusHeading();
     },
     showTerminal: (terminalId) => props.controls.setChosen(terminalId),
+    focus: () =>
+      section?.querySelector<HTMLElement>("h4")?.focus({ preventScroll: true }),
     busy,
     current: terminal,
     roleTab: props.controls.roleTab,

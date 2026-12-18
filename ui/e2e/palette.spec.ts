@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_Project,
+  Common_Terminal,
   Projects_run_binding,
 } from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -438,6 +439,7 @@ type RunSetup = FixtureBuild & {
   live?: string[];
   /** The core holds its answers to `project.run.show` until `release()`. */
   held?: boolean;
+  terminals?: Common_Terminal[];
 };
 
 declare global {
@@ -447,6 +449,8 @@ declare global {
       stops: Record<string, unknown>[];
       /** The tabs asked for; each stays waiting for the core's answer. */
       creates: Record<string, unknown>[];
+      /** The restarts asked for, waiting in the same way. */
+      respawns: Record<string, unknown>[];
       /** A run of the project's bound command starts going, with a new id. */
       goLive(projectId: string): void;
       /** The project's run ends by itself. */
@@ -539,6 +543,7 @@ function runBridge(setup: RunSetup) {
     starts: [],
     stops: [],
     creates: [],
+    respawns: [],
     goLive(projectId) {
       runs.set(projectId, going());
       updated(projectId);
@@ -637,7 +642,7 @@ function runBridge(setup: RunSetup) {
               snapshot: {
                 core: status,
                 projects: setup.projects,
-                terminals: [],
+                terminals: setup.terminals ?? [],
                 operations: [],
                 worktrees: [],
               },
@@ -651,7 +656,11 @@ function runBridge(setup: RunSetup) {
             reply({ projects: setup.projects });
             break;
           case "terminal.list":
-            reply({ terminals: [] });
+            reply({
+              terminals: (setup.terminals ?? []).filter(
+                (terminal) => terminal.project_id === projectId,
+              ),
+            });
             break;
           case "role.list":
             reply({ roles: [] });
@@ -681,6 +690,9 @@ function runBridge(setup: RunSetup) {
           case "terminal.create":
             // Recorded and left waiting, so the tab stays as it is.
             window.adePaletteRun.creates.push(data.args);
+            break;
+          case "terminal.respawn":
+            window.adePaletteRun.respawns.push(data.args);
             break;
           case "project.run.stop": {
             window.adePaletteRun.stops.push(data.args);
@@ -1264,10 +1276,91 @@ for (const language of ["ru", "en"] as const) {
   });
 }
 
-// Review B30, ADE-307: in a narrow window scrolled below the project's tabs,
-// a launch from the palette leaves the page where it is.
+/** Marks the tab bar's scroller, the document on a phone, for `layout`. */
+async function markScroller(page: Page) {
+  await page.evaluate(() => {
+    const bar = document.querySelector(".project-page > .project-tabs-frame");
+    if (!bar) throw new Error("No project tab bar");
+    let scroller = bar.parentElement;
+    while (
+      scroller &&
+      !(
+        ["auto", "scroll"].includes(getComputedStyle(scroller).overflowY) &&
+        scroller.scrollHeight > scroller.clientHeight
+      )
+    )
+      scroller = scroller.parentElement;
+    const area = scroller ?? document.scrollingElement;
+    if (!area) throw new Error("No scroller");
+    area.setAttribute("data-scroll-probe", "");
+  });
+}
+
+/** Where the marked scroller stands and where the tab bar is drawn. */
+function layout(page: Page) {
+  return page.evaluate(() => {
+    const area = document.querySelector("[data-scroll-probe]");
+    const bar = document
+      .querySelector(".project-page > .project-tabs-frame")
+      ?.getBoundingClientRect();
+    return {
+      scroll: area?.scrollTop,
+      page: window.scrollY,
+      bar: bar && {
+        x: bar.x,
+        y: bar.y,
+        width: bar.width,
+        height: bar.height,
+      },
+    };
+  });
+}
+
+/** Ten frames: any focus the palette queued has landed by then. */
+function frames(page: Page) {
+  return page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        let left = 10;
+        const next = () => (--left > 0 ? requestAnimationFrame(next) : done());
+        requestAnimationFrame(next);
+      }),
+  );
+}
+
+/** A plain shell of the project that has ended. */
+const endedShell = (project: Common_Project, at: string): Common_Terminal => ({
+  id: "01a254bc-f780-7002-8001-b22000000101",
+  project_id: project.id,
+  worktree_id: null,
+  cwd: project.path,
+  shell: { program: "/bin/bash", args: [] },
+  title: "bash",
+  title_user: null,
+  title_program: null,
+  size: { cols: 80, rows: 24 },
+  state: "exited",
+  generation: 1,
+  process: null,
+  exit: {
+    status: { kind: "unix_code", code: 0 },
+    reason: "exited",
+    forced: false,
+    at,
+  },
+  survivors: "none",
+  output_epoch: "01a254bc-f780-7000-8000-b22000000000",
+  seq_head: 0,
+  attached: 0,
+  position: 0,
+  created_at: at,
+});
+
+// Reviews B30 and B31, ADE-307: in a narrow window scrolled below the
+// project's tabs, a terminal action from the palette leaves the page where it
+// is.
 for (const width of [390, 800]) {
-  test.describe(`a launch from the palette at ${width}px (review B30)`, () => {
+  test.describe(`a terminal action from the palette at ${width}px (reviews B30, B31)`, () => {
     test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
 
     test("keeps the scroll and the tab bar where they were", async ({
@@ -1297,47 +1390,23 @@ for (const width of [390, 800]) {
           * { overflow-anchor: none; }
         `,
       });
-      // The tab bar's scroller, the document on a phone, goes past it.
+      await markScroller(page);
+      // The tab bar goes out of view above.
       const hidden = await page.evaluate(() => {
+        const area = document.querySelector("[data-scroll-probe]");
         const bar = document.querySelector(
           ".project-page > .project-tabs-frame",
         );
-        if (!bar) throw new Error("No project tab bar");
-        let scroller = bar.parentElement;
-        while (
-          scroller &&
-          !(
-            ["auto", "scroll"].includes(getComputedStyle(scroller).overflowY) &&
-            scroller.scrollHeight > scroller.clientHeight
-          )
-        )
-          scroller = scroller.parentElement;
-        const area = scroller ?? document.scrollingElement;
-        if (!area) throw new Error("No scroller");
-        area.setAttribute("data-scroll-probe", "");
-        const top = scroller ? scroller.getBoundingClientRect().top : 0;
+        if (!area || !bar) throw new Error("No scroller or tab bar");
+        const top =
+          area === document.scrollingElement
+            ? 0
+            : area.getBoundingClientRect().top;
         area.scrollTop += bar.getBoundingClientRect().bottom - top + 120;
         return bar.getBoundingClientRect().bottom <= top;
       });
       expect(hidden).toBe(true);
-      const measure = () =>
-        page.evaluate(() => {
-          const area = document.querySelector("[data-scroll-probe]");
-          const bar = document
-            .querySelector(".project-page > .project-tabs-frame")
-            ?.getBoundingClientRect();
-          return {
-            scroll: area?.scrollTop,
-            page: window.scrollY,
-            bar: bar && {
-              x: bar.x,
-              y: bar.y,
-              width: bar.width,
-              height: bar.height,
-            },
-          };
-        });
-      const before = await measure();
+      const before = await layout(page);
       expect(before.scroll).toBeGreaterThan(0);
 
       await page.getByRole("button", { name: text.palette }).click();
@@ -1353,17 +1422,96 @@ for (const width of [390, 800]) {
       await expect
         .poll(() => page.evaluate(() => window.adePaletteRun.creates.length))
         .toBe(1);
-      // The tab's own focus came a few frames after the choice.
-      await page.evaluate(
-        () =>
-          new Promise<void>((done) => {
-            let left = 10;
-            const next = () =>
-              --left > 0 ? requestAnimationFrame(next) : done();
-            requestAnimationFrame(next);
-          }),
+      await frames(page);
+      expect(await layout(page)).toEqual(before);
+    });
+
+    // Review B31: a restart from a control on «Обзор» opens «Терминалы» and
+    // leaves the keyboard there, with the page where it was.
+    test("«Запустить снова» from «Обзор» puts the focus in «Терминалы»", async ({
+      page,
+    }) => {
+      const text = words.ru;
+      const at = "2026-12-18T02:00:00.000Z";
+      const reverie = runProject(
+        "01a254bc-f780-7001-8001-b22000000001",
+        "reverie",
+        "Reverie",
+        at,
       );
-      expect(await measure()).toEqual(before);
+      await addCoreBridge(page, runBridge, {
+        locale: "ru",
+        at,
+        projects: [reverie],
+        bindings: {},
+        terminals: [endedShell(reverie, at)],
+      });
+      await page.goto(`/?project=${reverie.id}&tab=overview`);
+      await expect(page.locator(".project-panel-overview")).toBeVisible();
+      // «Обзор» starts a screen below the tabs, so its control is in view
+      // with the tab bar out of it.
+      await page.addStyleTag({
+        content: `
+          .project-panel-overview { padding-block: 150vh 300vh; }
+          .project-terminals { padding-block-end: 300vh; }
+          * { overflow-anchor: none; }
+        `,
+      });
+      await markScroller(page);
+      const placed = await page.evaluate(() => {
+        const area = document.querySelector("[data-scroll-probe]");
+        const bar = document.querySelector(
+          ".project-page > .project-tabs-frame",
+        );
+        const control = [
+          ...document.querySelectorAll<HTMLElement>(
+            ".project-panel-overview :is(a[href], button:not([disabled]))",
+          ),
+        ].find((each) => each.getClientRects().length > 0);
+        if (!area || !bar || !control) throw new Error("Nothing to place");
+        const whole = area === document.scrollingElement;
+        const top = whole ? 0 : area.getBoundingClientRect().top;
+        const height = whole ? innerHeight : area.clientHeight;
+        area.scrollTop +=
+          control.getBoundingClientRect().top - (top + height / 2);
+        control.focus({ preventScroll: true });
+        const box = control.getBoundingClientRect();
+        return {
+          barHidden: bar.getBoundingClientRect().bottom <= top,
+          controlShown: box.top >= top && box.bottom <= top + height,
+          focused: document.activeElement === control,
+        };
+      });
+      expect(placed).toEqual({
+        barHidden: true,
+        controlShown: true,
+        focused: true,
+      });
+      const before = await layout(page);
+      expect(before.scroll).toBeGreaterThan(0);
+
+      await page.keyboard.press("Control+K");
+      const palette = page.getByRole("dialog", { name: text.palette });
+      await palette.getByRole("combobox").fill("Запустить снова");
+      const restart = palette.getByRole("option", {
+        name: "Запустить снова",
+        exact: true,
+      });
+      await expect(restart).not.toHaveAttribute("aria-disabled", "true");
+      await restart.click();
+      await expect(palette).toBeHidden();
+      await expect(page).toHaveURL(/[?&]tab=terminals(?:&|$)/);
+      await expect
+        .poll(() => page.evaluate(() => window.adePaletteRun.respawns.length))
+        .toBe(1);
+      const inTerminals = () =>
+        page.evaluate(() =>
+          Boolean(document.activeElement?.closest(".project-panel-terminals")),
+        );
+      await expect.poll(inTerminals).toBe(true);
+      await frames(page);
+      expect(await layout(page)).toEqual(before);
+      expect(await inTerminals()).toBe(true);
     });
   });
 }

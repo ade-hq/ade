@@ -7,7 +7,12 @@ import {
   onSettled,
   useContext,
 } from "solid-js";
-import { focusWhen, projectHosts, type ProjectHost } from "../actions/hosts";
+import {
+  focusWhen,
+  panelTarget,
+  projectHosts,
+  type ProjectHost,
+} from "../actions/hosts";
 import {
   ProjectTerminals,
   createProjectTerminals,
@@ -195,6 +200,27 @@ export function ProjectPage(props: {
   // ADE-281: the palette opens an agent where the project shows it: its row
   // on «Агенты», or «Обзор» in single-agent mode.
   let article: HTMLElement | undefined;
+  /**
+   * Focuses the role's row on «Агенты». When the palette `moved` there from
+   * another tab the page stays where it was (review B31).
+   */
+  const showRole = (roleId: string, moved: boolean) => {
+    if (!roster) return;
+    const tab = roster
+      .terminals()
+      .find((terminal) => terminal.agent?.role_id === roleId);
+    const waiting = roster.waiting().find((role) => role.id === roleId);
+    const selector = tab
+      ? `[data-opener="roster:${CSS.escape(tab.id)}"]`
+      : waiting
+        ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
+        : null;
+    if (selector)
+      focusWhen(() => article?.querySelector<HTMLElement>(selector), {
+        scroll: !moved,
+      });
+    else if (moved) focusWhen(() => panelTarget(article), { scroll: false });
+  };
   const host: ProjectHost = {
     visible: () => Boolean(article && isRendered(article)),
     busy: () => (terminals ? terminals.busy() : false),
@@ -212,41 +238,39 @@ export function ProjectPage(props: {
         host.openRole(roleId);
         return;
       }
+      // A tab the palette changes keeps the page where it was (review B31).
+      const moved = tabs.selected() !== "agents";
       tabs.select("agents");
       startWaitingRole(terminals, role);
       // The row becomes the agent's row once its tab comes.
-      focusWhen(() => {
-        const tab = roster
-          .terminals()
-          .find((terminal) => terminal.agent?.role_id === roleId);
-        return tab
-          ? article?.querySelector<HTMLElement>(
-              `[data-opener="roster:${CSS.escape(tab.id)}"]`,
-            )
-          : null;
-      }, 10000);
+      focusWhen(
+        () => {
+          const tab = roster
+            .terminals()
+            .find((terminal) => terminal.agent?.role_id === roleId);
+          return tab
+            ? article?.querySelector<HTMLElement>(
+                `[data-opener="roster:${CSS.escape(tab.id)}"]`,
+              )
+            : null;
+        },
+        { ms: 10000, scroll: !moved },
+      );
     },
     openRole(roleId) {
       if (single()) {
+        const moved = tabs.selected() !== "overview";
         tabs.select("overview");
+        if (moved) focusWhen(() => panelTarget(article), { scroll: false });
         return;
       }
+      const moved = tabs.selected() !== "agents";
       tabs.select("agents");
       if (!roster) {
         requestAnimationFrame(() => openTeam?.({ kind: "agent", id: roleId }));
         return;
       }
-      const tab = roster
-        .terminals()
-        .find((terminal) => terminal.agent?.role_id === roleId);
-      const waiting = roster.waiting().find((role) => role.id === roleId);
-      const selector = tab
-        ? `[data-opener="roster:${CSS.escape(tab.id)}"]`
-        : waiting
-          ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
-          : null;
-      if (selector)
-        focusWhen(() => article?.querySelector<HTMLElement>(selector));
+      showRole(roleId, moved);
     },
   };
   onSettled(() => projectHosts.register(projectId, host));
