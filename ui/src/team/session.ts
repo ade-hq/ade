@@ -110,6 +110,11 @@ export interface TeamSession {
    * `message`, the thread reaches back to that message.
    */
   openTask(taskId: string, message?: string): void;
+  /**
+   * A task the team does not hold yet, read by key: true once it does. The
+   * demo holds every task it has.
+   */
+  findTask(taskId: string): Promise<boolean>;
   /** A report's text, to read on tap; null when it is not kept. */
   report(reportId: string): Promise<string | null>;
   /** The owner's answer to a question an agent put to them. */
@@ -328,6 +333,10 @@ export function createTeamSession(
 
     openTask(taskId, message) {
       link?.open(taskId, message);
+    },
+
+    findTask(taskId) {
+      return link ? link.find(taskId) : Promise.resolve(false);
     },
 
     report(reportId) {

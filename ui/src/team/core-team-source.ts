@@ -73,10 +73,12 @@ const PAGES = 10;
 const EVENTS = 500;
 const MAIL = 200;
 /**
- * Older pages of a thread read to reach a message opened from a search:
- * the search reads the newest 5,000 messages (docs/contracts/search.md).
+ * How many of a thread's newest messages are read to reach one opened from
+ * a search: the search reads the newest 5,000 messages
+ * (docs/contracts/search.md), so the one it found is among them. Counted in
+ * messages, as `mail.list` gives fewer a page than asked (review B6).
  */
-const MAIL_REACH = 25;
+const MAIL_REACH = 5_000;
 /** Changes of one task within this time read its record once. */
 const SETTLE_MS = 250;
 /** Open work and review read for their holder's stop after a new connection. */
@@ -467,7 +469,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
 
   /**
    * A task's newest messages; with `reach`, older pages too until that
-   * message is in. Ids grow with time, so a page that ends below it has it.
+   * message is in, or the search's 5,000 are. Ids grow with time, so a page
+   * that ends below it has it.
    */
   async function readThread(
     client: CoreClient,
@@ -477,7 +480,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   ): Promise<Common_TaskMail[]> {
     const mail: Common_TaskMail[] = [];
     let before: string | null | undefined;
-    for (let page = 0; page <= MAIL_REACH; page += 1) {
+    for (;;) {
       const result = await client.request("mail.list", {
         project_id: projectId,
         task_id: taskId,
@@ -487,6 +490,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       mail.push(...result.messages);
       before = result.next;
       if (!reach || !before || before <= reach) break;
+      if (result.messages.length === 0 || mail.length >= MAIL_REACH) break;
     }
     return mail;
   }
@@ -870,6 +874,25 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           // Nothing follows the project now: what it read goes stale.
           restart(feed);
         };
+      },
+      async find(key) {
+        if (feed.byKey.has(key)) return true;
+        const client = untrack(core.currentClient);
+        if (!client || !offersTasks(client)) return false;
+        try {
+          const { task } = await client.request("task.get", {
+            task: { project_id: projectId, key },
+          });
+          if (task.project_id !== projectId) return false;
+          // A row that came while it was read is newer.
+          if (!feed.byId.has(task.id)) {
+            remember(feed, task);
+            emit(feed, { kind: "task", task: row(feed, task) });
+          }
+          return true;
+        } catch {
+          return false;
+        }
       },
       open(key, message) {
         const id = feed.byKey.get(key);

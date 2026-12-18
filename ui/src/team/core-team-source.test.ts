@@ -171,6 +171,8 @@ class FakeCore {
   readonly held: Request[] = [];
   tasks: Common_TaskSummary[] = [];
   questions: Common_TaskMail[] = [];
+  /** Tasks' messages, read a page at a time as the core pages them. */
+  thread: Common_TaskMail[] = [];
   readonly details = new Map<string, Common_TaskDetail>();
   holdReads = false;
   readonly holding = new Set<string>();
@@ -183,6 +185,16 @@ class FakeCore {
         this.holding.has(request.op)
       ) {
         this.held.push(request);
+        return;
+      }
+      if (request.op === "task.get" && !this.detailOf(request)) {
+        this.harness.refuse(request, {
+          code: "task_not_found",
+          message: "no such task",
+          retryable: false,
+          admitted: true,
+          details: {},
+        });
         return;
       }
       this.harness.reply(request, this.answer(request));
@@ -203,12 +215,28 @@ class FakeCore {
         return { sub: 7 };
       case "task.list":
         return { tasks: this.tasks, next: null };
-      case "mail.list":
-        return {
-          messages: (request.args as { to_owner?: boolean }).to_owner
-            ? this.questions
-            : [],
+      case "mail.list": {
+        const args = request.args as {
+          to_owner?: boolean;
+          task_id?: string;
+          limit?: number;
+          before?: string;
         };
+        if (args.to_owner) return { messages: this.questions };
+        // mail.rs: newest first, at most 100 a page whatever is asked.
+        const older = this.thread
+          .filter(
+            (item) =>
+              item.task_id === args.task_id &&
+              (!args.before || item.id < args.before),
+          )
+          .sort((a, b) => b.id.localeCompare(a.id));
+        const page = older.slice(0, Math.min(args.limit ?? 100, 100));
+        return {
+          messages: page,
+          next: older.length > page.length ? (page.at(-1)?.id ?? null) : null,
+        };
+      }
       case "role.list":
         return { roles: [] };
       case "task.policy.get":
@@ -225,8 +253,13 @@ class FakeCore {
   }
 
   detailOf(request: Request) {
-    const { task } = request.args as { task: { task_id: string } };
-    return this.details.get(task.task_id);
+    const { task } = request.args as {
+      task: { task_id: string } | { project_id: string; key: string };
+    };
+    if ("task_id" in task) return this.details.get(task.task_id);
+    return [...this.details.values()].find(
+      (item) => item.project_id === task.project_id && item.key === task.key,
+    );
   }
 
   /** Answers a held `task.get` with what `detail` is now. */
@@ -579,5 +612,65 @@ describe("the core-backed team source", () => {
     expect(questions?.map((item) => [item.id, item.taskId])).toEqual([
       ["q1", "ALPHA-2"],
     ]);
+  });
+
+  test("a thread reaches a found message past mail.list's page (review B6)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1");
+    core.tasks = [task];
+    core.details.set("t1", detail(task));
+    // Ids grow with time, as uuid7 ones do.
+    const id = (n: number) => `m${String(n).padStart(5, "0")}`;
+    core.thread = Array.from({ length: 6_000 }, (_, n) =>
+      mail(id(n), "t1", { kind: "note", to: { kind: "role", role_id: "w1" } }),
+    );
+    const { link, changes } = await follow(core);
+    const pages = () =>
+      core
+        .sent("mail.list")
+        .filter((request) => (request.args as { task_id?: string }).task_id)
+        .length;
+    const shown = () =>
+      new Set(last(changes, "ALPHA-1")?.messages.map((item) => item.id));
+
+    // The search found the 3,000th newest message: within its 5,000.
+    link.open("ALPHA-1", id(3_000));
+    await settle();
+    expect(shown().has(id(3_000))).toBe(true);
+    expect(shown().size).toBe(3_000);
+    expect(pages()).toBe(30);
+
+    // Older than any the search reads: the thread stops at 5,000.
+    link.open("ALPHA-1", id(0));
+    await settle();
+    expect(shown().size).toBe(5_000);
+    expect(pages()).toBe(30 + 50);
+  });
+
+  test("a task older than the board's window is read by its key (review B19)", async () => {
+    const core = new FakeCore();
+    const board = summary("t1", "ALPHA-1");
+    const old = summary("t9", "ALPHA-9", { state: "closed" });
+    core.tasks = [board];
+    core.details.set("t1", detail(board));
+    core.details.set("t9", detail(old));
+    core.thread = [mail("m1", "t9", { kind: "note" })];
+    const { link, changes } = await follow(core);
+    expect(last(changes, "ALPHA-9")).toBeUndefined();
+
+    expect(await link.find("ALPHA-9")).toBe(true);
+    expect(last(changes, "ALPHA-9")?.title).toBe("ALPHA-9");
+    // Then it opens as a task on the board does, with its found message.
+    link.open("ALPHA-9", "m1");
+    await settle();
+    const opened = last(changes, "ALPHA-9");
+    expect(opened?.partial).toBeFalsy();
+    expect(opened?.messages.map((item) => item.id)).toEqual(["m1"]);
+
+    // A task the core does not have stays missing; one on the board is there.
+    expect(await link.find("ALPHA-404")).toBe(false);
+    const asked = core.sent("task.get").length;
+    expect(await link.find("ALPHA-1")).toBe(true);
+    expect(core.sent("task.get")).toHaveLength(asked);
   });
 });
