@@ -94,6 +94,8 @@ export interface PaletteData {
   roleHeader(roleId: string, id: RoleActionId): ActionState | undefined;
   /** The role has another set to take in its project's mode (control.md 10). */
   roleSet(roleId: string, projectId: string): boolean;
+  /** The settings forms the role's «⋯» opens (control.md 10, recovery.md). */
+  roleForms(roleId: string): { compaction: boolean; recovery: boolean };
   recent: readonly RecentItem[];
 }
 

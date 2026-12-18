@@ -137,7 +137,7 @@ function roleTitle(target: TargetOf<"role">, ctx: ActionContext) {
 /** One role action that the header runs, with its labels and state. */
 function roleEntry(entry: {
   id: RoleActionId;
-  label: () => string;
+  label: (target: TargetOf<"role">, ctx: ActionContext) => string;
   keywords?: () => readonly string[];
   effect: "run" | "open";
   keep?: (role: RoleItem, ctx: ActionContext) => boolean;
@@ -598,10 +598,15 @@ export const actionRegistry: readonly ActionEntry[] = [
     ops: ["agent.stop"],
     surfaces: computer,
   }),
+  // Review B18: a working agent's «⋯» says «Перезапустить ту же сессию»;
+  // a stopped one resumes. Either name finds it.
   roleEntry({
     id: "role.resume",
-    label: () => text.labels.roleResume,
-    keywords: () => text.keywords.resume,
+    label: (target, ctx) =>
+      roleOf(ctx, target.roleId)?.terminal?.state === "running"
+        ? strings.terminal.role.restartSession
+        : text.labels.roleResume,
+    keywords: () => [...text.keywords.resume, ...text.keywords.sameSession],
     effect: "run",
     keep: (role) => !role.sandbox,
     own: (facts) => fromReason(facts, resumeReason(facts)),
@@ -655,6 +660,25 @@ export const actionRegistry: readonly ActionEntry[] = [
       !role.sandbox && ctx.roleSet(role.roleId, role.projectId),
     own: () => ready(),
     ops: ["role.set_control"],
+  }),
+  // ADE-289's settings in «⋯», on its rules (review B17).
+  roleEntry({
+    id: "role.compaction",
+    label: () => strings.control.role.compactionSettings,
+    keywords: () => text.keywords.compaction,
+    effect: "open",
+    keep: (role, ctx) => !role.sandbox && ctx.roleForms(role.roleId).compaction,
+    own: () => ready(),
+    ops: ["role.set_control"],
+  }),
+  roleEntry({
+    id: "role.recovery",
+    label: () => strings.control.recovery.menu,
+    keywords: () => text.keywords.recovery,
+    effect: "open",
+    keep: (role, ctx) => !role.sandbox && ctx.roleForms(role.roleId).recovery,
+    own: () => ready(),
+    ops: ["role.recovery.set"],
   }),
   roleEntry({
     id: "role.remove",

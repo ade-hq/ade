@@ -70,6 +70,8 @@ export type ActionId =
   | "role.changeAccount"
   | "role.replace"
   | "role.changeSet"
+  | "role.compaction"
+  | "role.recovery"
   | "role.remove"
   | "account.add"
   | "notices.open"
@@ -88,5 +90,7 @@ export type RoleActionId = Extract<
   | "role.changeAccount"
   | "role.replace"
   | "role.changeSet"
+  | "role.compaction"
+  | "role.recovery"
   | "role.remove"
 >;

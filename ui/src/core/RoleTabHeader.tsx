@@ -1037,28 +1037,36 @@ export function RoleTabHeader(props: {
           return !props.sandbox && control() && canChangeSet()
             ? answer(undefined)
             : undefined;
+        case "role.compaction":
+          return !props.sandbox && control() && canEditCompaction()
+            ? answer(undefined)
+            : undefined;
+        case "role.recovery":
+          return !props.sandbox && control() ? answer(undefined) : undefined;
       }
     },
     run(id) {
       closeMenu();
+      // A question asks only while the agent works (see `guarded`).
+      const asks = props.terminal.state === "running";
       switch (id) {
         case "role.terminal":
           props.onScreen?.();
-          return;
+          return Boolean(props.onScreen);
         case "role.dialogue":
           props.onDialog?.();
-          return;
+          return Boolean(props.onDialog);
         case "role.start": {
           const fallback = managedFallback();
           if (fallback) {
             fallback();
-            return;
+            return false;
           }
           const session = startsResume() ? "resume" : "new";
           guarded(session === "resume" ? text.resume : text.newSession, (at) =>
             relaunch(at, session),
           )();
-          return;
+          return asks;
         }
         case "role.stop":
           guarded(stopLabel(), (at) =>
@@ -1067,20 +1075,20 @@ export function RoleTabHeader(props: {
               ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
             }),
           )();
-          return;
+          return asks;
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
           guarded(label, (at) => relaunch(at, "resume"))();
-          return;
+          return asks;
         }
         case "role.restart":
           guarded(text.newSession, (at) => relaunch(at, "new"))();
-          return;
+          return asks;
         case "role.changeModel":
           if (!replacing()) toggleOptions("replace");
           focusIn(".handover-model");
-          return;
+          return true;
         case "role.changeAccount":
           if (panel() !== accountPanel())
             toggleOptions(
@@ -1091,17 +1099,37 @@ export function RoleTabHeader(props: {
             focusOptions(
               accountPanel() === "replace" ? replaceAccountId : undefined,
             );
-          return;
+          return true;
         case "role.replace":
           if (!replacing()) toggleOptions("replace");
           else focusOptions();
-          return;
+          return true;
         case "role.changeSet":
           // The set's choices open inside «⋯» and take the focus there.
           closeOptions(false);
           openMenu();
           setSetForm(true);
-          return;
+          onSettled(() => {
+            const form = menuPanel?.querySelector(".role-set-form");
+            (
+              form?.querySelector<HTMLElement>("input:checked") ??
+              form?.querySelector<HTMLElement>("input")
+            )?.focus();
+          });
+          return true;
+        // ADE-289's settings in «⋯»; each form takes the focus when it opens.
+        case "role.compaction":
+        case "role.recovery": {
+          const kind = id === "role.compaction" ? "compaction" : "recovery";
+          if (panel() === kind)
+            onSettled(() =>
+              optionsPanel
+                ?.querySelector<HTMLElement>("input, button, select")
+                ?.focus(),
+            );
+          else toggleOptions(kind);
+          return true;
+        }
         case "role.remove":
           setRemoving(true);
           onSettled(() =>
@@ -1109,7 +1137,7 @@ export function RoleTabHeader(props: {
               ?.querySelector<HTMLElement>(".role-tab-remove button")
               ?.focus(),
           );
-          return;
+          return true;
       }
     },
   };

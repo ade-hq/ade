@@ -13,7 +13,11 @@ export interface RoleHost {
   visible(): boolean;
   /** What its button would say; undefined where the header offers no such action. */
   state(id: RoleActionId): ActionState | undefined;
-  run(id: RoleActionId): void;
+  /**
+   * Runs the action; true when it puts the focus in what it opens (a form,
+   * a question, the screen or Dialogue), which then owns it (review B16).
+   */
+  run(id: RoleActionId): boolean;
 }
 
 /** A project's page while it is mounted. */
@@ -123,12 +127,14 @@ export const terminalsHosts = createHosts<TerminalsHost>();
 /**
  * Focuses what `find` returns once it is on screen, frame by frame for up to
  * `ms`, after the frame in which the app puts focus on a page's title.
+ * Returns a call that drops the focus while it is still to come.
  */
 export function focusWhen(
   find: () => HTMLElement | null | undefined,
   ms = 3000,
-): void {
+): () => void {
   const until = performance.now() + ms;
+  let frame = 0;
   const look = () => {
     const element = find();
     if (element && isRendered(element)) {
@@ -136,7 +142,10 @@ export function focusWhen(
       element.focus();
       return;
     }
-    if (performance.now() < until) requestAnimationFrame(look);
+    if (performance.now() < until) frame = requestAnimationFrame(look);
   };
-  requestAnimationFrame(() => requestAnimationFrame(look));
+  frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(look);
+  });
+  return () => cancelAnimationFrame(frame);
 }

@@ -9,6 +9,7 @@ import type {
   Common_ControlRole,
   Common_ControlSet,
 } from "../ipc/wire.generated";
+import type { ControlActions } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
@@ -213,21 +214,25 @@ export function RoleSetOptions(props: {
   );
 }
 
+/** The role in `set` may have its compaction settings changed here. */
+export function compactionEditable(
+  control: ControlActions | undefined,
+  roleId: string,
+  set: Common_ControlSet | undefined,
+): boolean {
+  return (
+    !!control?.localRoleSettings() &&
+    set !== undefined &&
+    ((set !== "worker" && set !== "reviewer") || control.standingRole(roleId))
+  );
+}
+
 export function useRoleCompaction(
   roleId: () => string,
   set: () => Common_ControlSet | undefined,
 ) {
   const actions = useControlActions();
-  return () => {
-    const control = actions();
-    const current = set();
-    return (
-      !!control?.localRoleSettings() &&
-      current !== undefined &&
-      ((current !== "worker" && current !== "reviewer") ||
-        control.standingRole(roleId()))
-    );
-  };
+  return () => compactionEditable(actions() ?? undefined, roleId(), set());
 }
 
 export function RoleCompactionForm(props: {
