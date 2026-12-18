@@ -103,9 +103,27 @@ interface Fixture {
 
 /** Bound and not yet confirmed, nothing bound, and a run going. */
 const fixtureRuns: Record<string, ProjectRunItem> = {
-  lotos: { label: "Сборка", live: false, confirmed: false, busy: false },
-  granit: { label: null, live: false, confirmed: false, busy: false },
-  sandbox: { label: "Стенд", live: true, confirmed: true, busy: false },
+  lotos: {
+    label: "Сборка",
+    revision: "r-lotos",
+    live: false,
+    confirmed: false,
+    busy: false,
+  },
+  granit: {
+    label: null,
+    revision: null,
+    live: false,
+    confirmed: false,
+    busy: false,
+  },
+  sandbox: {
+    label: "Стенд",
+    revision: "r-sandbox",
+    live: true,
+    confirmed: true,
+    busy: false,
+  },
 };
 
 const tabs = (single: boolean) =>
@@ -310,13 +328,20 @@ function reach(
   const label = entry.paletteLabel(target, ctx);
   const found = search(ctx, label);
   if (findRow(found, entry.id, target)) return "row";
+  // A step of its own label lists every target (review B26).
+  const stepLabel = entry.stepLabel?.() ?? label;
   const step = flatRows(found).find(
-    (row) => row.kind === "step" && row.id === entry.id && row.label === label,
+    (row) =>
+      row.kind === "step" && row.id === entry.id && row.label === stepLabel,
   );
   if (
     step &&
     findRow(
-      paletteGroups(ctx, "", "all", { kind: "step", id: entry.id, label }),
+      paletteGroups(ctx, "", "all", {
+        kind: "step",
+        id: entry.id,
+        label: stepLabel,
+      }),
       entry.id,
       target,
     )
@@ -844,8 +869,20 @@ describe("the project's «Запустить» (ADE-269, review B22)", () => {
       connected: true,
       runs: {
         lotos: "reading",
-        granit: { label: "Тесты", live: false, confirmed: true, busy: true },
-        sandbox: { label: "Стенд", live: false, confirmed: true, busy: false },
+        granit: {
+          label: "Тесты",
+          revision: "r-granit",
+          live: false,
+          confirmed: true,
+          busy: true,
+        },
+        sandbox: {
+          label: "Стенд",
+          revision: "r-sandbox",
+          live: false,
+          confirmed: true,
+          busy: false,
+        },
       },
     });
     expect(run.paletteLabel(lotos, ctx)).toBe(text.labels.projectRun);
@@ -888,23 +925,67 @@ describe("the project's «Запустить» (ADE-269, review B22)", () => {
     const ids = here?.rows.map((row) => row.id) ?? [];
     expect(ids.indexOf("project.run")).toBe(ids.indexOf("terminal.new") + 1);
     expect(findRow(search(ctx, "сборка"), "project.run", lotos)).toBeDefined();
-    // Elsewhere, its command's step lists the project.
+    // Elsewhere, one «Запустить» step lists the projects, and the command's
+    // name finds it (review B26).
     const { ctx: away } = fixture({ core: true, connected: true });
-    const label = strings.actions.labels.projectRunBound("Сборка");
-    expect(
-      flatRows(search(away, "сборка")).some(
-        (row) =>
-          row.kind === "step" &&
-          row.id === "project.run" &&
-          row.label === label,
-      ),
-    ).toBe(true);
+    const steps = (query: string) =>
+      flatRows(search(away, query)).filter(
+        (row) => row.kind === "step" && row.id === "project.run",
+      );
+    expect(steps("сборка").map((row) => row.label)).toEqual([
+      strings.actions.labels.projectRun,
+    ]);
+    expect(steps("запустить")).toHaveLength(1);
   });
 
-  it("presses the project's button through the app's effects", () => {
+  it("keeps every project in its open step while the core answers (review B26)", () => {
+    setLanguage("ru");
+    flush();
+    const runs: Record<string, ProjectRunItem | "reading"> = {
+      lotos: "reading",
+      granit: "reading",
+      sandbox: "reading",
+    };
+    const { ctx } = fixture({ core: true, connected: true, runs });
+    const step = flatRows(search(ctx, "запустить")).find(
+      (row) => row.kind === "step" && row.id === "project.run",
+    );
+    expect(step?.label).toBe(strings.actions.labels.projectRun);
+    const view = {
+      kind: "step",
+      id: "project.run",
+      label: step?.label ?? "",
+    } as const;
+    const listed = () =>
+      flatRows(paletteGroups(ctx, "", "all", view)).map((row) => [
+        row.target,
+        row.label,
+      ]);
+    expect(listed()).toHaveLength(3);
+    // The answers come while the list stays open.
+    Object.assign(runs, fixtureRuns);
+    expect(listed()).toEqual([
+      [lotos, strings.actions.labels.projectRunBound("Сборка")],
+      [granit, strings.actions.labels.projectRun],
+      [sandbox, strings.actions.labels.projectRunStop("Стенд")],
+    ]);
+  });
+
+  it("presses the project's button with what its row offered (review B25)", () => {
     const { ctx, calls } = fixture({ core: true, connected: true });
     run.run(ctx, lotos);
-    expect(calls).toEqual(['runProject ["lotos"]']);
+    run.run(ctx, sandbox);
+    const { ctx: unanswered, calls: more } = fixture({
+      core: true,
+      connected: true,
+      runs: { lotos: "unknown" },
+    });
+    run.run(unanswered, lotos);
+    expect([...calls, ...more]).toEqual([
+      'runProject ["lotos",{"kind":"start","revision":"r-lotos"}]',
+      'runProject ["sandbox",{"kind":"stop"}]',
+      'runProject ["lotos",{"kind":"start","revision":null}]',
+    ]);
   });
 });
 

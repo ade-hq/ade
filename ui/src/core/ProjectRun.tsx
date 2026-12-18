@@ -7,6 +7,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import type { RunIntent } from "../actions/context";
 import { runHosts } from "../actions/hosts";
 import type { CoreActions } from "../data/projects-source";
 import { isRendered } from "../format";
@@ -35,6 +36,9 @@ export function createProjectRun(
 ) {
   const [state, setState] = createSignal<Snapshot>();
   const [noticeRunId, setNoticeRunId] = createSignal<string>();
+  // The core has answered since the page came on screen; until then the
+  // state is what an earlier visit read (review B25).
+  const [fresh, setFresh] = createSignal(false);
   const [connection, setConnection] =
     createSignal<ReturnType<CoreActions["terminalClient"]>>();
   const action = createAction(core);
@@ -82,6 +86,7 @@ export function createProjectRun(
         }
         receivedSnapshot = true;
         setState(result);
+        setFresh(true);
       }
     } catch {
       // Keep the last view for a transient reconnect.
@@ -119,6 +124,7 @@ export function createProjectRun(
       cancel();
       refreshCount += 1;
       receivedSnapshot = false;
+      setFresh(false);
       dismissResult();
     };
   });
@@ -130,6 +136,7 @@ export function createProjectRun(
     bindFeedback,
     canAskAgent,
     state,
+    fresh,
     noticeRunId,
     dismissResult,
     outputTerminal: (id: string) => core.terminal(id),
@@ -385,13 +392,25 @@ export function ProjectRunButton(props: {
     event.preventDefault();
     props.openTerminal(id);
   }
+  /** The palette's row still says what the button does (review B25). */
+  const offers = (intent: RunIntent) =>
+    intent.kind === "stop"
+      ? live()
+      : !live() &&
+        (intent.revision === null || intent.revision === binding()?.revision);
   /**
-   * The button's press, the palette's too (ADE-281). From the palette the
-   * hint of an unbound button opens with the focus on the button; true
-   * when the focus goes into what the press opens.
+   * The button's press, the palette's too (ADE-281). From the palette it
+   * does what the row offered or, when the button offers something else
+   * now, only takes the focus; the hint of an unbound button opens with
+   * the focus on the button. True when the focus goes into what the press
+   * opens.
    */
-  function press(palette = false): boolean {
+  function press(intent?: RunIntent): boolean {
     if (props.run.action.running()) return false;
+    if (intent && !offers(intent)) {
+      runButton?.focus();
+      return true;
+    }
     const run = last();
     if (run?.state === "active") {
       void props.run.stop(run);
@@ -399,7 +418,7 @@ export function ProjectRunButton(props: {
     }
     const snapshot = binding();
     if (!snapshot) {
-      if (!palette) {
+      if (!intent) {
         setHint((open) => !open);
         return false;
       }
@@ -418,13 +437,17 @@ export function ProjectRunButton(props: {
   onSettled(() =>
     runHosts.register(props.run.projectId, {
       visible: () => Boolean(control && isRendered(control)),
-      state: () => ({
-        label: binding()?.label ?? null,
-        live: live(),
-        confirmed: binding()?.confirmed === true,
-        busy: props.run.action.running(),
-      }),
-      press: () => press(true),
+      state: () =>
+        props.run.fresh()
+          ? {
+              label: binding()?.label ?? null,
+              revision: binding()?.revision ?? null,
+              live: live(),
+              confirmed: binding()?.confirmed === true,
+              busy: props.run.action.running(),
+            }
+          : "reading",
+      press: (intent) => press(intent),
     }),
   );
 

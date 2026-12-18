@@ -14,6 +14,7 @@ import {
   roleHosts,
   runHosts,
   terminalsHosts,
+  whenTrue,
 } from "../../actions/hosts";
 import { readRecent, remember, writeRecent } from "../../actions/recent";
 import type {
@@ -204,6 +205,7 @@ export function createPaletteContext(deps: {
       (shown) =>
         known({
           label: shown.binding?.label ?? null,
+          revision: shown.binding?.revision ?? null,
           live: shown.run?.state === "active",
           confirmed: shown.binding?.confirmed === true,
           busy: false,
@@ -610,10 +612,20 @@ export function createPaletteContext(deps: {
         openProject(projectId);
         projectHosts.whenShown(projectId, (host) => host.startRole(roleId));
       },
-      runProject(projectId) {
-        // The header shows on every tab, so the project's tab stays.
+      runProject(projectId, intent) {
+        // The header shows on every tab, so the project's tab stays. It
+        // presses once it has read the core since it came on screen, and
+        // only what the row offered (review B25).
         openProject(projectId);
-        runHosts.whenShown(projectId, (host) => host.press());
+        runHosts.whenShown(projectId, (host) =>
+          whenTrue(
+            () => host.state() !== "reading",
+            () => {
+              if (host.visible() && host.state() !== "reading")
+                host.press(intent);
+            },
+          ),
+        );
       },
       newProject: () => deps.newProject()?.run(),
       sandbox() {

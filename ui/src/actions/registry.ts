@@ -5,7 +5,12 @@
 import type { ClientIconId } from "../clients/marks";
 import { strings } from "../strings";
 import { agentPrograms, agents } from "../terminal/agents";
-import type { ActionContext, RoleItem } from "./context";
+import type {
+  ActionContext,
+  ProjectRunItem,
+  RoleItem,
+  RunIntent,
+} from "./context";
 import {
   resumeReason,
   roleBusyReason,
@@ -38,6 +43,12 @@ export interface ActionEntry<K extends TargetKind = TargetKind> {
    * a step that lists the targets.
    */
   step?: true;
+  /**
+   * The step's one label where each target's own label follows its state,
+   * so the step and its list stay while the states load (review B26); the
+   * targets' labels still find the step.
+   */
+  stepLabel?(): string;
   /** In context, as a button says it. */
   label(target: TargetOf<K>, ctx: ActionContext): string;
   /** Out of context, as the palette and a global menu say it. */
@@ -186,6 +197,15 @@ function runLabel(target: TargetOf<"project">, ctx: ActionContext): string {
   return run.label === null
     ? text.labels.projectRun
     : text.labels.projectRunBound(run.label);
+}
+
+/** What a «Запустить» row offers, for the header to check (review B25). */
+function runIntent(run: ProjectRunItem | "reading" | "unknown"): RunIntent {
+  if (run === "reading" || run === "unknown")
+    return { kind: "start", revision: null };
+  return run.live
+    ? { kind: "stop" }
+    : { kind: "start", revision: run.revision };
 }
 
 export const actionRegistry: readonly ActionEntry[] = [
@@ -397,6 +417,7 @@ export const actionRegistry: readonly ActionEntry[] = [
     group: "project",
     target: "project",
     step: true,
+    stepLabel: () => text.labels.projectRun,
     label: runLabel,
     paletteLabel: runLabel,
     keywords: () => [
@@ -435,7 +456,11 @@ export const actionRegistry: readonly ActionEntry[] = [
         };
       return ready(run.confirmed ? undefined : text.details.runAsks);
     },
-    run: (ctx, target) => ctx.do.runProject(target.projectId),
+    run: (ctx, target) =>
+      ctx.do.runProject(
+        target.projectId,
+        runIntent(ctx.projectRun(target.projectId)),
+      ),
     surfaces: computer,
     ops: ["project.run.start", "project.run.stop"],
   } satisfies ActionEntry<"project">,
