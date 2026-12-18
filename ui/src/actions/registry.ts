@@ -465,6 +465,31 @@ export const actionRegistry: readonly ActionEntry[] = [
     ops: ["project.run.start", "project.run.stop"],
   } satisfies ActionEntry<"project">,
   {
+    // ADE-268: the project header's button, or the «Код» tab's on that tab.
+    // It opens the folder on the computer, so elsewhere it says so.
+    id: "project.openInEditor",
+    group: "project",
+    target: "project",
+    label: () => strings.shell.header.openIde,
+    paletteLabel: () => strings.shell.header.openIde,
+    keywords: () => text.keywords.editor,
+    effect: "run",
+    targets: (ctx) =>
+      ctx.projects.map((project) => ({
+        kind: "project",
+        projectId: project.id,
+      })),
+    state: (ctx, target) => {
+      if (!ctx.editor) return unavailable(text.reasons.editorUnsupported);
+      if (!projectOf(ctx, target.projectId)?.ok)
+        return unavailable(text.reasons.notReady);
+      return ready();
+    },
+    run: (ctx, target) => ctx.do.openInEditor(target.projectId),
+    surfaces: { window: "here", browser: "none", phone: "none" },
+    ops: [],
+  } satisfies ActionEntry<"project">,
+  {
     id: "terminal.new",
     group: "terminal",
     target: "project",

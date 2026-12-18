@@ -62,6 +62,7 @@ export type ActionId =
   | "project.sandbox"
   | "project.remove"
   | "project.run"
+  | "project.openInEditor"
   | "terminal.new"
   | "terminal.launchClient"
   | "terminal.respawn"

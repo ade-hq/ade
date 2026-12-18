@@ -452,6 +452,8 @@ declare global {
       /** The held answers go out, and the next ones at once. */
       release(): void;
     };
+    /** What the desktop window was asked to open in an editor (ADE-268). */
+    adePaletteEditor: { opened: Record<string, unknown>[] };
   }
 }
 
@@ -1024,6 +1026,93 @@ for (const language of ["ru", "en"] as const) {
           window.adePaletteRun.stops.length,
         ]),
       ).toEqual([0, 0]);
+    });
+  });
+
+  test.describe(`the project's «Открыть в IDE» in ${language} (ADE-268)`, () => {
+    test.use({ locale: text.locale });
+    const ide = {
+      label: ru ? "Открыть в IDE" : "Open in IDE",
+      choose: ru ? "Выберите редактор" : "Choose an editor",
+      editor: ru ? "Редактор" : "Editor",
+      only: ru
+        ? "Открывается только на компьютере."
+        : "Opens only on the computer.",
+    };
+
+    test("opens the project in the editor from the desktop window", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript(
+        ({ language, locale }) => {
+          localStorage.setItem("ade.ui.language.v1", language);
+          const opened: Record<string, unknown>[] = [];
+          Object.assign(window, {
+            adePaletteEditor: { opened },
+            isTauri: true,
+            __ADE_DESKTOP__: { locale, ownFrame: true, editorSupported: true },
+            __TAURI_INTERNALS__: {
+              async invoke(command: string, args: Record<string, unknown>) {
+                if (command === "editor_options")
+                  return [{ id: "code", label: "Visual Studio Code" }];
+                if (command === "open_editor") opened.push(args);
+                if (command === "window_maximized") return false;
+                return null;
+              },
+            },
+          });
+        },
+        { language, locale: text.locale },
+      );
+      await page.goto("/?data=demo&project=demo-lotos&tab=overview");
+      await expect(page.locator(".project-head-ide")).toBeVisible();
+      const palette = page.getByRole("dialog", { name: text.palette });
+      const row = palette.getByRole("option", { name: ide.label, exact: true });
+      const opened = () =>
+        page.evaluate(() =>
+          window.adePaletteEditor.opened.map((each) => each.id),
+        );
+
+      // The first time it asks for the editor, as the header's button does.
+      await page.keyboard.press("Control+K");
+      await expect(row).not.toHaveAttribute("aria-disabled", "true");
+      await row.click();
+      await expect(palette).toBeHidden();
+      const dialog = page.getByRole("dialog", { name: ide.choose });
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole("combobox", { name: ide.editor }).click();
+      await dialog.getByRole("option", { name: "Visual Studio Code" }).click();
+      await dialog.getByRole("button", { name: ide.label }).click();
+      await expect.poll(opened).toEqual(["code"]);
+
+      // On «Код» the tab's own button opens it, with the editor kept.
+      await page
+        .locator(".project-tabs")
+        .getByRole("tab", { name: /^(Code|Код)$/ })
+        .click();
+      await expect(page.locator(".project-head-ide")).toHaveCount(0);
+      await page.keyboard.press("Control+K");
+      await row.click();
+      await expect(palette).toBeHidden();
+      await expect.poll(opened).toEqual(["code", "code"]);
+      await expect(dialog).toHaveCount(0);
+    });
+
+    test("says on the phone that it opens only on the computer", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, language);
+      await page.goto("/?project=demo-lotos&tab=overview");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      await page.getByRole("button", { name: text.palette }).click();
+      const palette = page.getByRole("dialog", { name: text.palette });
+      const row = palette.getByRole("option", { name: ide.label, exact: true });
+      await expect(row).toHaveAttribute("aria-disabled", "true");
+      await expect(row).toHaveAccessibleDescription(ide.only);
     });
   });
 }

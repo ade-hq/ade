@@ -239,6 +239,12 @@ export function ProjectPage(props: {
   const host: ProjectHost = {
     visible: () => Boolean(article && isRendered(article)),
     busy: () => (terminals ? terminals.busy() : false),
+    openEditor() {
+      const buttons = article?.querySelectorAll<HTMLButtonElement>(
+        '[data-action="project.openInEditor"]',
+      );
+      [...(buttons ?? [])].find(isRendered)?.click();
+    },
     // Review B1: a team role starts at once, as its row's «Запустить» does;
     // a single-agent project's agent opens its start form on «Обзор».
     startRole(roleId) {

@@ -27,6 +27,7 @@ import type {
 } from "../../actions/types";
 import { teamClientIcon } from "../../clients/marks";
 import { unfinished } from "../../core/handover";
+import { editorSupported } from "../../core/Editor";
 import { compactionEditable, roleSetsOf } from "../../core/RoleControl";
 import { roleStateLabel } from "../../core/RoleTabHeader";
 import { settingText, settingsRegistry } from "../../core/settings-registry";
@@ -530,6 +531,9 @@ export function createPaletteContext(deps: {
       runClient();
       return runsOffered;
     },
+    get editor() {
+      return editorSupported();
+    },
     projectRun: runState,
     // The project page's controls, which its roster and terminals share.
     busy: (projectId) =>
@@ -626,6 +630,11 @@ export function createPaletteContext(deps: {
             },
           ),
         );
+      },
+      openInEditor(projectId) {
+        // The header shows it on every tab but «Код», which has its own.
+        openProject(projectId);
+        projectHosts.whenShown(projectId, (host) => host.openEditor());
       },
       newProject: () => deps.newProject()?.run(),
       sandbox() {

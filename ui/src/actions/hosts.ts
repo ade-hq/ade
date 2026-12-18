@@ -33,6 +33,11 @@ export interface ProjectHost {
    * operation is running, and shows its row.
    */
   startRole(roleId: string): void;
+  /**
+   * Presses the «Открыть в IDE» it shows (ADE-268): the header's, or the
+   * «Код» tab's on that tab.
+   */
+  openEditor(): void;
 }
 
 /** A project's «Запустить» in its header (ADE-269) while it is mounted. */

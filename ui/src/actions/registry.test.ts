@@ -99,6 +99,8 @@ interface Fixture {
   runsOffered?: boolean;
   /** Each project's «Запустить», over the fixture's own. */
   runs?: Record<string, ProjectRunItem | "reading" | "unknown">;
+  /** The window opens folders in an editor (ADE-268); in a window by default. */
+  editor?: boolean;
 }
 
 /** Bound and not yet confirmed, nothing bound, and a run going. */
@@ -283,6 +285,7 @@ function fixture(options: Fixture): {
     sandbox: options.core ? { exists: true } : null,
     notices: options.core ? 1 : null,
     projectRuns: options.runsOffered ?? options.core,
+    editor: options.editor ?? (options.surface ?? "window") === "window",
     projectRun: (projectId) =>
       options.runs?.[projectId] ?? fixtureRuns[projectId] ?? "unknown",
     busy: () => options.busy === true,
@@ -986,6 +989,68 @@ describe("the project's «Запустить» (ADE-269, review B22)", () => {
       'runProject ["sandbox",{"kind":"stop"}]',
       'runProject ["lotos",{"kind":"start","revision":null}]',
     ]);
+  });
+});
+
+describe("the project's «Открыть в IDE» (ADE-268)", () => {
+  const entry = actionEntry("project.openInEditor")!;
+  const lotos = { kind: "project", projectId: "lotos" } as const;
+
+  it.each(["ru", "en"] as const)(
+    "opens in the window and says why elsewhere (%s)",
+    (lang) => {
+      setLanguage(lang);
+      flush();
+      const text = strings.actions;
+      for (const core of [true, false]) {
+        const { ctx } = fixture({ core, connected: true });
+        expect(entry.paletteLabel(lotos, ctx)).toBe(
+          strings.shell.header.openIde,
+        );
+        expect(stateOn(entry, ctx, lotos)).toEqual({ kind: "ready" });
+      }
+      // The phone and a browser show the row, and that it opens only on
+      // the computer.
+      for (const surface of ["phone", "browser"] as const) {
+        const { ctx } = fixture({ core: true, connected: true, surface });
+        expect(entry.targets(ctx)).toContainEqual(lotos);
+        expect(stateOn(entry, ctx, lotos)).toEqual({
+          kind: "unavailable",
+          reason: text.reasons.computerOnly,
+        });
+      }
+      const { ctx: old } = fixture({
+        core: true,
+        connected: true,
+        editor: false,
+      });
+      expect(stateOn(entry, old, lotos)).toEqual({
+        kind: "unavailable",
+        reason: text.reasons.editorUnsupported,
+      });
+    },
+  );
+
+  it("follows «Запустить» in a project's «Здесь» and is found as an editor", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx, calls } = fixture({
+      core: true,
+      connected: true,
+      place: { projectId: "lotos", tab: "overview" },
+    });
+    const here = paletteGroups(ctx, "", "all", { kind: "search" }).find(
+      (group) => group.id === "here",
+    );
+    const ids = here?.rows.map((row) => row.id) ?? [];
+    expect(ids.indexOf("project.openInEditor")).toBe(
+      ids.indexOf("project.run") + 1,
+    );
+    expect(
+      findRow(search(ctx, "редактор"), "project.openInEditor", lotos),
+    ).toBeDefined();
+    entry.run(ctx, lotos);
+    expect(calls).toEqual(['openInEditor ["lotos"]']);
   });
 });
 

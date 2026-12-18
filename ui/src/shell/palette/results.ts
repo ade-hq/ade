@@ -362,6 +362,7 @@ function mainActions(ctx: ActionContext, noun: Target): Row[] {
     return [
       ...pick("terminal.new", noun),
       ...pick("project.run", noun),
+      ...pick("project.openInEditor", noun),
       ...(actionEntry("terminal.launchClient")
         ?.targets(ctx)
         .filter(

@@ -217,6 +217,7 @@ export function OpenInIde(props: {
       <button
         type="button"
         class={props.class ?? "ov-button editor-action"}
+        data-action="project.openInEditor"
         disabled={opening()}
         title={props.folder}
         onClick={() => {
