@@ -1962,8 +1962,18 @@
         "creation": {
           "description": "create_project feature (projects.md 2.6): present while the project's creation is not done.",
           "$ref": "#/$defs/ProjectCreationRef"
+        },
+        "terminal_history_lines": {
+          "description": "The terminal history of the project's terminals (core-ipc 5.1, 23.1). Absent from a core of an older build.",
+          "$ref": "#/$defs/TerminalHistoryLines"
         }
       }
+    },
+    "TerminalHistoryLines": {
+      "description": "Lines of scrollback the core keeps for each terminal of a project (core-ipc 23.1): at most 10,000, because every terminal's history stays in the core's memory.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
     },
     "Holder": {
       "oneOf": [
