@@ -31,6 +31,8 @@ import {
   TerminalIcon,
   UsersIcon,
 } from "../icons";
+import { projectTabRegistry } from "../../team/ProjectTabs";
+import { railRegistry } from "../section-list";
 import type { Row } from "./results";
 
 const icons: Record<ActionId, () => JSX.Element> = {
@@ -64,6 +66,21 @@ const icons: Record<ActionId, () => JSX.Element> = {
   "notices.open": BellIcon,
   "palette.clearRecent": RestartIcon,
 };
+
+/**
+ * A tab's or a section's own icon, as its tab bar and the rail draw it
+ * (ADE-281).
+ */
+function placeIcon(row: Row): (() => JSX.Element) | undefined {
+  const target = row.target;
+  if (row.id === "project.tab" && target?.kind === "tab")
+    return projectTabRegistry.entries.find((tab) => tab.id === target.tab)
+      ?.icon;
+  if (row.id === "nav.section" && target?.kind === "section")
+    return railRegistry.entries.find((entry) => entry.id === target.section)
+      ?.icon;
+  return undefined;
+}
 
 /** The label with the parts the query matched in bold. */
 function Marked(props: { row: Row }) {
@@ -101,6 +118,10 @@ export function PaletteRow(props: {
   const chipId = createUniqueId();
   const lineId = createUniqueId();
   const disabled = () => props.row.state.kind !== "ready";
+  const quiet = () => {
+    const state = props.row.state;
+    return state.kind === "unavailable" && state.quiet === true;
+  };
   const line = () => {
     const state = props.row.state;
     return state.kind === "ready" ? (state.detail ?? "") : state.reason;
@@ -109,8 +130,9 @@ export function PaletteRow(props: {
     const row = props.row;
     if (row.client) return <ClientMark client={row.client} />;
     if (row.kind === "more" || row.kind === "all") return <MoreIcon />;
-    const draw = row.id ? icons[row.id] : undefined;
-    return draw ? draw() : <GridIcon />;
+    const draw =
+      placeIcon(row) ?? (row.id ? icons[row.id] : undefined) ?? GridIcon;
+    return draw();
   };
   const described = () =>
     [props.row.chip ? chipId : "", line() ? lineId : ""]
@@ -151,6 +173,7 @@ export function PaletteRow(props: {
           <Show when={line()}>
             <span
               class={disabled() ? "palette-reason" : "palette-detail"}
+              data-quiet={quiet() ? "" : undefined}
               id={lineId}
             >
               {line()}

@@ -386,8 +386,17 @@ export function Palette(props: {
         >
           <p class="muted palette-hint">{text.hint}</p>
         </Show>
+        {/* The reason is drawn once, in its row; the field reads it, and
+            the way out has its button. */}
+        <Show when={reason()}>
+          {(why) => (
+            <span id={reasonId} class="visually-hidden">
+              {why()}
+            </span>
+          )}
+        </Show>
         <Show
-          when={reason()}
+          when={fix()}
           fallback={
             <div class="palette-foot" aria-hidden="true">
               <Show
@@ -427,21 +436,16 @@ export function Palette(props: {
             </div>
           }
         >
-          {(why) => (
+          {(found) => (
             <div class="palette-foot palette-why">
-              <span id={reasonId}>{why()}</span>
-              <Show when={fix()}>
-                {(found) => (
-                  <button
-                    type="button"
-                    class="primary palette-fix"
-                    onClick={() => run(found().entry.id, found().target)}
-                  >
-                    <kbd data-keys="Enter" aria-hidden="true" />
-                    {found().label}
-                  </button>
-                )}
-              </Show>
+              <button
+                type="button"
+                class="primary palette-fix"
+                onClick={() => run(found().entry.id, found().target)}
+              >
+                <kbd data-keys="Enter" aria-hidden="true" />
+                {found().label}
+              </button>
             </div>
           )}
         </Show>

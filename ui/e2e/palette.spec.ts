@@ -17,6 +17,9 @@ const words = {
     tasks: "Задачи",
     back: "Назад",
     settings: "Настройки",
+    app: "Приложение",
+    navigation: "Навигация",
+    sections: "Разделы",
   },
   en: {
     locale: "en-US",
@@ -29,6 +32,9 @@ const words = {
     tasks: "Tasks",
     back: "Back",
     settings: "Settings",
+    app: "App",
+    navigation: "Navigation",
+    sections: "Sections",
   },
 };
 
@@ -117,7 +123,21 @@ test.describe("the palette's rows", () => {
     await expect(row).toHaveAttribute("aria-disabled", "true");
     await expect(row).toHaveAttribute("aria-selected", "true");
     await expect(row).toContainText(text.noRecent);
-    await expect(palette.locator(".palette-why")).toContainText(text.noRecent);
+    // Said once, in its row, as a note: an empty list is normal (ADE-281).
+    // The field still reads it.
+    await expect(palette.locator(".palette-foot")).not.toContainText(
+      text.noRecent,
+    );
+    await expect(palette.getByRole("combobox")).toHaveAccessibleDescription(
+      text.noRecent,
+    );
+    const colour = (selector: string) =>
+      row
+        .locator(selector)
+        .evaluate((element) => getComputedStyle(element).color);
+    expect(await colour(".palette-reason")).toBe(
+      await colour(".palette-label"),
+    );
     // Enter on it runs nothing and reads the reason out.
     await page.keyboard.press("Enter");
     await expect(palette).toBeVisible();
@@ -236,6 +256,18 @@ for (const language of ["ru", "en"] as const) {
           });
         };
 
+        // The rail's «Настройки» icon, read while nothing covers the rail;
+        // the rail shows from 1200 px (75rem).
+        const railIcon =
+          width >= 1200
+            ? await page
+                .getByRole("navigation", { name: text.sections, exact: true })
+                .getByRole("link", { name: text.settings, exact: true })
+                .locator("svg")
+                .first()
+                .evaluate((icon) => icon.innerHTML)
+            : undefined;
+
         // Before anything is opened «Очистить недавние» has nothing to clear.
         await open();
         await field.fill(language === "ru" ? "очистить" : "clear");
@@ -257,6 +289,49 @@ for (const language of ["ru", "en"] as const) {
         ).toBeVisible();
         await capture("empty");
 
+        // ADE-281, the PM's points. 2: the project's row names it once.
+        const recentRow = palette
+          .getByRole("group", { name: text.recent, exact: true })
+          .getByRole("option")
+          .first();
+        await expect(recentRow).toHaveAccessibleName(project);
+        await expect(recentRow.locator(".palette-chip")).toHaveCount(0);
+        // Point 4: the app's «Настройки» has the rail's icon.
+        const appSettings = palette
+          .getByRole("group", { name: text.app, exact: true })
+          .getByRole("option", { name: text.settings, exact: true });
+        if (railIcon !== undefined) {
+          expect(
+            await appSettings
+              .locator(".palette-mark svg")
+              .evaluate((icon) => icon.innerHTML),
+          ).toBe(railIcon);
+        }
+        // Point 6: no key chips on touch; the keyboard's widths keep them.
+        if (width === 390) {
+          await expect(palette.locator("kbd:visible")).toHaveCount(0);
+        } else {
+          await expect(palette.locator("kbd:visible").first()).toBeVisible();
+        }
+        // The nit, at every width: the highlighted row's «⋯» is inside its
+        // highlight.
+        await expect(recentRow).toHaveAttribute("aria-selected", "true");
+        const line = palette.locator(".palette-row").filter({
+          has: recentRow,
+        });
+        const [box, more] = await Promise.all([
+          line.boundingBox(),
+          line.locator(".palette-more").boundingBox(),
+        ]);
+        if (!box || !more) throw new Error("No Recent row or its «⋯»");
+        expect(more.x).toBeGreaterThanOrEqual(box.x);
+        expect(more.x + more.width).toBeLessThanOrEqual(box.x + box.width);
+        expect(
+          await line.evaluate(
+            (element) => getComputedStyle(element).backgroundColor,
+          ),
+        ).not.toBe("rgba(0, 0, 0, 0)");
+
         await field.fill(language === "ru" ? "на" : "se");
         await expect(palette.getByRole("option").first()).toBeVisible();
         await capture("typed");
@@ -269,6 +344,13 @@ for (const language of ["ru", "en"] as const) {
           `${project} ›`,
         );
         await capture("actions");
+        // Point 4: each tab's row has that tab's icon, not one for all.
+        const marks = await palette
+          .getByRole("group", { name: text.navigation, exact: true })
+          .locator(".palette-mark")
+          .evaluateAll((icons) => icons.map((icon) => icon.innerHTML));
+        expect(marks.length).toBeGreaterThan(1);
+        expect(new Set(marks).size).toBe(marks.length);
       });
     });
   }

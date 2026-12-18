@@ -5681,6 +5681,8 @@ export const en = {
       accountAdd: "Add an account…",
       notices: "Notifications",
       clearRecent: "Clear recent",
+      /** The project's «Settings» tab, told from the app's. */
+      projectSettings: "Project settings",
     },
     keywords: {
       project: ["project", "open"],

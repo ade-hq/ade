@@ -38,7 +38,13 @@ export interface ActionRef {
 export type ActionState =
   | { kind: "ready"; detail?: string }
   | { kind: "busy"; reason: string }
-  | { kind: "unavailable"; reason: string; fix?: ActionRef };
+  | {
+      kind: "unavailable";
+      reason: string;
+      fix?: ActionRef;
+      /** Nothing is wrong, as with an empty list: the reason is a note. */
+      quiet?: true;
+    };
 
 /** The palette heading an entry's rows go under in a target's actions. */
 export type EntryGroup =
