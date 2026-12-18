@@ -180,7 +180,7 @@ fn opens_a_strict_wal_store_under_platform_state() {
         .unwrap();
     assert_eq!(
         strict,
-        TABLES.len() as i64 + 1 + 9 + 4 + 1 + 1 + 1 + 2 + 15 + 2 + 2 + 2 + 5 + 2 + 3 + 2 + 4
+        TABLES.len() as i64 + 1 + 9 + 4 + 1 + 1 + 1 + 2 + 15 + 2 + 2 + 2 + 5 + 2 + 3 + 2 + 4 + 7
     );
     assert_eq!(store.installation_id().get_version_num(), 7);
     assert_eq!(counts(&fixture.db()), [0; 6]);
