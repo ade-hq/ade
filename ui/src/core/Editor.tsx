@@ -77,7 +77,10 @@ function EditorForm(props: {
     },
     ...options().map(({ id, label }) => ({
       value: id,
-      label: id === "system" ? text.system(label) : label,
+      label:
+        id === "system"
+          ? text.system(label.replace("xdg-open", "xdg‑open"))
+          : label,
     })),
     ...(unavailable()
       ? [{ value: id(), label: text.unavailable, disabled: true }]

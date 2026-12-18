@@ -106,16 +106,15 @@ export function ProjectPage(props: {
     tabs.select("terminals");
   };
   const [editorCheckout, setEditorCheckout] = createSignal("");
-  const canOpenEditor = () => editorSupported() && props.project.state === "ok";
+  const projectEditorFolder = () =>
+    editorSupported() && props.project.state === "ok"
+      ? props.project.path
+      : undefined;
   const editorWorktrees = createMemo(() =>
-    canOpenEditor() ? (terminals?.worktrees() ?? []) : [],
+    projectEditorFolder() ? (terminals?.worktrees() ?? []) : [],
   );
   const selectedCheckout = () =>
     editorWorktrees().find((tree) => tree.id === editorCheckout());
-  const editorFolder = () =>
-    canOpenEditor()
-      ? (selectedCheckout()?.path ?? props.project.path)
-      : undefined;
   const editorFolders = () => [
     { value: "", label: strings.editor.projectFolder },
     ...editorWorktrees().map((tree) => ({
@@ -162,7 +161,9 @@ export function ProjectPage(props: {
       <BackButton onBack={props.navigation.back} />
       <ProjectHeader
         project={props.project}
-        editorFolder={tabs.selected() === "code" ? undefined : editorFolder()}
+        editorFolder={
+          tabs.selected() === "code" ? undefined : projectEditorFolder()
+        }
         run={
           run ? (
             <Show when={run.available()}>
@@ -285,7 +286,7 @@ export function ProjectPage(props: {
         <TabSlot tab="code" tabs={tabs}>
           <CodeTab
             project={props.project}
-            editorFolder={editorFolder()}
+            editorFolder={selectedCheckout()?.path ?? projectEditorFolder()}
             folders={editorFolders()}
             checkout={selectedCheckout()?.id ?? ""}
             selectCheckout={setEditorCheckout}
