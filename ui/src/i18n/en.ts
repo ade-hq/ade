@@ -238,6 +238,7 @@ export const en = {
       hide: "Hide",
     },
     pickPolicy: {
+      advanced: "Rules as JSON, for advanced users",
       document: "Policy JSON",
       invalidJson: "Enter valid JSON.",
       objectRequired: "The policy must be a JSON object.",
@@ -292,6 +293,7 @@ export const en = {
       confirmDiscard: "Discard changes",
       keepDraft: "Keep editing",
       save: "Validate and save",
+      unchanged: "Edit the policy to enable saving.",
       saved: "Policy saved.",
       working: "Waiting for the core…",
       disconnected: "Connect to the core as the owner to edit these settings.",
@@ -317,7 +319,8 @@ export const en = {
       cancel: "Cancel",
       impact: "Confirm last subscription hold",
       confirmScope: (account: string, date: string) =>
-        `Pausing ${account} until ${date} leaves the projects below without a usable subscription.`,
+        `This hold pauses ${account} until ${date}.`,
+      affectedProjects: "Projects without a subscription:",
       otherProjects: (count: number) => `Other affected projects: ${count}`,
       noImpact:
         "The impact changed. No project now loses its last usable subscription. Confirm to place the hold.",

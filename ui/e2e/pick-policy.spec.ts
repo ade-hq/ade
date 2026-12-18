@@ -1,7 +1,13 @@
 // ADE-304: render the owner editor in the browser gate. The bridge supplies
 // R5a replies because Vite preview runs without a desktop core.
 import { readFileSync } from "node:fs";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type { ClientFrame } from "../src/ipc/wire";
 import type { Pick_hold, Pick_policy_policy } from "../src/ipc/wire.generated";
 import { accounts, singleProject, teamProject } from "./support/control-core";
@@ -20,8 +26,10 @@ const defaultPolicy = JSON.parse(
 const labels = {
   en: {
     heading: "Model selection",
+    advanced: "Rules as JSON, for advanced users",
     document: "Policy JSON",
     save: "Validate and save",
+    unchanged: "Edit the policy to enable saving.",
     reload: "Discard draft and reload",
     conflict: "The saved policy changed while you were editing.",
     currentPolicy: "Current saved policy",
@@ -31,17 +39,21 @@ const labels = {
     account: "Account",
     until: "Until (local time)",
     reason: "Reason",
+    holdReason: "Migration",
     set: "Place hold",
     confirm: "Confirm hold",
     impact: "Confirm last subscription hold",
+    affectedProjects: "Projects without a subscription:",
     lift: "Lift hold",
     project: "Project",
     confirmLift: "Confirm lift",
   },
   ru: {
     heading: "Выбор моделей",
+    advanced: "Правила в JSON, для опытных",
     document: "Правила в JSON",
     save: "Проверить и сохранить",
+    unchanged: "Чтобы сохранить правила, внесите изменения.",
     reload: "Сбросить черновик и загрузить правила",
     conflict: "Сохранённые правила изменились, пока вы их редактировали.",
     currentPolicy: "Текущие сохранённые правила",
@@ -51,9 +63,11 @@ const labels = {
     account: "Аккаунт",
     until: "До (местное время)",
     reason: "Причина",
+    holdReason: "Миграция",
     set: "Включить паузу",
     confirm: "Подтвердить паузу",
     impact: "Подтвердите паузу последней подписки",
+    affectedProjects: "Проекты без подписки:",
     lift: "Снять паузу",
     project: "Проект",
     confirmLift: "Подтвердить снятие паузы",
@@ -318,12 +332,41 @@ async function open(page: Page, language: Setup["language"], invalid = false) {
   return editor;
 }
 
-async function capture(page: Page, info: TestInfo, name: string) {
+async function openAdvanced(
+  editor: Locator,
+  text: (typeof labels)[keyof typeof labels],
+) {
+  const disclosure = editor.locator(".pick-policy-advanced");
+  await expect(disclosure).toHaveJSProperty("open", false);
+  const summary = disclosure.locator("summary");
+  await expect(summary).toHaveText(text.advanced);
+  await summary.click();
+  await expect(
+    disclosure.getByRole("textbox", { name: text.document }),
+  ).toBeVisible();
+  return disclosure;
+}
+
+async function capture(
+  page: Page,
+  info: TestInfo,
+  name: string,
+  target?: Locator,
+) {
   const width = page.viewportSize()?.width;
   await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     width,
   );
+  if (width === 390) {
+    // Full-page images need the sticky header back at the top of the document.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  } else {
+    await target?.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+  }
   // Below the persistent rail's 1200px breakpoint, the menu opens the
   // sections drawer. Capture the actual navigation at this desktop width.
   const drawer = page.locator("dialog.drawer[open]");
@@ -352,11 +395,10 @@ for (const language of ["en", "ru"] as const) {
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       const editor = await open(page, language);
-      const document = editor.getByRole("textbox", { name: text.document });
       const holds = editor.locator("[data-pick-holds]");
-      await expect(document).toHaveValue(/"version": 1/);
       await expect(holds).toContainText(pausedAccount.label);
-      await capture(page, info, `${language}-${width}-editor`);
+      await expect(editor.locator("#pick-policy-document")).toBeHidden();
+      await capture(page, info, `${language}-${width}-settings`);
 
       await holds.getByRole("button", { name: text.add, exact: true }).click();
       await holds.getByRole("combobox", { name: text.account }).click();
@@ -367,26 +409,30 @@ for (const language of ["en", "ru"] as const) {
         .toISOString()
         .slice(0, 16);
       await holds.getByLabel(text.until).fill(tomorrow);
-      await holds.getByLabel(text.reason).fill("Migration");
+      await holds.getByLabel(text.reason).fill(text.holdReason);
+      if (width === 390 || width === 1440)
+        await capture(
+          page,
+          info,
+          `${language}-${width}-hold-form`,
+          holds.locator("form"),
+        );
       await holds.getByRole("button", { name: text.set, exact: true }).click();
       const impact = holds.getByRole("group", { name: text.impact });
       await expect(
-        impact.getByText(singleProject.name, { exact: true }),
+        impact.getByText(
+          `${text.affectedProjects} ${teamProject.name}, ${singleProject.name}`,
+          { exact: true },
+        ),
       ).toBeVisible();
       await expect(
-        impact.getByText(teamProject.name, { exact: true }),
-      ).toBeVisible();
-      await expect(
-        holds.getByRole("listitem").filter({ hasText: "Migration" }),
+        holds.getByRole("listitem").filter({ hasText: text.holdReason }),
       ).toHaveCount(0);
-      await impact.evaluate((element) =>
-        element.scrollIntoView({ block: "center" }),
-      );
-      await capture(page, info, `${language}-${width}-last-room`);
+      await capture(page, info, `${language}-${width}-last-room`, impact);
       await impact.getByRole("button", { name: text.confirm }).click();
       const newHold = holds
         .getByRole("listitem")
-        .filter({ hasText: "Migration" });
+        .filter({ hasText: text.holdReason });
       await expect(newHold).toContainText(primaryAccount.label);
       await newHold.getByRole("button", { name: text.lift }).click();
       const lift = holds.getByRole("group", { name: text.lift, exact: true });
@@ -399,18 +445,26 @@ for (const language of ["en", "ru"] as const) {
       await confirmLift.click();
       await expect(newHold).toHaveCount(0);
 
+      const advanced = await openAdvanced(editor, text);
+      const document = advanced.getByRole("textbox", { name: text.document });
+      const save = advanced.getByRole("button", { name: text.save });
+      await expect(document).toHaveValue(/"version": 1/);
+      await expect(save).toBeDisabled();
+      await expect(save).toHaveAccessibleDescription(text.unchanged);
+      await capture(page, info, `${language}-${width}-editor`, advanced);
+
       await document.fill(
         JSON.stringify({ ...defaultPolicy, fallback_kind: "review" }, null, 2),
       );
-      await editor.getByRole("button", { name: text.save }).click();
-      await expect(editor.getByRole("alert")).toContainText(text.conflict);
+      await expect(save).toBeEnabled();
+      await save.click();
+      await expect(
+        advanced.getByRole("status").filter({ hasText: text.conflict }),
+      ).toBeVisible();
       await expect(
         editor.getByRole("textbox", { name: text.currentPolicy }),
       ).toHaveValue(/"fallback_kind": "design"/);
-      await document.evaluate((element) =>
-        element.scrollIntoView({ block: "center" }),
-      );
-      await capture(page, info, `${language}-${width}-conflict`);
+      await capture(page, info, `${language}-${width}-conflict`, advanced);
     });
   }
 }
@@ -420,6 +474,7 @@ test("rebases a draft, reviews overlapping edits and confirms discard", async ({
 }) => {
   const editor = await open(page, "en");
   const text = labels.en;
+  await openAdvanced(editor, text);
   const document = editor.getByRole("textbox", { name: text.document });
   const save = editor.getByRole("button", { name: text.save });
   await expect(document).toBeVisible();
@@ -434,7 +489,9 @@ test("rebases a draft, reviews overlapping edits and confirms discard", async ({
   });
   await document.fill(draft);
   await save.click();
-  await expect(editor.getByRole("alert")).toContainText(text.conflict);
+  await expect(
+    editor.getByRole("status").filter({ hasText: text.conflict }),
+  ).toBeVisible();
   await expect(document).toHaveValue(draft);
   const latest = editor.getByRole("textbox", { name: text.currentPolicy });
   await expect(latest).toHaveValue(/"fallback_kind": "design"/);
@@ -471,6 +528,7 @@ test("rebases a draft, reviews overlapping edits and confirms discard", async ({
 test("repairs an invalid file with its repair revision", async ({ page }) => {
   const editor = await open(page, "en", true);
   const text = labels.en;
+  await openAdvanced(editor, text);
   await expect(editor.getByRole("alert")).toContainText(
     "/version · This policy version is not supported.",
   );

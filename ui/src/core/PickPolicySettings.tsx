@@ -184,6 +184,7 @@ function PolicyEditor(props: { core: CoreActions }) {
     const current = base();
     return current !== undefined && draft() !== formatted(current.policy);
   };
+  const unchanged = () => !!base() && !base()?.diagnostic && !changed();
 
   function load() {
     setDiscarding(false);
@@ -278,7 +279,7 @@ function PolicyEditor(props: { core: CoreActions }) {
         )}
       </Show>
       <Show when={conflict()}>
-        <p class="core-error" role="alert">
+        <p class="pick-conflict" role="status" id="pick-policy-conflict">
           {text.conflict}
         </p>
       </Show>
@@ -364,8 +365,15 @@ function PolicyEditor(props: { core: CoreActions }) {
         {(error) => <PickError error={error} />}
       </Show>
       <Show when={action.running() || saved()}>
-        <p class="muted" role="status">
+        <p class="muted" role="status" id="pick-policy-status">
           {action.running() ? text.working : text.saved}
+        </p>
+      </Show>
+      <Show
+        when={unchanged() && !conflict() && !action.running() && !discarding()}
+      >
+        <p class="muted" id="pick-policy-unchanged">
+          {text.unchanged}
         </p>
       </Show>
       <Show
@@ -376,10 +384,15 @@ function PolicyEditor(props: { core: CoreActions }) {
               <button
                 class="primary"
                 type="submit"
-                disabled={
-                  action.running() ||
-                  !!conflict() ||
-                  (!base()?.diagnostic && !changed())
+                disabled={action.running() || !!conflict() || unchanged()}
+                aria-describedby={
+                  action.running()
+                    ? "pick-policy-status"
+                    : conflict()
+                      ? "pick-policy-conflict"
+                      : unchanged()
+                        ? "pick-policy-unchanged"
+                        : undefined
                 }
               >
                 {base()?.diagnostic ? text.repair : text.save}
@@ -603,7 +616,7 @@ function HoldsEditor(props: { core: CoreActions }) {
                       <span class="muted">
                         {text.expires(expiryLabel(record.until))}
                       </span>
-                      <span>{record.why}</span>
+                      <span class="muted">{record.why}</span>
                     </span>
                     <button
                       class="quiet"
@@ -794,11 +807,12 @@ function HoldsEditor(props: { core: CoreActions }) {
                   )}
                 </p>
                 <Show when={next().impact.projects.length}>
-                  <ul>
-                    <For each={next().impact.projects}>
-                      {(id) => <li translate="no">{projectName(id)}</li>}
-                    </For>
-                  </ul>
+                  <p>
+                    <strong>{text.affectedProjects}</strong>{" "}
+                    <span translate="no">
+                      {next().impact.projects.map(projectName).join(", ")}
+                    </span>
+                  </p>
                 </Show>
               </Show>
               <Show when={next().impact.outside}>
@@ -850,9 +864,14 @@ export function PickPolicySettings(props: { core: CoreActions }) {
   return (
     <>
       <h3>{settingText(pickPolicySetting, "label")}</h3>
-      <p class="muted">{settingText(pickPolicySetting, "description")}</p>
-      <PolicyEditor core={props.core} />
       <HoldsEditor core={props.core} />
+      <details class="pick-policy-advanced">
+        <summary>{text.advanced}</summary>
+        <div>
+          <p class="muted">{settingText(pickPolicySetting, "description")}</p>
+          <PolicyEditor core={props.core} />
+        </div>
+      </details>
     </>
   );
 }
