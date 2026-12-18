@@ -7,6 +7,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { arrivalTicket } from "../actions/arrival";
 import type { RunIntent } from "../actions/context";
 import { runHosts } from "../actions/hosts";
 import type { CoreActions } from "../data/projects-source";
@@ -189,6 +190,14 @@ export function createProjectRun(
     async start(binding: Binding, confirmed: boolean) {
       const client = connection();
       if (!client) return;
+      // From the palette, the reply opens the terminal only while no newer
+      // palette action or the owner's own move took over, and the focus
+      // then settles there (arrival.ts, reviews B33, B37, B38).
+      const ticket = arrivalTicket();
+      const open = (id: string) => {
+        if (ticket) ticket.act(() => openTerminal(id));
+        else openTerminal(id);
+      };
       dismissResult();
       const operation = prepareOperation("project.run.start", {
         project_id: projectId,
@@ -199,7 +208,7 @@ export function createProjectRun(
         track(operation.opId);
         try {
           const result = await operation.attempt(client);
-          openTerminal(result.terminal.id);
+          open(result.terminal.id);
         } catch (cause) {
           if (cause instanceof CoreError) {
             const meta = cause.payload.details;
@@ -207,7 +216,7 @@ export function createProjectRun(
               meta?.reason === "run_active" &&
               typeof meta.terminal_id === "string"
             ) {
-              openTerminal(meta.terminal_id);
+              open(meta.terminal_id);
               return;
             }
             if (cause.payload.admitted) return;

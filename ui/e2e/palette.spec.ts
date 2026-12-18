@@ -4,6 +4,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import type {
+  Common_AdapterRole,
   Common_Project,
   Common_Terminal,
   Projects_run_binding,
@@ -13,6 +14,7 @@ import {
   addControlCore,
   singleId,
   teamId,
+  terminals as controlTerminals,
   workerTerminal,
 } from "./support/control-core";
 
@@ -447,6 +449,12 @@ type RunSetup = FixtureBuild & {
   terminals?: Common_Terminal[];
   /** A start waits for `answerStart()`, which opens the first terminal. */
   holdStarts?: boolean;
+  /** The shell a `terminal.create` opens: added, then answered with. */
+  created?: Common_Terminal;
+  /** The projects' agents; the core then has the agents feature. */
+  roles?: Common_AdapterRole[];
+  /** How the core meets an agent's start: kept waiting, or refused. */
+  agentStarts?: "hold" | "refuse";
 };
 
 declare global {
@@ -458,6 +466,10 @@ declare global {
       creates: Record<string, unknown>[];
       /** The restarts asked for, waiting in the same way. */
       respawns: Record<string, unknown>[];
+      /** The closes asked for, waiting in the same way. */
+      closes: Record<string, unknown>[];
+      /** The agents' starts asked for (`agent.start`, `agent.relaunch`). */
+      agents: { op: string; args: Record<string, unknown> }[];
       /** A run of the project's bound command starts going, with a new id. */
       goLive(projectId: string): void;
       /** The project's run ends by itself. */
@@ -554,6 +566,8 @@ function runBridge(setup: RunSetup) {
     stops: [],
     creates: [],
     respawns: [],
+    closes: [],
+    agents: [],
     goLive(projectId) {
       runs.set(projectId, going());
       updated(projectId);
@@ -618,7 +632,10 @@ function runBridge(setup: RunSetup) {
             t: "welcome",
             protocol: 1,
             core,
-            features: ["project_run"],
+            // Roles reach the client through the control topic.
+            features: setup.roles
+              ? ["project_run", "agents", "control"]
+              : ["project_run"],
             limits,
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -676,7 +693,13 @@ function runBridge(setup: RunSetup) {
             });
             break;
           case "role.list":
-            reply({ roles: [] });
+            reply({
+              roles: (setup.roles ?? []).filter(
+                (role) =>
+                  data.args.project_id === undefined ||
+                  role.project_id === projectId,
+              ),
+            });
             break;
           case "worktree.list":
             reply({ worktrees: [] });
@@ -703,12 +726,34 @@ function runBridge(setup: RunSetup) {
             else refuse("unavailable", true);
             break;
           }
-          case "terminal.create":
-            // Recorded and left waiting, so the tab stays as it is.
+          case "terminal.create": {
+            // Recorded; without `created` left waiting, so the tab stays as
+            // it is.
             window.adePaletteRun.creates.push(data.args);
+            const terminal = setup.created;
+            if (!terminal) break;
+            ++ev;
+            for (const sub of subscriptions)
+              send({
+                t: "evt",
+                sub,
+                ev,
+                name: "terminal.added",
+                data: { terminal },
+              });
+            reply({ terminal });
             break;
+          }
           case "terminal.respawn":
             window.adePaletteRun.respawns.push(data.args);
+            break;
+          case "terminal.close":
+            window.adePaletteRun.closes.push(data.args);
+            break;
+          case "agent.start":
+          case "agent.relaunch":
+            window.adePaletteRun.agents.push({ op: data.op, args: data.args });
+            if (setup.agentStarts === "refuse") refuse("unavailable", false);
             break;
           case "project.run.stop": {
             window.adePaletteRun.stops.push(data.args);
@@ -1449,6 +1494,63 @@ const fixture = {
   atlas: "01a254bc-f780-7001-8001-b22000000002",
 };
 
+/** A shell `terminal.create` opens in the run fixture. */
+const openedShell = (project: Common_Project, at: string): Common_Terminal => ({
+  ...endedShell(project, at),
+  id: "01a254bc-f780-7002-8001-b22000000102",
+  state: "running",
+  exit: null,
+});
+
+const reviewerRole = "01a254bc-f780-7003-8001-b22000000201";
+const reviewerTerminal = "01a254bc-f780-7002-8001-b22000000201";
+
+/**
+ * Reverie's agents in the run fixture: «Лид», who never started, and
+ * «Ревьюер», whose tab has ended.
+ */
+function reverieRoles(project: Common_Project, at: string) {
+  const agentRole = (
+    id: string,
+    key: string,
+    title: string,
+    terminalId: string | null,
+  ): Common_AdapterRole => ({
+    id,
+    project_id: project.id,
+    key,
+    title,
+    client: "claude_code",
+    model: "claude-opus-5-5",
+    effort: "high",
+    worktree_id: null,
+    terminal_id: terminalId,
+    session: null,
+    history: [],
+    state: terminalId ? "ended" : "never_started",
+    created_at: at,
+    updated_at: at,
+    removed_at: null,
+  });
+  const agent = controlTerminals[0]?.agent;
+  if (!agent) throw new Error("The control fixture has no agent's tab");
+  const tab: Common_Terminal = {
+    ...endedShell(project, at),
+    id: reviewerTerminal,
+    shell: { program: "/usr/bin/claude", args: [] },
+    title: "Ревьюер",
+    title_user: "Ревьюер",
+    agent: { ...agent, role_id: reviewerRole, state: "ended" },
+  };
+  return {
+    roles: [
+      agentRole("01a254bc-f780-7003-8001-b22000000202", "lead", "Лид", null),
+      agentRole(reviewerRole, "review", "Ревьюер", reviewerTerminal),
+    ],
+    tab,
+  };
+}
+
 type Layout = Awaited<ReturnType<typeof layout>>;
 
 /** One palette action that takes the owner to another tab or project. */
@@ -1458,19 +1560,31 @@ type Arrival = {
   /** The project and the tab the owner starts on. */
   project: string;
   tab: string;
-  /** The core keeps `agent.start` waiting, as a slow start does. */
-  holdStart?: boolean;
+  /** Run fixture: Reverie's command was never confirmed. */
+  firstUse?: boolean;
+  /** Run fixture: Reverie's agents, and how the core meets their starts. */
+  agents?: "hold" | "refuse";
   /**
    * What comes first: another project left scrolled, whose layout is the
    * one to keep, or a start still waiting.
    */
   before?: (page: Page, palette: Locator) => Promise<Layout | void>;
-  choose: (palette: Locator) => Promise<void>;
-  /** What the core does once the palette has closed. */
+  choose: (palette: Locator, page: Page) => Promise<void>;
+  /** What the core does once the palette has closed, and what it got. */
   after?: (page: Page) => Promise<void>;
   to: { project: string; tab: string };
-  /** The action's own control, where the focus ends. */
+  /** The control that ends with the focus. */
   focus?: string;
+  /**
+   * Ordinary navigation: the app's own focus, outside the tab's panel when
+   * `focus` says so, as without the palette.
+   */
+  ordinary?: boolean;
+  /**
+   * The owner moved the page in `choose` (a click): the layout and the
+   * focus to keep are those after it.
+   */
+  keepAfterChoose?: boolean;
 };
 
 /** Chooses the row named `name`, the one about `about` when given. */
@@ -1488,28 +1602,31 @@ async function step(palette: Locator, label: string, about: string) {
   await pick(palette, label, about);
 }
 
-/** Runs in the page before it loads: the core never answers `ops`. */
-async function holdCoreOps(page: Page, ops: readonly string[]) {
-  await page.addInitScript((held: readonly string[]) => {
-    type Internals = {
-      invoke(command: string, args: unknown): Promise<unknown>;
-    };
-    const internals = (window as unknown as { __TAURI_INTERNALS__: Internals })
-      .__TAURI_INTERNALS__;
-    const invoke = internals.invoke.bind(internals);
-    const decoder = new TextDecoder();
-    internals.invoke = async (command, args) => {
-      if (command === "core_send" && args instanceof Uint8Array) {
-        const frame = JSON.parse(decoder.decode(args.subarray(1))) as {
-          t?: string;
-          op?: string;
-        };
-        if (frame.t === "req" && frame.op && held.includes(frame.op))
-          return null;
-      }
-      return invoke(command, args);
-    };
-  }, ops);
+/** The run fixture's record of `key`, once it has `count` items. */
+async function reached(
+  page: Page,
+  key: "starts" | "creates" | "respawns" | "closes" | "agents",
+  count = 1,
+) {
+  await expect
+    .poll(() => page.evaluate((name) => window.adePaletteRun[name], key))
+    .toHaveLength(count);
+}
+
+/** The run fixture's held start succeeds now. */
+const answerStart = (page: Page) =>
+  page.evaluate(() => window.adePaletteRun.answerStart());
+
+/** Frames enough for a held request to outlast the move's own frames. */
+function manyFrames(page: Page, count: number) {
+  return page.evaluate(
+    (left) =>
+      new Promise<void>((done) => {
+        const next = () => (--left > 0 ? requestAnimationFrame(next) : done());
+        requestAnimationFrame(next);
+      }),
+    count,
+  );
 }
 
 /**
@@ -1550,19 +1667,55 @@ async function placeOrigin(page: Page) {
 
 /**
  * The focus is inside the panel of the tab on screen, on something it can
- * use, and on `selector` when given.
+ * use, and on `selector` when given; with `anywhere`, only on `selector`.
  */
-function landed(page: Page, selector: string | null) {
-  return page.evaluate((wanted) => {
-    const active = document.activeElement;
-    const panel = [...document.querySelectorAll(".project-page")]
-      .find((each) => each.getClientRects().length > 0)
-      ?.querySelector(".project-panel:not([hidden])");
-    if (!(active instanceof HTMLElement) || !panel?.contains(active))
-      return false;
-    if (active.matches(':disabled, [aria-disabled="true"]')) return false;
-    return wanted === null || active.matches(wanted);
-  }, selector);
+function landed(page: Page, selector: string | null, anywhere = false) {
+  return page.evaluate(
+    ([wanted, outside]) => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement)) return false;
+      if (outside) return wanted !== null && active.matches(wanted);
+      const panel = [...document.querySelectorAll(".project-page")]
+        .find((each) => each.getClientRects().length > 0)
+        ?.querySelector(".project-panel:not([hidden])");
+      if (!panel?.contains(active)) return false;
+      if (active.matches(':disabled, [aria-disabled="true"]')) return false;
+      return wanted === null || active.matches(wanted);
+    },
+    [selector, anywhere] as const,
+  );
+}
+
+/** Atlas left scrolled on «Обзор», then Reverie open: Atlas's layout. */
+async function atlasLeftScrolled(page: Page, palette: Locator) {
+  const area = page.locator("[data-scroll-probe]");
+  await area.evaluate((element) => {
+    element.scrollTop = Math.round(innerHeight * 1.2);
+  });
+  const kept = await layout(page);
+  expect(kept.scroll).toBeGreaterThan(0);
+  await page.keyboard.press("Control+K");
+  await palette.getByRole("combobox").fill("Reverie");
+  await pick(palette, "Reverie");
+  await expect(page).toHaveURL(
+    new RegExp(`[?&]project=${fixture.reverie}(?:&|$)`),
+  );
+  await frames(page);
+  return kept;
+}
+
+/** The project's tab named `name` in the bar above its panels. */
+const projectTab = (page: Page, name: string) =>
+  page
+    .locator(".project-page > .project-tabs-frame")
+    .getByRole("tab", { name, exact: true });
+
+/** Reverie's «Запустить: Dev server», its start held by the core. */
+async function heldRun(palette: Locator, page: Page) {
+  await palette.getByRole("combobox").fill("Dev server");
+  await pick(palette, "Запустить: Dev server");
+  await expect(palette).toBeHidden();
+  await reached(page, "starts");
 }
 
 const terminalArrivals: Arrival[] = [
@@ -1575,10 +1728,7 @@ const terminalArrivals: Arrival[] = [
       await palette.getByRole("combobox").fill("Claude");
       await pick(palette, "Запустить Claude");
     },
-    after: async (page) =>
-      expect
-        .poll(() => page.evaluate(() => window.adePaletteRun.creates.length))
-        .toBe(1),
+    after: (page) => reached(page, "creates"),
     to: { project: fixture.reverie, tab: "terminals" },
   },
   {
@@ -1590,13 +1740,11 @@ const terminalArrivals: Arrival[] = [
       await palette.getByRole("combobox").fill("Запустить снова");
       await pick(palette, "Запустить снова");
     },
-    after: async (page) =>
-      expect
-        .poll(() => page.evaluate(() => window.adePaletteRun.respawns.length))
-        .toBe(1),
+    after: (page) => reached(page, "respawns"),
     to: { project: fixture.reverie, tab: "terminals" },
   },
   {
+    // The core opens the shell, which then takes the keyboard (review B40).
     name: "«Новый терминал»",
     core: "run",
     project: fixture.reverie,
@@ -1605,11 +1753,23 @@ const terminalArrivals: Arrival[] = [
       await palette.getByRole("combobox").fill("Новый терминал");
       await pick(palette, "Новый терминал");
     },
-    after: async (page) =>
-      expect
-        .poll(() => page.evaluate(() => window.adePaletteRun.creates.length))
-        .toBe(1),
+    after: (page) => reached(page, "creates"),
     to: { project: fixture.reverie, tab: "terminals" },
+    focus: ".xterm-helper-textarea",
+  },
+  {
+    name: "«Закрыть терминал» (review B40)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    // The project's terminals are its rows; no step lists them.
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Закрыть терминал");
+      await pick(palette, "Закрыть терминал", "bash");
+    },
+    after: (page) => reached(page, "closes"),
+    to: { project: fixture.reverie, tab: "terminals" },
+    focus: ".project-terminals > h4",
   },
   {
     // The core's reply comes after the palette has closed and opens the
@@ -1618,17 +1778,82 @@ const terminalArrivals: Arrival[] = [
     core: "run",
     project: fixture.reverie,
     tab: "overview",
-    choose: async (palette) => {
+    choose: heldRun,
+    after: answerStart,
+    to: { project: fixture.reverie, tab: "terminals" },
+  },
+  {
+    // The first use asks first; the owner reads it for a while, and the
+    // core's reply comes long after the move's own frames (review B37).
+    name: "a first «Запустить: Dev server» confirmed late (review B37)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    firstUse: true,
+    choose: async (palette, page) => {
       await palette.getByRole("combobox").fill("Dev server");
       await pick(palette, "Запустить: Dev server");
+      const ask = page.getByRole("dialog", {
+        name: "Запустить «Dev server»?",
+      });
+      await expect(ask).toBeVisible();
+      await expect
+        .poll(() =>
+          ask.evaluate((dialog) => dialog.contains(document.activeElement)),
+        )
+        .toBe(true);
+      await manyFrames(page, 90);
+      await ask.getByRole("button", { name: "Запустить", exact: true }).click();
+      await expect(ask).toBeHidden();
     },
     after: async (page) => {
-      await expect
-        .poll(() => page.evaluate(() => window.adePaletteRun.starts.length))
-        .toBe(1);
-      await page.evaluate(() => window.adePaletteRun.answerStart());
+      await reached(page, "starts");
+      await manyFrames(page, 60);
+      await expect(page).not.toHaveURL(/[?&]tab=/);
+      await answerStart(page);
     },
     to: { project: fixture.reverie, tab: "terminals" },
+  },
+  {
+    // A newer palette action came first: the held start's reply opens
+    // nothing (review B38).
+    name: "«Код» while a «Запустить» waits for the core (review B38)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette, page) => {
+      await heldRun(palette, page);
+      await page.keyboard.press("Control+K");
+      await palette.getByRole("combobox").fill("Код");
+      await pick(palette, "Код");
+    },
+    after: async (page) => {
+      await expect(page).toHaveURL(/[?&]tab=code(?:&|$)/);
+      await answerStart(page);
+      await manyFrames(page, 10);
+    },
+    to: { project: fixture.reverie, tab: "code" },
+  },
+  {
+    // The owner's own click on a tab came first: the held start's reply
+    // opens nothing and moves neither the page nor the focus (review B38).
+    name: "a tab clicked while a «Запустить» waits for the core (review B38)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette, page) => {
+      await heldRun(palette, page);
+      await projectTab(page, "Код").click();
+      await expect(page).toHaveURL(/[?&]tab=code(?:&|$)/);
+      // The app's own frames for the click come first.
+      await frames(page);
+    },
+    keepAfterChoose: true,
+    after: async (page) => {
+      await answerStart(page);
+      await manyFrames(page, 10);
+    },
+    to: { project: fixture.reverie, tab: "code" },
   },
   {
     name: "«Убрать проект из списка…»",
@@ -1641,6 +1866,19 @@ const terminalArrivals: Arrival[] = [
     },
     to: { project: fixture.reverie, tab: "settings" },
     focus: '[data-action="project.remove"]',
+  },
+  {
+    // A project's own setting (review B40).
+    name: "«Показывать деплой на обзоре»",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Показывать деплой");
+      await pick(palette, "Показывать деплой на обзоре");
+    },
+    to: { project: fixture.reverie, tab: "settings" },
+    focus: 'input[role="switch"]',
   },
   {
     name: "«Код»",
@@ -1659,22 +1897,7 @@ const terminalArrivals: Arrival[] = [
     core: "run",
     project: fixture.atlas,
     tab: "overview",
-    before: async (page, palette) => {
-      const area = page.locator("[data-scroll-probe]");
-      await area.evaluate((element) => {
-        element.scrollTop = Math.round(innerHeight * 1.2);
-      });
-      const kept = await layout(page);
-      expect(kept.scroll).toBeGreaterThan(0);
-      await page.keyboard.press("Control+K");
-      await palette.getByRole("combobox").fill("Reverie");
-      await pick(palette, "Reverie");
-      await expect(page).toHaveURL(
-        new RegExp(`[?&]project=${fixture.reverie}(?:&|$)`),
-      );
-      await frames(page);
-      return kept;
-    },
+    before: atlasLeftScrolled,
     choose: async (palette) => {
       await palette.getByRole("combobox").fill("Atlas");
       await expect(
@@ -1687,6 +1910,22 @@ const terminalArrivals: Arrival[] = [
     },
     to: { project: fixture.atlas, tab: "code" },
   },
+  {
+    // A plain opening is ordinary navigation: the project as it was left,
+    // its title with the focus (review B40).
+    name: "another project opened as it was left (ordinary)",
+    core: "run",
+    project: fixture.atlas,
+    tab: "overview",
+    before: atlasLeftScrolled,
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Atlas");
+      await pick(palette, "Atlas");
+    },
+    to: { project: fixture.atlas, tab: "overview" },
+    focus: "#project-title",
+    ordinary: true,
+  },
 ];
 
 const roleArrivals: Arrival[] = [
@@ -1698,6 +1937,7 @@ const roleArrivals: Arrival[] = [
     choose: (palette) =>
       step(palette, "Открыть терминал агента", "Разработчик 2"),
     to: { project: teamId, tab: "terminals" },
+    focus: ".role-view-terminal textarea",
   },
   {
     // The agent's header is on «Обзор» and opens «Терминалы» in turn.
@@ -1707,6 +1947,16 @@ const roleArrivals: Arrival[] = [
     tab: "settings",
     choose: (palette) => step(palette, "Открыть терминал агента", "Сайт"),
     to: { project: singleId, tab: "terminals" },
+    focus: ".role-view-terminal textarea",
+  },
+  {
+    // This core reads no dialogue, so the tab's own heading takes it.
+    name: "«Открыть диалог» (review B40)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Открыть диалог", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
   },
   {
     name: "«Изменить права роли», a form of the agent's header (review B32)",
@@ -1718,53 +1968,141 @@ const roleArrivals: Arrival[] = [
     focus: "input:checked",
   },
   {
-    // The core refuses the start: no agent's row comes.
-    name: "a refused «Запустить агента» (review B34)",
+    name: "«Сменить модель…» (review B40)",
     core: "control",
     project: teamId,
     tab: "overview",
+    choose: (palette) => step(palette, "Сменить модель…", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+    focus: '.handover-model :is(button, [role="combobox"], select, input)',
+  },
+  {
+    name: "«Сменить аккаунт…» (review B40)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Сменить аккаунт…", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+    focus: '[role="combobox"], select',
+  },
+  {
+    name: "«Заменить агента…» (review B40)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Заменить агента…", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+    focus: '[role="combobox"], select',
+  },
+  {
+    // The single agent may change it; its header is on «Обзор».
+    name: "«Перечитывание после сжатия» (review B40)",
+    core: "control",
+    project: singleId,
+    tab: "settings",
+    choose: (palette) => step(palette, "Перечитывание после сжатия", "Сайт"),
+    to: { project: singleId, tab: "overview" },
+    focus: 'input[type="checkbox"]',
+  },
+  {
+    name: "«Восстановление» (review B40)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Восстановление", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+    focus: '[role="switch"]',
+  },
+  {
+    name: "«Удалить роль…» (review B40)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Удалить роль…", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+    focus: ".role-tab-remove button",
+  },
+  {
+    // A working agent's stop asks first; the question takes the focus.
+    name: "«Остановить агента» on a working agent (review B40)",
+    core: "control",
+    project: teamId,
+    tab: "overview",
+    choose: (palette) => step(palette, "Остановить агента", "Разработчик 2"),
+    to: { project: teamId, tab: "terminals" },
+    focus: ".core-confirm button.danger",
+  },
+  {
+    // The core refuses the start: no agent's row comes.
+    name: "a refused «Запустить агента» (review B34)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    agents: "refuse",
     choose: (palette) => step(palette, "Запустить агента", "Лид"),
-    to: { project: teamId, tab: "agents" },
+    after: (page) => reached(page, "agents"),
+    to: { project: fixture.reverie, tab: "agents" },
   },
   {
     name: "a «Запустить агента» still waiting for the core (review B34)",
-    core: "control",
-    project: teamId,
+    core: "run",
+    project: fixture.reverie,
     tab: "overview",
-    holdStart: true,
+    agents: "hold",
     choose: (palette) => step(palette, "Запустить агента", "Лид"),
-    to: { project: teamId, tab: "agents" },
+    after: (page) => reached(page, "agents"),
+    to: { project: fixture.reverie, tab: "agents" },
   },
   {
     // A start waits, so the role's row offers its «Запустить» disabled.
     name: "an agent whose row is disabled (review B34)",
-    core: "control",
-    project: teamId,
+    core: "run",
+    project: fixture.reverie,
     tab: "overview",
-    holdStart: true,
+    agents: "hold",
     before: async (page, palette) => {
       await page.keyboard.press("Control+K");
       await step(palette, "Запустить агента", "Лид");
       await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
-      await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+      await reached(page, "agents");
+      await projectTab(page, "Обзор").click();
       await expect(page).not.toHaveURL(/[?&]tab=/);
     },
     choose: async (palette) => {
       await palette.getByRole("combobox").fill("Лид");
       await pick(palette, "Лид");
     },
-    to: { project: teamId, tab: "agents" },
+    to: { project: fixture.reverie, tab: "agents" },
+  },
+  {
+    // An agent whose tab has ended starts again in it (review B40).
+    name: "«Запустить агента» on an agent that has stopped (review B40)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    agents: "hold",
+    choose: (palette) => step(palette, "Запустить агента", "Ревьюер"),
+    after: async (page) => {
+      await reached(page, "agents");
+      expect(
+        await page.evaluate(() => window.adePaletteRun.agents[0]?.op),
+      ).toBe("agent.relaunch");
+    },
+    to: { project: fixture.reverie, tab: "terminals" },
   },
 ];
 
-// Reviews B30 to B36, ADE-281: every palette action that takes the owner to
+// Reviews B30 to B40, ADE-281: every palette action that takes the owner to
 // another tab or to another project's tab, each chosen from a control in the
 // middle of a tab scrolled below its tab bar. The focus ends inside the
 // destination panel, on the action's own control when it has one, and
 // nothing scrolls: the page and the tab bar stay where they were, or, in
-// another project, where that project was left.
+// another project, where that project was left. A request the action
+// started keeps this however long its reply takes, and a reply that comes
+// after the owner moved on opens nothing. Ordinary navigation keeps the
+// app's own focus.
 for (const width of [390, 800]) {
-  test.describe(`a palette action that opens another tab at ${width}px (reviews B30 to B36)`, () => {
+  test.describe(`a palette action that opens another tab at ${width}px (reviews B30 to B40)`, () => {
     test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
 
     for (const row of [...terminalArrivals, ...roleArrivals])
@@ -1773,15 +2111,23 @@ for (const width of [390, 800]) {
         if (row.core === "run") {
           const reverie = runProject(fixture.reverie, "reverie", "Reverie", at);
           const atlas = runProject(fixture.atlas, "atlas", "Atlas", at);
+          const team = row.agents ? reverieRoles(reverie, at) : undefined;
           await addCoreBridge(page, runBridge, {
             locale: "ru",
             at,
             projects: [reverie, atlas],
             bindings: {
-              [reverie.id]: runBinding(reverie, "Dev server", at, true),
+              [reverie.id]: runBinding(
+                reverie,
+                "Dev server",
+                at,
+                row.firstUse !== true,
+              ),
             },
-            terminals: [endedShell(reverie, at)],
+            terminals: [endedShell(reverie, at), ...(team ? [team.tab] : [])],
             holdStarts: true,
+            created: openedShell(reverie, at),
+            ...(team ? { roles: team.roles, agentStarts: row.agents } : {}),
           });
         } else {
           await addControlCore(page, {
@@ -1790,7 +2136,6 @@ for (const width of [390, 800]) {
             sessions: [],
             consents: [],
           });
-          if (row.holdStart) await holdCoreOps(page, ["agent.start"]);
         }
         await page.goto(
           `/?project=${row.project}${row.tab === "overview" ? "" : `&tab=${row.tab}`}`,
@@ -1816,8 +2161,17 @@ for (const width of [390, 800]) {
 
         await page.keyboard.press("Control+K");
         await expect(palette.getByRole("combobox")).toBeFocused();
-        await row.choose(palette);
+        await row.choose(palette, page);
         await expect(palette).toBeHidden();
+        const moved = row.keepAfterChoose ? await layout(page) : undefined;
+        // Where the browser left the focus after the owner's own click.
+        if (row.keepAfterChoose)
+          await page.evaluate(() =>
+            (document.activeElement ?? document.body).setAttribute(
+              "data-focus-kept",
+              "",
+            ),
+          );
         await row.after?.(page);
         await expect(page).toHaveURL(
           new RegExp(`[?&]project=${row.to.project}(?:&|$)`),
@@ -1828,10 +2182,24 @@ for (const width of [390, 800]) {
           await expect(page).toHaveURL(
             new RegExp(`[?&]tab=${row.to.tab}(?:&|$)`),
           );
-        await expect.poll(() => landed(page, row.focus ?? null)).toBe(true);
+        if (row.keepAfterChoose) {
+          await frames(page);
+          expect(await layout(page)).toEqual(moved);
+          expect(
+            await page.evaluate(() =>
+              (document.activeElement ?? document.body).hasAttribute(
+                "data-focus-kept",
+              ),
+            ),
+          ).toBe(true);
+          return;
+        }
+        const focus = row.focus ?? null;
+        const anywhere = row.ordinary === true;
+        await expect.poll(() => landed(page, focus, anywhere)).toBe(true);
         await frames(page);
         expect(await layout(page)).toEqual(kept ?? before);
-        expect(await landed(page, row.focus ?? null)).toBe(true);
+        expect(await landed(page, focus, anywhere)).toBe(true);
       });
   });
 }
