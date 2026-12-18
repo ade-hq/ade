@@ -330,7 +330,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   }
 
   const form = (
-    <form class="core-form pick-form" onSubmit={save}>
+    <form class="core-form pick-form" novalidate onSubmit={save}>
       <Show when={conflict()}>
         <p class="pick-conflict" role="status" id="pick-policy-conflict">
           {text.conflict}
@@ -991,6 +991,7 @@ export function PickPolicySettings(props: { core: CoreActions }) {
   return (
     <>
       <h3>{settingText(pickPolicySetting, "label")}</h3>
+      <p class="muted">{settingText(pickPolicySetting, "description")}</p>
       <HoldsEditor core={props.core} />
       <PolicyEditor core={props.core} />
     </>

@@ -100,6 +100,7 @@ type Setup = FixtureBuild & {
   accounts: [typeof primaryAccount, typeof pausedAccount];
   policyState: "valid" | "invalid" | "unavailable";
   collide?: boolean;
+  inspectInvalidDraft?: boolean;
 };
 
 function bridge(setup: Setup) {
@@ -211,8 +212,14 @@ function bridge(setup: Setup) {
             args.client === "claude_code"
               ? [
                   {
-                    id: "fixture-claude-model",
+                    id: "claude-sonnet-5-5",
                     display_name: "Fixture Claude",
+                    output_micros_per_mtok: null,
+                    efforts: ["medium", "high", "xhigh"],
+                  },
+                  {
+                    id: "fixture-unrated-model",
+                    display_name: "Fixture Unrated",
                     output_micros_per_mtok: null,
                     efforts: ["medium", "high", "xhigh"],
                   },
@@ -249,6 +256,13 @@ function bridge(setup: Setup) {
           expected.engine !== revision.engine
         )
           return refuse("conflict", { revision });
+        if (setup.inspectInvalidDraft) {
+          Object.assign(window, { pickPolicyReplacement: args.policy });
+          return refuse("invalid_pick_policy", {
+            pointer: "/kinds/future_kind",
+            reason: "unknown_field",
+          });
+        }
         if (!args.policy || !(args.policy as { kinds?: unknown }).kinds)
           return refuse("invalid_pick_policy", {
             pointer: "/kinds",
@@ -368,7 +382,7 @@ async function open(
   page: Page,
   language: Setup["language"],
   policyState: Setup["policyState"] = "valid",
-  options?: Pick<Setup, "policy" | "collide">,
+  options?: Pick<Setup, "policy" | "collide" | "inspectInvalidDraft">,
 ) {
   await addCoreBridge<Setup>(page, bridge, {
     language,
@@ -513,7 +527,7 @@ for (const language of ["en", "ru"] as const) {
       const advanced = await openAdvanced(editor, text);
       const json = advanced.getByRole("textbox", { name: text.document });
       await expect(json).toHaveValue(
-        /"standing":\s*\[\s*\{[^}]*"model": "fixture-claude-model"/,
+        /"standing":\s*\[\s*\{[^}]*"model": "claude-sonnet-5-5"/,
       );
       await capture(
         page,
@@ -621,6 +635,22 @@ test("saves one policy with edits from both the form and JSON", async ({
     "Fixture Claude",
     page,
   );
+  await expect(
+    rule.getByText("Strength tier 3", { exact: true }),
+  ).toBeVisible();
+  await choose(
+    rule.getByRole("combobox", { name: text.model }),
+    "Fixture Unrated",
+    page,
+  );
+  const strength = rule.getByRole("spinbutton", { name: "Strength tier" });
+  await expect(strength).toHaveValue("");
+  await strength.fill("2");
+  await choose(
+    rule.getByRole("combobox", { name: text.effort }),
+    "Chosen by adehq",
+    page,
+  );
   const advanced = await openAdvanced(editor, text);
   const json = advanced.getByRole("textbox", { name: text.document });
   const formDraft = JSON.parse(await json.inputValue()) as typeof policy;
@@ -629,7 +659,12 @@ test("saves one policy with edits from both the form and JSON", async ({
     kinds: {
       ...policy.kinds,
       standing: [
-        { ...policy.kinds.standing[0]!, model: "fixture-claude-model" },
+        {
+          ...policy.kinds.standing[0]!,
+          model: "fixture-unrated-model",
+          tier: 2,
+          effort: null,
+        },
         policy.kinds.standing[1]!,
       ],
     },
@@ -656,6 +691,61 @@ test("saves one policy with edits from both the form and JSON", async ({
     .click();
   await openAdvanced(editor, text);
   await expect(json).toHaveValue(JSON.stringify(edited, null, 2));
+});
+
+test("form save preserves entries that only JSON can represent", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  const editor = await open(page, "en", "valid", {
+    policy,
+    collide: false,
+    inspectInvalidDraft: true,
+  });
+  const standing = policy.kinds.standing[0]!;
+  const draft = {
+    ...policy,
+    kinds: {
+      ...policy.kinds,
+      standing: [{ ...standing, extra_row_field: { value: 7 } }, null],
+      future_kind: [{ ...standing }],
+    },
+    extra_policy_field: [1, 2],
+  };
+  const advanced = await openAdvanced(editor, text);
+  const json = advanced.getByRole("textbox", { name: text.document });
+  await json.fill(JSON.stringify(draft));
+  await advanced.locator("summary").click();
+
+  const rule = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1" });
+  await choose(
+    rule.getByRole("combobox", { name: text.model }),
+    "Fixture Claude",
+    page,
+  );
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(
+    editor.getByText("/kinds/future_kind · This field is not supported."),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => Reflect.get(window, "pickPolicyReplacement") as unknown,
+      ),
+    )
+    .toEqual({
+      ...draft,
+      kinds: {
+        ...draft.kinds,
+        standing: [
+          { ...draft.kinds.standing[0], model: "claude-sonnet-5-5", tier: 3 },
+          null,
+        ],
+      },
+    });
 });
 
 test("rebases a draft, reviews overlapping edits and confirms discard", async ({

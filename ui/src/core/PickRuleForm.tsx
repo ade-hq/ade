@@ -2,11 +2,13 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
 } from "solid-js";
 import schema from "../../../contracts/core-ipc/pick-policy.schema.json";
+import defaultPolicy from "../../../crates/ade-core/src/pick/default-policy.json";
 import { createModelOptions, effortLabel } from "../clients/ModelPicker";
 import { modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
@@ -18,6 +20,10 @@ const text = strings.core.pickPolicy;
 const kinds = schema.$defs.kind.enum as (keyof typeof text.kinds)[];
 const clients = schema.$defs.client.enum as Common_AccountClient[];
 const efforts = schema.$defs.effort.enum;
+const maxTier = schema.$defs.option.properties.tier.maximum;
+const modelKey = (client: string, model: string) =>
+  JSON.stringify([client, model]);
+const shippedTiers = modelTiers(defaultPolicy.kinds);
 
 export type Policy = Record<string, unknown>;
 
@@ -37,6 +43,32 @@ function field(row: Policy, key: string) {
   return typeof value === "string" ? value : "";
 }
 
+function validTier(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= maxTier
+  );
+}
+
+function modelTiers(tables: Policy | undefined) {
+  const tiers = new Map<string, number | null>();
+  for (const kind of kinds) {
+    const rows = tables?.[kind];
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows as unknown[]) {
+      if (!isPolicyObject(row) || !validTier(row.tier)) continue;
+      const key = modelKey(field(row, "client"), field(row, "model"));
+      tiers.set(
+        key,
+        tiers.has(key) && tiers.get(key) !== row.tier ? null : row.tier,
+      );
+    }
+  }
+  return tiers;
+}
+
 function RuleRow(props: {
   row: Policy;
   catalogs: Catalogs;
@@ -44,6 +76,7 @@ function RuleRow(props: {
   count: number;
   disabled: boolean;
   issue?: string;
+  tierFor: (client: string, model: string) => number | null;
   onChange: (row: Policy) => void;
   onMove: (step: number) => void;
   onRemove: () => void;
@@ -51,13 +84,25 @@ function RuleRow(props: {
   const id = createUniqueId();
   const client = () => field(props.row, "client");
   const model = () => field(props.row, "model");
+  const tier = () =>
+    typeof props.row.tier === "number" ? props.row.tier : undefined;
   const effort = () => field(props.row, "effort");
   const catalog = () => props.catalogs.get(client() as Common_AccountClient);
   const models = () => catalog()?.options()?.models ?? [];
-  const availableEfforts = (modelId: string) =>
-    models().find((entry) => entry.id === modelId)?.efforts ??
-    catalog()?.options()?.efforts ??
-    efforts;
+  // The pick evaluator reads effort suffixes on Antigravity models.
+  const encodedEffort = (modelId: string) =>
+    client() === "antigravity" &&
+    efforts.some((level) => modelId.endsWith("-" + level));
+  const availableEfforts = (modelId: string) => {
+    if (!modelId || encodedEffort(modelId)) return [];
+    const levels =
+      models().find((entry) => entry.id === modelId)?.efforts ??
+      catalog()?.options()?.efforts ??
+      [];
+    return efforts.filter((level) => levels.includes(level));
+  };
+  const allowedEfforts = () => availableEfforts(model());
+  const knownTier = () => shippedTiers.get(modelKey(client(), model())) != null;
   const describe = () => (props.issue ? id + "-issue" : undefined);
   const clientOptions = () => [
     { value: "", label: text.chooseClient, disabled: true },
@@ -88,12 +133,16 @@ function RuleRow(props: {
       : []),
   ];
   const effortOptions = () => [
-    { value: "", label: text.fixedEffort },
+    {
+      value: "",
+      label: allowedEfforts().length
+        ? text.chosenEffort
+        : encodedEffort(model())
+          ? text.fixedEffort
+          : text.noEffortOptions,
+    },
     ...efforts
-      .filter(
-        (value) =>
-          value === effort() || availableEfforts(model()).includes(value),
-      )
+      .filter((value) => value === effort() || allowedEfforts().includes(value))
       .map((value) => ({ value, label: effortLabel(value) })),
     ...(effort() && !efforts.includes(effort())
       ? [{ value: effort(), label: effortLabel(effort()), disabled: true }]
@@ -116,14 +165,16 @@ function RuleRow(props: {
             options={clientOptions()}
             disabled={props.disabled}
             describedBy={describe()}
-            onChange={(value) =>
+            onChange={(value) => {
+              if (value === client()) return;
               props.onChange({
                 ...props.row,
                 client: value,
                 model: "",
                 effort: null,
-              })
-            }
+                tier: null,
+              });
+            }}
           />
         </div>
         <div>
@@ -136,15 +187,17 @@ function RuleRow(props: {
             disabled={props.disabled || !catalog()}
             describedBy={describe()}
             onOpen={() => catalog()?.open()}
-            onChange={(value) =>
+            onChange={(value) => {
+              if (value === model()) return;
               props.onChange({
                 ...props.row,
                 model: value,
                 effort: availableEfforts(value).includes(effort())
                   ? effort()
                   : null,
-              })
-            }
+                tier: props.tierFor(client(), value),
+              });
+            }}
           />
         </div>
         <div>
@@ -154,7 +207,7 @@ function RuleRow(props: {
             label={strings.modelPicker.effort}
             value={effort()}
             options={effortOptions()}
-            disabled={props.disabled || !model()}
+            disabled={props.disabled || !allowedEfforts().length}
             describedBy={describe()}
             onChange={(value) =>
               props.onChange({ ...props.row, effort: value || null })
@@ -162,6 +215,39 @@ function RuleRow(props: {
           />
         </div>
       </div>
+      <Show when={model()}>
+        <Show
+          when={knownTier()}
+          fallback={
+            <div class="pick-rule-tier-input">
+              <label for={id + "-tier"}>{text.strength}</label>
+              <input
+                id={id + "-tier"}
+                type="number"
+                min={0}
+                max={maxTier}
+                step={1}
+                value={tier() ?? ""}
+                disabled={props.disabled}
+                aria-describedby={describe()}
+                onInput={(event) => {
+                  const value = event.currentTarget.valueAsNumber;
+                  props.onChange({
+                    ...props.row,
+                    tier: Number.isFinite(value) ? value : null,
+                  });
+                }}
+              />
+            </div>
+          }
+        >
+          <span class="muted">
+            {validTier(props.row.tier)
+              ? text.strengthValue(props.row.tier)
+              : text.editJson}
+          </span>
+        </Show>
+      </Show>
       <div class="pick-rule-actions">
         <button
           class="quiet"
@@ -210,6 +296,7 @@ function RuleKind(props: {
   catalogs: Catalogs;
   disabled: boolean;
   issue?: RuleIssue;
+  tierFor: (client: string, model: string) => number | null;
   onChange: (rows: unknown[]) => void;
 }) {
   const rows = (): unknown[] => (Array.isArray(props.rows) ? props.rows : []);
@@ -301,6 +388,7 @@ function RuleKind(props: {
                   count={rows().length}
                   disabled={props.disabled}
                   issue={rowIssue(index)}
+                  tierFor={props.tierFor}
                   onChange={(updated) =>
                     props.onChange(
                       rows().map((item, i) => (i === index ? updated : item)),
@@ -324,7 +412,7 @@ function RuleKind(props: {
         onClick={() => {
           props.onChange([
             ...rows(),
-            { client: "", model: "", effort: null, tier: 0 },
+            { client: "", model: "", effort: null, tier: null },
           ]);
           onSettled(() =>
             list?.lastElementChild
@@ -357,6 +445,11 @@ export function PickRuleForm(props: {
   );
   const tables = () =>
     isPolicyObject(props.policy.kinds) ? props.policy.kinds : undefined;
+  const tiers = createMemo(() => modelTiers(tables()));
+  const tierFor = (client: string, model: string) => {
+    const key = modelKey(client, model);
+    return shippedTiers.get(key) ?? tiers().get(key) ?? null;
+  };
 
   return (
     <div class="pick-rule-form">
@@ -370,6 +463,7 @@ export function PickRuleForm(props: {
                 catalogs={catalogs}
                 disabled={props.disabled}
                 issue={props.issue}
+                tierFor={tierFor}
                 onChange={(rows) =>
                   props.onChange({
                     ...props.policy,

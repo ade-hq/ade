@@ -254,6 +254,10 @@ export const en = {
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
       fixedEffort: "Fixed by model",
+      chosenEffort: "Chosen by adehq",
+      noEffortOptions: "No effort options",
+      strength: "Strength tier",
+      strengthValue: (tier: number) => `Strength tier ${tier}`,
       addRule: "Add rule",
       removeRule: "Remove",
       moveUp: "Move up",
@@ -262,10 +266,9 @@ export const en = {
         `Moved rule ${from} to position ${to}.`,
       row: (number: number) => `Rule ${number}`,
       editJson: "Correct the draft in the JSON view to edit these rules here.",
-      accountPlan:
-        "ADE picks accounts from the account plan in each project's settings.",
+      accountPlan: "adehq picks accounts from each project's account plan.",
       jsonOnly:
-        "Edit strength tiers, risk, weekly pace, owner limits, fallback, paused models, account rules, Claude reserve and project overrides in the JSON view.",
+        "Override known model strength tiers and edit risk, weekly pace, owner limits, fallback, paused models, account rules, Claude reserve and project overrides in the JSON view.",
       untilFormat: "YYYY-MM-DD HH:mm",
       untilInvalid: "Enter a valid local date and time in the format shown.",
       advanced: "Rules as JSON, for advanced users",

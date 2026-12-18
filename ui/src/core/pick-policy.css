@@ -76,6 +76,21 @@
   min-block-size: var(--touch-target);
 }
 
+.pick-rule-tier-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pick-rule-tier-input label {
+  margin: 0;
+}
+
+.pick-rule-tier-input input {
+  inline-size: min(100%, 9rem);
+}
+
 .pick-rule-issue {
   margin: 0;
 }
