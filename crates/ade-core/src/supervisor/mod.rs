@@ -185,12 +185,14 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub(crate) fn codex_processes(&self) -> &dyn crate::homes::codex_process::Procs {
+    pub(crate) fn codex_processes(
+        &self,
+    ) -> Arc<dyn crate::homes::codex_process::Procs + Send + Sync> {
         #[cfg(feature = "test-loopback")]
         if let Some(processes) = self.codex_processes.get() {
-            return processes.as_ref();
+            return processes.clone();
         }
-        &crate::homes::codex_process::ProcProcs
+        Arc::new(crate::homes::codex_process::ProcProcs)
     }
 
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
