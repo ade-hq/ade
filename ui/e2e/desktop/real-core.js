@@ -2351,9 +2351,16 @@
         const checkout = await until("the checkout picker", () =>
           code.querySelector('[role="combobox"]'),
         );
+        if (document.querySelector(".project-head-ide"))
+          throw new Error("the Code tab repeats the header editor action");
         checkout.click();
         chooseOption(code, (option) => option === "e2e-task");
-        await press(label, code);
+        const worktreeLabel = `${label} · e2e-task`;
+        await until("the editor action names the worktree", () =>
+          all("button", code).find((button) => text(button) === worktreeLabel),
+        );
+        await shot("ade-268-code-worktree-1440");
+        await press(worktreeLabel, code);
         if (document.querySelector(".editor-dialog[open]"))
           throw new Error("the saved editor was requested again");
         await openWorktreeTab();

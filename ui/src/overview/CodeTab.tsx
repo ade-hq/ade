@@ -15,6 +15,10 @@ export function CodeTab(props: {
   checkout: string;
   selectCheckout: (id: string) => void;
 }) {
+  const checkoutName = () =>
+    props.folders.find((folder) => folder.value === props.checkout)?.label ??
+    strings.editor.projectFolder;
+
   return (
     <TabPanel title={text.title}>
       <dl class="facts">
@@ -47,7 +51,7 @@ export function CodeTab(props: {
                 onChange={props.selectCheckout}
               />
             </Show>
-            <OpenInIde folder={folder()} />
+            <OpenInIde folder={folder()} targetName={checkoutName()} />
           </div>
         )}
       </Show>

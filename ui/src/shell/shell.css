@@ -865,7 +865,8 @@ article.project-page > .back {
       "run run ide more .";
   }
 
-  .project-head :is(.project-head-run, .project-head-ide, .project-head-more) {
+  .project-head[data-placeholder-controls]
+    :is(.project-head-run, .project-head-ide, .project-head-more) {
     margin-block-start: var(--space-2);
   }
 }
@@ -1445,6 +1446,17 @@ article.project-page > .back {
   margin-block-start: var(--space-4);
 }
 
+.editor-action {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.editor-action-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .project-head[data-editor] > .project-head-extra > .project-head-ide {
   justify-self: start;
   white-space: nowrap;
@@ -1456,17 +1468,6 @@ article.project-page > .back {
     grid-template-areas:
       "icon title run ide"
       "icon kind kind kind";
-  }
-
-  @container (max-width: 50rem) {
-    .project-head[data-editor] {
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      grid-template-areas:
-        "icon title title"
-        "icon kind kind"
-        ". run ide";
-      row-gap: var(--space-2);
-    }
   }
 }
 

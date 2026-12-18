@@ -112,6 +112,7 @@ function EditorForm(props: {
         options={choices()}
         onChange={setId}
         disabled={loading()}
+        anchored
       />
       <Show when={id() === "other"}>
         <label for={input}>{text.command}</label>
@@ -191,6 +192,7 @@ function ChooseEditor(props: {
 export function OpenInIde(props: {
   folder: string;
   class?: string;
+  targetName?: string;
 }): JSX.Element {
   const notice = useNotice();
   const [target, setTarget] = createSignal<string>();
@@ -211,7 +213,7 @@ export function OpenInIde(props: {
     <>
       <button
         type="button"
-        class={props.class ?? "ov-button"}
+        class={props.class ?? "ov-button editor-action"}
         disabled={opening()}
         title={props.folder}
         onClick={() => {
@@ -221,7 +223,13 @@ export function OpenInIde(props: {
         }}
       >
         <OpenIcon />
-        {strings.shell.header.openIde}
+        <span class="editor-action-label">
+          {strings.shell.header.openIde}
+          <Show when={props.targetName}>
+            {" · "}
+            <bdi translate="no">{props.targetName}</bdi>
+          </Show>
+        </span>
       </button>
       <Show when={target()} keyed>
         {(folder) => (
