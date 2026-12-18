@@ -1355,12 +1355,19 @@ for (const language of ["ru", "en"] as const) {
   });
 }
 
-for (const width of widths) {
+// ADE-193 fix round 2 (B3): the Settings section at the four screen widths,
+// with the sections rail and the project list open from 1024 px.
+for (const width of [390, 1024, 1200, 1440]) {
   // ADE-193: the terminal history length on the project's «Настройки».
   test(`the terminal history length in the project settings at ${width}px`, async ({
     page,
   }, info) => {
     await open(page, width, `/?project=${teamId}&tab=settings`);
+    if (width === 1024) await showTabletRails(page);
+    if (width > 390) {
+      await expect(page.locator(".workspace > .sections")).toBeVisible();
+      await expect(page.locator("#projects .project-list")).toBeVisible();
+    }
     const section = page.getByRole("region", { name: "Терминалы" });
     const field = section.getByRole("spinbutton", {
       name: "Длина истории терминала, строк",
