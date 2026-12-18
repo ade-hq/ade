@@ -1739,6 +1739,16 @@ test.describe("role menu during a state change", () => {
     await expect(account).toHaveAccessibleDescription(
       "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
     );
+    // ADE-281: while idle the kept line says, muted, what the click does.
+    const line = menu
+      .locator(".role-tab-action")
+      .filter({ has: account })
+      .locator(".role-action-reason");
+    await expect(line).toHaveText("Откроет замену агента");
+    await expect(line).toBeVisible();
+    const tone = (target: typeof line) =>
+      target.evaluate((element) => getComputedStyle(element).color);
+    expect(await tone(line)).not.toBe(await tone(account));
     // Not at its limit: the handover form opens at its account.
     await account.click();
     await expect(
@@ -2647,6 +2657,16 @@ test.describe("account move", () => {
       const move = header.getByRole("button", { name: "Сменить аккаунт…" });
       await more.click();
       await expect(move).toBeVisible();
+      // ADE-281: the item says under it that the session moves, and that
+      // line describes it.
+      const moveLine = header
+        .locator(".role-tab-action")
+        .filter({ has: move })
+        .locator(".role-action-reason");
+      await expect(moveLine).toHaveText("Перенесёт сессию на другой аккаунт");
+      await expect(move).toHaveAccessibleDescription(
+        "Перенесёт сессию на другой аккаунт",
+      );
       const headerHeight = await header.evaluate(
         (element) => element.getBoundingClientRect().height,
       );

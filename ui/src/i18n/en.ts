@@ -1050,6 +1050,11 @@ export const en = {
         "The session can move only once it has stopped at its limit.",
       moveFallback: (reason: string) =>
         `${reason} The account changes by replacing the agent with a handover.`,
+      /** What “Change account…” does, under it in the menu. */
+      accountNote: {
+        move: "Moves the session to another account",
+        replace: "Opens the agent handover",
+      },
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
