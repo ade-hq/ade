@@ -218,7 +218,13 @@ impl Pick {
         account: &AccountRecord,
         launch: &mut crate::claude::LaunchPlan,
     ) -> Result<()> {
-        if pin_billing_route(service, account, launch, false) {
+        let uses_openai = account.account.client == AccountClient::Codex
+            && launch.generation.previous.as_ref().is_none_or(|binding| {
+                binding.id.as_deref().is_some_and(|id| {
+                    crate::accounts::billing_route::codex_saved_openai(service, id)
+                })
+            });
+        if pin_billing_route(service, account, launch, uses_openai) {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
@@ -236,7 +242,8 @@ impl Pick {
             &spec.cwd,
             BillingCheck {
                 env: &spec.env,
-                codex_openai_thread: false,
+                // The launch pins OpenAI and checks the saved provider for a resume.
+                codex_openai_thread: row.account.client == AccountClient::Codex,
             },
         ) {
             Ok(())
@@ -485,14 +492,18 @@ pub(super) fn choose(
         }
         if installed {
             let env = billing_environment(service, client)?;
-            if service.move_billing_verified(
-                &row,
-                cwd,
-                BillingCheck {
-                    env: &env,
-                    codex_openai_thread: false,
-                },
-            ) {
+            let billing = BillingCheck {
+                env: &env,
+                // A fresh Codex launch pins the built-in provider. A resume checks
+                // its saved provider when the exact launch is prepared.
+                codex_openai_thread: client == AccountClient::Codex,
+            };
+            let verified = if client == AccountClient::Codex {
+                service.recovery_route(&row, cwd, billing).is_ok()
+            } else {
+                service.move_billing_verified(&row, cwd, billing)
+            };
+            if verified {
                 billing_verified.insert(row.account.id.clone());
                 if client.definition().capabilities.limit_probe.is_some()
                     && service.recovery_verdict(&row) == LimitVerdict::Unknown

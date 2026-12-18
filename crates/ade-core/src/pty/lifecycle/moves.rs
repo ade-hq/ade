@@ -2397,7 +2397,10 @@ pub(super) fn prepare_recovery_resume(
     id: &str,
 ) -> Result<()> {
     match adapter.binding.client {
-        AccountClient::Codex => codex_shared_session(service, id),
+        AccountClient::Codex if billing_route::codex_saved_openai(service, id) => {
+            codex_shared_session(service, id)
+        }
+        AccountClient::Codex => Err(not_resumable("billing_route")),
         AccountClient::QwenCode => shared_session(service, id).map(|_| ()),
         AccountClient::ClaudeCode => {
             let home = service.account_home(target).ok_or_else(internal)?;
