@@ -324,12 +324,24 @@ async function capture(page: Page, info: TestInfo, name: string) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     width,
   );
-  if (width !== 390) await expect(page.locator(".sections")).toBeInViewport();
+  // Below the persistent rail's 1200px breakpoint, the menu opens the
+  // sections drawer. Capture the actual navigation at this desktop width.
+  const drawer = page.locator("dialog.drawer[open]");
+  if (width === 1024) {
+    await page.locator(".topbar-menu").click();
+    await expect(drawer).toBeInViewport();
+  } else if (width !== 390) {
+    await expect(page.locator(".sections")).toBeInViewport();
+  }
   await shot(page, {
     path: info.outputPath(`${info.project.name}-pick-policy-${name}.png`),
     animations: "disabled",
     fullPage: width === 390,
   });
+  if (width === 1024) {
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+  }
 }
 
 for (const language of ["en", "ru"] as const) {
