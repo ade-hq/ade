@@ -1929,7 +1929,15 @@ available in English and Russian.
 From a role terminal, `ade settings list`, `ade settings explain terminal_screen_reader`,
 `ade settings set terminal_screen_reader true` and
 `ade settings reset terminal_screen_reader` use this contract. Add `--json`
-for structured output. Theme settings added by ADE-204 use the same registry.
+for structured output.
+
+The registry entry `theme` (ADE-204) is an app setting the core keeps with the
+other interface preferences. It takes `system`, `dark` or `light` and
+defaults to `system`: the device's colour scheme, or dark when the device
+states none. A window applies the value it reads and keeps a copy on its
+device. Before the core answers, and so before the first paint, the window
+applies that copy, so a light start shows no dark frame. A value read later
+from the core replaces it.
 
 ## 21. Private meeting imports (ADE-214)
 

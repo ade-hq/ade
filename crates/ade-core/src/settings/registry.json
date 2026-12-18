@@ -30,6 +30,36 @@
     }
   },
   {
+    "id": "theme",
+    "section": "general",
+    "scope": "app",
+    "kind": "choice",
+    "default": "system",
+    "allowed": [
+      "system",
+      "dark",
+      "light"
+    ],
+    "label": {
+      "en": "Theme",
+      "ru": "Тема"
+    },
+    "description": {
+      "en": "Choose the colours of the adehq interface. System follows the colour scheme of each device and uses dark when the device states none.",
+      "ru": "Выберите цвета интерфейса adehq. «Как в системе» следует схеме каждого устройства, а если устройство её не сообщает, включается тёмная тема."
+    },
+    "effect": {
+      "en": "Updates the interface and open terminals immediately.",
+      "ru": "Сразу меняет интерфейс и открытые терминалы."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "summary": {
+      "en": "theme",
+      "ru": "тема"
+    }
+  },
+  {
     "id": "terminal_screen_reader",
     "section": "general",
     "scope": "app",

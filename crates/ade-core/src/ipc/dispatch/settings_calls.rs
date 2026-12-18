@@ -131,7 +131,7 @@ impl Service {
         change: Option<Value>,
     ) -> Result<(Value, bool)> {
         match setting.id.as_str() {
-            "language" | "terminal_screen_reader" | "developer_mode" | "show_deploy" => {
+            "language" | "theme" | "terminal_screen_reader" | "developer_mode" | "show_deploy" => {
                 let preference = self.ui_preference(&setting.id, project, change)?;
                 let configured = preference.is_some();
                 Ok((

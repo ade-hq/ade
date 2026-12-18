@@ -2788,6 +2788,9 @@ export const en = {
       developerModeHint: "Shows demo data and the demo terminal in Settings.",
     },
     language: { label: "Language", names: { ru: "Русский", en: "English" } },
+    theme: {
+      names: { dark: "Dark", light: "Light", system: "Same as the system" },
+    },
     sectionLater: "No data yet",
     system: "System online",
     user: "Owner",

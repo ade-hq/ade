@@ -8,6 +8,26 @@
     />
     <meta name="theme-color" content="#191e2a" />
     <meta name="color-scheme" content="dark" />
+    <script>
+      // ADE-204: the stored theme, else the system's colour scheme, else dark,
+      // put in force before the first paint. `ui/src/shell/themes.ts` holds
+      // the same rule and the storage key, and takes over once the app loads.
+      (function () {
+        var choice = null;
+        try {
+          choice = localStorage.getItem("ade.ui.theme.v1");
+        } catch (cause) {
+          // Storage can be unavailable; the system's scheme decides.
+        }
+        var scheme = matchMedia("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : matchMedia("(prefers-color-scheme: light)").matches
+            ? "light"
+            : "dark";
+        document.documentElement.dataset.theme =
+          choice === "dark" || choice === "light" ? choice : scheme;
+      })();
+    </script>
     <link
       rel="preload"
       href="/fonts/inter-cyrillic-wght-normal.woff2"

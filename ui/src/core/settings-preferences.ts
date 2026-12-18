@@ -2,6 +2,7 @@ import { onSettled } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import { setDeveloperMode } from "../shell/developer";
+import { setThemeChoice } from "../shell/themes";
 import { setLanguage } from "../strings";
 import { setScreenReaderMode } from "../terminal/preferences";
 
@@ -14,6 +15,9 @@ const apply = {
   },
   developer_mode(value: unknown) {
     if (typeof value === "boolean") setDeveloperMode(value);
+  },
+  theme(value: unknown) {
+    if (typeof value === "string") setThemeChoice(value);
   },
 };
 

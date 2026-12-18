@@ -1,0 +1,213 @@
+// ADE-204: the light theme and «Тема» in «Настройки». The device's copy of
+// the choice is in force before the app's script runs, so a light start shows
+// no dark frame; «Как в системе», the default, follows a change of the
+// system's scheme, and a running terminal takes the new colours without a
+// restart. Shots at 390 and 1440 of Projects, the project Overview, «Лимиты»
+// and «Настройки» with the theme choice open, in light and in dark, plus a
+// terminal in light.
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { shot } from "./support/core-build";
+
+const sizes = [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+] as const;
+
+/** The device's copy of the choice (shell/themes.ts). */
+const themeKey = "ade.ui.theme.v1";
+
+/** `--canvas` of each theme, as the computed style gives it. */
+const canvas = {
+  dark: "rgb(15, 15, 18)",
+  light: "rgb(243, 244, 248)",
+} as const;
+
+/** `--terminal-foreground` of each theme. */
+const terminalText = {
+  dark: "rgb(241, 241, 243)",
+  light: "rgb(22, 26, 40)",
+} as const;
+
+type Theme = keyof typeof canvas;
+
+async function storeChoice(page: Page, choice: Theme | "system") {
+  await page.addInitScript(
+    ([key, value]) => {
+      localStorage.setItem(key, value);
+    },
+    [themeKey, choice] as const,
+  );
+}
+
+function rootBackground(page: Page): Promise<string> {
+  return page.evaluate(
+    () => getComputedStyle(document.documentElement).backgroundColor,
+  );
+}
+
+async function expectTheme(page: Page, theme: Theme) {
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await expect.poll(() => rootBackground(page)).toBe(canvas[theme]);
+}
+
+async function open(page: Page, url: string) {
+  await page.goto(url);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+}
+
+async function capture(page: Page, info: TestInfo, name: string) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    window.scrollTo(0, 0);
+  });
+  const width = page.viewportSize()?.width ?? 0;
+  await shot(page, {
+    path: info.outputPath(
+      `${info.project.name}-${String(width)}-theme-${name}.png`,
+    ),
+    fullPage: true,
+    animations: "disabled",
+  });
+}
+
+test.describe("before the first paint", () => {
+  // The app's script never arrives, so whatever theme the page has comes from
+  // the document itself, before anything of the app could paint.
+  test.beforeEach(async ({ page }) => {
+    await page.route(/\/assets\/[^/]+\.js$/, (route) => route.abort());
+  });
+
+  test("the stored light choice is in force before the app's script runs", async ({
+    page,
+  }) => {
+    await storeChoice(page, "light");
+    await page.goto("/", { waitUntil: "load" });
+    await expect(page.locator("[data-ui-ready]")).toHaveCount(0);
+    await expectTheme(page, "light");
+  });
+
+  test("the stored dark choice wins over a light system", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await storeChoice(page, "dark");
+    await page.goto("/", { waitUntil: "load" });
+    await expectTheme(page, "dark");
+  });
+
+  test("with no choice stored a light system starts light", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto("/", { waitUntil: "load" });
+    await expectTheme(page, "light");
+  });
+});
+
+test("«Как в системе» follows a change of the system's scheme", async ({
+  page,
+}) => {
+  await open(page, "/");
+  await expectTheme(page, "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expectTheme(page, "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expectTheme(page, "dark");
+});
+
+test("a chosen theme stays when the system's scheme changes", async ({
+  page,
+}) => {
+  await storeChoice(page, "dark");
+  await open(page, "/");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expectTheme(page, "dark");
+});
+
+test("«Тема» in «Настройки» switches the theme and keeps it after a reload", async ({
+  page,
+}) => {
+  await open(page, "/?section=settings&settings=general");
+  const choice = page.getByRole("combobox", { name: "Тема" });
+  await expect(choice).toContainText("Как в системе");
+  await choice.click();
+  await page.getByRole("option", { name: "Светлая" }).click();
+  await expectTheme(page, "light");
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), themeKey),
+  ).toBe("light");
+  await page.reload();
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await expectTheme(page, "light");
+  await expect(page.getByRole("combobox", { name: "Тема" })).toContainText(
+    "Светлая",
+  );
+});
+
+test("a running terminal takes the new theme's colours without a restart", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.ADE_RENDERER = "dom";
+  });
+  await page.goto("./?terminal=demo");
+  const terminal = page.locator(".terminal-screen");
+  const rows = terminal.locator(".xterm-rows");
+  await expect(terminal).toHaveAttribute("data-attachment", "attached");
+  await expect(rows).toContainText("Терминал готов");
+  const colour = () =>
+    rows.evaluate((element) => getComputedStyle(element).color);
+  await expect.poll(colour).toBe(terminalText.dark);
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect.poll(colour).toBe(terminalText.light);
+  // The same attachment: the screen kept its text.
+  await expect(terminal).toHaveAttribute("data-attachment", "attached");
+  await expect(rows).toContainText("Терминал готов");
+});
+
+for (const theme of ["light", "dark"] as const) {
+  for (const { width, height } of sizes) {
+    test(`the four screens in ${theme} at ${width}px`, async ({
+      page,
+    }, info) => {
+      await storeChoice(page, theme);
+      await page.setViewportSize({ width, height });
+
+      await open(page, "/");
+      await expectTheme(page, theme);
+      await capture(page, info, `${theme}-projects`);
+
+      await open(page, "/?project=demo-lotos");
+      await expect(
+        page.getByRole("heading", { level: 2, name: "Лотос", exact: true }),
+      ).toBeVisible();
+      await capture(page, info, `${theme}-overview`);
+
+      await open(page, "/?section=limits");
+      await expect(page.locator(".usage")).toBeVisible();
+      await capture(page, info, `${theme}-limits`);
+
+      await open(page, "/?section=settings&settings=general");
+      await page.getByRole("combobox", { name: "Тема" }).click();
+      await expect(page.getByRole("option", { name: "Светлая" })).toBeVisible();
+      await capture(page, info, `${theme}-settings`);
+    });
+  }
+}
+
+for (const { width, height } of sizes) {
+  test(`a terminal in light at ${width}px`, async ({ page }, info) => {
+    await storeChoice(page, "light");
+    await page.addInitScript(() => {
+      window.ADE_RENDERER = "dom";
+    });
+    await page.setViewportSize({ width, height });
+    await page.goto("./?terminal=demo");
+    const terminal = page.locator(".terminal-screen");
+    await expect(terminal).toHaveAttribute("data-attachment", "attached");
+    await expect(terminal.locator(".xterm-rows")).toContainText(
+      "Терминал готов",
+    );
+    await expectTheme(page, "light");
+    await capture(page, info, "light-terminal");
+  });
+}
