@@ -1477,7 +1477,8 @@ export const en = {
     openOutput: "Open last run output",
   },
   ownerPages: {
-    sections: "Team sections",
+    sections: "Agent sections",
+    roles: "Roles",
     proposals: "Proposals",
     decisions: "Decisions",
     status: "Status",
@@ -1506,7 +1507,8 @@ export const en = {
     changeVerdict: "Change verdict",
     chooseVerdict: "Choose a verdict",
     saveVerdict: "Record verdict",
-    ownerWords: "Owner’s words",
+    optionalComment: "Your comment (optional)",
+    requiredComment: "Your comment (required)",
     saving: "Saving…",
     retrySave: "Retry save",
     retryVerdict: "The connection dropped. Retry to settle the same verdict.",
@@ -1583,7 +1585,6 @@ export const en = {
     standing: "Standing roles",
     workers: "Workers",
     otherRoles: "Other roles",
-    noRoles: "No roles to show.",
     recovery: "adehq recovery",
     noWatchers: "No recovery watches for this project.",
     statusScope:
@@ -1647,7 +1648,6 @@ export const en = {
       worktree: "Worktree",
       ci: "CI",
       meetings: "Meetings",
-      team: "Team",
       settings: "Settings",
     },
     placeholder: {

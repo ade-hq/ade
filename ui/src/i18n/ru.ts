@@ -1464,7 +1464,8 @@ export const ru: typeof en = {
     openOutput: "Открыть вывод последнего запуска",
   },
   ownerPages: {
-    sections: "Разделы команды",
+    sections: "Разделы агентов",
+    roles: "Роли",
     proposals: "Предложения",
     decisions: "Решения",
     status: "Статус",
@@ -1493,7 +1494,8 @@ export const ru: typeof en = {
     changeVerdict: "Изменить ответ",
     chooseVerdict: "Выберите ответ",
     saveVerdict: "Записать ответ",
-    ownerWords: "Слова владельца",
+    optionalComment: "Ваш комментарий (необязательно)",
+    requiredComment: "Ваш комментарий (обязательно)",
     saving: "Сохранение…",
     retrySave: "Повторить сохранение",
     retryVerdict: "Связь прервалась. Повторите отправку того же ответа.",
@@ -1571,7 +1573,6 @@ export const ru: typeof en = {
     standing: "Постоянные роли",
     workers: "Исполнители",
     otherRoles: "Другие роли",
-    noRoles: "Нет ролей для отображения.",
     recovery: "Восстановление adehq",
     noWatchers: "В этом проекте нет активного наблюдения за восстановлением.",
     statusScope:
@@ -1635,7 +1636,6 @@ export const ru: typeof en = {
       worktree: "Worktree",
       ci: "CI",
       meetings: "Встречи",
-      team: "Команда",
       settings: "Настройки",
     },
     placeholder: {

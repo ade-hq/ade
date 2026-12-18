@@ -7,6 +7,7 @@ import {
   onSettled,
   useContext,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import {
   ProjectTerminals,
   createProjectTerminals,
@@ -101,17 +102,21 @@ export function ProjectPage(props: {
         });
     },
   );
+  const hasOwnerPages = () => !props.project.sandbox && ownerPages().enabled;
+  const agentSection = () => {
+    const section = props.navigation.agentSection(projectId);
+    if (section && (section !== "roles" || !single())) return section;
+    return single() ? "proposals" : "roles";
+  };
+  const rolesOpen = () => !hasOwnerPages() || agentSection() === "roles";
   // ADE-73: «Терминалы» holds the core's terminals, so only with the core.
   const tabs = createProjectTabs(
     () => props.navigation.tab(projectId),
     (tab) => props.navigation.selectTab(projectId, tab),
     () => [
-      ...(single() ? (["agents"] as const) : []),
+      ...(single() && !hasOwnerPages() ? (["agents"] as const) : []),
       ...(core ? [] : (["terminals"] as const)),
       ...(meetings ? [] : (["meetings"] as const)),
-      ...(!props.project.sandbox && ownerPages().enabled
-        ? []
-        : (["team"] as const)),
     ],
   );
   // The team panels hand over how to open a task or an agent in them.
@@ -181,6 +186,25 @@ export function ProjectPage(props: {
     if (view) terminals.setRoleView(view);
     tabs.select("terminals");
   };
+  function renderAgentSections(roles: () => JSX.Element) {
+    if (!core) return roles();
+    return (
+      <OwnerPages
+        core={core}
+        project={projectId}
+        projectName={props.project.name}
+        active={props.active && tabs.selected() === "agents"}
+        canImport={ownerPages().canImport}
+        section={agentSection()}
+        roles={single() ? undefined : roles}
+        href={(section) => props.navigation.href(projectId, "agents", section)}
+        select={(section) =>
+          props.navigation.selectTab(projectId, "agents", section)
+        }
+        openTerminal={openTerminal}
+      />
+    );
+  }
   const [editorCheckout, setEditorCheckout] = createSignal("");
   const projectEditorFolder = () =>
     editorSupported() && props.project.state === "ok"
@@ -320,6 +344,8 @@ export function ProjectPage(props: {
           selected={tabs.selected()}
           onTab={(tab) => tabs.select(tab)}
           onLink={(open) => (openTeam = open)}
+          agentsLayout={hasOwnerPages() ? renderAgentSections : undefined}
+          rolesOpen={rolesOpen()}
           agentsLive={
             terminals && roster && roleAdoption ? (
               <CoreRoster
@@ -346,7 +372,9 @@ export function ProjectPage(props: {
               >
                 <StartForm
                   controls={terminals}
-                  open={props.active && tabs.selected() === "agents"}
+                  open={
+                    props.active && tabs.selected() === "agents" && rolesOpen()
+                  }
                   onTerminals={() => tabs.select("terminals")}
                   onStarted={() => tabs.select("terminals")}
                 />
@@ -500,17 +528,6 @@ export function ProjectPage(props: {
                 </Show>
               )}
             </Show>
-          </TabSlot>
-        </Show>
-        <Show when={core && tabs.selected() === "team" && props.active}>
-          <TabSlot tab="team" tabs={tabs}>
-            <OwnerPages
-              core={core!}
-              project={projectId}
-              projectName={props.project.name}
-              canImport={ownerPages().canImport}
-              openTerminal={openTerminal}
-            />
           </TabSlot>
         </Show>
         <TabSlot tab="settings" tabs={tabs}>

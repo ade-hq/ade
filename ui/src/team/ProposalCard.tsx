@@ -19,11 +19,17 @@ import { language, strings } from "../strings";
 
 const text = strings.ownerPages;
 
-export function dateTime(value: string | number) {
+export function ownerPageDate(value: string | number) {
+  const date = new Date(value);
+  const dayOnly =
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const year = dayOnly ? date.getUTCFullYear() : date.getFullYear();
   return new Intl.DateTimeFormat(language(), {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
+    day: "numeric",
+    month: "short",
+    year: year === new Date().getFullYear() ? undefined : "numeric",
+    ...(dayOnly ? { timeZone: "UTC" } : { hour: "numeric", minute: "2-digit" }),
+  }).format(date);
 }
 
 export function OwnerLinks(props: { links: readonly Link[] }) {
@@ -62,6 +68,11 @@ export function ProposalCard(props: {
   const [detail, setDetail] = createSignal(false);
   const [words, setWords] = createSignal(props.draft.get(id)?.words ?? "");
   const [selected, setSelected] = createSignal<string>();
+  const selectedOption = () =>
+    props
+      .proposal()
+      ?.current_round.options.find((option) => option.id === selected());
+  const requiresComment = () => selectedOption()?.action === "rework";
   const roundKey = () => {
     const round = props.proposal()?.current_round;
     return round && `${round.number}:${round.verdict?.revision ?? 0}`;
@@ -109,7 +120,7 @@ export function ProposalCard(props: {
     const round = proposal.current_round;
     let operation = pending();
     if (!operation) {
-      const option = round.options.find((choice) => choice.id === selected());
+      const option = selectedOption();
       if (!option) return;
       if (option.action === "rework" && !words().trim()) {
         setProblem(text.reworkWords);
@@ -209,7 +220,7 @@ export function ProposalCard(props: {
                   {text.round} {round().number}
                 </span>
                 <time datetime={round().submitted_at}>
-                  {dateTime(round().submitted_at)}
+                  {ownerPageDate(round().submitted_at)}
                 </time>
               </div>
             </header>
@@ -256,11 +267,16 @@ export function ProposalCard(props: {
                     )}
                   </For>
                 </div>
-                <label for={wordsId}>{text.ownerWords}</label>
+                <label for={wordsId}>
+                  {requiresComment()
+                    ? text.requiredComment
+                    : text.optionalComment}
+                </label>
                 <textarea
                   id={wordsId}
                   rows={3}
                   maxlength={2000}
+                  required={requiresComment()}
                   value={words()}
                   onInput={(event) => storeDraft(event.currentTarget.value)}
                 />
@@ -405,7 +421,9 @@ function VerdictSummary(props: { round: Round; verdict: Verdict }) {
             ? text.ownerPhone
             : text.ownerDesktop}
         </span>
-        <time datetime={props.verdict.at}>{dateTime(props.verdict.at)}</time>
+        <time datetime={props.verdict.at}>
+          {ownerPageDate(props.verdict.at)}
+        </time>
       </div>
       <Show when={props.verdict.words}>
         <blockquote>{props.verdict.words}</blockquote>

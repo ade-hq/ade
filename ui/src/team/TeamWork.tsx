@@ -325,6 +325,9 @@ export function TeamPanels(props: {
   agentsLaunch?: JSX.Element;
   /** With a core, the live roles take the place of the team's roster. */
   agentsLive?: JSX.Element;
+  /** Wrap the Roles view in the project's Agents sections. */
+  agentsLayout?: (roles: () => JSX.Element) => JSX.Element;
+  rolesOpen?: boolean;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
     tasks: [{ view: roots.tasks, opener: null, from: null }],
@@ -454,35 +457,52 @@ export function TeamPanels(props: {
 
   return (
     <>
-      <For each={props.single ? (["tasks"] as const) : teamTabs}>
-        {(tab) => (
-          <div
-            role="tabpanel"
-            id={props.ids(tab).panel}
-            aria-labelledby={props.ids(tab).tab}
-            class="project-panel team-work"
-            hidden={props.selected !== tab}
-            ref={(element) => (panels[tab] = element)}
-          >
-            {tab === "agents" ? props.agentsLaunch : null}
-            {tab === "agents" && props.agentsLive ? (
-              props.agentsLive
-            ) : (
-              <TeamLoad team={props.team}>
-                {(session) => (
-                  <TabArea
-                    tab={tab}
-                    single={props.single ?? false}
-                    session={session}
-                    nav={nav}
-                    projectId={props.projectId}
-                    open={props.active && props.selected === tab}
-                  />
-                )}
-              </TeamLoad>
-            )}
-          </div>
-        )}
+      <For
+        each={
+          props.single && !props.agentsLayout ? (["tasks"] as const) : teamTabs
+        }
+      >
+        {(tab) => {
+          const content = () => (
+            <>
+              {tab === "agents" ? props.agentsLaunch : null}
+              {tab === "agents" && props.agentsLive ? (
+                props.agentsLive
+              ) : (
+                <TeamLoad team={props.team}>
+                  {(session) => (
+                    <TabArea
+                      tab={tab}
+                      single={props.single ?? false}
+                      session={session}
+                      nav={nav}
+                      projectId={props.projectId}
+                      open={
+                        props.active &&
+                        props.selected === tab &&
+                        (tab !== "agents" || props.rolesOpen !== false)
+                      }
+                    />
+                  )}
+                </TeamLoad>
+              )}
+            </>
+          );
+          return (
+            <div
+              role="tabpanel"
+              id={props.ids(tab).panel}
+              aria-labelledby={props.ids(tab).tab}
+              class="project-panel team-work"
+              hidden={props.selected !== tab}
+              ref={(element) => (panels[tab] = element)}
+            >
+              {tab === "agents" && props.agentsLayout
+                ? props.agentsLayout(content)
+                : content()}
+            </div>
+          );
+        }}
       </For>
     </>
   );

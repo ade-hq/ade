@@ -8,33 +8,51 @@ import { withoutWizard } from "./wizard/wizard-nav";
 const projectParam = "project";
 /** The project tab's parameter, as `ProjectTabs` reads it. */
 const tabParam = "tab";
+const agentSectionParam = "team";
 const openedMark = "adeOpenedProject";
+
+export const ownerSections = ["proposals", "decisions", "status"] as const;
+export type AgentSection = "roles" | (typeof ownerSections)[number];
+
+type ProjectView = { tab: string; agentSection?: AgentSection };
+const overview: ProjectView = { tab: "overview" };
 
 function readRoute() {
   const params = new URLSearchParams(location.search);
   const tab = params.get(tabParam) || "overview";
+  const section = params.get(agentSectionParam);
+  const ownerSection = ownerSections.find((value) => value === section);
+  const agentSection = section === "roles" ? "roles" : ownerSection;
+  const view: ProjectView =
+    tab === "team"
+      ? { tab: "agents", agentSection: ownerSection ?? "proposals" }
+      : {
+          // Older terminal links named the Worktree tab.
+          tab: tab === "worktree" && params.has("terminal") ? "terminals" : tab,
+          agentSection: tab === "agents" ? agentSection : undefined,
+        };
   return {
     id: params.get(projectParam) || null,
-    // ADE-73: the terminals left «Worktree» for «Терминалы». An address that
-    // names a terminal there (the core's notification link) opens them.
-    tab: tab === "worktree" && params.has("terminal") ? "terminals" : tab,
+    view,
   };
 }
 
-function writeTab(url: URL, tab: string) {
+function writeView(url: URL, { tab, agentSection }: ProjectView) {
   if (tab === "overview") url.searchParams.delete(tabParam);
   else url.searchParams.set(tabParam, tab);
   // ADE-73: the terminal a link named belongs to «Терминалы»; another tab
   // drops it, so a reload keeps the tab chosen (`readRoute` reads an address
   // naming a terminal as «Терминалы»).
   if (tab !== "terminals") url.searchParams.delete("terminal");
-  if (tab !== "team") url.searchParams.delete("team");
+  if (tab === "agents" && agentSection)
+    url.searchParams.set(agentSectionParam, agentSection);
+  else url.searchParams.delete(agentSectionParam);
 }
 
-function projectUrl(projectId: string, tab: string): URL {
+function projectUrl(projectId: string, view: ProjectView): URL {
   const url = withoutWizard(new URL(location.href));
   url.searchParams.set(projectParam, projectId);
-  writeTab(url, tab);
+  writeView(url, view);
   url.hash = "";
   return url;
 }
@@ -46,9 +64,10 @@ function openedHere(state: unknown): boolean {
 export interface Navigation {
   projectId: Accessor<string | null>;
   tab(projectId: string): string;
-  selectTab(projectId: string, tab: string): void;
+  agentSection(projectId: string): AgentSection | undefined;
+  selectTab(projectId: string, tab: string, agentSection?: AgentSection): void;
   /** Link target for a project, so it can be opened in a new tab or copied. */
-  href(projectId: string, tab?: string): string;
+  href(projectId: string, tab?: string, agentSection?: AgentSection): string;
   open(projectId: string, tab?: string): void;
   back(): void;
 }
@@ -56,20 +75,25 @@ export interface Navigation {
 export function createNavigation(onLeave: (id: string) => void): Navigation {
   const initial = readRoute();
   const [projectId, setProjectId] = createSignal(initial.id);
-  const [tabs, setTabs] = createSignal(
-    new Map(initial.id ? [[initial.id, initial.tab]] : []),
+  const [views, setViews] = createSignal(
+    new Map(initial.id ? [[initial.id, initial.view]] : []),
   );
-  const tabFor = (id: string) => tabs().get(id) ?? "overview";
-  const rememberTab = (id: string, tab: string) => {
-    if (tabFor(id) !== tab) setTabs((saved) => new Map(saved).set(id, tab));
+  const viewFor = (id: string) => views().get(id) ?? overview;
+  const rememberView = (id: string, view: ProjectView) => {
+    const previous = viewFor(id);
+    if (
+      previous.tab !== view.tab ||
+      previous.agentSection !== view.agentSection
+    )
+      setViews((saved) => new Map(saved).set(id, view));
   };
 
   onSettled(() => {
     const sync = () => {
-      const { id, tab } = readRoute();
+      const { id, view } = readRoute();
       const previous = projectId();
       if (previous && previous !== id) onLeave(previous);
-      if (id) rememberTab(id, tab);
+      if (id) rememberView(id, view);
       setProjectId(id);
     };
     window.addEventListener("popstate", sync);
@@ -78,31 +102,33 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
 
   return {
     projectId,
-    tab: tabFor,
-    selectTab(id, tab) {
+    tab: (id) => viewFor(id).tab,
+    agentSection: (id) => viewFor(id).agentSection,
+    selectTab(id, tab, agentSection) {
       if (readRoute().id !== id) return;
       const url = new URL(location.href);
-      writeTab(url, tab);
+      const view = { tab, agentSection };
+      writeView(url, view);
       if (url.href !== location.href)
         history.replaceState(history.state, "", url);
-      rememberTab(id, tab);
+      rememberView(id, view);
     },
-    href(id, tab) {
-      const url = projectUrl(id, tab ?? tabFor(id));
+    href(id, tab, agentSection) {
+      const url = projectUrl(id, tab ? { tab, agentSection } : viewFor(id));
       return url.pathname + url.search;
     },
     open(id, tab) {
       const current = readRoute().id;
       if (current === id) return;
       if (current) onLeave(current);
-      const nextTab = tab ?? tabFor(id);
-      const url = projectUrl(id, nextTab);
+      const view = tab ? { tab } : viewFor(id);
+      const url = projectUrl(id, view);
       if (current && openedHere(history.state)) {
         history.replaceState(history.state, "", url);
       } else {
         history.pushState({ [openedMark]: true }, "", url);
       }
-      rememberTab(id, nextTab);
+      rememberView(id, view);
       setProjectId(id);
     },
     back() {
@@ -115,7 +141,7 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       const current = projectId();
       if (current) onLeave(current);
       url.searchParams.delete(projectParam);
-      url.searchParams.delete(tabParam);
+      writeView(url, overview);
       history.replaceState(null, "", url);
       setProjectId(null);
     },

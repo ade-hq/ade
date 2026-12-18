@@ -78,16 +78,9 @@ export const projectTabRegistry = {
       icon: MeetingsIcon,
     },
     {
-      id: "team",
-      titleKey: "team",
-      order: 8,
-      hideable: true,
-      icon: AgentsIcon,
-    },
-    {
       id: "settings",
       titleKey: "settings",
-      order: 9,
+      order: 8,
       hideable: false,
       icon: GearIcon,
     },
@@ -319,7 +312,7 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
  * after its tab (WAI-ARIA tabs).
  */
 export function PlaceholderPanel(props: {
-  tab: Exclude<ProjectTab, "overview" | "tasks" | "agents" | "team">;
+  tab: Exclude<ProjectTab, "overview" | "tasks" | "agents">;
   tabs: ProjectTabs;
 }) {
   return (

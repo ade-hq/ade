@@ -8,6 +8,7 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { CoreActions } from "../data/projects-source";
 import { type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -16,46 +17,39 @@ import type {
   Owner_pages_decision as Decision,
   Owner_pages_proposal as Proposal,
 } from "../ipc/wire.generated";
+import { ownerSections, type AgentSection } from "../navigation";
 import { strings } from "../strings";
 import { OwnerPagesImport } from "./OwnerPagesImport";
 import {
   ProposalCard,
   OwnerLinks,
-  dateTime,
+  ownerPageDate,
   type Draft,
   type VerdictOperation,
 } from "./ProposalCard";
 import "./owner-pages.css";
 
 const text = strings.ownerPages;
-const sections = ["proposals", "decisions", "status"] as const;
-type Section = (typeof sections)[number];
-
-function sectionFromUrl(): Section {
-  const section = new URLSearchParams(location.search).get("team");
-  return sections.find((value) => value === section) ?? "proposals";
-}
+const teamSections = ["roles", ...ownerSections] as const;
 
 export function OwnerPages(props: {
   core: CoreActions;
   project: string;
   projectName: string;
+  active: boolean;
   canImport: boolean;
+  section: AgentSection;
+  roles?: () => JSX.Element;
+  href(section: AgentSection): string;
+  select(section: AgentSection): void;
   openTerminal(id: string): void;
 }) {
-  const [section, setSection] = createSignal(sectionFromUrl());
-  const syncSection = () => setSection(sectionFromUrl());
-  window.addEventListener("popstate", syncSection);
-  onCleanup(() => window.removeEventListener("popstate", syncSection));
-  function href(next: Section) {
-    const url = new URL(location.href);
-    url.searchParams.set("team", next);
-    return url.pathname + url.search;
-  }
-  const client = () => {
+  const showingRecords = () => props.active && props.section !== "roles";
+  const client = createMemo(() => {
+    if (!showingRecords()) return;
     const live = props.core.terminalClient();
     return live?.welcome.features.includes("owner_pages") ? live : undefined;
-  };
+  });
   const draft = new Map<string, Draft>();
   const [pending, setPending] = createSignal(
     new Map<string, VerdictOperation>(),
@@ -128,89 +122,107 @@ export function OwnerPages(props: {
     },
   );
   return (
-    <div class="owner-pages">
-      <div class="owner-pages-header">
-        <nav aria-label={text.sections} class="owner-pages-nav">
-          <For each={sections}>
-            {(value) => (
-              <a
-                href={href(value)}
-                aria-current={section() === value ? "page" : undefined}
-                onClick={(event) => {
-                  if (
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  )
-                    return;
-                  event.preventDefault();
-                  if (section() !== value) {
-                    history.pushState(history.state, "", href(value));
-                    setSection(value);
-                  }
-                }}
+    <>
+      <div
+        class={
+          props.section === "roles"
+            ? "owner-pages owner-pages-roles"
+            : "owner-pages"
+        }
+      >
+        <div class="owner-pages-header">
+          <nav aria-label={text.sections} class="owner-pages-nav">
+            <For each={props.roles ? teamSections : ownerSections}>
+              {(value) => (
+                <a
+                  href={props.href(value)}
+                  aria-current={props.section === value ? "page" : undefined}
+                  onClick={(event) => {
+                    if (
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    )
+                      return;
+                    event.preventDefault();
+                    if (props.section !== value) props.select(value);
+                  }}
+                >
+                  {text[value]}
+                </a>
+              )}
+            </For>
+          </nav>
+          <Show
+            when={
+              props.canImport && showingRecords() && props.section !== "status"
+            }
+          >
+            <OwnerPagesImport
+              client={client}
+              project={props.project}
+              projectName={props.projectName}
+            />
+          </Show>
+        </div>
+        <Show when={showingRecords()}>
+          <Show when={problem()}>
+            <div class="owner-pages-row" role="alert">
+              {text.loadFailed}
+              <button
+                type="button"
+                class="owner-page-button"
+                onClick={() => setReconnect((n) => n + 1)}
               >
-                {text[value]}
-              </a>
+                {text.retry}
+              </button>
+            </div>
+          </Show>
+          <Show
+            when={feed()}
+            fallback={<p role="status">{problem() ? "" : text.loading}</p>}
+          >
+            {(connection) => (
+              <Switch>
+                <Match when={props.section === "proposals"}>
+                  <ProposalList
+                    project={props.project}
+                    client={connection}
+                    version={proposalVersion}
+                    draft={draft}
+                    pending={pending}
+                    setPending={setPendingFor}
+                  />
+                </Match>
+                <Match when={props.section === "decisions"}>
+                  <DecisionLog
+                    project={props.project}
+                    client={connection}
+                    version={decisionVersion}
+                  />
+                </Match>
+                <Match when={props.section === "status"}>
+                  <ProjectStatus
+                    project={props.project}
+                    client={connection}
+                    version={statusVersion}
+                    openTerminal={props.openTerminal}
+                  />
+                </Match>
+              </Switch>
             )}
-          </For>
-        </nav>
-        <Show when={props.canImport && section() !== "status"}>
-          <OwnerPagesImport
-            client={client}
-            project={props.project}
-            projectName={props.projectName}
-          />
+          </Show>
         </Show>
       </div>
-      <Show when={problem()}>
-        <div class="owner-pages-row" role="alert">
-          {text.loadFailed}
-          <button
-            type="button"
-            class="owner-page-button"
-            onClick={() => setReconnect((n) => n + 1)}
-          >
-            {text.retry}
-          </button>
-        </div>
-      </Show>
-      <Show
-        when={feed()}
-        fallback={<p role="status">{problem() ? "" : text.loading}</p>}
-      >
-        {(connection) => (
-          <Switch>
-            <Match when={section() === "proposals"}>
-              <ProposalList
-                project={props.project}
-                client={connection}
-                version={proposalVersion}
-                draft={draft}
-                pending={pending}
-                setPending={setPendingFor}
-              />
-            </Match>
-            <Match when={section() === "decisions"}>
-              <DecisionLog
-                project={props.project}
-                client={connection}
-                version={decisionVersion}
-              />
-            </Match>
-            <Match when={section() === "status"}>
-              <ProjectStatus
-                project={props.project}
-                client={connection}
-                version={statusVersion}
-                openTerminal={props.openTerminal}
-              />
-            </Match>
-          </Switch>
+      <Show when={props.roles} keyed>
+        {(renderRoles) => (
+          <div class="owner-pages-roster" hidden={props.section !== "roles"}>
+            {renderRoles()}
+          </div>
         )}
       </Show>
-    </div>
+    </>
   );
 }
 
@@ -428,7 +440,10 @@ function DecisionLog(props: {
             <For each={topics()}>
               {(topic) => (
                 <section class="owner-pages-stack">
-                  <h2>{topic}</h2>
+                  <h2>
+                    {topic.charAt(0).toUpperCase() +
+                      topic.slice(1).replaceAll("-", " ")}
+                  </h2>
                   <For
                     each={page
                       .items()
@@ -462,7 +477,7 @@ function DecisionCard(props: { row: Decision; history?: () => void }) {
     <article class="owner-page-card">
       <h3>{props.row.title}</h3>
       <div class="owner-pages-meta">
-        <time datetime={props.row.date}>{props.row.date}</time>
+        <time datetime={props.row.date}>{ownerPageDate(props.row.date)}</time>
         <Show when={props.row.recorded_by?.label}>
           {(label) => (
             <span>
@@ -472,9 +487,6 @@ function DecisionCard(props: { row: Decision; history?: () => void }) {
         </Show>
         <Show when={props.row.withdrawn}>
           <span>{text.withdrawn}</span>
-        </Show>
-        <Show when={props.row.current}>
-          <span>{text.current}</span>
         </Show>
       </div>
       <Show when={props.row.words}>
@@ -550,39 +562,42 @@ function ProjectStatus(props: {
     role.control?.set === "duty";
   const worker = (role: Role) =>
     !standing(role) && ["worker", "reviewer"].includes(role.control?.set ?? "");
-  function roleCards(rows: Role[]) {
+  const roleGroups = [
+    { title: () => text.standing, matches: standing },
+    { title: () => text.workers, matches: worker },
+    {
+      title: () => text.otherRoles,
+      matches: (role: Role) => !standing(role) && !worker(role),
+    },
+  ];
+  function roleCard(role: Role) {
+    const terminal = () =>
+      state()?.terminals.terminals.find(
+        (current) => current.id === role.terminal_id,
+      );
     return (
-      <For each={rows} fallback={<p class="muted">{text.noRoles}</p>}>
-        {(role) => {
-          const terminal = () =>
-            state()?.terminals.terminals.find(
-              (current) => current.id === role.terminal_id,
-            );
-          return (
-            <article class="owner-page-card owner-page-status-role">
-              <div>
-                <h3>{role.title}</h3>
-                <p class="owner-pages-meta">
-                  {role.control ? text.sets[role.control.set] : undefined}{" "}
-                  <span>{text.states[role.state] ?? role.state}</span>
-                </p>
-              </div>
-              <Show when={terminal()}>
-                {(tab) => (
-                  <button
-                    class="owner-page-button"
-                    type="button"
-                    onClick={() => props.openTerminal(tab().id)}
-                  >
-                    {text.openTerminal}{" "}
-                    <span>{text.states[tab().state] ?? tab().state}</span>
-                  </button>
-                )}
-              </Show>
-            </article>
-          );
-        }}
-      </For>
+      <article class="owner-page-card owner-page-status-role">
+        <div>
+          <h3>{role.title}</h3>
+          <p class="owner-pages-meta">
+            <Show when={role.control}>
+              {(control) => <span>{text.sets[control().set]}</span>}
+            </Show>
+            <span>{text.states[role.state] ?? role.state}</span>
+          </p>
+        </div>
+        <Show when={terminal()}>
+          {(tab) => (
+            <button
+              class="owner-page-button"
+              type="button"
+              onClick={() => props.openTerminal(tab().id)}
+            >
+              {text.openTerminal}
+            </button>
+          )}
+        </Show>
+      </article>
     );
   }
   return (
@@ -626,30 +641,28 @@ function ProjectStatus(props: {
                 <section class="owner-page-card">
                   <h2>{text.ci}</h2>
                   <p>{ci()?.workflow ?? text.noCi}</p>
-                  <p class="owner-pages-meta">
-                    {text.states[ci()?.status ?? data().ci.state] ??
-                      data().ci.state}
-                  </p>
+                  <Show when={ci()}>
+                    {(latest) => (
+                      <p class="owner-pages-meta">
+                        {strings.overview.ci.status[latest().status]}
+                      </p>
+                    )}
+                  </Show>
                 </section>
               </div>
-              <section class="owner-pages-stack">
-                <h2>{text.standing}</h2>
-                {roleCards(roles().filter(standing))}
-              </section>
-              <section class="owner-pages-stack">
-                <h2>{text.workers}</h2>
-                {roleCards(roles().filter(worker))}
-              </section>
-              <Show
-                when={roles().some((role) => !standing(role) && !worker(role))}
-              >
-                <section class="owner-pages-stack">
-                  <h2>{text.otherRoles}</h2>
-                  {roleCards(
-                    roles().filter((role) => !standing(role) && !worker(role)),
-                  )}
-                </section>
-              </Show>
+              <For each={roleGroups}>
+                {(group) => {
+                  const rows = createMemo(() => roles().filter(group.matches));
+                  return (
+                    <Show when={rows().length > 0}>
+                      <section class="owner-pages-stack">
+                        <h2>{group.title()}</h2>
+                        <For each={rows()}>{roleCard}</For>
+                      </section>
+                    </Show>
+                  );
+                }}
+              </For>
               <section class="owner-pages-stack">
                 <h2>{text.recovery}</h2>
                 <For
@@ -666,7 +679,9 @@ function ProjectStatus(props: {
                         <span>{role.recovery?.state}</span>
                       </p>
                       <Show when={role.recovery?.next_check_at}>
-                        {(at) => <time datetime={at()}>{dateTime(at())}</time>}
+                        {(at) => (
+                          <time datetime={at()}>{ownerPageDate(at())}</time>
+                        )}
                       </Show>
                     </article>
                   )}
