@@ -35,6 +35,15 @@ export function canStartRole(client: Common_AccountClient) {
   return clients.includes(client);
 }
 
+export function adoptionReason(error: unknown) {
+  if (!(error instanceof CoreError)) return undefined;
+  const reason = error.payload.details.reason;
+  const messages = strings.team.roster.live.adoptionErrors;
+  return typeof reason === "string" && Object.hasOwn(messages, reason)
+    ? messages[reason]
+    : undefined;
+}
+
 export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
   team: readonly RoleMember[];
@@ -53,6 +62,7 @@ export function CoreRoleForm(props: {
   const [model, setModel] = createSignal(props.defaults?.model ?? "");
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
   const resume = () => props.defaults?.resume;
+  const startsFresh = () => resume()?.session_id === null;
   const [confirmed, setConfirmed] = createSignal(false);
   const accounts = () =>
     (props.controls.accounts()?.list() ?? []).filter(
@@ -72,14 +82,6 @@ export function CoreRoleForm(props: {
   );
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
-  const adoptionError = (error: unknown) => {
-    if (!resume() || !(error instanceof CoreError)) return undefined;
-    const reason = error.payload.details.reason;
-    return typeof reason === "string" &&
-      Object.hasOwn(live.adoptionErrors, reason)
-      ? live.adoptionErrors[reason]
-      : undefined;
-  };
   // Keep the key if a start reply is lost and the owner retries this form.
   let key: string | undefined;
   let heading: HTMLHeadingElement | undefined;
@@ -95,7 +97,13 @@ export function CoreRoleForm(props: {
         labelledBy={title}
         team={props.team}
         busy={busy()}
-        submitLabel={resume() ? live.resumeAsRole : undefined}
+        submitLabel={
+          resume()
+            ? startsFresh()
+              ? live.startNew
+              : live.resumeAsRole
+            : undefined
+        }
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
@@ -136,7 +144,7 @@ export function CoreRoleForm(props: {
                 )}
               </Show>
             </p>
-            <p>{live.adoptionHint}</p>
+            <p>{startsFresh() ? live.adoptionFreshHint : live.adoptionHint}</p>
             <label class="choice">
               <input
                 type="checkbox"
@@ -211,7 +219,7 @@ export function CoreRoleForm(props: {
       <Show when={props.controls.action.error()}>
         {(error) => (
           <Show
-            when={adoptionError(error())}
+            when={resume() && adoptionReason(error())}
             fallback={<ErrorMessage error={error()} />}
           >
             {(message) => (

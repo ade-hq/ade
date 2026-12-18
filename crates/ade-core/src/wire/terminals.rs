@@ -134,11 +134,29 @@ pub struct ListArgs {
     pub project_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_closed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<AdoptionQuery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListResult {
     pub terminals: Vec<Terminal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<AdoptionPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptionQuery {
+    pub terminal_id: Uuid7,
+    pub expect_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptionPreview {
+    pub client: super::agents::AccountClient,
+    pub account_id: Uuid7,
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
