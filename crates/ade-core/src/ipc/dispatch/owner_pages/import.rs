@@ -3,7 +3,7 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 
 use ade_platform::Paths;
@@ -93,12 +93,16 @@ impl Plan {
 
 pub(super) fn preview(
     entry: &Entry<'_>,
-    store: &Store,
+    store: MutexGuard<'_, Store>,
     project: &ProjectRecord,
     input: &ImportPreview,
 ) -> Result<Value> {
-    check_markers(store, input)?;
+    check_markers(&store, input)?;
+    drop(store);
     let plan = inspect(entry.service.platform.paths.as_ref(), project, input, false);
+    let store = entry.lock();
+    recheck_project(entry, &store, project)?;
+    check_markers(&store, input)?;
     let mut id = None;
     if plan.confirmable() {
         let key = uuid::Uuid::now_v7().to_string();
@@ -134,44 +138,25 @@ pub(super) fn preview(
 
 pub(super) fn confirm(
     entry: &Entry<'_>,
-    store: &mut Store,
+    store: MutexGuard<'_, Store>,
     project: &ProjectRecord,
     receipt: &Receipt,
     selection: &ImportSelection,
 ) -> Result<Value> {
-    let (input, digest) = {
-        let previews = entry
-            .service
-            .owner_pages_previews
-            .0
-            .lock()
-            .expect("owner page previews poisoned");
-        let preview = previews
-            .iter()
-            .find(|p| {
-                p.id == selection.preview_id && p.project.id == project.id && p.expires > now()
-            })
-            .ok_or_else(|| conflict("preview_expired"))?;
-        if preview.project.added_at != project.added_at
-            || preview.project.file_id != project.file_id
-            || preview.project.canonical_path != project.canonical_path
-            || preview.project.common_dir_file_id != project.common_dir_file_id
-        {
-            return Err(conflict("destination_changed"));
-        }
-        (preview.input.clone(), preview.digest)
-    };
+    let (input, digest) = load_preview(entry, project, selection)?;
+    check_markers(&store, &input)?;
+    drop(store);
+
     let paths = entry.service.platform.paths.as_ref();
-    if paths
-        .file_id(project.canonical_path.as_path())
-        .ok()
-        .as_ref()
-        != Some(&project.file_id)
-    {
-        return Err(conflict("destination_changed"));
+    let mut plan = inspect(paths, project, &input, true);
+
+    let mut store = entry.lock();
+    recheck_project(entry, &store, project)?;
+    if let Some(replay) = receipt.check(&*store)? {
+        return Ok(json!(replay));
     }
-    check_markers(store, &input)?;
-    let mut plan = inspect(entry.service.platform.paths.as_ref(), project, &input, true);
+    check_markers(&store, &input)?;
+    load_preview(entry, project, selection)?;
     if !plan.confirmable() || plan.digest() != digest {
         return Err(conflict("source_changed"));
     }
@@ -196,12 +181,59 @@ pub(super) fn confirm(
         .collect();
     let result = json!({"project_id":project.id,"imported_sources":sources,
         "imported_proposals":plan.proposals.len(),"imported_decisions":plan.decisions.len(),"imported_media":plan.media.len()});
-    let (reply, committed) = entry.commit(store, receipt, &changes, result, "all")?;
+    let (reply, committed) = entry.commit(&mut store, receipt, &changes, result, "all")?;
     if committed {
         plan.media.iter_mut().for_each(media::Staged::keep);
     }
     forget(entry, selection);
     Ok(reply)
+}
+
+fn same_registration(left: &ProjectRecord, right: &ProjectRecord) -> bool {
+    left.added_at == right.added_at
+        && left.file_id == right.file_id
+        && left.canonical_path == right.canonical_path
+        && left.common_dir_file_id == right.common_dir_file_id
+}
+
+fn recheck_project(entry: &Entry<'_>, store: &Store, project: &ProjectRecord) -> Result<()> {
+    let current = entry.authorize(store)?;
+    let paths = entry.service.platform.paths.as_ref();
+    if !same_registration(project, &current)
+        || paths
+            .file_id(current.canonical_path.as_path())
+            .ok()
+            .as_ref()
+            != Some(&current.file_id)
+    {
+        return Err(conflict("destination_changed"));
+    }
+    Ok(())
+}
+
+fn load_preview(
+    entry: &Entry<'_>,
+    project: &ProjectRecord,
+    selection: &ImportSelection,
+) -> Result<(ImportPreview, [u8; 32])> {
+    let previews = entry
+        .service
+        .owner_pages_previews
+        .0
+        .lock()
+        .expect("owner page previews poisoned");
+    let preview = previews
+        .iter()
+        .find(|preview| {
+            preview.id == selection.preview_id
+                && preview.project.id == project.id
+                && preview.expires > now()
+        })
+        .ok_or_else(|| conflict("preview_expired"))?;
+    if !same_registration(&preview.project, project) {
+        return Err(conflict("destination_changed"));
+    }
+    Ok((preview.input.clone(), preview.digest))
 }
 
 pub(super) fn forget(entry: &Entry<'_>, selection: &ImportSelection) {

@@ -1,8 +1,13 @@
 pub(crate) mod import;
 mod media;
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+};
 
+use ade_platform::FileId;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
@@ -11,7 +16,10 @@ use uuid::Uuid;
 
 use crate::{
     ipc::{Caller, control::grants, error, internal, not_found, object, receipts::Receipt},
-    store::{Change, Completion, OperationProgress, Store, StoreError, tasks::NewMail},
+    store::{
+        Change, Completion, OperationProgress, ProjectRecord, Store, StoreError, WorktreeRecord,
+        tasks::NewMail,
+    },
     supervisor::{Service, now, timestamp},
     wire::{
         JsonObject,
@@ -95,44 +103,52 @@ pub(in crate::ipc) fn admit(
 
 pub(super) fn dispatch(
     service: &Service,
-    store: &mut Store,
+    store: &Mutex<Store>,
     caller: &Caller,
     principal: &Principal,
     (op, project): (&str, &str),
     request: &Request,
     receipt: Option<Receipt>,
 ) -> Result<JsonObject> {
-    let registered = admit(store, caller, principal, op, project)?;
-    if let Some(replay) = receipt
-        .as_ref()
-        .map(|r| r.check(store))
-        .transpose()?
-        .flatten()
-    {
-        return Ok(replay);
-    }
     let mut receipt = receipt;
     if let Some(receipt) = &mut receipt {
         receipt.request.scope.project_id = Some(project.into());
     }
     let entry = Entry {
         service,
+        store,
         caller,
         principal,
         op,
         project,
     };
+    let mut store = entry.lock();
+    let registered = entry.authorize(&store)?;
+    if let Some(replay) = receipt
+        .as_ref()
+        .map(|r| r.check(&*store))
+        .transpose()?
+        .flatten()
+    {
+        return Ok(replay);
+    }
     let result = match request {
         Request::ProposalSubmit(call) => {
             entry.submit(store, &registered, required(&receipt)?, &call.args)
         }
-        Request::ProposalList(call) => entry.proposals(store, &call.args),
-        Request::ProposalGet(call) => entry.get(store, &call.args),
-        Request::ProposalVerdict(call) => entry.verdict(store, required(&receipt)?, &call.args),
-        Request::ProposalMediaRead(call) => entry.read_media(store, &call.args),
-        Request::DecisionAdd(call) => entry.decide(store, required(&receipt)?, &call.args, false),
-        Request::DecisionWithdraw(call) => entry.withdraw(store, required(&receipt)?, &call.args),
-        Request::DecisionList(call) => entry.decisions(store, &call.args),
+        Request::ProposalList(call) => entry.proposals(&store, &call.args),
+        Request::ProposalGet(call) => entry.get(&store, &call.args),
+        Request::ProposalVerdict(call) => {
+            entry.verdict(&mut store, required(&receipt)?, &call.args)
+        }
+        Request::ProposalMediaRead(call) => entry.read_media(&store, &call.args),
+        Request::DecisionAdd(call) => {
+            entry.decide(&mut store, required(&receipt)?, &call.args, false)
+        }
+        Request::DecisionWithdraw(call) => {
+            entry.withdraw(&mut store, required(&receipt)?, &call.args)
+        }
+        Request::DecisionList(call) => entry.decisions(&store, &call.args),
         Request::OwnerPagesImportPreview(call) => {
             import::preview(&entry, store, &registered, &call.args)
         }
@@ -150,13 +166,25 @@ pub(super) fn dispatch(
 
 struct Entry<'a> {
     service: &'a Service,
+    store: &'a Mutex<Store>,
     caller: &'a Caller,
     principal: &'a Principal,
     op: &'a str,
     project: &'a str,
 }
 
-impl Entry<'_> {
+impl<'a> Entry<'a> {
+    fn lock(&self) -> MutexGuard<'a, Store> {
+        self.store.lock().expect("store poisoned")
+    }
+
+    fn authorize(&self, store: &Store) -> Result<ProjectRecord> {
+        if self.service.lan.fence.pass(self.principal).is_err() {
+            return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
+        }
+        admit(store, self.caller, self.principal, self.op, self.project)
+    }
+
     fn missing(&self, kind: &str, id: &str) -> Error<ErrorCode> {
         absent(self.caller, self.op, kind, id)
     }
@@ -182,8 +210,8 @@ impl Entry<'_> {
 
     fn submit(
         &self,
-        store: &mut Store,
-        project: &crate::store::ProjectRecord,
+        store: MutexGuard<'a, Store>,
+        project: &ProjectRecord,
         receipt: &Receipt,
         args: &wire::Submit,
     ) -> Result<Value> {
@@ -205,9 +233,73 @@ impl Entry<'_> {
                 ));
             }
         }
+        let (mut store, mut files, (mut proposal, next, at)) = if args.media.is_empty() {
+            let round = self.submission_round(&store, args)?;
+            (store, Vec::new(), round)
+        } else {
+            self.submission_round(&store, args)?;
+            let worktrees = checked(store.worktrees(self.project))?;
+            // File I/O can outlast a new verdict or a change to the registered roots.
+            drop(store);
+            let roots = self.media_roots(project, &worktrees);
+            let allowed: Vec<_> = roots.iter().map(|(path, _)| path.clone()).collect();
+            let paths = self.service.platform.paths.as_ref();
+            let mut files = Vec::new();
+            let staged: Result<()> = (|| {
+                let mut remaining = media::ROUND_LIMIT;
+                for (index, item) in args.media.iter().enumerate() {
+                    let file = media::stage(paths, item, &allowed, remaining, true)
+                        .map_err(|_| invalid_media(index))?;
+                    remaining -= file.metadata["size_bytes"].as_u64().ok_or_else(internal)?;
+                    files.push(file);
+                }
+                Ok(())
+            })();
+
+            let store = self.lock();
+            let current = self.authorize(&store)?;
+            if let Some(replay) = receipt.check(&*store)? {
+                return Ok(json!(replay));
+            }
+            let round = self.submission_round(&store, args)?;
+            staged?;
+            let worktrees = checked(store.worktrees(self.project))?;
+            let current_roots = self.media_roots(&current, &worktrees);
+            for (index, file) in files.iter().enumerate() {
+                if !roots
+                    .iter()
+                    .any(|root| file.source.starts_with(&root.0) && current_roots.contains(root))
+                {
+                    return Err(invalid_media(index));
+                }
+            }
+            (store, files, round)
+        };
+        proposal["current_round"] = json!({"number":next,"submitted_at":at,"description":args.description,
+            "options":args.options,"links":args.links,"verdict":null,
+            "media":files.iter().map(|file|&file.metadata).collect::<Vec<_>>()});
+        proposal["state"] = json!("open");
+        let result = json!({"proposal":proposal});
+        proposal["expected_verdict_revision"] = json!(args.expected_verdict_revision);
+        let outcome = self.commit(
+            &mut store,
+            receipt,
+            &[Change::OwnerRound(&proposal)],
+            result,
+            "proposals",
+        );
+        drop(store);
+        let (reply, committed) = outcome?;
+        if committed {
+            files.iter_mut().for_each(media::Staged::keep);
+        }
+        Ok(reply)
+    }
+
+    fn submission_round(&self, store: &Store, args: &wire::Submit) -> Result<(Value, u32, String)> {
         let at = timestamp(now());
         let role = self.role(store)?;
-        let (mut proposal, next) = if let Some(id) = &args.proposal_id {
+        let (proposal, next) = if let Some(id) = &args.proposal_id {
             let proposal = self.proposal(store, id)?;
             if proposal["asked_by"]["role_id"] != role["role_id"] {
                 return Err(grants::denied(self.caller.seat(), self.op, "outside_scope"));
@@ -233,50 +325,38 @@ impl Entry<'_> {
                 1,
             )
         };
+        Ok((proposal, next, at))
+    }
+
+    fn media_roots(
+        &self,
+        project: &ProjectRecord,
+        worktrees: &[WorktreeRecord],
+    ) -> Vec<(PathBuf, FileId)> {
         let paths = self.service.platform.paths.as_ref();
-        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut roots = Vec::new();
         if paths
             .file_id(project.canonical_path.as_path())
             .ok()
             .as_ref()
             == Some(&project.file_id)
         {
-            roots.extend(project.canonical_path.as_path().canonicalize());
+            roots.extend(
+                project
+                    .canonical_path
+                    .as_path()
+                    .canonicalize()
+                    .map(|path| (path, project.file_id.clone())),
+            );
         }
-        for worktree in checked(store.worktrees(self.project))? {
+        for worktree in worktrees {
             if let (Some(path), Some(id)) = (&worktree.canonical_path, &worktree.file_id)
                 && paths.file_id(path.as_path()).ok().as_ref() == Some(id)
             {
-                roots.extend(path.as_path().canonicalize());
+                roots.extend(path.as_path().canonicalize().map(|path| (path, id.clone())));
             }
         }
-        let mut remaining = media::ROUND_LIMIT;
-        let mut files = Vec::new();
-        for (index, item) in args.media.iter().enumerate() {
-            let staged = media::stage(paths, item, &roots, remaining, true)
-                .map_err(|_| invalid("invalid_media", &format!("/args/media/{index}")))?;
-            remaining -= staged.metadata["size_bytes"]
-                .as_u64()
-                .ok_or_else(internal)?;
-            files.push(staged);
-        }
-        proposal["current_round"] = json!({"number":next,"submitted_at":at,"description":args.description,
-            "options":args.options,"links":args.links,"verdict":null,
-            "media":files.iter().map(|file|&file.metadata).collect::<Vec<_>>()});
-        proposal["state"] = json!("open");
-        let result = json!({"proposal":proposal});
-        proposal["expected_verdict_revision"] = json!(args.expected_verdict_revision);
-        let (reply, committed) = self.commit(
-            store,
-            receipt,
-            &[Change::OwnerRound(&proposal)],
-            result,
-            "proposals",
-        )?;
-        if committed {
-            files.iter_mut().for_each(media::Staged::keep);
-        }
-        Ok(reply)
+        roots
     }
 
     fn proposals(&self, store: &Store, args: &wire::ProposalList) -> Result<Value> {
@@ -567,6 +647,10 @@ impl Entry<'_> {
         );
         Ok((result, true))
     }
+}
+
+fn invalid_media(index: usize) -> Error<ErrorCode> {
+    invalid("invalid_media", &format!("/args/media/{index}"))
 }
 
 fn absent(caller: &Caller, op: &str, kind: &str, id: &str) -> Error<ErrorCode> {

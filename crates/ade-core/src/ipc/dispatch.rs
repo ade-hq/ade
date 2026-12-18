@@ -130,6 +130,9 @@ impl Call {
     }
 
     pub(super) fn may_wait_on_platform(&self) -> bool {
+        if let Ok(Request::ProposalSubmit(call)) = &self.decoded {
+            return !call.args.media.is_empty();
+        }
         matches!(
             self.decoded,
             Ok(Request::CoreReloadEnvironment(_)
@@ -144,6 +147,8 @@ impl Call {
                 | Request::AccountRegister(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
+                | Request::OwnerPagesImportPreview(_)
+                | Request::OwnerPagesImportConfirm(_)
                 | Request::AccountUpdate(_)
                 | Request::AccountGeneratorGet(_)
                 | Request::AccountGeneratorPreview(_)
@@ -719,17 +724,13 @@ impl Service {
                 .map(|id| receipts::request(principal, state.core.instance_id, op, id, args))
                 .transpose()?;
             let store = self.store_handle().ok_or_else(internal)?;
-            let mut store = store.lock().expect("store poisoned");
-            if self.lan.fence.pass(principal).is_err() {
-                return Err(Fault::CapabilityRevoked.into_error());
-            }
             return self
                 .trace_control_refusal(
                     principal,
                     op,
                     owner_pages::dispatch(
                         self,
-                        &mut store,
+                        &store,
                         caller,
                         principal,
                         (op, project),
