@@ -595,7 +595,8 @@ impl Manager {
             if role.client == AccountClient::ClaudeCode
                 && launch_mode != Some(false)
                 && (launch_mode == Some(true)
-                    || inherited_managed(&store.lock().expect("store poisoned"), &role)?)
+                    || (role.terminal_id.is_some()
+                        && inherited_managed(&store.lock().expect("store poisoned"), &role)?))
             {
                 managed_package::prepare(service)?;
             }
