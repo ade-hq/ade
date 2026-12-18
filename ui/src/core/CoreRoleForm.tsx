@@ -1,7 +1,8 @@
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { ClientMark } from "../clients/ClientMark";
-import { newOpId } from "../ipc/client";
+import { CoreError, newOpId } from "../ipc/client";
+import type { Args } from "../ipc/wire";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
@@ -24,6 +25,10 @@ export type RoleLaunchDefaults = {
   model?: string;
   effort?: string;
   account_id?: string;
+  resume?: Omit<
+    NonNullable<Args<"agent.start">["resume_from_session"]>,
+    "confirm_stop"
+  >;
 };
 
 export function canStartRole(client: Common_AccountClient) {
@@ -37,6 +42,7 @@ export function CoreRoleForm(props: {
   onClose: () => void;
 }) {
   const text = strings.terminal.single;
+  const live = strings.team.roster.live;
   const title = createUniqueId();
   const clientId = createUniqueId();
   const accountId = createUniqueId();
@@ -46,6 +52,8 @@ export function CoreRoleForm(props: {
   const [account, setAccount] = createSignal(props.defaults?.account_id ?? "");
   const [model, setModel] = createSignal(props.defaults?.model ?? "");
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
+  const resume = () => props.defaults?.resume;
+  const [confirmed, setConfirmed] = createSignal(false);
   const accounts = () =>
     (props.controls.accounts()?.list() ?? []).filter(
       (entry) => entry.client === client(),
@@ -53,11 +61,25 @@ export function CoreRoleForm(props: {
   const selectedAccount = () =>
     accounts().find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
-  const options = createModelOptions(props.controls.accounts, () => ({
-    client: client(),
-    project_id: props.controls.projectId(),
-    account_id: selectedAccount() || undefined,
-  }));
+  const options = createModelOptions(props.controls.accounts, () =>
+    resume()
+      ? undefined
+      : {
+          client: client(),
+          project_id: props.controls.projectId(),
+          account_id: selectedAccount() || undefined,
+        },
+  );
+  const accountLabel = () =>
+    accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
+  const adoptionError = (error: unknown) => {
+    if (!resume() || !(error instanceof CoreError)) return undefined;
+    const reason = error.payload.details.reason;
+    return typeof reason === "string" &&
+      Object.hasOwn(live.adoptionErrors, reason)
+      ? live.adoptionErrors[reason]
+      : undefined;
+  };
   // Keep the key if a start reply is lost and the owner retries this form.
   let key: string | undefined;
   let heading: HTMLHeadingElement | undefined;
@@ -66,16 +88,19 @@ export function CoreRoleForm(props: {
   return (
     <div class="core-role-form">
       <h4 id={title} tabindex="-1" ref={(element) => (heading = element)}>
-        {strings.team.roleForm.title}
+        {resume() ? live.makeRole : strings.team.roleForm.title}
       </h4>
       <RoleForm
         place="live"
         labelledBy={title}
         team={props.team}
         busy={busy()}
+        submitLabel={resume() ? live.resumeAsRole : undefined}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
+          const source = resume();
+          if (source && !confirmed()) return;
           const id = selectedAccount();
           const chosenModel = model().trim();
           const chosenEffort = effort();
@@ -85,65 +110,97 @@ export function CoreRoleForm(props: {
               project_id: props.controls.projectId(),
               role: { key, title: name },
               client: client(),
-              cwd: { kind: "project" },
-              ...(id ? { account_id: id } : {}),
-              ...(chosenModel ? { model: chosenModel } : {}),
-              ...(chosenEffort ? { effort: chosenEffort } : {}),
+              ...(source
+                ? { resume_from_session: { ...source, confirm_stop: true } }
+                : {
+                    cwd: { kind: "project" },
+                    ...(id ? { account_id: id } : {}),
+                    ...(chosenModel ? { model: chosenModel } : {}),
+                    ...(chosenEffort ? { effort: chosenEffort } : {}),
+                  }),
             },
             () => props.onClose(),
           );
         }}
       >
-        <div class="single-agent-fields">
-          <div class="single-agent-field">
-            <label for={clientId}>{text.client}</label>
-            <Dropdown
-              id={clientId}
-              label={text.client}
-              value={client()}
+        <Show when={resume()}>
+          <div class="role-field">
+            <p>
+              <ClientMark client={client()} /> {clientNames[client()]}
+              <Show when={accountLabel()}>
+                {(label) => (
+                  <>
+                    {" "}
+                    · <span translate="no">{label()}</span>
+                  </>
+                )}
+              </Show>
+            </p>
+            <p>{live.adoptionHint}</p>
+            <label class="choice">
+              <input
+                type="checkbox"
+                required
+                disabled={busy()}
+                checked={confirmed()}
+                onChange={(event) => setConfirmed(event.currentTarget.checked)}
+              />
+              <span>{live.confirmStop}</span>
+            </label>
+          </div>
+        </Show>
+        <Show when={!resume()}>
+          <div class="single-agent-fields">
+            <div class="single-agent-field">
+              <label for={clientId}>{text.client}</label>
+              <Dropdown
+                id={clientId}
+                label={text.client}
+                value={client()}
+                disabled={busy()}
+                options={clients.map((value) => ({
+                  value,
+                  label: clientNames[value],
+                  icon: () => <ClientMark client={value} />,
+                }))}
+                onChange={(value) => {
+                  setClient(value);
+                  setAccount("");
+                  setModel("");
+                  setEffort("");
+                }}
+              />
+            </div>
+            <div class="single-agent-field">
+              <label for={accountId}>{text.account}</label>
+              <Dropdown
+                id={accountId}
+                label={text.account}
+                value={selectedAccount()}
+                disabled={busy()}
+                options={[
+                  { value: "", label: text.launchOrder },
+                  ...accounts().map((entry) => ({
+                    value: entry.id,
+                    label: entry.label,
+                  })),
+                ]}
+                onChange={setAccount}
+              />
+            </div>
+            <ModelPicker
+              live={options}
+              model={model()}
+              effort={effort()}
               disabled={busy()}
-              options={clients.map((value) => ({
-                value,
-                label: clientNames[value],
-                icon: () => <ClientMark client={value} />,
-              }))}
-              onChange={(value) => {
-                setClient(value);
-                setAccount("");
-                setModel("");
+              onModel={(value) => {
+                setModel(value);
                 setEffort("");
               }}
+              onEffort={setEffort}
             />
           </div>
-          <div class="single-agent-field">
-            <label for={accountId}>{text.account}</label>
-            <Dropdown
-              id={accountId}
-              label={text.account}
-              value={selectedAccount()}
-              disabled={busy()}
-              options={[
-                { value: "", label: text.launchOrder },
-                ...accounts().map((entry) => ({
-                  value: entry.id,
-                  label: entry.label,
-                })),
-              ]}
-              onChange={setAccount}
-            />
-          </div>
-          <ModelPicker
-            live={options}
-            model={model()}
-            effort={effort()}
-            disabled={busy()}
-            onModel={(value) => {
-              setModel(value);
-              setEffort("");
-            }}
-            onEffort={setEffort}
-          />
-        </div>
+        </Show>
       </RoleForm>
       <Show when={props.controls.action.running()}>
         <Progress
@@ -152,7 +209,18 @@ export function CoreRoleForm(props: {
         />
       </Show>
       <Show when={props.controls.action.error()}>
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => (
+          <Show
+            when={adoptionError(error())}
+            fallback={<ErrorMessage error={error()} />}
+          >
+            {(message) => (
+              <p class="core-error" role="alert">
+                {message()}
+              </p>
+            )}
+          </Show>
+        )}
       </Show>
     </div>
   );

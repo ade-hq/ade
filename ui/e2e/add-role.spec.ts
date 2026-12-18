@@ -17,6 +17,7 @@ import {
 const plainId = "01a254bc-f780-7002-8002-5eed0000000a";
 const newTerminalId = "01a254bc-f780-7002-8002-5eed0000000b";
 const newRoleId = "01a254bc-f780-7003-8003-5eed0000000c";
+const conversationId = "72af47dc-b5ed-4185-a9fc-265bb51405b3";
 const model = "claude-opus-5-5";
 
 // The browser shard has no core binary. Exercise the live project UI against
@@ -133,30 +134,51 @@ function bridge(
         requests.push({ op, args });
         const existing = terminals[0]!;
         const binding = existing.agent!;
+        const resume = args.resume_from_session;
+        const sourceIndex = terminals.findIndex(
+          (terminal) => terminal.id === resume?.terminal_id,
+        );
+        const source = terminals[sourceIndex];
+        if (
+          resume &&
+          (!source ||
+            !resume.confirm_stop ||
+            resume.expect_generation !== source.generation ||
+            resume.session_id !== source.hand_session?.session_id)
+        ) {
+          break;
+        }
+        const terminalId = source?.id ?? setup.terminalId;
         const role = {
           ...setup.role,
           id: setup.roleId,
           ...args.role,
           client: args.client,
-          terminal_id: setup.terminalId,
-          model: args.model ?? null,
+          terminal_id: terminalId,
+          model: source?.hand_session?.model ?? args.model ?? null,
         };
         const terminal: Common_Terminal = {
           ...existing,
-          id: setup.terminalId,
+          id: terminalId,
           title: role.title,
           title_user: role.title,
-          position: terminals.length,
+          generation: source ? source.generation + 1 : 1,
+          position: source?.position ?? terminals.length,
           agent: {
             ...binding,
             role_id: role.id,
             client: role.client,
             model: role.model,
-            session: { ...binding.session, client: role.client, id: null },
+            session: {
+              ...binding.session,
+              client: role.client,
+              id: resume?.session_id ?? null,
+            },
           },
         };
         roles.push(role);
-        terminals.push(terminal);
+        if (source) terminals[sourceIndex] = terminal;
+        else terminals.push(terminal);
         event("terminal.updated", { terminal });
         return reply({ role, terminal });
       }
@@ -232,7 +254,11 @@ function bridge(
   });
 }
 
-async function openProject(page: Page, locale: "en" | "ru", single = false) {
+async function openProject(
+  page: Page,
+  locale: "en" | "ru",
+  { single = false, knownSession = false } = {},
+) {
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
     locale,
@@ -269,7 +295,12 @@ async function openProject(page: Page, locale: "en" | "ru", single = false) {
         title: "Claude Code",
         title_user: null,
         title_program: "Claude Code",
-        hand_session: { client: "claude_code", model, account_id: mainAccount },
+        hand_session: {
+          client: "claude_code",
+          model,
+          account_id: mainAccount,
+          ...(knownSession ? { session_id: conversationId } : {}),
+        },
       },
     ],
     roleId: newRoleId,
@@ -299,6 +330,34 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await shot(page, {
     path: info.outputPath(`${name}.png`),
     animations: "disabled",
+  });
+}
+
+async function openAgentsAt(
+  page: Page,
+  width: number,
+  language: "ru" | "en",
+  knownSession = false,
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+  await openProject(page, language, { knownSession });
+  if (width === 1024) {
+    // Keep the same two desktop rails at the layout breakpoint.
+    await page.addStyleTag({
+      content: `
+        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+        .sections { grid-row: 2; grid-column: 1; display: flex; }
+        .shell { grid-row: 2; grid-column: 2; }
+        .topbar-menu { display: none; }
+      `,
+    });
+  }
+  if (width > 390) {
+    await expect(page.locator(".workspace > .sections")).toBeVisible();
+    await expect(page.locator(".shell > .rail")).toBeVisible();
+  }
+  return page.getByRole("tabpanel", {
+    name: language === "ru" ? "Агенты" : "Agents",
   });
 }
 
@@ -343,7 +402,7 @@ test("adds a Claude role beside a Codex role from Agents", async ({ page }) => {
 test("opens the same form from a single-agent project's Terminals", async ({
   page,
 }) => {
-  await openProject(page, "en", true);
+  await openProject(page, "en", { single: true });
   const terminals = page.getByRole("tabpanel", { name: "Terminals" });
   await terminals
     .getByRole("button", { name: "Switch to team mode and add a role" })
@@ -367,26 +426,7 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
       page,
     }, info) => {
       const ru = language === "ru";
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
-      await openProject(page, language);
-      if (width === 1024) {
-        // Keep the same two desktop rails at the layout breakpoint.
-        await page.addStyleTag({
-          content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-        });
-      }
-      if (width > 390) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
-        await expect(page.locator(".shell > .rail")).toBeVisible();
-      }
-      const panel = page.getByRole("tabpanel", {
-        name: ru ? "Агенты" : "Agents",
-      });
+      const panel = await openAgentsAt(page, width, language);
       const row = panel.locator(".roster-standalone");
       await expect(
         row.getByText(ru ? "Вне роли проекта" : "Outside a project role"),
@@ -432,6 +472,67 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
             model,
             account_id: mainAccount,
           }),
+        },
+      ]);
+    });
+
+    test(`resumes an observed conversation at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const panel = await openAgentsAt(page, width, language, true);
+      const row = panel.locator(".roster-standalone");
+      const action = ru ? "Сделать ролью" : "Make a role";
+      const roleName = ru ? "Дизайнер" : "Designer";
+      await row.getByRole("button", { name: action }).click();
+      const form = panel.getByRole("form", { name: action });
+      await form
+        .getByRole("radio", { name: ru ? "Дизайн" : "Design", exact: true })
+        .check();
+      await form
+        .getByRole("textbox", { name: ru ? "Название роли" : "Role name" })
+        .fill(roleName);
+      const submit = form.getByRole("button", {
+        name: ru ? "Продолжить в роли" : "Resume as a role",
+        exact: true,
+      });
+      const confirm = form.getByRole("checkbox", {
+        name: ru
+          ? "Остановить терминал, даже если агент ещё работает"
+          : "Stop the terminal even if the agent is still working",
+      });
+      await expect(confirm).not.toBeChecked();
+      await capture(page, info, `ade-308-${width}-${language}-resume-role`);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await submit.click();
+      expect(await requests(page)).toEqual([]);
+      await confirm.check();
+      await submit.click();
+      await expect(
+        panel.getByRole("button", { name: roleName, exact: true }),
+      ).toBeVisible();
+      await expect(row).toHaveCount(0);
+      expect(await requests(page)).toEqual([
+        {
+          op: "agent.start",
+          args: {
+            project_id: teamProject.id,
+            role: {
+              key: expect.stringMatching(/^role-design-/),
+              title: roleName,
+            },
+            client: "claude_code",
+            resume_from_session: {
+              terminal_id: plainId,
+              expect_generation: terminals.find(
+                ({ id }) => id === workerTerminal,
+              )!.generation,
+              session_id: conversationId,
+              confirm_stop: true,
+            },
+          },
         },
       ]);
     });
