@@ -1260,9 +1260,24 @@ for (const width of [390, 1024, 1200, 1440]) {
       test("the shell shows where to reach the remaining tabs", async ({
         page,
       }, info) => {
-        await page.addInitScript((locale) => {
-          localStorage.setItem("ade.ui.language.v1", locale);
-        }, language);
+        await page.addInitScript(
+          ({ locale, wideTabs }) => {
+            localStorage.setItem("ade.ui.language.v1", locale);
+            if (!wideTabs) return;
+            // Simulate longer tabs so this case still overflows after reload.
+            document.addEventListener(
+              "DOMContentLoaded",
+              () => {
+                const style = document.createElement("style");
+                style.textContent =
+                  ".project-tabs > .project-tab { min-inline-size: 6.5rem; }";
+                document.head.append(style);
+              },
+              { once: true },
+            );
+          },
+          { locale: language, wideTabs: width === 1200 && language === "ru" },
+        );
         await addCoreBridge(page, coreBridge, { project, terminal, epoch, at });
         const url = `/?project=${projectId}&tab=terminals&terminal=${terminalId}`;
         await page.goto(url);
