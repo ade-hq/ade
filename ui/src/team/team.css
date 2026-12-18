@@ -2362,8 +2362,12 @@ textarea.role-input {
 
   .roster-table[data-live][data-standalone] :is(.roster-columns, .agent-row) {
     grid-template-columns:
-      2rem minmax(8rem, 1.4fr) minmax(9.5rem, 1.15fr) minmax(4rem, 0.6fr)
-      minmax(7.5rem, 0.9fr) minmax(4rem, 0.7fr) 9rem;
+      2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr) minmax(7.25rem, 0.6fr)
+      minmax(7rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+  }
+
+  .roster-table[data-live][data-standalone] .agent-row-account {
+    white-space: nowrap;
   }
 
   .roster-table[data-live] .agent-row-standalone > .agent-row-adopt {
@@ -2475,6 +2479,10 @@ textarea.role-input {
   justify-self: start;
   max-inline-size: 100%;
   padding-inline: 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   text-align: start;
 }
 

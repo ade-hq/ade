@@ -2313,6 +2313,7 @@ export const en = {
         launchUnavailable: (client: string) =>
           `Managed roles with ${client} are unavailable.`,
         enableTeam: "Switch to team mode and add a role",
+        enableTeamAdoption: "Switch to team mode and make a role",
         enableTeamHint: "Team mode lets this project keep more than one role.",
         waiting: "Waiting to start",
         accountAtLaunch: "Chosen at launch",

@@ -2319,6 +2319,7 @@ export const ru: typeof en = {
         launchUnavailable: (client: string) =>
           `Запуск роли с клиентом ${client} пока недоступен.`,
         enableTeam: "Перейти в командный режим и добавить роль",
+        enableTeamAdoption: "Перейти в командный режим и сделать ролью",
         enableTeamHint:
           "В командном режиме в проекте может быть несколько ролей.",
         waiting: "Ждёт запуска",

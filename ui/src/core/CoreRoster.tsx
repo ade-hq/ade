@@ -24,12 +24,8 @@ import { AgentRowName, agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { ErrorMessage } from "./parts";
-import {
-  adoptionReason,
-  canStartRole,
-  CoreRoleForm,
-  type RoleLaunchDefaults,
-} from "./CoreRoleForm";
+import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
+import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
   unverifiedLaunch,
@@ -442,9 +438,11 @@ function RoleTaskLine(props: { task: RoleTask }) {
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
+  adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
   adding: boolean;
+  terminalDefaults?: RoleLaunchDefaults;
   onAdd: (open: boolean) => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
@@ -452,7 +450,6 @@ export function CoreRoster(props: {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
   const { terminals, waiting, failed, count } = props.roster;
-  const live = text.roster.live;
   const standalone = createMemo(() =>
     props.controls.terminals().flatMap((terminal) => {
       if (terminal.agent || terminal.state !== "running") return [];
@@ -468,7 +465,6 @@ export function CoreRoster(props: {
           ? [{ name: role.title, state: "idle" as const }]
           : [],
       );
-  const [checking, setChecking] = createSignal(false);
   const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
   let addButton: HTMLButtonElement | undefined;
   let opener: HTMLButtonElement | undefined;
@@ -500,7 +496,7 @@ export function CoreRoster(props: {
             ref={(element) => (addButton = element)}
             type="button"
             class="roster-add ov-button"
-            disabled={props.controls.busy() || checking()}
+            disabled={props.controls.busy() || props.adoption.checking()}
             onClick={(event) => add(event.currentTarget)}
           >
             {text.roster.add}
@@ -511,7 +507,7 @@ export function CoreRoster(props: {
         <CoreRoleForm
           controls={props.controls}
           team={team()}
-          defaults={defaults()}
+          defaults={props.terminalDefaults ?? defaults()}
           onClose={close}
         />
       </Show>
@@ -575,90 +571,21 @@ export function CoreRoster(props: {
             </For>
             <For each={standalone()} keyed={({ terminal }) => terminal.id}>
               {(item) => {
-                const id = createUniqueId();
                 const nameId = createUniqueId();
                 const terminal = () => item().terminal;
                 const client = () => item().client;
                 const facts = () => terminal().hand_session;
-                const [fallback, setFallback] = createSignal<string>();
-                const handSessionKey = createMemo(() =>
-                  JSON.stringify([
-                    client(),
-                    facts()?.client,
-                    facts()?.session_id,
-                    facts()?.transcript_path,
-                  ]),
+                const adoption = props.adoption.forTerminal(
+                  terminal,
+                  client,
+                  add,
                 );
-                createEffect(handSessionKey, () => setFallback(undefined));
                 const account = () =>
                   props.controls
                     .accounts()
                     ?.list()
                     .find((item) => item.id === facts()?.account_id)?.label;
                 const clientName = () => clientNames[client()];
-                const freshAvailable = () => canStartRole(client());
-                const launchDefaults = (): RoleLaunchDefaults => ({
-                  client: client(),
-                  model: facts()?.model,
-                  effort: facts()?.effort,
-                  account_id: facts()?.account_id,
-                });
-                const makeRole = async (button: HTMLButtonElement) => {
-                  if (fallback()) {
-                    add(button, launchDefaults());
-                    return;
-                  }
-                  const { id: terminal_id, generation: expect_generation } =
-                    terminal();
-                  const checkedSession = handSessionKey();
-                  const connected = props.controls.client();
-                  if (
-                    !connected ||
-                    (client() !== "claude_code" && client() !== "codex")
-                  ) {
-                    setFallback(live.makeRoleReason);
-                    return;
-                  }
-                  if (facts() && !facts()?.account_id) {
-                    setFallback(live.adoptionErrors.adoption_account_unknown!);
-                    return;
-                  }
-                  const stillCurrent = () =>
-                    button.isConnected &&
-                    props.controls.client() === connected &&
-                    terminal().generation === expect_generation &&
-                    handSessionKey() === checkedSession;
-                  setChecking(true);
-                  try {
-                    const { adoption } = await connected.request(
-                      "terminal.list",
-                      {
-                        project_id: props.controls.projectId(),
-                        adoption: { terminal_id, expect_generation },
-                      },
-                    );
-                    if (!stillCurrent()) return;
-                    if (!adoption) {
-                      setFallback(live.makeRoleReason);
-                      return;
-                    }
-                    add(button, {
-                      client: adoption.client,
-                      account_id: adoption.account_id,
-                      resume: {
-                        terminal_id,
-                        expect_generation,
-                        session_id: adoption.session_id,
-                      },
-                    });
-                  } catch (error) {
-                    if (stillCurrent()) {
-                      setFallback(adoptionReason(error) ?? live.makeRoleReason);
-                    }
-                  } finally {
-                    setChecking(false);
-                  }
-                };
                 return (
                   <li class="roster-item roster-standalone">
                     <div class="agent-row agent-row-standalone">
@@ -703,36 +630,35 @@ export function CoreRoster(props: {
                         </span>
                       </span>
                       <div class="agent-row-adopt">
-                        <Show when={!fallback() || freshAvailable()}>
+                        <Show when={adoption.visible()}>
                           <button
                             type="button"
                             class="ov-button"
                             disabled={
                               props.adding ||
                               props.controls.busy() ||
-                              checking()
+                              props.adoption.checking()
                             }
-                            aria-describedby={fallback() ? id : undefined}
+                            aria-describedby={
+                              adoption.reason() ? adoption.id : undefined
+                            }
                             onClick={(event) =>
-                              void makeRole(event.currentTarget)
+                              void adoption.check(event.currentTarget)
                             }
                           >
-                            {fallback() ? live.startNew : live.makeRole}
+                            {adoption.label()}
                           </button>
                         </Show>
                       </div>
                     </div>
-                    <Show when={fallback()}>
+                    <Show when={adoption.reason()}>
                       {(reason) => (
                         <p
                           class="muted roster-standalone-choice"
-                          id={id}
+                          id={adoption.id}
                           role="status"
                         >
-                          {reason()}{" "}
-                          {freshAvailable()
-                            ? live.makeRoleAlternative
-                            : live.launchUnavailable(clientName())}
+                          {reason()}
                         </p>
                       )}
                     </Show>

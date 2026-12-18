@@ -117,6 +117,7 @@ function bridge(
         const args = input as Args<"terminal.list">;
         const query = args.adoption;
         if (!query) return reply({ terminals });
+        if (project.agent_mode !== "team") break;
         if (setup.windows) {
           return send({
             t: "res",
@@ -653,6 +654,69 @@ test("clears a failed adoption check when the observed hand session changes", as
   expect(await requests(page)).toEqual([]);
 });
 
+for (const single of [false, true]) {
+  test(`resumes a conversation from the terminal header in ${single ? "single" : "team"} mode`, async ({
+    page,
+  }) => {
+    await openProject(page, "en", { single, adoption: "resume" });
+    if (!single)
+      await page.getByRole("tab", { name: "Terminals", exact: true }).click();
+    const terminals = page.getByRole("tabpanel", { name: "Terminals" });
+    await terminals.getByRole("tab", { name: /Claude Code/ }).click();
+    const header = terminals.locator(".role-tab-header[data-standalone]");
+    await header
+      .getByRole("button", {
+        name: single ? "Switch to team mode and make a role" : "Make a role",
+        exact: true,
+      })
+      .click();
+    const form = page
+      .getByRole("tabpanel", { name: "Agents" })
+      .getByRole("form", {
+        name: "Make a role",
+      });
+    await form
+      .getByRole("textbox", { name: "Role name" })
+      .fill("Terminal role");
+    const expected = single
+      ? [
+          {
+            op: "settings.set",
+            args: {
+              id: "agent_mode",
+              value: "team",
+              project_id: teamProject.id,
+            },
+          },
+        ]
+      : [];
+    expect(await requests(page)).toEqual(expected);
+    await form
+      .getByRole("checkbox", {
+        name: "Stop the terminal even if the agent is still working",
+      })
+      .check();
+    await form.getByRole("button", { name: "Resume as a role" }).click();
+    await expect(
+      page.getByRole("button", { name: "Terminal role", exact: true }),
+    ).toBeVisible();
+    expect(await requests(page)).toEqual([
+      ...expected,
+      {
+        op: "agent.start",
+        args: expect.objectContaining({
+          client: "claude_code",
+          resume_from_session: expect.objectContaining({
+            terminal_id: plainId,
+            session_id: conversationId,
+            confirm_stop: true,
+          }),
+        }),
+      },
+    ]);
+  });
+}
+
 for (const width of [390, 1024, 1200, 1440, 3400]) {
   for (const language of ["ru", "en"] as const) {
     test(`shows the team mode hint on Terminals at ${width}px in ${language}`, async ({
@@ -704,6 +768,12 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         }),
       ).toBeVisible();
       const header = page.locator(".role-tab-header[data-standalone]");
+      await expect(
+        header.getByRole("button", {
+          name: ru ? "Сделать ролью" : "Make a role",
+          exact: true,
+        }),
+      ).toBeVisible();
       const close = header.getByRole("button", {
         name: ru ? "Завершить терминал" : "Close terminal",
       });
