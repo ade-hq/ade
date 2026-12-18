@@ -1,0 +1,129 @@
+.account-plan {
+  container-type: inline-size;
+  min-inline-size: 0;
+}
+
+.account-plan :is(p, h5, ol) {
+  margin: 0;
+}
+
+.account-plan-form,
+.account-plan-list,
+.account-plan-list ol,
+.account-plan-row,
+.account-plan-preview {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--space-2);
+}
+
+.account-plan-form {
+  gap: var(--space-3);
+}
+
+.account-plan-list ol {
+  list-style: none;
+  padding: 0;
+}
+
+.account-plan-row {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.account-plan-row-head,
+.account-plan-add,
+.account-plan-footer,
+.account-plan-actions,
+.account-plan-switch,
+.account-plan-percent,
+.account-plan-unlimited,
+.account-plan-usage {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.account-plan-row-head,
+.account-plan-add,
+.account-plan-footer,
+.account-plan-usage {
+  flex-wrap: wrap;
+}
+
+.account-plan-row-head strong {
+  min-inline-size: 0;
+}
+
+.account-plan-actions,
+.account-plan-menu {
+  margin-inline-start: auto;
+}
+
+.account-plan .account-plan-menu {
+  display: none;
+}
+
+.account-plan-grip {
+  cursor: grab;
+  user-select: none;
+  color: var(--muted);
+  padding: var(--space-1);
+}
+
+.account-plan-threshold {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.account-plan-value {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.account-plan-value input {
+  inline-size: 4rem;
+}
+
+.account-plan-unlimited {
+  white-space: nowrap;
+}
+
+.account-plan-add .dropdown {
+  min-inline-size: min(11rem, 100%);
+}
+
+.account-plan-preview > :not(summary) {
+  margin-block-start: var(--space-2);
+}
+
+.account-plan-status p {
+  margin-block: var(--space-1);
+}
+
+.account-plan-usage {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+@container (max-width: 35rem) {
+  .account-plan .account-plan-actions {
+    display: none;
+  }
+
+  .account-plan .account-plan-menu {
+    display: inline-flex;
+  }
+
+  .account-plan-row {
+    padding: var(--space-2);
+  }
+}
+
+@media (pointer: coarse) {
+  .account-plan-grip {
+    display: none;
+  }
+}

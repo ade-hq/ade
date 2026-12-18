@@ -43,6 +43,7 @@ import {
   createStarts,
   startHint,
 } from "../accounts/StartAccounts";
+import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
@@ -641,6 +642,10 @@ export function ProjectTerminals(props: {
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
+  const accountPlan = useRoleAccountPlan({
+    actions: props.controls.accounts,
+    terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
+  });
   // What a new tab gets per client; a client whose program is missing cannot
   // be started by its button (accounts.md 3.3).
   const starts = createStarts(
@@ -998,6 +1003,7 @@ export function ProjectTerminals(props: {
             folded={!props.sandbox}
             launchers={props.sandbox ? undefined : newBar()}
             notice={headerNotice(id)}
+            accountPlan={accountPlan}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
@@ -1439,6 +1445,7 @@ export function ProjectTerminals(props: {
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
+                  outcome={accountPlan.outcome()}
                   nudge={() => {
                     const agent = current().agent;
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;

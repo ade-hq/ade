@@ -494,6 +494,12 @@ export interface AccountActions {
   refreshModelOptions(
     args: Args<"account.model_options_refresh">,
   ): Promise<Result<"account.model_options_refresh">>;
+  planAvailable(): boolean;
+  getPlan(projectId?: string): Promise<Result<"account.plan.get">>;
+  savePlan(args: Args<"account.plan.set">): Promise<Result<"account.plan.set">>;
+  previewPlan(
+    args: Args<"account.plan.preview">,
+  ): Promise<Result<"account.plan.preview">>;
   projectRevision(projectId: string): number | undefined;
   /** The project's settings and its current shares (accounts.md 4.4). */
   getProject(projectId: string): Promise<Result<"account.project.get">>;

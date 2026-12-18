@@ -118,6 +118,9 @@ requests! {
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
+    AccountPlanGet(Call<accounts::AccountPlanGetArgs>) => "account.plan.get", "accounts", "plan_get_request";
+    AccountPlanSet(Call<accounts::AccountPlanSetArgs>) => "account.plan.set", "accounts", "plan_set_request";
+    AccountPlanPreview(Call<accounts::AccountPlanPreviewArgs>) => "account.plan.preview", "accounts", "plan_preview_request";
     AccountMove(IdempotentCall<accounts::MoveArgs>) => "account.move", "accounts", "move_request";
     AccountMoveGet(Call<accounts::MoveGetArgs>) => "account.move.get", "accounts", "move_get_request";
     AccountMovePreview(Call<accounts::MovePreviewArgs>) => "account.move.preview", "accounts", "move_preview_request";

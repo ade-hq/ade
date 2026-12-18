@@ -27,6 +27,7 @@ import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { AccountPlanEditor } from "./AccountPlanEditor";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
@@ -117,6 +118,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </button>
       </div>
       <p class="muted">{text.lead}</p>
+      <Show when={props.actions.planAvailable()}>
+        <AccountPlanEditor core={props.core} actions={props.actions} />
+      </Show>
       <Show when={canPickFolder()}>
         <AccountImport actions={props.actions} />
       </Show>
