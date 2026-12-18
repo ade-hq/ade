@@ -381,6 +381,7 @@ export function PickRuleForm(props: {
           </For>
         )}
       </Show>
+      <p class="muted">{text.accountPlan}</p>
       <p class="muted">{text.jsonOnly}</p>
     </div>
   );

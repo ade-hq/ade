@@ -262,6 +262,8 @@ export const en = {
         `Moved rule ${from} to position ${to}.`,
       row: (number: number) => `Rule ${number}`,
       editJson: "Correct the draft in the JSON view to edit these rules here.",
+      accountPlan:
+        "ADE picks accounts from the account plan in each project's settings.",
       jsonOnly:
         "Edit strength tiers, risk, weekly pace, owner limits, fallback, paused models, account rules, Claude reserve and project overrides in the JSON view.",
       untilFormat: "YYYY-MM-DD HH:mm",
