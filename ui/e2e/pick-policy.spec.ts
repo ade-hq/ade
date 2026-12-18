@@ -227,6 +227,12 @@ function bridge(setup: Setup) {
                     output_micros_per_mtok: null,
                     efforts: ["medium", "high", "xhigh"],
                   },
+                  {
+                    id: "fixture-sonnet-model",
+                    display_name: "Claude Sonnet 5.5",
+                    output_micros_per_mtok: null,
+                    efforts: ["medium", "high", "xhigh"],
+                  },
                 ]
               : [],
           efforts: ["medium", "high", "xhigh"],
@@ -485,6 +491,10 @@ for (const language of ["en", "ru"] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       const policy = shortPolicy();
       policy.kinds.standing = defaultPolicy.kinds.standing!.slice(0, 3);
+      policy.kinds.standing[2] = {
+        ...policy.kinds.standing[2]!,
+        model: "fixture-sonnet-model",
+      };
       const editor = await open(page, language, "valid", { policy });
       const standing = editor.locator('[data-pick-kind="standing"]');
       const rules = standing.getByRole("group", {
@@ -512,6 +522,22 @@ for (const language of ["en", "ru"] as const) {
       });
       await expect(effort).toBeEnabled();
       await expect(
+        rules.last().getByRole("combobox", { name: text.model }),
+      ).toHaveText("Claude Sonnet 5.5");
+      await expect(
+        rules.first().getByRole("combobox", { name: text.effort }),
+      ).toHaveText(language === "ru" ? "Очень высокое" : "Extra high");
+      await page.evaluate(() => document.fonts.ready);
+      const clippedValues = await rules
+        .getByRole("combobox")
+        .locator(".dropdown-value")
+        .evaluateAll((values) =>
+          values
+            .filter((value) => value.scrollWidth > value.clientWidth)
+            .map((value) => value.textContent),
+        );
+      expect(clippedValues).toEqual([]);
+      await expect(
         rules.first().getByRole("button", { name: text.moveUp, exact: true }),
       ).toBeDisabled();
       await expect(
@@ -528,6 +554,13 @@ for (const language of ["en", "ru"] as const) {
           );
         expect(fields[0]).toBeLessThan(fields[1]!);
         expect(fields[1]).toBeLessThan(fields[2]!);
+      } else if (width === 1024 || width === 1200) {
+        await expect(columns).toBeHidden();
+        await expect(middle.locator(".pick-rule-field label")).toHaveText([
+          text.client,
+          text.model,
+          text.effort,
+        ]);
       } else {
         await expect(columns).toBeVisible();
         await expect(columns.locator("span")).toHaveText([
@@ -609,6 +642,13 @@ for (const language of ["en", "ru"] as const) {
         third.getByRole("combobox", { name: text.model }),
       ).toHaveAccessibleDescription(text.modelError);
       await capture(page, info, `${language}-${width}-rule-error`, alert);
+      if (width === 390 || width === 1440)
+        await shot(third.locator("xpath=.."), {
+          path: info.outputPath(
+            `${info.project.name}-pick-policy-${language}-${width}-rule-error-item.png`,
+          ),
+          animations: "disabled",
+        });
       await third
         .getByRole("button", { name: text.removeRule, exact: true })
         .click();

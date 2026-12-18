@@ -15,6 +15,10 @@
   min-inline-size: 0;
 }
 
+.pick-rule-form {
+  container: pick-rules / inline-size;
+}
+
 .pick-rule-kind {
   min-inline-size: 0;
   border: 1px solid var(--border);
@@ -80,6 +84,10 @@
   margin: 0;
 }
 
+.pick-rule-field .dropdown-button:disabled .dropdown-value {
+  white-space: normal;
+}
+
 .pick-rule-actions {
   display: flex;
   justify-self: end;
@@ -118,13 +126,14 @@
   grid-column: 1 / -1;
 }
 
-@media (min-width: 60rem) {
+/* Leave room for selected values after the number, buttons and card insets. */
+@container pick-rules (min-width: 41rem) {
   .pick-rule-columns,
   .pick-rule-row {
     --pick-action-size: 2rem;
     display: grid;
     grid-template-columns:
-      3ch minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr)
+      3ch minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.1fr)
       calc(3 * var(--pick-action-size) + 2 * var(--space-1));
     align-items: center;
     gap: var(--space-2);
@@ -148,6 +157,11 @@
 
   .pick-rule-field label {
     display: none;
+  }
+
+  .pick-rule-field .dropdown-button {
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
   }
 
   .pick-rule-actions .icon-button {
