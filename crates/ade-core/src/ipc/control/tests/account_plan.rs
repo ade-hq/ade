@@ -693,7 +693,7 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     assert_account(started, &second);
     let source = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(&second, &source);
-    let peer = prove_codex(&core, &started["terminal"], &source, false).await;
+    prove_codex(&core, &started["terminal"], &source, false).await;
     wait("the exact Codex binding", || {
         let adapter = adapter(&core, &started["terminal"])?;
         (adapter["binding"]["session"]["verification"] == "verified"
@@ -703,7 +703,15 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     .await;
     reboot_policy(&mut owner, started).await;
     first.reading(&core, 20, now() + 3_600_000);
-    drop(peer);
+    // The in-memory owner connection runs outside the core's client task set.
+    tokio::time::timeout(BOUND, async {
+        owner.stream.shutdown().await?;
+        tokio::io::copy(&mut owner.stream, &mut tokio::io::sink()).await
+    })
+    .await
+    .expect("the old owner disconnects")
+    .unwrap();
+    drop(owner);
     core.restart();
     let resumed = launches.recv_timeout(BOUND).unwrap();
     assert_eq!(
@@ -718,7 +726,7 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     );
     assert_model(&resumed, "gpt-6.2-sol");
     let terminal = json!({"id":started["terminal"]["id"], "generation":2});
-    let _proof = prove_codex(&core, &terminal, &resumed, true).await;
+    prove_codex(&core, &terminal, &resumed, true).await;
     let mut owner = core.owner().await;
     wait_recovery(&mut owner, &project, started, "recovered").await;
     assert!(launches.try_recv().is_err());
@@ -937,7 +945,7 @@ fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
     checks
 }
 
-async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: bool) -> Client {
+async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: bool) {
     let host = ProcessStamp {
         pid: launch.pid,
         start: 1,
@@ -959,7 +967,7 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
         stream: client,
         id: 0,
     };
-    tokio::spawn(ipc::connection(
+    let connection = tokio::spawn(ipc::connection(
         core.service(),
         Local::new(server),
         Authentication::LocalPeer {
@@ -990,7 +998,13 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
             .then_some(())
     })
     .await;
-    peer
+    // The hook is a one-shot forwarder. Its server owns a Service reference
+    // until disconnect finishes, including any in-flight report work.
+    drop(peer);
+    tokio::time::timeout(BOUND, connection)
+        .await
+        .expect("the Codex hook disconnects")
+        .unwrap();
 }
 
 fn finished_handover(core: &Core, started: &Value) -> Option<(String, i64)> {
@@ -1047,7 +1061,7 @@ async fn reached_gate_hands_the_role_across_clients_with_saved_context() {
             .all(|arg| arg != "resume" && arg != "--resume")
     );
     let next_terminal = json!({"id":terminal["id"],"generation":2});
-    let _proof = prove_codex(&core, &next_terminal, &next, false).await;
+    prove_codex(&core, &next_terminal, &next, false).await;
     assert_eq!(
         wait("the cross-client handover", || finished_handover(
             &core, started

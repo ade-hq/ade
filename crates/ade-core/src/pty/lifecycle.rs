@@ -515,7 +515,6 @@ impl Manager {
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
-        let shared_store = Arc::clone(store);
         // homes.md 3.3: a Codex role's launch records its native process N.
         let codex_account = role
             .as_ref()
@@ -957,7 +956,6 @@ impl Manager {
             if let Some(account_id) = codex_account.clone() {
                 record_codex(
                     service,
-                    &shared_store,
                     &process,
                     &row.id,
                     account_id,
@@ -2332,26 +2330,36 @@ mod admission_tests;
 /// a projected home whose hooks ADE has not trusted yet.
 fn record_codex(
     service: &Arc<Service>,
-    store: &SharedStore,
     process: &Arc<Running>,
     terminal_id: &str,
     account_id: Option<String>,
     program: std::path::PathBuf,
 ) {
     use crate::{homes::codex_process, wire::agents::AdapterNote};
-    let service = Arc::clone(service);
-    let store = Arc::clone(store);
-    let process = Arc::clone(process);
+    let processes = service.codex_processes();
+    // Observing the host may outlast the generation. Keep the instance lock
+    // and PTY handles out of the poll so the core can finish stopping.
+    let service = Arc::downgrade(service);
     let terminal_id = terminal_id.to_owned();
     let root = process.tree.identity().pid;
+    let process = Arc::downgrade(process);
     std::thread::spawn(move || {
         let recorded = codex_process::record(
-            service.codex_processes(),
+            processes.as_ref(),
             root,
             &codex_process::shape(&program),
             &std::thread::sleep,
         );
-        let _ = process.codex_native.set(recorded);
+        let Some(process) = process.upgrade() else {
+            return;
+        };
+        let recorded = *process.codex_native.get_or_init(|| recorded);
+        let Some(service) = service.upgrade() else {
+            return;
+        };
+        if service.pty.check_stopping().is_err() {
+            return;
+        }
         let mut notes = Vec::new();
         if recorded == codex_process::Recorded::LaunchShape {
             notes.extend([AdapterNote::LaunchShape, AdapterNote::HooksPending]);
@@ -2365,6 +2373,9 @@ fn record_codex(
         if notes.is_empty() {
             return;
         }
+        let Some(store) = service.store_handle() else {
+            return;
+        };
         let mut store = store.lock().expect("store poisoned");
         if let Ok(Some(mut state)) = store.claude_generation(&terminal_id, process.generation) {
             let before = state.binding.notes.clone();
