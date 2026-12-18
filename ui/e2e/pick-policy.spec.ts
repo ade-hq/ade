@@ -1,11 +1,21 @@
 // ADE-304: render the owner editor in the browser gate. The bridge supplies
 // R5a replies because Vite preview runs without a desktop core.
+import { readFileSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import defaultPolicy from "../../crates/ade-core/src/pick/default-policy.json";
 import type { ClientFrame } from "../src/ipc/wire";
-import type { Pick_hold } from "../src/ipc/wire.generated";
+import type { Pick_hold, Pick_policy_policy } from "../src/ipc/wire.generated";
 import { accounts, singleProject, teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+
+const defaultPolicy = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/src/pick/default-policy.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as Pick_policy_policy;
 
 const labels = {
   en: {
