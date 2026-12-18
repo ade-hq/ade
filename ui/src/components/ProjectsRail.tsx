@@ -114,10 +114,14 @@ function ProjectLine(props: { project: Project }) {
           {(current) => (
             <>
               <ClientMark client={current().client} />
-              <span class="visually-hidden">
-                {`${strings.accounts.clients[current().client]} `}
-              </span>
               <span class="project-item-state">
+                <span
+                  class={{
+                    "visually-hidden": current().state !== "standalone",
+                  }}
+                >
+                  {`${strings.accounts.clients[current().client]} `}
+                </span>
                 {current().firstMessage
                   ? cardText.firstMessage
                   : cardText.agentState[current().state]}

@@ -1083,7 +1083,7 @@ export function ProjectTerminals(props: {
                 compact
               />
             </div>
-            <Show when={detectedTranscriptAvailable()}>
+            <Show when={detectedDialogueAvailable()}>
               <TerminalDialogueButton open={showDialogue} />
             </Show>
             <Show when={endedAgent()}>
