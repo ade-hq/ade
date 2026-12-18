@@ -1659,10 +1659,22 @@ test.describe("role menu during a state change", () => {
     await header.getByRole("button", { name: "Ещё действия" }).click();
     const menu = header.getByRole("group", { name: "Ещё действия" });
     const account = menu.getByRole("button", { name: "Сменить аккаунт…" });
-    // In view and disabled while it starts, saying why.
+    // In view and disabled while it starts, saying why in words a
+    // sighted touch user reads, not only to a screen reader.
     await expect(account).toBeVisible();
     await expect(account).toBeDisabled();
     await expect(account).toHaveAccessibleDescription("Агент запускается.");
+    const why = menu.getByText("Агент запускается.", { exact: true });
+    await expect(why).toBeVisible();
+    const [row, said] = await Promise.all([
+      account.boundingBox(),
+      why.boundingBox(),
+    ]);
+    if (!row || !said) throw new Error("No account row or its reason");
+    // Drawn under the row's label, not clipped to a pixel.
+    expect(said.width).toBeGreaterThan(40);
+    expect(said.height).toBeGreaterThan(8);
+    expect(said.y).toBeGreaterThanOrEqual(row.y + row.height - 1);
     await page.evaluate((next) => {
       const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
         terminal: Common_Terminal,
@@ -1670,6 +1682,7 @@ test.describe("role menu during a state change", () => {
       update(next);
     }, working);
     await expect(account).toBeEnabled();
+    await expect(why).toHaveCount(0);
     await expect(account).toHaveAccessibleDescription(
       "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
     );
