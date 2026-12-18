@@ -3,6 +3,7 @@
 // four widths in both languages for the PM's read.
 import { expect, test, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
+import { addControlCore, teamId, workerTerminal } from "./support/control-core";
 
 const words = {
   ru: {
@@ -272,3 +273,68 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// Review B16 and B17: a role's form chosen in the palette opens where its
+// «⋯» opens it and keeps the keyboard; the chosen tab does not take it back.
+test.describe("a role's forms from the palette", () => {
+  test.use({ locale: "ru-RU", viewport: { width: 1440, height: 900 } });
+
+  test("«Изменить права роли» and «Восстановление» keep the focus in their forms", async ({
+    page,
+  }) => {
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+    });
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const header = page.locator(".project-terminals .role-tab-header");
+    await expect(header).toBeVisible();
+    const palette = page.getByRole("dialog", { name: words.ru.palette });
+    const choose = async (label: string) => {
+      await page.keyboard.press("Control+K");
+      await palette.getByRole("combobox").fill(label);
+      await palette
+        .getByRole("option", { name: label, exact: true })
+        .filter({ hasText: "Разработчик 2" })
+        .first()
+        .click();
+      await expect(palette).toBeHidden();
+    };
+    /** Enough frames for any focus the palette queued to land. */
+    const frames = () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            let left = 6;
+            const tick = () =>
+              --left > 0 ? requestAnimationFrame(tick) : done();
+            requestAnimationFrame(tick);
+          }),
+      );
+
+    await choose("Изменить права роли");
+    const sets = header.getByRole("form", { name: "Изменить права роли" });
+    await expect(sets).toBeVisible();
+    await expect(sets.locator("input:checked")).toBeFocused();
+    await frames();
+    await expect(sets).toBeVisible();
+    await expect(sets.locator("input:checked")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sets).toHaveCount(0);
+
+    await choose("Восстановление");
+    const recovery = header.getByRole("form", {
+      name: "Восстановление без вас",
+    });
+    await expect(recovery).toBeVisible();
+    const first = recovery.getByRole("switch").first();
+    await expect(first).toBeFocused();
+    await frames();
+    await expect(recovery).toBeVisible();
+    await expect(first).toBeFocused();
+  });
+});

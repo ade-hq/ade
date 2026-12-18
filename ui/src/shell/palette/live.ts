@@ -21,7 +21,7 @@ import type {
 } from "../../actions/types";
 import { teamClientIcon } from "../../clients/marks";
 import { unfinished } from "../../core/handover";
-import { roleSetsOf } from "../../core/RoleControl";
+import { compactionEditable, roleSetsOf } from "../../core/RoleControl";
 import { roleStateLabel } from "../../core/RoleTabHeader";
 import { settingText, settingsRegistry } from "../../core/settings-registry";
 import {
@@ -300,21 +300,21 @@ export function createPaletteContext(deps: {
       owner: isOwner(),
     });
 
-  const openProject = (projectId: string, tab?: string) => {
+  /** Returns a call that drops the focus it moves to the chosen tab. */
+  const openProject = (projectId: string, tab?: string): (() => void) => {
     sections.open("projects");
     if (navigation.projectId() === projectId) {
-      if (tab) {
-        navigation.selectTab(projectId, tab);
-        focusWhen(() =>
-          activePage()?.querySelector<HTMLElement>(
-            '[role="tab"][aria-selected="true"]',
-          ),
-        );
-      }
-      return;
+      if (!tab) return () => {};
+      navigation.selectTab(projectId, tab);
+      return focusWhen(() =>
+        activePage()?.querySelector<HTMLElement>(
+          '[role="tab"][aria-selected="true"]',
+        ),
+      );
     }
     deps.wizard()?.dismiss();
     navigation.open(projectId, tab);
+    return () => {};
   };
 
   /** «Настройки» at `page`, as its own links open it. */
@@ -346,17 +346,20 @@ export function createPaletteContext(deps: {
     const terminalId = core
       ?.terminals(projectId)
       .find((terminal) => terminal.agent?.role_id === roleId)?.id;
-    if (project && single(project)) openProject(projectId, "overview");
-    else {
-      openProject(projectId, "terminals");
-      if (terminalId)
-        terminalsHosts.whenShown(projectId, (host) =>
-          host.showTerminal(terminalId),
-        );
-    }
+    const alone = Boolean(project && single(project));
+    const dropTabFocus = openProject(
+      projectId,
+      alone ? "overview" : "terminals",
+    );
+    if (!alone && terminalId)
+      terminalsHosts.whenShown(projectId, (host) =>
+        host.showTerminal(terminalId),
+      );
     roleHosts.whenShown(roleId, (host) => {
       // The header says why it cannot now, beside the button.
-      if (host.state(id)?.kind === "ready") host.run(id);
+      if (host.state(id)?.kind !== "ready") return;
+      // What the action opens keeps the focus, not the tab (review B16).
+      if (host.run(id)) dropTabFocus();
     });
   };
 
@@ -492,6 +495,21 @@ export function createPaletteContext(deps: {
           (set) => set !== current,
         )
       );
+    },
+    // As in «⋯»: recovery for any role with control fields, compaction
+    // where the role may change it.
+    roleForms: (roleId) => {
+      const control = source.control?.();
+      const set =
+        control?.offered === true
+          ? control.actions.role(roleId)?.set
+          : undefined;
+      return {
+        recovery: set !== undefined,
+        compaction:
+          control?.offered === true &&
+          compactionEditable(control.actions, roleId, set),
+      };
     },
     get recent() {
       return recent();

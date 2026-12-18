@@ -252,6 +252,10 @@ function fixture(options: Fixture): {
     launch: () => ({ kind: "ready" }),
     roleHeader: (roleId, id) => options.header?.(roleId, id),
     roleSet: (roleId) => roleId === "lead",
+    roleForms: (roleId) => ({
+      compaction: roleId === "lead" || roleId === "stand",
+      recovery: ["lead", "dev", "stand"].includes(roleId),
+    }),
     recent: options.recent ?? [],
     do: effects,
   };
@@ -596,6 +600,79 @@ describe("the palette's lists", () => {
     entry?.run(ctx, { kind: "role", projectId: "lotos", roleId: "lead" });
     expect(calls).toEqual(['roleAction ["lotos","lead","role.stop"]']);
   });
+
+  it("open «⋯»'s compaction and recovery forms on its rules (review B17)", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx, calls } = fixture({
+      core: true,
+      connected: true,
+      place: { projectId: "lotos", tab: "terminals", roleId: "lead" },
+    });
+    const roles = (id: "role.compaction" | "role.recovery") =>
+      actionEntry(id)
+        ?.targets(ctx)
+        .map((target) => (target.kind === "role" ? target.roleId : ""));
+    // The sandbox's stand-in has no settings of its own.
+    expect(roles("role.compaction")).toEqual(["lead"]);
+    expect(roles("role.recovery")).toEqual(["lead", "dev"]);
+    const lead = { kind: "role", projectId: "lotos", roleId: "lead" } as const;
+    for (const [id, label] of [
+      ["role.compaction", strings.control.role.compactionSettings],
+      ["role.recovery", strings.control.recovery.menu],
+    ] as const) {
+      expect(findRow(search(ctx, label), id, lead)?.state.kind).toBe("ready");
+      actionEntry(id)?.run(ctx, lead);
+    }
+    expect(calls).toEqual([
+      'roleAction ["lotos","lead","role.compaction"]',
+      'roleAction ["lotos","lead","role.recovery"]',
+    ]);
+  });
+
+  it.each(["ru", "en"] as const)(
+    "name a working agent's same-session restart as «⋯» does (review B18, %s)",
+    (lang) => {
+      setLanguage(lang);
+      flush();
+      const { ctx } = fixture({ core: true, connected: true });
+      const entry = actionEntry("role.resume")!;
+      const lead = {
+        kind: "role",
+        projectId: "lotos",
+        roleId: "lead",
+      } as const;
+      const dev = { kind: "role", projectId: "lotos", roleId: "dev" } as const;
+      // The lead and Granit's agent work; the developer has stopped.
+      const restart = strings.terminal.role.restartSession;
+      const resume = strings.actions.labels.roleResume;
+      expect(entry.paletteLabel(lead, ctx)).toBe(restart);
+      expect(entry.paletteLabel(dev, ctx)).toBe(resume);
+      // Each name is a step of its own that lists its agents.
+      const step = (query: string, label: string) =>
+        flatRows(search(ctx, query)).some(
+          (row) =>
+            row.kind === "step" && row.id === entry.id && row.label === label,
+        );
+      const listed = (label: string) =>
+        flatRows(
+          paletteGroups(ctx, "", "all", { kind: "step", id: entry.id, label }),
+        ).map((row) => (row.target?.kind === "role" ? row.target.roleId : ""));
+      expect(step(restart, restart)).toBe(true);
+      expect(listed(restart)).toEqual(["lead", "solo"]);
+      expect(step(resume, resume)).toBe(true);
+      expect(listed(resume)).toEqual(["dev"]);
+      // The restart's words find it, as the new session's do theirs.
+      for (const word of strings.actions.keywords.sameSession)
+        expect(step(word, restart)).toBe(true);
+      const placed = fixture({
+        core: true,
+        connected: true,
+        place: { projectId: "lotos", tab: "terminals", roleId: "lead" },
+      }).ctx;
+      expect(findRow(search(placed, restart), entry.id, lead)).toBeDefined();
+    },
+  );
 });
 
 describe("«Недавние»", () => {
