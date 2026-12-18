@@ -41,7 +41,22 @@ impl Account {
                 Uuid::now_v7(),
             )
             .await;
-        let account = &ok(&response)["account"];
+        Self::from_response(&response, client)
+    }
+
+    async fn create_codex(owner: &mut Client, name: &str) -> Self {
+        let response = owner
+            .mutation(
+                "account.create",
+                json!({"client":"codex","kind":"subscription","label":name,"overage":"none"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        Self::from_response(&response, AccountClient::Codex)
+    }
+
+    fn from_response(response: &Value, client: AccountClient) -> Self {
+        let account = &ok(response)["account"];
         Self {
             id: account["id"].as_str().unwrap().into(),
             home: PathBuf::from(account["home"]["canonical_path"].as_str().unwrap()),
@@ -390,17 +405,17 @@ async fn managed_start_applies_tuple_order_account_order_and_pool_order() {
 
     for (name, primary, expected) in [
         (
-            "claude_first",
+            "claude-first",
             [(&claude, None), (&first, None), (&second, None)],
             &first,
         ),
         (
-            "codex_first",
+            "codex-first",
             [(&second, None), (&first, None), (&claude, None)],
             &second,
         ),
         (
-            "account_cap",
+            "account-cap",
             [(&first, Some(0)), (&second, None), (&claude, None)],
             &second,
         ),
@@ -417,7 +432,7 @@ async fn managed_start_applies_tuple_order_account_order_and_pool_order() {
     }
 
     plan(&core, &project, &[(&first, Some(0))], &[], false);
-    let refused = start(&mut owner, &project, "capped_on_both_models").await;
+    let refused = start(&mut owner, &project, "capped-on-both-models").await;
     assert_eq!(refused["error"]["code"], "no_account", "{refused}");
     let reasons = refused["error"]["details"]["candidates"]
         .as_array()
@@ -436,7 +451,7 @@ async fn managed_start_applies_tuple_order_account_order_and_pool_order() {
     }
 
     plan(&core, &project, &[(&claude, None)], &[&first], false);
-    let response = start(&mut owner, &project, "primary_pool").await;
+    let response = start(&mut owner, &project, "primary-pool").await;
     assert_account(ok(&response), &claude);
     assert_model(&last_launch(&core), "claude-sonnet-5-5");
     assert!(launches.try_recv().is_err());
@@ -658,10 +673,8 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
     let project = core.project("team");
-    let first =
-        Account::register(&core, &mut owner, "codex_one", AccountClient::Codex, false).await;
-    let second =
-        Account::register(&core, &mut owner, "codex_two", AccountClient::Codex, false).await;
+    let first = Account::create_codex(&mut owner, "codex-one").await;
+    let second = Account::create_codex(&mut owner, "codex-two").await;
     for account in [&first, &second] {
         account.catalogue(&["gpt-6.2-sol"]);
     }
