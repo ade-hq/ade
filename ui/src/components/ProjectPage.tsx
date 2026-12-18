@@ -19,6 +19,8 @@ import {
 } from "../core/ProjectRun";
 import { editorSupported } from "../core/Editor";
 import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
+import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
+import { createRoleAdoption } from "../core/RoleAdoption";
 import { useControlActions } from "../core/ApprovalRows";
 import { ErrorMessage, createAction } from "../core/parts";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
@@ -97,6 +99,7 @@ export function ProjectPage(props: {
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   const terminals = core && createProjectTerminals(core, () => projectId);
+  const roleAdoption = terminals && createRoleAdoption(terminals);
   const roster =
     terminals &&
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
@@ -104,38 +107,48 @@ export function ProjectPage(props: {
   const modeChange = createAction(core);
   const enableTeamHint = createUniqueId();
   const [adding, setAdding] = createSignal(false);
-  const [openingFromTerminals, setOpeningFromTerminals] = createSignal(false);
+  const [terminalDefaults, setTerminalDefaults] =
+    createSignal<RoleLaunchDefaults>();
+  const [openingFromTerminals, setOpeningFromTerminals] = createSignal<{
+    defaults?: RoleLaunchDefaults;
+  }>();
   const ownerConnection = () =>
     terminals && terminals.client()?.welcome.principal.kind === "owner";
-  const openAddRole = () => {
-    if (!terminals) return;
-    const connected = terminals.client();
+  const canAddRole = () =>
+    terminals?.roleAvailable() &&
+    (!single() || controls() || ownerConnection());
+  const enableTeam = async () => {
+    if (!single()) return true;
+    const connected = terminals?.client();
     const control = controls();
-    if (!connected || (single() && !control && !ownerConnection())) return;
+    if (!connected || (!control && !ownerConnection())) return false;
+    return modeChange.run(() =>
+      control
+        ? control.setAgentMode(projectId, "team")
+        : connected.request("settings.set", {
+            id: "agent_mode",
+            value: "team",
+            project_id: projectId,
+          }),
+    );
+  };
+  const openAddRole = () => {
+    if (!terminals?.client() || !canAddRole()) return;
     terminals.action.clear();
-    setOpeningFromTerminals(true);
+    setOpeningFromTerminals({});
     if (single()) {
-      void modeChange
-        .run(() =>
-          control
-            ? control.setAgentMode(projectId, "team")
-            : connected.request("settings.set", {
-                id: "agent_mode",
-                value: "team",
-                project_id: projectId,
-              }),
-        )
-        .then((ok) => {
-          if (!ok) setOpeningFromTerminals(false);
-        });
+      void enableTeam().then((ok) => {
+        if (!ok) setOpeningFromTerminals(undefined);
+      });
     }
   };
   createEffect(
-    () => openingFromTerminals() && !single(),
+    () => !single() && openingFromTerminals(),
     (open) => {
       if (!open) return;
-      setOpeningFromTerminals(false);
+      setOpeningFromTerminals(undefined);
       if (props.active && tabs.selected() === "terminals") {
+        if (!adding()) setTerminalDefaults(open.defaults);
         setAdding(true);
         tabs.select("agents");
       }
@@ -289,13 +302,18 @@ export function ProjectPage(props: {
           onTab={(tab) => tabs.select(tab)}
           onLink={(open) => (openTeam = open)}
           agentsLive={
-            terminals && roster ? (
+            terminals && roster && roleAdoption ? (
               <CoreRoster
                 controls={terminals}
                 roster={roster}
+                adoption={roleAdoption}
                 onOpen={openTerminal}
                 adding={adding()}
-                onAdd={setAdding}
+                terminalDefaults={terminalDefaults()}
+                onAdd={(open) => {
+                  if (!open) setTerminalDefaults(undefined);
+                  setAdding(open);
+                }}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
               />
             ) : undefined
@@ -327,19 +345,67 @@ export function ProjectPage(props: {
                 controls={terminalControls()}
                 open={props.active && tabs.selected() === "terminals"}
                 sandbox={props.project.sandbox}
+                standaloneAction={(terminal, client) => {
+                  if (!roleAdoption) return;
+                  const adoption = roleAdoption.forTerminal(
+                    terminal,
+                    client,
+                    (_button, defaults) => {
+                      terminalControls().action.clear();
+                      setOpeningFromTerminals({ defaults });
+                    },
+                    enableTeam,
+                  );
+                  return (
+                    <Show when={canAddRole()}>
+                      <Show when={adoption.visible()}>
+                        <button
+                          type="button"
+                          class="terminal-adopt ov-button"
+                          disabled={
+                            adding() ||
+                            modeChange.running() ||
+                            terminalControls().busy() ||
+                            roleAdoption.checking()
+                          }
+                          aria-describedby={
+                            adoption.reason() ? adoption.id : undefined
+                          }
+                          onClick={(event) =>
+                            void adoption.check(event.currentTarget)
+                          }
+                        >
+                          {adoption.label(
+                            single()
+                              ? strings.team.roster.live.enableTeamAdoption
+                              : undefined,
+                          )}
+                        </button>
+                      </Show>
+                      <Show when={adoption.reason()}>
+                        {(reason) => (
+                          <p
+                            class="terminal-adopt-reason muted"
+                            id={adoption.id}
+                            role="status"
+                          >
+                            {reason()}
+                          </p>
+                        )}
+                      </Show>
+                    </Show>
+                  );
+                }}
                 roleEntry={() => (
-                  <Show
-                    when={
-                      terminalControls().roleAvailable() &&
-                      (!single() || controls() || ownerConnection())
-                    }
-                  >
+                  <Show when={canAddRole()}>
                     <div class="terminal-role-entry">
                       <button
                         type="button"
                         class="ov-button"
                         disabled={
-                          modeChange.running() || terminalControls().busy()
+                          modeChange.running() ||
+                          terminalControls().busy() ||
+                          roleAdoption?.checking()
                         }
                         aria-describedby={single() ? enableTeamHint : undefined}
                         onClick={openAddRole}

@@ -612,6 +612,10 @@ export function ProjectTerminals(props: {
   open: boolean;
   sandbox?: true;
   roleEntry?: () => JSX.Element;
+  standaloneAction?: (
+    terminal: () => Common_Terminal,
+    client: () => Common_AccountClient,
+  ) => JSX.Element;
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
 }) {
@@ -1068,6 +1072,9 @@ export function ProjectTerminals(props: {
                   </Show>
                 </dl>
               )}
+            </Show>
+            <Show when={current().state === "running" && detected()}>
+              {(mark) => props.standaloneAction?.(current, mark)}
             </Show>
           </div>
           <div class="role-tab-actions">

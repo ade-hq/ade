@@ -1018,6 +1018,17 @@
   font-size: var(--text-sm);
 }
 
+.terminal-adopt.ov-button {
+  white-space: normal;
+  text-align: start;
+}
+
+.terminal-adopt-reason {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
 .role-tab-title .terminal-folder,
 .terminal-standalone[title] {
   min-inline-size: 0;
