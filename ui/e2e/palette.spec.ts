@@ -2159,6 +2159,38 @@ const roleArrivals: Arrival[] = [
 
 const granit = "demo-granit";
 
+/** A message outside a task that «Недавние» keeps, from `roleId`. */
+const keptMail = (projectId: string, roleId: string | null) => ({
+  id: "mail.open",
+  target: {
+    kind: "mail",
+    projectId,
+    mailId: "01a254bc-f780-7006-8001-b22000000301",
+  },
+  at: Date.parse("2026-12-18T02:00:00.000Z"),
+  item: {
+    kind: "mail",
+    projectId,
+    id: "01a254bc-f780-7006-8001-b22000000301",
+    title: "Стенд обновлён",
+    detail: "Лид",
+    state: "note",
+    taskId: null,
+    taskKey: null,
+    roleId,
+  },
+});
+
+/** The kept message's own view, then its way on named `button`. */
+async function followMail(palette: Locator, page: Page, button: string) {
+  await palette.getByRole("combobox").fill("Стенд обновлён");
+  await pick(palette, "Стенд обновлён");
+  const view = page.locator("dialog.found-mail");
+  await expect(view).toBeVisible();
+  await view.getByRole("button", { name: button, exact: true }).click();
+  await expect(view).toBeHidden();
+}
+
 const taskArrivals: Arrival[] = [
   {
     name: "a found task (review B36)",
@@ -2221,6 +2253,33 @@ const taskArrivals: Arrival[] = [
     to: { project: granit, tab: "tasks" },
     focus: '[data-message="granit-m3"]',
   },
+  {
+    // A message outside a task shows on its own; its agent's row on
+    // «Агенты» takes the focus (review B40).
+    name: "«Открыть агента» from a found message outside a task (review B40)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "overview",
+    agents: "hold",
+    kept: [keptMail(fixture.reverie, "01a254bc-f780-7003-8001-b22000000202")],
+    choose: (palette, page) => followMail(palette, page, "Открыть агента"),
+    to: { project: fixture.reverie, tab: "agents" },
+    focus: '[data-role-key="lead"] .agent-row-actions button',
+  },
+  {
+    // Its project opens as it was left, as a plain opening does (review
+    // B40).
+    name: "«Открыть проект» from a found message outside a task (ordinary)",
+    core: "run",
+    project: fixture.atlas,
+    tab: "overview",
+    kept: [keptMail(fixture.atlas, null)],
+    before: atlasLeftScrolled,
+    choose: (palette, page) => followMail(palette, page, "Открыть проект"),
+    to: { project: fixture.atlas, tab: "overview" },
+    focus: "#project-title",
+    ordinary: true,
+  },
 ];
 
 // Reviews B30 to B40, ADE-281: every palette action that takes the owner to
@@ -2239,6 +2298,16 @@ for (const width of [390, 800]) {
     for (const row of [...terminalArrivals, ...roleArrivals, ...taskArrivals])
       test(row.name, async ({ page }) => {
         const at = "2026-12-18T02:00:00.000Z";
+        // What «Недавние» keeps: found tasks and messages.
+        if (row.kept)
+          await page.addInitScript(
+            (kept) =>
+              localStorage.setItem(
+                "ade.ui.palette.recent.v1",
+                JSON.stringify(kept),
+              ),
+            row.kept,
+          );
         if (row.core === "run") {
           const reverie = runProject(fixture.reverie, "reverie", "Reverie", at);
           const atlas = runProject(fixture.atlas, "atlas", "Atlas", at);
@@ -2260,16 +2329,7 @@ for (const width of [390, 800]) {
             created: openedShell(reverie, at),
             ...(team ? { roles: team.roles, agentStarts: row.agents } : {}),
           });
-        } else if (row.core === "demo") {
-          await page.addInitScript(
-            (kept) =>
-              localStorage.setItem(
-                "ade.ui.palette.recent.v1",
-                JSON.stringify(kept),
-              ),
-            row.kept ?? [],
-          );
-        } else {
+        } else if (row.core === "control") {
           await addControlCore(page, {
             available: true,
             approvals: [],
