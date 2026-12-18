@@ -926,11 +926,18 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
         pid: launch.pid,
         start: 1,
     };
-    assert!(
+    // The fake process can announce its launch before the core installs the
+    // running generation. The hook's parent is observed after that boundary.
+    let id = terminal["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    wait("the running Codex generation", || {
+        terminal_generation(core, terminal, generation)?;
         core.service()
             .pty
-            .test_set_prompt_codex_host(terminal["id"].as_str().unwrap(), Recorded::Native(host),)
-    );
+            .test_set_prompt_codex_host(id, Recorded::Native(host))
+            .then_some(())
+    })
+    .await;
     let (client, server) = tokio::io::duplex(65_536);
     let mut peer = Client {
         stream: client,
@@ -959,6 +966,13 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
         "truncated":false, "payload_bytes":payload.to_string().len(),
         "host":{"pid":host.pid,"start":host.start},
     }}))
+    .await;
+    wait("the authenticated Codex session report", || {
+        let state = adapter(core, terminal)?;
+        (state["binding"]["session"]["verification"] == "verified"
+            && state["binding"]["session"]["id"] == launch.session)
+            .then_some(())
+    })
     .await;
     peer
 }
