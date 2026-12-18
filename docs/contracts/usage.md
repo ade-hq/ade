@@ -1252,9 +1252,11 @@ balance would round to zero. Unlimited credits show «без лимита» /
 earliest dated reset grant the vendor reported. Grant expiry, reset grant
 expiry and observation time use the local date and time, with the year
 shown when it differs from the current local year. API amounts belong to
-the same recorded grant. Show grant figures once on the row and their
-update time in the expanded detail. Quota resets and project caps do not
-supply grant amounts or dates.
+the same recorded grant. Show grant figures once on the row. API accounts
+open for project budgets or reported windows, with the grant's update time
+in the detail. A row without detail shows the update time in the row. The
+phone and desktop lists use the same client groups outside a project
+scope. Quota resets and project caps do not supply grant amounts or dates.
 
 Two successive zero-use, unreached observations with explicit moving resets
 do not break an otherwise continuous history (2.3.1). A reset that goes

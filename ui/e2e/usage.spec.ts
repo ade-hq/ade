@@ -22,6 +22,7 @@ import type {
   Common_usage_models_result,
   Common_usage_spend_result,
   Common_UsageLimitWindow,
+  Common_UsageLimitsProject,
   Common_UsageNoneWhy,
 } from "../src/ipc/wire.generated";
 
@@ -1026,6 +1027,10 @@ type Bridge = {
   /** The operation whose next request is refused. */
   failing: string | null;
   emit: (topic: string, name: string, data: object) => void;
+  limitsProjects: (
+    accountIds: string[],
+    projects: Common_UsageLimitsProject[],
+  ) => void;
   qwenReading: (
     reading: Common_usage_limits_result["accounts"][number]["reading"],
     why?: Common_usage_limits_result["accounts"][number]["qwen_console_why"],
@@ -1111,6 +1116,17 @@ function coreBridge(setup: Setup) {
       ev += 1;
       for (const [sub, topics] of subscriptions)
         if (topics.includes(topic)) send({ t: "evt", sub, ev, name, data });
+    },
+    limitsProjects(accountIds, projects) {
+      for (const row of setup.limits.accounts) {
+        if (accountIds.includes(row.account_id)) row.projects = projects;
+      }
+      const hour = `${setup.limits.as_of.slice(0, 13)}:00:00.000Z`;
+      bridge.emit("usage", "usage.changed", {
+        first_hour: hour,
+        last_hour: hour,
+        account_ids: accountIds,
+      });
     },
     qwenReading(reading, why) {
       const row = setup.limits.accounts.find(
@@ -2615,6 +2631,29 @@ async function openParity(
   });
 }
 
+async function addParityBudgets(page: Page, accountIds: string[]) {
+  const projects: Common_UsageLimitsProject[] = [
+    {
+      project_id: projectId,
+      name: project.name,
+      relations: ["saved"],
+      spend_cap: { amount_minor: 2500, currency: "USD", period: "week" },
+    },
+  ];
+  await page.evaluate(
+    ({ accountIds, projects }) => {
+      const { ADE_BRIDGE } = window as unknown as { ADE_BRIDGE: Bridge };
+      ADE_BRIDGE.limitsProjects(accountIds, projects);
+    },
+    { accountIds, projects },
+  );
+  for (const id of accountIds) {
+    await expect(
+      opener(page.locator(`[data-account="${id}"]`)),
+    ).toHaveAttribute("aria-expanded", "false");
+  }
+}
+
 for (const viewport of forecastSizes) {
   test.describe(`Limits provider observations at ${String(viewport.width)}px`, () => {
     test.use({ viewport, timezoneId: "UTC" });
@@ -2666,6 +2705,12 @@ for (const viewport of forecastSizes) {
         );
         await expect(observation(api, labels.pace)).toHaveText(money(8.66));
         await expect(api.locator(".usage-observation")).toHaveCount(4);
+        await expect(api).toContainText(`${labels.updated} 13:24`);
+        for (const staticRow of [api, unknownApi]) {
+          await expect(staticRow.getByRole("button")).toHaveCount(0);
+          await opener(staticRow).click();
+          await expect(page.locator(".usage-account-detail")).toHaveCount(0);
+        }
         await expect(observation(unknownApi, labels.budget)).toHaveText(
           labels.noData,
         );
@@ -2677,6 +2722,20 @@ for (const viewport of forecastSizes) {
         await expect(signedOut.locator(".usage-observations")).toHaveCount(0);
 
         if (viewport.width === 390) {
+          const list = page.locator(".usage-list");
+          await expect(list.locator("h3.usage-group-line")).toHaveText([
+            "Claude Code",
+            "Codex",
+          ]);
+          const groups = list.getByRole("list");
+          await expect(groups.nth(0).locator("[data-account]")).toHaveCount(3);
+          await expect(
+            groups.nth(0).locator(`[data-account="${parityApiId}"]`),
+          ).toHaveCount(1);
+          await expect(groups.nth(1).locator("[data-account]")).toHaveCount(2);
+          await expect(
+            groups.nth(1).locator(`[data-account="${codexId}"]`),
+          ).toHaveCount(1);
           const status = signedOut.locator(".usage-limit-text");
           await expect(status).toHaveCSS("white-space", "normal");
           await expect(status).toHaveCSS("text-overflow", "clip");
@@ -2723,7 +2782,11 @@ for (const viewport of forecastSizes) {
         await opener(codex).click();
         await expect(detail.locator(".usage-observations")).toHaveCount(0);
         await captureAt(detail, info, `parity-${locale}-codex`);
+        await addParityBudgets(page, [parityApiId, unknownApiId]);
         await opener(api).click();
+        await expect(detail.locator("[data-spend-cap]")).toContainText(
+          money(25),
+        );
         await expect(detail).toContainText(`${labels.updated} 13:24`);
         await expect(
           detail.locator(".usage-observations, .usage-budget"),
@@ -2734,6 +2797,9 @@ for (const viewport of forecastSizes) {
         );
         await captureAt(detail, info, `parity-${locale}-api`);
         await opener(unknownApi).click();
+        await expect(detail.locator("[data-spend-cap]")).toContainText(
+          money(25),
+        );
         await expect(detail).not.toContainText(labels.noData);
         await expect(detail).not.toContainText(labels.updated);
         await expect(detail.getByRole("button")).toHaveCount(0);
@@ -2779,6 +2845,10 @@ for (const viewport of forecastSizes) {
           await expect(observation(api, labels.grantExpiry)).toHaveText(
             /2027.*00:00/u,
           );
+          await expect(api).toContainText(
+            new RegExp(`${labels.updated} .*2025.*13:24`, "u"),
+          );
+          await addParityBudgets(page, [parityApiId]);
           await opener(api).click();
           await expect(page.locator(".usage-account-detail")).toContainText(
             new RegExp(`${labels.updated} .*2025.*13:24`, "u"),
