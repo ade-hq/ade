@@ -350,12 +350,21 @@ export function createPaletteContext(deps: {
       owner: isOwner(),
     });
 
-  /** Returns a call that drops the focus it moves to the chosen tab. */
-  const openProject = (projectId: string, tab?: string): (() => void) => {
+  /**
+   * Returns a call that drops the focus it moves to the chosen tab. The tab
+   * already on screen takes no focus, and with `focusTab` false none does,
+   * so the page stays where the owner scrolled it (review B30, ADE-307).
+   */
+  const openProject = (
+    projectId: string,
+    tab?: string,
+    focusTab = true,
+  ): (() => void) => {
     sections.open("projects");
     if (navigation.projectId() === projectId) {
-      if (!tab) return () => {};
+      if (!tab || navigation.tab(projectId) === tab) return () => {};
       navigation.selectTab(projectId, tab);
+      if (!focusTab) return () => {};
       return focusWhen(() =>
         activePage()?.querySelector<HTMLElement>(
           '[role="tab"][aria-selected="true"]',
@@ -417,7 +426,9 @@ export function createPaletteContext(deps: {
     projectId: string,
     then: (host: NonNullable<ReturnType<typeof terminalsHosts.get>>) => void,
   ) => {
-    openProject(projectId, "terminals");
+    // What the operation opens takes the focus, its heading without a
+    // scroll; the tab takes none (reviews B16, B30).
+    openProject(projectId, "terminals", false);
     terminalsHosts.whenShown(projectId, then);
   };
 
