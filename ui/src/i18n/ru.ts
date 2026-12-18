@@ -3049,6 +3049,7 @@ export const ru: typeof en = {
       noAgent: "агент не запущен",
       firstMessage: "ждёт первого сообщения",
       agentState: {
+        standalone: "вне роли",
         starting: "запускается",
         running: "работает",
         waiting_input: "ждёт вас",

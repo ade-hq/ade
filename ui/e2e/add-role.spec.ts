@@ -1,6 +1,9 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { Args } from "../src/ipc/wire";
-import type { Common_Terminal } from "../src/ipc/wire.generated";
+import type {
+  Common_dialogue_read_result,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -26,7 +29,7 @@ function bridge(
   setup: FixtureBuild & {
     project: typeof teamProject;
     terminals: Common_Terminal[];
-    role: (typeof roles)[number];
+    role?: (typeof roles)[number];
     roleId: string;
     terminalId: string;
     accounts: typeof accounts;
@@ -38,7 +41,7 @@ function bridge(
   },
 ) {
   const { project, terminals, accounts, epoch, at } = setup;
-  const roles = [setup.role];
+  const roles = setup.role ? [setup.role] : [];
   const core = {
     version: "0.1.0",
     instance_id: epoch,
@@ -79,6 +82,8 @@ function bridge(
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let ev = 1;
+  let stream = 0;
+  let exchanged = false;
   const send = (frame: object) => {
     const payload = encoder.encode(JSON.stringify(frame));
     const message = new Uint8Array(payload.length + 1);
@@ -138,6 +143,89 @@ function bridge(
             : {}),
         });
       }
+      case "terminal.attach": {
+        const args = input as Args<"terminal.attach">;
+        const terminal = terminals.find(({ id }) => id === args.terminal_id);
+        if (!terminal?.hand_session) break;
+        const bytes = encoder.encode("$ claude\r\n");
+        reply({
+          stream: ++stream,
+          mode: args.mode ?? "control",
+          mode_used: "snapshot",
+          generation: terminal.generation,
+          state: terminal.state,
+          size: terminal.size,
+          output_epoch: epoch,
+          seq_head: bytes.length,
+        });
+        send({
+          t: "evt",
+          stream,
+          name: "stream.snapshot",
+          data: {
+            snap: 1,
+            seq: bytes.length,
+            generation: terminal.generation,
+            ...terminal.size,
+            encoding: "vt-replay-1",
+            bytes: bytes.length,
+          },
+        });
+        const message = new Uint8Array(17 + bytes.length);
+        message[0] = 1;
+        const header = new DataView(message.buffer, 1);
+        header.setUint8(0, 2);
+        header.setUint8(1, 1);
+        header.setUint32(4, stream);
+        header.setBigUint64(8, BigInt(bytes.length));
+        message.set(bytes, 17);
+        channel?.({ index: index++, message });
+        return;
+      }
+      case "terminal.resize": {
+        const { cols, rows } = input as Args<"terminal.resize">;
+        return reply({ size: { cols, rows } });
+      }
+      case "terminal.detach":
+        return reply({ stream: (input as Args<"terminal.detach">).stream });
+      case "dialogue.read": {
+        const args = input as Args<"dialogue.read">;
+        const terminal = terminals.find(({ id }) => id === args.terminal_id);
+        const client = terminal?.hand_session?.client;
+        if (!terminal || !client) break;
+        const result: Common_dialogue_read_result = exchanged
+          ? {
+              state: "available",
+              client,
+              session_id: "fixture-standalone",
+              generation: terminal.generation,
+              items: [
+                {
+                  kind: "message",
+                  offset: 0,
+                  n: 0,
+                  role: "user",
+                  text: "Can you hear me?",
+                  truncated: false,
+                },
+                {
+                  kind: "message",
+                  offset: 40,
+                  n: 0,
+                  role: "assistant",
+                  text: "Yes, I'm here.",
+                  truncated: false,
+                },
+              ],
+              start: 0,
+              end: 80,
+              size: 80,
+              older: false,
+              more: false,
+            }
+          : { state: "unavailable", client, reason: "file_missing" };
+        return reply(result);
+      }
       case "role.list":
         return reply({ roles });
       case "worktree.list":
@@ -162,7 +250,7 @@ function bridge(
       }
       case "agent.start": {
         const args = input as Args<"agent.start">;
-        if (project.agent_mode !== "team") break;
+        if (project.agent_mode !== "team" || !setup.role) break;
         requests.push({ op, args });
         const existing = terminals[0]!;
         const binding = existing.agent!;
@@ -235,6 +323,16 @@ function bridge(
   Object.assign(window, {
     isTauri: true,
     ADE_ADD_ROLE_REQUESTS: requests,
+    ADE_ADD_ROLE_EXCHANGE() {
+      const terminal = terminals.find((item) => item.hand_session?.client);
+      if (!terminal) return;
+      exchanged = true;
+      event("terminal.dialogue_updated", {
+        terminal_id: terminal.id,
+        generation: terminal.generation,
+        size: 80,
+      });
+    },
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = callbacks.size + 1;
@@ -294,6 +392,7 @@ async function openProject(
     adoption?: "resume" | "fresh";
     accountKnown?: boolean;
     windows?: boolean;
+    standaloneOnly?: boolean;
   } = {},
 ) {
   const {
@@ -301,6 +400,7 @@ async function openProject(
     adoption,
     accountKnown = true,
     windows = false,
+    standaloneOnly = false,
   } = options;
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -325,9 +425,11 @@ async function openProject(
       name: "ADE",
       agent_mode: single ? "single" : "team",
     },
-    role: { ...role, title: codex.title, client: "codex", session: null },
+    role: standaloneOnly
+      ? undefined
+      : { ...role, title: codex.title, client: "codex", session: null },
     terminals: [
-      codex,
+      ...(standaloneOnly ? [] : [codex]),
       {
         ...first,
         id: plainId,
@@ -365,7 +467,7 @@ async function openProject(
           : undefined,
   });
   await page.goto(
-    `/?project=${teamProject.id}&tab=${single ? "terminals" : "agents"}`,
+    `/?project=${teamProject.id}&tab=${single || standaloneOnly ? "terminals" : "agents"}`,
   );
 }
 
@@ -387,14 +489,7 @@ async function capture(page: Page, info: TestInfo, name: string) {
   });
 }
 
-async function openAgentsAt(
-  page: Page,
-  width: number,
-  language: "ru" | "en",
-  adoption?: "resume" | "fresh",
-) {
-  await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
-  await openProject(page, language, { adoption });
+async function showDesktopRails(page: Page, width: number) {
   if (width === 1024) {
     // Keep the same two desktop rails at the layout breakpoint.
     await page.addStyleTag({
@@ -410,6 +505,17 @@ async function openAgentsAt(
     await expect(page.locator(".workspace > .sections")).toBeVisible();
     await expect(page.locator(".shell > .rail")).toBeVisible();
   }
+}
+
+async function openAgentsAt(
+  page: Page,
+  width: number,
+  language: "ru" | "en",
+  adoption?: "resume" | "fresh",
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+  await openProject(page, language, { adoption });
+  await showDesktopRails(page, width);
   return page.getByRole("tabpanel", {
     name: language === "ru" ? "Агенты" : "Agents",
   });
@@ -500,6 +606,56 @@ test("explains why Windows offers a fresh role", async ({ page }) => {
 
 for (const width of [390, 1024, 1200, 1440, 3400]) {
   for (const language of ["ru", "en"] as const) {
+    test(`keeps the standalone terminal header steady at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await openProject(page, language, { standaloneOnly: true });
+      await showDesktopRails(page, width);
+      const cardAgent = page.locator(".project-item .project-item-state");
+      const agentLabel = ru
+        ? "Claude Code вне роли"
+        : "Claude Code outside a role";
+      if (width > 390) {
+        await expect(cardAgent).toHaveText(agentLabel);
+        await expect(cardAgent).toBeVisible();
+      }
+
+      const header = page.locator(".role-tab-header[data-standalone]");
+      const close = header.getByRole("button", {
+        name: ru ? "Завершить терминал" : "Close terminal",
+      });
+      await header
+        .getByRole("button", { name: ru ? "Диалог" : "Dialogue", exact: true })
+        .click();
+      const pane = page.locator(".role-view-dialogue:visible");
+      await expect(pane).toContainText(
+        ru ? "Записи сессии пока нет." : "There is no session record yet.",
+      );
+      await capture(page, info, "standalone-empty-dialogue");
+      const before = await close.boundingBox();
+      expect(before).not.toBeNull();
+
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_ADD_ROLE_EXCHANGE: () => void }
+        ).ADE_ADD_ROLE_EXCHANGE(),
+      );
+      await expect(pane.getByRole("log")).toContainText("Yes, I'm here.");
+      expect((await close.boundingBox())?.x).toBe(before?.x);
+      await capture(page, info, "standalone-first-exchange");
+
+      if (width === 390) {
+        await page
+          .getByRole("button", { name: ru ? "Все проекты" : "All projects" })
+          .click();
+        await expect(cardAgent).toHaveText(agentLabel);
+        await expect(cardAgent).toBeVisible();
+        await capture(page, info, "standalone-project-card");
+      }
+    });
+
     test(`offers a fresh role for an observed agent at ${width}px in ${language}`, async ({
       page,
     }, info) => {

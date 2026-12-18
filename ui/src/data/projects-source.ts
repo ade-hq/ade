@@ -48,7 +48,7 @@ export interface ProjectSummary {
 /** The agent a project card names: its client and what it is doing. */
 export interface ProjectAgent {
   client: Common_AccountClient;
-  state: Common_AdapterState;
+  state: Common_AdapterState | "standalone";
   /** Running, with its session linked only after the first message (ADE-266). */
   firstMessage?: true;
 }
@@ -100,20 +100,31 @@ export interface Project {
 }
 
 /**
- * The agent a card names, from the project's terminals: the first in tab
- * order that has not ended, else the first; null with no agent at all.
+ * The card names an active role, a live standalone agent, or a stopped role,
+ * in that order. Within each group the first tab comes first.
  */
 export function leadingAgent(
   terminals: readonly Common_Terminal[],
 ): ProjectAgent | null {
-  const agents = terminals
-    .filter((terminal) => terminal.agent && terminal.state !== "closed")
-    .sort((a, b) => a.position - b.position);
-  const chosen =
-    agents.find(
+  const ordered = [...terminals].sort((a, b) => a.position - b.position);
+  const roles = ordered.filter(
+    (terminal) => terminal.agent && terminal.state !== "closed",
+  );
+  const activeRole = roles.find(
+    (terminal) =>
+      (terminal.state === "starting" || terminal.state === "running") &&
+      terminal.agent?.state !== "ended",
+  );
+  if (!activeRole) {
+    const client = ordered.find(
       (terminal) =>
-        terminal.state !== "lost" && terminal.agent?.state !== "ended",
-    ) ?? agents[0];
+        terminal.state === "running" &&
+        !terminal.agent &&
+        terminal.hand_session?.client,
+    )?.hand_session?.client;
+    if (client) return { client, state: "standalone" };
+  }
+  const chosen = activeRole ?? roles[0];
   const agent = chosen?.agent;
   if (!chosen || !agent) return null;
   return {

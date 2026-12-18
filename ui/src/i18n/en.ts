@@ -3035,6 +3035,7 @@ export const en = {
       noAgent: "no agent running",
       firstMessage: "waiting for the first message",
       agentState: {
+        standalone: "outside a role",
         starting: "starting",
         running: "working",
         waiting_input: "waiting for you",
