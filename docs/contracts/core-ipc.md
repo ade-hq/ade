@@ -1970,3 +1970,9 @@ names and row indexes, and a stable reason such as `unknown_field`, `required_fi
 keeps pending session IDs, selected clients and accounts, languages, and ordered read paths
 in its private store. The local owner preview displays the pending session ID. Native role
 and event frames have no pending session or role read paths. The receipt contains counts only.
+
+## 23. Project owner pages (ADE-309)
+
+The planned [owner pages contract](owner-pages.md) adds project proposals with owner verdicts,
+the decision log and a status view fed by existing role and terminal state. It defines the
+`owner_pages` feature, its grants and event topic, and the one-time desktop import.
