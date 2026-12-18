@@ -685,7 +685,7 @@ Recovery. After a core crash or a reboot every role tab is `lost` (core-ipc 1.6)
 | R4 | `--no-daemon` disappears or changes meaning. | Stopping a Codex tab may no longer stop the turn; S2-5 has a fixture that stops a tab mid-turn and checks that no Codex process of that generation remains. |
 | R5 | ADE-14's account record changes after this contract. | This contract uses `AccountClient`, `AccountBinding`, `AccountKind`, `role_accounts` and an account id as `docs/contracts/accounts.md` defines them; S2-1 rechecks them against main when it starts. |
 | R6 | Claude Code sends no `idle_prompt` at the limit prompt, or sends it in a case where a wait still runs. | The first: moves stay unavailable in the first S10 cards. The second would contradict the documented "doesn't send `idle_prompt` while it waits"; S2-2's recordings check both before moves are enabled. |
-| R7 | An agent launched outside ADE with the same CLI home and working directory can own the newest transcript. | The adoption form warns about this because the core cannot attribute that transcript to the external process. |
+| R7 | An agent launched outside adehq with the same account (CLI home) and working directory can own the newest transcript. | The core cannot attribute that transcript to the external process, and the adoption form does not name the transcript it will resume. The risk is accepted as unlikely because it requires the external agent to share both the account and folder and write the newest transcript. |
 
 ## 11. S2 task list after this contract
 

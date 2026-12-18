@@ -411,9 +411,22 @@
   min-block-size: var(--touch-target);
 }
 
-.terminal-role-entry.ov-button {
+.terminal-role-entry {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.terminal-role-entry > .ov-button {
   white-space: normal;
   text-align: start;
+}
+
+.terminal-role-entry > p {
+  margin: 0;
+  max-inline-size: 36ch;
+  font-size: var(--text-xs);
 }
 
 /* The terminals as chips, as the project's tabs (ADE-206). */
