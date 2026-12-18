@@ -688,8 +688,8 @@ function TaskBody(props: {
  * A task the team does not hold. A search finds tasks older than the board's
  * window, so its row is read by key before the view says it is gone
  * (review B19). Only the core's answer that it has no such task says so; a
- * read the connection drops goes on over the next one, and a read the core
- * refused can be asked again (review B21).
+ * read the connection drops goes on over the next one, and a read refused on
+ * a live connection can be asked again (review B21).
  */
 function TaskLookup(props: {
   session: TeamSession;

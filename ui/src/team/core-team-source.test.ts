@@ -710,6 +710,34 @@ describe("the core-backed team source", () => {
     ]);
   });
 
+  test("a by-key read the client refuses on a live connection can be asked again (review B21)", async () => {
+    const core = new FakeCore();
+    core.tasks = [summary("t1", "ALPHA-1")];
+    core.details.set("t9", detail(summary("t9", "ALPHA-9")));
+    const { link, changes } = await follow(core);
+
+    // Reads of other projects' teams fill the client's in-flight limit.
+    core.holding.add("task.get");
+    const queued = Array.from(
+      { length: welcome.limits.max_inflight },
+      (_, index) => link.find(`BETA-${String(index + 1)}`).catch(() => false),
+    );
+    await tick();
+    expect(core.held).toHaveLength(welcome.limits.max_inflight);
+    // The client refuses the next one itself and stays open: a failed
+    // read, not a wait for a connection that is not coming.
+    await expect(link.find("ALPHA-9")).rejects.toThrow(
+      "Core request limit reached",
+    );
+
+    // Once the queue drains, the same client reads it.
+    core.holding.delete("task.get");
+    core.answerHeld("task.get");
+    await Promise.all(queued);
+    expect(await link.find("ALPHA-9")).toBe(true);
+    expect(last(changes, "ALPHA-9")?.title).toBe("ALPHA-9");
+  });
+
   test("only the core's not_found makes a found task missing (review B21)", async () => {
     const core = new FakeCore();
     core.tasks = [summary("t1", "ALPHA-1")];

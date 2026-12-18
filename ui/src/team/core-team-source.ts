@@ -59,6 +59,13 @@ export function offersTasks(client: CoreClient): boolean {
   return client.welcome.features.includes(TASKS_FEATURE);
 }
 
+/** Whether the connection of `client` has ended. */
+function closed(client: CoreClient): boolean {
+  let ended = false;
+  client.onClose(() => (ended = true))();
+  return ended;
+}
+
 const noModels: Record<ClientId, string[]> = {
   claude: [],
   codex: [],
@@ -915,6 +922,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
                 return false;
               throw error;
             }
+            // A refusal of the client's own on a connection still open, as
+            // at its in-flight limit: the view offers the read again.
+            if (!closed(client)) throw error;
             // The connection dropped: read it again on the next one.
             client = await clientAfter(client);
           }
