@@ -1979,4 +1979,4 @@ the decision log and a status view fed by existing role and terminal state. It d
 
 The proposal round holds ADE-stored media with authenticated byte reads. Decision entries
 keep replacement and withdrawal history, including imported legacy IDs. Verdicts write
-a message through the role mailbox in the same commit as the answer.
+a message through the role mailbox in the same commit as the answer or revision.

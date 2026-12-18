@@ -116,6 +116,7 @@
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
           "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
           "round": 1,
+          "expected_verdict_revision": 0,
           "option_id": "approve",
           "words": "Use it for the next release."
         },
@@ -177,6 +178,7 @@
                 }
               ],
               "verdict": {
+                "revision": 1,
                 "option_id": "approve",
                 "words": "Use it for the next release.",
                 "at": "2026-12-14T09:30:00.000Z",
@@ -261,6 +263,7 @@
                   }
                 ],
                 "verdict": {
+                  "revision": 1,
                   "option_id": "approve",
                   "words": "Use it for the next release.",
                   "at": "2026-12-14T09:30:00.000Z",
@@ -347,6 +350,7 @@
                 }
               ],
               "verdict": {
+                "revision": 1,
                 "option_id": "approve",
                 "words": "Use it for the next release.",
                 "at": "2026-12-14T09:30:00.000Z",
@@ -392,6 +396,7 @@
               }
             ],
             "verdict": {
+              "revision": 1,
               "option_id": "approve",
               "words": "Use it for the next release.",
               "at": "2026-12-14T09:30:00.000Z",
@@ -401,7 +406,21 @@
                 "device_id": "01a254bc-f780-7008-8008-5eed00000008"
               }
             }
-          }
+          },
+          "verdict_history": [
+            {
+              "revision": 1,
+              "option_id": "approve",
+              "words": "Use it for the next release.",
+              "at": "2026-12-14T09:30:00.000Z",
+              "by": {
+                "kind": "owner",
+                "surface": "phone",
+                "device_id": "01a254bc-f780-7008-8008-5eed00000008"
+              }
+            }
+          ],
+          "next_verdict_cursor": null
         }
       }
     },
@@ -624,6 +643,7 @@
         "ev": 15,
         "result": {
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "imported_sources": ["decisions", "proposals"],
           "imported_proposals": 1,
           "imported_decisions": 2,
           "imported_media": 1
@@ -668,6 +688,7 @@
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
           "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
           "expected_round": 1,
+          "expected_verdict_revision": 2,
           "description": "Use the same release checklist in the window and phone.",
           "options": [
             {
@@ -821,6 +842,7 @@
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
           "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
           "round": 1,
+          "expected_verdict_revision": 0,
           "option_id": "approve",
           "words": "Use it for the next release."
         }
@@ -838,6 +860,7 @@
           "project_id": "01a254bc-f780-7006-8006-5eed00000006",
           "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
           "round": 1,
+          "expected_verdict_revision": 0,
           "option_id": "approve",
           "words": "Use it for the next release.",
           "by": {
@@ -906,6 +929,7 @@
                   }
                 ],
                 "verdict": {
+                  "revision": 1,
                   "option_id": "approve",
                   "words": "Use it for the next release.",
                   "at": "2026-12-14T09:30:00.000Z",
@@ -1290,10 +1314,11 @@
               "notice": null,
               "reply_to": null,
               "sent_at": "2026-12-14T09:30:00.000Z",
-              "text": "Proposal 01a254bc-f780-7009-8009-5eed00000009, round 1: selected approve. Read it with ade proposal get 01a254bc-f780-7009-8009-5eed00000009 --round 1.",
+              "text": "Proposal 01a254bc-f780-7009-8009-5eed00000009, round 1, revision 1: selected approve. Read it with ade proposal get 01a254bc-f780-7009-8009-5eed00000009 --round 1.",
               "proposal_verdict": {
                 "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
                 "round": 1,
+                "revision": 1,
                 "option_id": "approve"
               },
               "delivery": {
@@ -1502,6 +1527,458 @@
           "details": {
             "pointer": "/args/media/0",
             "reason": "invalid_media"
+          }
+        }
+      }
+    },
+    {
+      "name": "Desktop owner changes the current verdict",
+      "ref": "owner-pages.schema.json#/$defs/verdict_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 34,
+        "op": "proposal.verdict",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
+          "round": 1,
+          "expected_verdict_revision": 1,
+          "option_id": "revise",
+          "words": "Add the mobile check first."
+        },
+        "op_id": "01a254bc-f780-700c-800c-5eed00000022"
+      }
+    },
+    {
+      "name": "Desktop owner changes the current verdict result",
+      "ref": "owner-pages.schema.json#/$defs/verdict_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 34,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "proposal": {
+            "id": "01a254bc-f780-7009-8009-5eed00000009",
+            "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "title": "Release checklist",
+            "area": "release",
+            "asked_by": {
+              "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+              "label": "Project lead"
+            },
+            "created_at": "2026-12-14T09:12:00.000Z",
+            "state": "answered",
+            "current_round": {
+              "number": 1,
+              "submitted_at": "2026-12-14T09:12:00.000Z",
+              "description": "Use the same release checklist in the window and phone.",
+              "options": [
+                {
+                  "id": "approve",
+                  "label": "Use the shared checklist",
+                  "action": "yes"
+                },
+                {
+                  "id": "revise",
+                  "label": "Request a revision",
+                  "action": "rework"
+                }
+              ],
+              "links": [
+                {
+                  "label": "Draft checklist",
+                  "url": "https://example.com/checklist"
+                }
+              ],
+              "media": [
+                {
+                  "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                  "name": "phone.png",
+                  "media_type": "image/png",
+                  "size_bytes": 68,
+                  "label": "Phone view",
+                  "view": "phone",
+                  "before": false
+                }
+              ],
+              "verdict": {
+                "revision": 2,
+                "option_id": "revise",
+                "words": "Add the mobile check first.",
+                "at": "2026-12-14T09:33:00.000Z",
+                "by": {
+                  "kind": "owner",
+                  "surface": "desktop"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Asking role reads the effective verdict and its earlier revision",
+      "ref": "owner-pages.schema.json#/$defs/proposal_get_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 35,
+        "op": "proposal.get",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
+          "round": 1
+        }
+      }
+    },
+    {
+      "name": "Asking role reads the effective verdict and its earlier revision result",
+      "ref": "owner-pages.schema.json#/$defs/proposal_get_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 35,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "proposal": {
+            "id": "01a254bc-f780-7009-8009-5eed00000009",
+            "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "title": "Release checklist",
+            "area": "release",
+            "asked_by": {
+              "role_id": "01a254bc-f780-7007-8007-5eed00000007",
+              "label": "Project lead"
+            },
+            "created_at": "2026-12-14T09:12:00.000Z",
+            "state": "answered",
+            "current_round": {
+              "number": 1,
+              "submitted_at": "2026-12-14T09:12:00.000Z",
+              "description": "Use the same release checklist in the window and phone.",
+              "options": [
+                {
+                  "id": "approve",
+                  "label": "Use the shared checklist",
+                  "action": "yes"
+                },
+                {
+                  "id": "revise",
+                  "label": "Request a revision",
+                  "action": "rework"
+                }
+              ],
+              "links": [
+                {
+                  "label": "Draft checklist",
+                  "url": "https://example.com/checklist"
+                }
+              ],
+              "media": [
+                {
+                  "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                  "name": "phone.png",
+                  "media_type": "image/png",
+                  "size_bytes": 68,
+                  "label": "Phone view",
+                  "view": "phone",
+                  "before": false
+                }
+              ],
+              "verdict": {
+                "revision": 2,
+                "option_id": "revise",
+                "words": "Add the mobile check first.",
+                "at": "2026-12-14T09:33:00.000Z",
+                "by": {
+                  "kind": "owner",
+                  "surface": "desktop"
+                }
+              }
+            }
+          },
+          "round": {
+            "number": 1,
+            "submitted_at": "2026-12-14T09:12:00.000Z",
+            "description": "Use the same release checklist in the window and phone.",
+            "options": [
+              {
+                "id": "approve",
+                "label": "Use the shared checklist",
+                "action": "yes"
+              },
+              {
+                "id": "revise",
+                "label": "Request a revision",
+                "action": "rework"
+              }
+            ],
+            "links": [
+              {
+                "label": "Draft checklist",
+                "url": "https://example.com/checklist"
+              }
+            ],
+            "media": [
+              {
+                "id": "01a254bc-f780-700f-800f-5eed0000000f",
+                "name": "phone.png",
+                "media_type": "image/png",
+                "size_bytes": 68,
+                "label": "Phone view",
+                "view": "phone",
+                "before": false
+              }
+            ],
+            "verdict": {
+              "revision": 2,
+              "option_id": "revise",
+              "words": "Add the mobile check first.",
+              "at": "2026-12-14T09:33:00.000Z",
+              "by": {
+                "kind": "owner",
+                "surface": "desktop"
+              }
+            }
+          },
+          "verdict_history": [
+            {
+              "revision": 2,
+              "option_id": "revise",
+              "words": "Add the mobile check first.",
+              "at": "2026-12-14T09:33:00.000Z",
+              "by": {
+                "kind": "owner",
+                "surface": "desktop"
+              }
+            },
+            {
+              "revision": 1,
+              "option_id": "approve",
+              "words": "Use it for the next release.",
+              "at": "2026-12-14T09:30:00.000Z",
+              "by": {
+                "kind": "owner",
+                "surface": "phone",
+                "device_id": "01a254bc-f780-7008-8008-5eed00000008"
+              }
+            }
+          ],
+          "next_verdict_cursor": null
+        }
+      }
+    },
+    {
+      "name": "A verdict edit must name the revision it replaces",
+      "ref": "owner-pages.schema.json#/$defs/verdict_request",
+      "valid": false,
+      "message": {
+        "t": "req",
+        "id": 36,
+        "op": "proposal.verdict",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
+          "round": 1,
+          "option_id": "revise",
+          "words": "Add the mobile check first."
+        },
+        "op_id": "01a254bc-f780-700c-800c-5eed00000024"
+      }
+    },
+    {
+      "name": "History continuation must name its round",
+      "ref": "owner-pages.schema.json#/$defs/proposal_get_request",
+      "valid": false,
+      "message": {
+        "t": "req",
+        "id": 37,
+        "op": "proposal.get",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "proposal_id": "01a254bc-f780-7009-8009-5eed00000009",
+          "verdict_cursor": "older-verdict"
+        }
+      }
+    },
+    {
+      "name": "A stale verdict edit fails before admission",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 38,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "conflict",
+          "message": "Verdict revision changed",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "reason": "stale_verdict"
+          }
+        }
+      }
+    },
+    {
+      "name": "Desktop previews only decisions without a verdict journal choice",
+      "ref": "owner-pages.schema.json#/$defs/import_preview_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 39,
+        "op": "owner_pages.import_preview",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "decision_file": "/projects/example/decisions-export.jsonl"
+        }
+      }
+    },
+    {
+      "name": "Desktop previews only decisions without a verdict journal choice result",
+      "ref": "owner-pages.schema.json#/$defs/import_preview_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 39,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "preview_id": "01a254bc-f780-700b-800b-5eed0000000b",
+          "decisions_found": true,
+          "proposals_found": false,
+          "verdict_source": "not_applicable",
+          "counts": {
+            "proposals": 0,
+            "decisions": 1,
+            "excluded_proposals": 0,
+            "media_count": 0,
+            "media_bytes": 0
+          },
+          "candidates": [
+            {
+              "kind": "decision",
+              "line": 1,
+              "title": "Release checklist review",
+              "date": "2026-12-14",
+              "topics": ["release"],
+              "legacy_id": "drelease01",
+              "replaces_legacy_id": null,
+              "current": true,
+              "withdrawn": false
+            }
+          ],
+          "issues": [],
+          "more_issues": false
+        }
+      }
+    },
+    {
+      "name": "Desktop confirms the decisions source by itself",
+      "ref": "owner-pages.schema.json#/$defs/import_confirm_request",
+      "valid": true,
+      "message": {
+        "t": "req",
+        "id": 40,
+        "op": "owner_pages.import_confirm",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "preview_id": "01a254bc-f780-700b-800b-5eed0000000b"
+        },
+        "op_id": "01a254bc-f780-700c-800c-5eed00000028"
+      }
+    },
+    {
+      "name": "Desktop confirms the decisions source by itself result",
+      "ref": "owner-pages.schema.json#/$defs/import_confirm_response",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 40,
+        "ok": true,
+        "ev": 15,
+        "result": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "imported_sources": ["decisions"],
+          "imported_proposals": 0,
+          "imported_decisions": 1,
+          "imported_media": 0
+        }
+      }
+    },
+    {
+      "name": "A previously imported source is identified separately",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 41,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "conflict",
+          "message": "Decision source already imported",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "reason": "already_imported",
+            "source_kind": "decisions"
+          }
+        }
+      }
+    },
+    {
+      "name": "A proposal folder requires a verdict journal choice",
+      "ref": "owner-pages.schema.json#/$defs/import_preview_request",
+      "valid": false,
+      "message": {
+        "t": "req",
+        "id": 42,
+        "op": "owner_pages.import_preview",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "proposal_folder": "/projects/example/proposals"
+        }
+      }
+    },
+    {
+      "name": "A decisions-only preview does not take a verdict journal option",
+      "ref": "owner-pages.schema.json#/$defs/import_preview_request",
+      "valid": false,
+      "message": {
+        "t": "req",
+        "id": 43,
+        "op": "owner_pages.import_preview",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "decision_file": "/projects/example/decisions-export.jsonl",
+          "no_verdict_journal": true
+        }
+      }
+    },
+    {
+      "name": "A worker cannot submit a proposal",
+      "ref": "owner-pages.schema.json#/$defs/owner_pages_error",
+      "valid": true,
+      "message": {
+        "t": "res",
+        "id": 44,
+        "ok": false,
+        "ev": 15,
+        "error": {
+          "code": "permission_denied",
+          "message": "Operation is not in the role set",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "op": "proposal.submit",
+            "set": "worker",
+            "reason": "not_in_set"
           }
         }
       }
