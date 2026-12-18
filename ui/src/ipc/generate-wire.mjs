@@ -23,6 +23,8 @@ const families = [
   "control",
   "tasks",
   "meetings",
+  "pick",
+  "pick-policy",
 ];
 const directory = new URL("../../../contracts/core-ipc/", import.meta.url);
 const schemas = Object.fromEntries(
@@ -68,7 +70,7 @@ function literal(value) {
 }
 
 function named(family, name) {
-  const alias = `${family[0].toUpperCase()}${family.slice(1)}_${name}`;
+  const alias = `${family[0].toUpperCase()}${family.slice(1).replaceAll("-", "_")}_${name}`;
   if (!definitions.has(alias)) {
     const schema = schemas[family]?.[name];
     if (schema === undefined)
@@ -132,7 +134,7 @@ function toType(schema, family) {
   if (schema === true) return unknown();
   const parts = [];
   if (schema.$ref) {
-    const match = /^(?:(\w+)\.schema\.json)?#\/\$defs\/(\w+)$/.exec(
+    const match = /^(?:([\w-]+)\.schema\.json)?#\/\$defs\/(\w+)$/.exec(
       schema.$ref,
     );
     if (!match) throw new Error(`Unsupported schema reference ${schema.$ref}`);
@@ -187,16 +189,22 @@ for (const family of [
   "control",
   "tasks",
   "meetings",
+  "pick",
 ]) {
   for (const [name, request] of Object.entries(schemas[family])) {
     if (!name.endsWith("_request")) continue;
     const response = schemas[family][name.replace(/_request$/, "_response")];
+    const resultName = /^hold_(set|lift)_request$/.test(name)
+      ? "hold_write_result"
+      : name.replace(/_request$/, "_result");
     operations[request.properties.op.const] = typeObject({
       args: toType(request.properties.args, family),
       result:
-        response.$ref === "envelope.schema.json#/$defs/error_response_v1"
+        response?.$ref === "envelope.schema.json#/$defs/error_response_v1"
           ? keyword(SyntaxKind.NeverKeyword)
-          : toType(response.properties.result, family),
+          : response
+            ? toType(response.properties.result, family)
+            : named(family, resultName),
       idempotent: literal(request.required?.includes("op_id") ?? false),
     });
   }

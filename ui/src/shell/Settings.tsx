@@ -5,6 +5,7 @@
 import {
   For,
   Show,
+  createEffect,
   createSignal,
   onSettled,
   useContext,
@@ -18,8 +19,10 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
 import { EditorSetting } from "../core/Editor";
 import { NotificationSettings } from "../core/NotificationSettings";
+import { PickPolicySettings } from "../core/PickPolicySettings";
 import { createAction, ErrorMessage, useCore } from "../core/parts";
 import {
+  pickPolicySetting,
   settingText,
   settingsRegistry,
   settingsSummary,
@@ -56,6 +59,7 @@ const text = strings.shell;
 const sectionOrder = [
   "general",
   "accounts",
+  pickPolicySetting,
   "catalogue",
   "notifications",
   "access",
@@ -71,6 +75,7 @@ const sectionIds = sectionOrder.filter((section) =>
 const icons: Record<SettingsSection, () => JSX.Element> = {
   general: GearIcon,
   accounts: UsersIcon,
+  [pickPolicySetting]: LayersIcon,
   catalogue: LayersIcon,
   notifications: BellIcon,
   access: ShieldIcon,
@@ -83,6 +88,7 @@ const param = "settings";
 
 /** A section's name and hint; «Доступ из командной строки» names its own. */
 function sectionTitle(section: SettingsSection): string {
+  if (section === pickPolicySetting) return settingText(section, "label");
   return section === "cli"
     ? settingText("cli_sessions", "label")
     : text.settings.sections[section];
@@ -275,6 +281,13 @@ export function SettingsPage(props: {
   const source = useContext(ProjectsSourceContext);
   const core = source.core;
   const [picked, pick] = createPicked();
+  const [owner, setOwner] = createSignal(false);
+  createEffect(
+    () => core?.terminalClient()?.welcome.principal.kind,
+    (principal) => {
+      if (principal) setOwner(principal === "owner");
+    },
+  );
   const developer = () =>
     props.developer !== undefined &&
     (props.developerShown === true || developerMode());
@@ -286,6 +299,7 @@ export function SettingsPage(props: {
       (id) =>
         (id !== "developer" || developer()) &&
         (id !== "catalogue" || !core || props.developerShown) &&
+        (id !== pickPolicySetting || owner()) &&
         // control.md section 10: a source without role control has no sessions.
         (id !== "cli" || source.control !== undefined),
     );
@@ -314,6 +328,8 @@ export function SettingsPage(props: {
         );
       case "accounts":
         return core ? <AccountsSettings /> : <NeedsCore section={section} />;
+      case pickPolicySetting:
+        return core && <PickPolicySettings core={core} />;
       case "catalogue":
         return <CatalogueSettings />;
       case "notifications":

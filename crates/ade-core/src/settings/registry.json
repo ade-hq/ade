@@ -463,6 +463,33 @@
     "managed_in": "Settings > Accounts"
   },
   {
+    "id": "pick_policy",
+    "section": "pick_policy",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Model selection",
+      "ru": "Выбор моделей"
+    },
+    "description": {
+      "en": "Set the rules adehq uses to choose a model, effort and account for routed agent starts.",
+      "ru": "Задайте правила, по которым adehq выбирает модель, усилие и аккаунт при запуске агента."
+    },
+    "effect": {
+      "en": "Changes which model and account options adehq considers when routing a start.",
+      "ru": "Меняет список моделей и аккаунтов, которые adehq рассматривает при запуске."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "summary": {
+      "en": "Selection policy and account holds",
+      "ru": "Правила выбора и паузы аккаунтов"
+    },
+    "managed_in": "Settings > Model selection"
+  },
+  {
     "id": "catalogue",
     "section": "catalogue",
     "scope": "app",
