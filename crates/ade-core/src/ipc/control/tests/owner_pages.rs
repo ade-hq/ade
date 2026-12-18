@@ -121,7 +121,7 @@ async fn only_the_owner_answers_and_only_the_asking_role_resubmits() {
 }
 
 #[tokio::test]
-async fn an_agent_capability_loses_owner_page_writes_in_team_mode() {
+async fn an_agent_capability_can_read_but_cannot_write_owner_pages_in_either_mode() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut desktop = core.owner().await;
     let project = core.project("team");
@@ -142,21 +142,28 @@ async fn an_agent_capability_loses_owner_page_writes_in_team_mode() {
         .launch(&mut desktop, &project, &account, "agent", "agent")
         .await;
     let mut agent = connect(&core, Some(&agent)).await;
-    ok(&write(&mut agent, "decision.add", decision(&project)).await);
-
-    set_mode(AdapterAgentMode::Team);
-    reason(
-        &write(&mut agent, "decision.add", decision(&project)).await,
-        "not_in_set",
-    );
-    reason(
-        &write(&mut agent, "proposal.submit", proposal(&project)).await,
-        "not_in_set",
-    );
-    let response = agent
-        .req("decision.list", json!({"project_id":project}))
-        .await;
-    assert_eq!(ok(&response)["decisions"].as_array().unwrap().len(), 1);
+    let decision_id = json!(Uuid::now_v7());
+    for mode in [AdapterAgentMode::Team, AdapterAgentMode::Single] {
+        set_mode(mode);
+        for (op, args) in [
+            ("proposal.submit", proposal(&project)),
+            ("decision.add", decision(&project)),
+            ("decision.withdraw", withdraw(&project, &decision_id)),
+        ] {
+            reason(&write(&mut agent, op, args).await, "not_in_set");
+        }
+        let response = agent
+            .req("decision.list", json!({"project_id":project}))
+            .await;
+        assert_eq!(ok(&response)["decisions"], json!([]));
+        let response = agent
+            .req(
+                "proposal.list",
+                json!({"project_id":project,"state":"open"}),
+            )
+            .await;
+        assert_eq!(ok(&response)["proposals"], json!([]));
+    }
 }
 
 #[tokio::test]
