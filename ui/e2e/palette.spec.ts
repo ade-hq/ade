@@ -445,6 +445,8 @@ declare global {
     adePaletteRun: {
       starts: Record<string, unknown>[];
       stops: Record<string, unknown>[];
+      /** The tabs asked for; each stays waiting for the core's answer. */
+      creates: Record<string, unknown>[];
       /** A run of the project's bound command starts going, with a new id. */
       goLive(projectId: string): void;
       /** The project's run ends by itself. */
@@ -536,6 +538,7 @@ function runBridge(setup: RunSetup) {
   window.adePaletteRun = {
     starts: [],
     stops: [],
+    creates: [],
     goLive(projectId) {
       runs.set(projectId, going());
       updated(projectId);
@@ -675,6 +678,10 @@ function runBridge(setup: RunSetup) {
             refuse("unavailable", true);
             break;
           }
+          case "terminal.create":
+            // Recorded and left waiting, so the tab stays as it is.
+            window.adePaletteRun.creates.push(data.args);
+            break;
           case "project.run.stop": {
             window.adePaletteRun.stops.push(data.args);
             const run = runs.get(projectId);
@@ -1253,6 +1260,110 @@ for (const language of ["ru", "en"] as const) {
           ),
         )
         .toEqual(["code"]);
+    });
+  });
+}
+
+// Review B30, ADE-307: in a narrow window scrolled below the project's tabs,
+// a launch from the palette leaves the page where it is.
+for (const width of [390, 800]) {
+  test.describe(`a launch from the palette at ${width}px (review B30)`, () => {
+    test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
+
+    test("keeps the scroll and the tab bar where they were", async ({
+      page,
+    }) => {
+      const text = words.ru;
+      const at = "2026-12-18T02:00:00.000Z";
+      const reverie = runProject(
+        "01a254bc-f780-7001-8001-b22000000001",
+        "reverie",
+        "Reverie",
+        at,
+      );
+      await addCoreBridge(page, runBridge, {
+        locale: "ru",
+        at,
+        projects: [reverie],
+        bindings: {},
+      });
+      await page.goto(`/?project=${reverie.id}&tab=terminals`);
+      await expect(page.locator(".project-terminals")).toBeVisible();
+      // Room below the tabs whatever the tab holds, and no scroll anchoring
+      // by the browser: what moves is what the app scrolls.
+      await page.addStyleTag({
+        content: `
+          .project-terminals { padding-block-end: 300vh; }
+          * { overflow-anchor: none; }
+        `,
+      });
+      // The tab bar's scroller, the document on a phone, goes past it.
+      const hidden = await page.evaluate(() => {
+        const bar = document.querySelector(
+          ".project-page > .project-tabs-frame",
+        );
+        if (!bar) throw new Error("No project tab bar");
+        let scroller = bar.parentElement;
+        while (
+          scroller &&
+          !(
+            ["auto", "scroll"].includes(getComputedStyle(scroller).overflowY) &&
+            scroller.scrollHeight > scroller.clientHeight
+          )
+        )
+          scroller = scroller.parentElement;
+        const area = scroller ?? document.scrollingElement;
+        if (!area) throw new Error("No scroller");
+        area.setAttribute("data-scroll-probe", "");
+        const top = scroller ? scroller.getBoundingClientRect().top : 0;
+        area.scrollTop += bar.getBoundingClientRect().bottom - top + 120;
+        return bar.getBoundingClientRect().bottom <= top;
+      });
+      expect(hidden).toBe(true);
+      const measure = () =>
+        page.evaluate(() => {
+          const area = document.querySelector("[data-scroll-probe]");
+          const bar = document
+            .querySelector(".project-page > .project-tabs-frame")
+            ?.getBoundingClientRect();
+          return {
+            scroll: area?.scrollTop,
+            page: window.scrollY,
+            bar: bar && {
+              x: bar.x,
+              y: bar.y,
+              width: bar.width,
+              height: bar.height,
+            },
+          };
+        });
+      const before = await measure();
+      expect(before.scroll).toBeGreaterThan(0);
+
+      await page.getByRole("button", { name: text.palette }).click();
+      const palette = page.getByRole("dialog", { name: text.palette });
+      await palette.getByRole("combobox").fill("Claude");
+      const launch = palette.getByRole("option", {
+        name: "Запустить Claude",
+        exact: true,
+      });
+      await expect(launch).not.toHaveAttribute("aria-disabled", "true");
+      await launch.click();
+      await expect(palette).toBeHidden();
+      await expect
+        .poll(() => page.evaluate(() => window.adePaletteRun.creates.length))
+        .toBe(1);
+      // The tab's own focus came a few frames after the choice.
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            let left = 10;
+            const next = () =>
+              --left > 0 ? requestAnimationFrame(next) : done();
+            requestAnimationFrame(next);
+          }),
+      );
+      expect(await measure()).toEqual(before);
     });
   });
 }
