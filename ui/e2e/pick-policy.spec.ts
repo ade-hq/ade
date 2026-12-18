@@ -23,6 +23,8 @@ const labels = {
     document: "Policy JSON",
     save: "Validate and save",
     reload: "Discard draft and reload",
+    conflict: "The saved policy changed while you were editing.",
+    currentPolicy: "Current saved policy",
     repaired: "Policy saved.",
     repair: "Save repair",
     add: "Add hold",
@@ -33,12 +35,16 @@ const labels = {
     confirm: "Confirm hold",
     impact: "Confirm last subscription hold",
     lift: "Lift hold",
+    project: "Project",
+    confirmLift: "Confirm lift",
   },
   ru: {
     heading: "Выбор моделей",
     document: "Правила в JSON",
     save: "Проверить и сохранить",
     reload: "Сбросить черновик и загрузить правила",
+    conflict: "Сохранённые правила изменились, пока вы их редактировали.",
+    currentPolicy: "Текущие сохранённые правила",
     repaired: "Правила сохранены.",
     repair: "Сохранить исправление",
     add: "Поставить на паузу",
@@ -49,6 +55,8 @@ const labels = {
     confirm: "Подтвердить паузу",
     impact: "Подтвердите паузу последней подписки",
     lift: "Снять паузу",
+    project: "Проект",
+    confirmLift: "Подтвердить снятие паузы",
   },
 } as const;
 
@@ -178,7 +186,11 @@ function bridge(setup: Setup) {
         if (collide) {
           collide = false;
           revision = { ...revision, policy: "2".repeat(64) };
-          policy = { ...setup.policy, fallback_kind: "design" };
+          policy = {
+            ...setup.policy,
+            fallback_kind: "design",
+            claude_reserve: { weekly_floor_pct: 65 },
+          };
         }
         if (
           expected.policy !== revision.policy ||
@@ -233,7 +245,7 @@ function bridge(setup: Setup) {
             item.hold_id === args.hold_id &&
             item.account_id === args.account_id,
         );
-        if (!frame.op_id || !hold || args.project_id !== setup.projects[0].id)
+        if (!frame.op_id || !hold || args.project_id !== setup.projects[1].id)
           return refuse("conflict");
         holds = holds.filter((item) => item !== hold);
         return reply({ hold });
@@ -365,12 +377,33 @@ for (const language of ["en", "ru"] as const) {
         .filter({ hasText: "Migration" });
       await expect(newHold).toContainText(primaryAccount.label);
       await newHold.getByRole("button", { name: text.lift }).click();
+      const lift = holds.getByRole("group", { name: text.lift, exact: true });
+      const confirmLift = lift.getByRole("button", { name: text.confirmLift });
+      await expect(confirmLift).toBeDisabled();
+      await lift.getByRole("combobox", { name: text.project }).click();
+      await page
+        .getByRole("option", { name: singleProject.name, exact: true })
+        .click();
+      await confirmLift.click();
       await expect(newHold).toHaveCount(0);
+
+      await document.fill(
+        JSON.stringify({ ...defaultPolicy, fallback_kind: "review" }, null, 2),
+      );
+      await editor.getByRole("button", { name: text.save }).click();
+      await expect(editor.getByRole("alert")).toContainText(text.conflict);
+      await expect(
+        editor.getByRole("textbox", { name: text.currentPolicy }),
+      ).toHaveValue(/"fallback_kind": "design"/);
+      await document.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await capture(page, info, `${language}-${width}-conflict`);
     });
   }
 }
 
-test("retains the draft on conflict and saves after reload and validation", async ({
+test("rebases a draft, reviews overlapping edits and confirms discard", async ({
   page,
 }) => {
   const editor = await open(page, "en");
@@ -382,30 +415,52 @@ test("retains the draft on conflict and saves after reload and validation", asyn
   await document.fill(duplicate);
   await save.click();
   await expect(editor.getByRole("alert")).toContainText("appears twice");
-  const draft = JSON.stringify({ ...defaultPolicy, fallback_kind: "review" });
+  const draft = JSON.stringify({
+    ...defaultPolicy,
+    fallback_kind: "review",
+    owner: { ...defaultPolicy.owner, effort_ceiling: "max" },
+  });
   await document.fill(draft);
   await save.click();
-  await expect(editor.getByRole("alert")).toContainText("222222222222");
+  await expect(editor.getByRole("alert")).toContainText(text.conflict);
   await expect(document).toHaveValue(draft);
+  const latest = editor.getByRole("textbox", { name: text.currentPolicy });
+  await expect(latest).toHaveValue(/"fallback_kind": "design"/);
   await expect(save).toBeDisabled();
   await editor.getByRole("button", { name: text.reload }).click();
-  await expect(document).toHaveValue(/"fallback_kind": "design"/);
+  const discard = editor.getByRole("group", { name: text.reload });
+  await expect(discard).toBeVisible();
+  await expect(document).toHaveValue(draft);
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await editor.getByRole("button", { name: "Rebase draft" }).click();
+  await expect(document).toHaveValue(/"fallback_kind": "review"/);
+  await expect(document).toHaveValue(/"weekly_floor_pct": 65/);
+  await expect(document).toHaveValue(/"effort_ceiling": "max"/);
+  await expect(editor.locator(".pick-rebase-review code")).toHaveText(
+    "/fallback_kind",
+  );
+  await expect(latest).toHaveValue(/"fallback_kind": "design"/);
+  const rebased = await document.inputValue();
   await document.fill('{"version":1}');
   await save.click();
   await expect(editor.getByRole("alert")).toContainText(
-    "/kinds · missing_field",
+    "/kinds · A required field is missing.",
   );
-  await document.fill(draft);
+  await document.fill(rebased);
   await save.click();
   await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
   await expect(save).toBeDisabled();
+  await document.fill(draft);
+  await editor.getByRole("button", { name: text.reload }).click();
+  await discard.getByRole("button", { name: "Discard changes" }).click();
+  await expect(document).toHaveValue(rebased);
 });
 
 test("repairs an invalid file with its repair revision", async ({ page }) => {
   const editor = await open(page, "en", true);
   const text = labels.en;
   await expect(editor.getByRole("alert")).toContainText(
-    "/version · unknown_version",
+    "/version · This policy version is not supported.",
   );
   const document = editor.getByRole("textbox", { name: text.document });
   await expect(document).toHaveValue(/"version": 1/);

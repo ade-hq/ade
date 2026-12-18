@@ -245,13 +245,52 @@ export const en = {
         `The field “${key}” appears twice in the same object.`,
       tooLarge: "The policy is larger than 256 KiB.",
       diagnostic: (pointer: string, reason: string) => `${pointer} · ${reason}`,
+      invalidValue: "The core rejected this value.",
+      reasons: {
+        missing_field: "A required field is missing.",
+        unknown_field: "This field is not supported.",
+        unknown_version: "This policy version is not supported.",
+        unknown_value: "Choose a supported value.",
+        invalid_type: "This value has the wrong type.",
+        invalid_format: "This value has the wrong format.",
+        invalid_range: "This value is outside the allowed range.",
+        invalid_value: "This value is invalid.",
+        invalid_json: "The file is not valid JSON.",
+        duplicate_key: "This field occurs more than once.",
+        duplicate_value: "This value occurs more than once.",
+        duplicate_option: "This model and effort are already listed.",
+        invalid_time: "Enter a valid date and time.",
+        unknown_reference:
+          "The referenced account or project could not be found.",
+        references_unavailable:
+          "The core could not check the accounts or projects.",
+        too_large: "The policy is larger than 256 KiB.",
+        unreadable: "The core could not read the policy file.",
+        required: "This field is required.",
+        hold_expiry_range: "Choose a time within the next 30 days.",
+        stale_hold: "This hold was replaced. Refresh the list and try again.",
+      },
       repairHint:
         "The policy on disk is invalid. Edit the release defaults below or paste a corrected policy, then save the repair.",
       repair: "Save repair",
-      conflict: (digest: string, engine: number) =>
-        `Another edit changed the policy to ${digest} (engine ${engine}). Copy any changes you want to keep before loading the current policy.`,
+      conflict:
+        "The saved policy changed while you were editing. Your draft is still here.",
+      currentPolicy: "Current saved policy",
+      currentInvalid: "The current policy file is invalid.",
+      loadLatest: "Load current policy for comparison",
+      rebase: "Rebase draft",
+      rebaseHelp:
+        "Rebase adds your edits to the current policy. If both versions changed the same field, you can review that field before saving.",
+      rebaseRepair:
+        "Rebase keeps your draft and uses it to repair the current file when you save.",
+      reviewOverlap:
+        "Both versions changed these fields. The rebased draft keeps your values. Compare them with the saved policy before saving.",
       reload: "Reload policy",
       discard: "Discard draft and reload",
+      discardPrompt:
+        "Discard your unsaved changes and load the policy currently on disk?",
+      confirmDiscard: "Discard changes",
+      keepDraft: "Keep editing",
       save: "Validate and save",
       saved: "Policy saved.",
       working: "Waiting for the core…",
@@ -263,6 +302,10 @@ export const en = {
       add: "Add hold",
       refresh: "Refresh holds",
       lift: "Lift hold",
+      liftScope: (account: string) =>
+        `Choose the project that will record the action to lift the hold on ${account}.`,
+      confirmLift: "Confirm lift",
+      chooseProject: "Choose a project",
       project: "Project",
       account: "Account",
       chooseAccount: "Choose an account",
