@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   onSettled,
   useContext,
 } from "solid-js";
@@ -101,6 +102,7 @@ export function ProjectPage(props: {
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
   const controls = useControlActions();
   const modeChange = createAction(core);
+  const enableTeamHint = createUniqueId();
   const [adding, setAdding] = createSignal(false);
   const [openingFromTerminals, setOpeningFromTerminals] = createSignal(false);
   const ownerConnection = () =>
@@ -332,23 +334,26 @@ export function ProjectPage(props: {
                       (!single() || controls() || ownerConnection())
                     }
                   >
-                    <button
-                      type="button"
-                      class="terminal-role-entry ov-button"
-                      disabled={
-                        modeChange.running() || terminalControls().busy()
-                      }
-                      title={
-                        single()
-                          ? strings.team.roster.live.enableTeamHint
-                          : undefined
-                      }
-                      onClick={openAddRole}
-                    >
-                      {single()
-                        ? strings.team.roster.live.enableTeam
-                        : strings.team.roster.add}
-                    </button>
+                    <div class="terminal-role-entry">
+                      <button
+                        type="button"
+                        class="ov-button"
+                        disabled={
+                          modeChange.running() || terminalControls().busy()
+                        }
+                        aria-describedby={single() ? enableTeamHint : undefined}
+                        onClick={openAddRole}
+                      >
+                        {single()
+                          ? strings.team.roster.live.enableTeam
+                          : strings.team.roster.add}
+                      </button>
+                      <Show when={single()}>
+                        <p class="muted" id={enableTeamHint}>
+                          {strings.team.roster.live.enableTeamHint}
+                        </p>
+                      </Show>
+                    </div>
                   </Show>
                 )}
                 agentTab={

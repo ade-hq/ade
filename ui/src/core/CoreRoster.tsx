@@ -581,6 +581,15 @@ export function CoreRoster(props: {
                 const client = () => item().client;
                 const facts = () => terminal().hand_session;
                 const [fallback, setFallback] = createSignal<string>();
+                const handSessionKey = createMemo(() =>
+                  JSON.stringify([
+                    client(),
+                    facts()?.client,
+                    facts()?.session_id,
+                    facts()?.transcript_path,
+                  ]),
+                );
+                createEffect(handSessionKey, () => setFallback(undefined));
                 const account = () =>
                   props.controls
                     .accounts()
@@ -601,6 +610,7 @@ export function CoreRoster(props: {
                   }
                   const { id: terminal_id, generation: expect_generation } =
                     terminal();
+                  const checkedSession = handSessionKey();
                   const connected = props.controls.client();
                   if (
                     !connected ||
@@ -613,6 +623,11 @@ export function CoreRoster(props: {
                     setFallback(live.adoptionErrors.adoption_account_unknown!);
                     return;
                   }
+                  const stillCurrent = () =>
+                    button.isConnected &&
+                    props.controls.client() === connected &&
+                    terminal().generation === expect_generation &&
+                    handSessionKey() === checkedSession;
                   setChecking(true);
                   try {
                     const { adoption } = await connected.request(
@@ -622,11 +637,7 @@ export function CoreRoster(props: {
                         adoption: { terminal_id, expect_generation },
                       },
                     );
-                    if (
-                      !button.isConnected ||
-                      props.controls.client() !== connected
-                    )
-                      return;
+                    if (!stillCurrent()) return;
                     if (!adoption) {
                       setFallback(live.makeRoleReason);
                       return;
@@ -641,10 +652,7 @@ export function CoreRoster(props: {
                       },
                     });
                   } catch (error) {
-                    if (
-                      button.isConnected &&
-                      props.controls.client() === connected
-                    ) {
+                    if (stillCurrent()) {
                       setFallback(adoptionReason(error) ?? live.makeRoleReason);
                     }
                   } finally {
