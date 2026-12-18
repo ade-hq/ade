@@ -27,6 +27,7 @@ use crate::{
     },
 };
 
+mod account_plan;
 mod matrix;
 mod project_run;
 mod prompt_context;
