@@ -7,7 +7,9 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { runHosts } from "../actions/hosts";
 import type { CoreActions } from "../data/projects-source";
+import { isRendered } from "../format";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -122,6 +124,7 @@ export function createProjectRun(
   });
 
   return {
+    projectId,
     action,
     bindAction,
     bindFeedback,
@@ -382,6 +385,48 @@ export function ProjectRunButton(props: {
     event.preventDefault();
     props.openTerminal(id);
   }
+  /**
+   * The button's press, the palette's too (ADE-281). From the palette the
+   * hint of an unbound button opens with the focus on the button; true
+   * when the focus goes into what the press opens.
+   */
+  function press(palette = false): boolean {
+    if (props.run.action.running()) return false;
+    const run = last();
+    if (run?.state === "active") {
+      void props.run.stop(run);
+      return false;
+    }
+    const snapshot = binding();
+    if (!snapshot) {
+      if (!palette) {
+        setHint((open) => !open);
+        return false;
+      }
+      setHint(true);
+      runButton?.focus();
+      return true;
+    }
+    if (snapshot.confirmed) {
+      void props.run.start(snapshot, false);
+      return false;
+    }
+    setConfirmation(snapshot);
+    dialog?.showModal();
+    return true;
+  }
+  onSettled(() =>
+    runHosts.register(props.run.projectId, {
+      visible: () => Boolean(control && isRendered(control)),
+      state: () => ({
+        label: binding()?.label ?? null,
+        live: live(),
+        confirmed: binding()?.confirmed === true,
+        busy: props.run.action.running(),
+      }),
+      press: () => press(true),
+    }),
+  );
 
   return (
     <>
@@ -401,24 +446,7 @@ export function ProjectRunButton(props: {
           }
           ref={(element) => (runButton = element)}
           onPointerDown={() => setPointerFocus(true)}
-          onClick={() => {
-            if (props.run.action.running()) return;
-            const run = last();
-            if (run?.state === "active") {
-              void props.run.stop(run);
-              return;
-            }
-            const snapshot = binding();
-            if (!snapshot) {
-              setHint((open) => !open);
-              return;
-            }
-            if (snapshot.confirmed) void props.run.start(snapshot, false);
-            else {
-              setConfirmation(snapshot);
-              dialog?.showModal();
-            }
-          }}
+          onClick={() => press()}
         >
           <Show when={!live()}>
             <PlayIcon />

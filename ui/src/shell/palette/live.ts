@@ -3,11 +3,16 @@
 // to an action's place. Each field is read when the palette asks, so the
 // rows follow the core.
 import { createSignal, onSettled } from "solid-js";
-import type { ActionContext, RoleItem } from "../../actions/context";
+import type {
+  ActionContext,
+  ProjectRunItem,
+  RoleItem,
+} from "../../actions/context";
 import {
   focusWhen,
   projectHosts,
   roleHosts,
+  runHosts,
   terminalsHosts,
 } from "../../actions/hosts";
 import { readRecent, remember, writeRecent } from "../../actions/recent";
@@ -176,9 +181,50 @@ export function createPaletteContext(deps: {
       : { kind: "ready", detail: startHint(client, start) };
   };
 
+  // Review B22: a project's «Запустить» comes from its header button while
+  // it is mounted; else the palette reads what the core binds to it, once
+  // per opening of the palette, as the header reads it when its page opens.
+  const [runs, setRuns] = createSignal<
+    ReadonlyMap<string, ProjectRunItem | "reading" | "unknown">
+  >(new Map());
+  // A core that offered «Запустить» keeps its rows while it reconnects.
+  let runsOffered = false;
+  const runClient = () => {
+    const client = core?.terminalClient();
+    if (client) runsOffered = client.welcome.features.includes("project_run");
+    return runsOffered ? client : undefined;
+  };
+  const readRun = (projectId: string) => {
+    const client = runClient();
+    if (!client || runs().has(projectId)) return;
+    const known = (value: ProjectRunItem | "unknown") =>
+      setRuns((all) => new Map(all).set(projectId, value));
+    setRuns((all) => new Map(all).set(projectId, "reading"));
+    client.request("project.run.show", { project_id: projectId }).then(
+      (shown) =>
+        known({
+          label: shown.binding?.label ?? null,
+          live: shown.run?.state === "active",
+          confirmed: shown.binding?.confirmed === true,
+          busy: false,
+        }),
+      () => known("unknown"),
+    );
+  };
+  const runState = (
+    projectId: string,
+  ): ProjectRunItem | "reading" | "unknown" => {
+    const host = runHosts.get(projectId);
+    if (host) return host.state();
+    const known = runs().get(projectId);
+    if (known === undefined) queueMicrotask(() => readRun(projectId));
+    return known ?? "reading";
+  };
+
   /** Reads the projects again, and the demo's teams; the palette asks on open. */
   const refresh = () => {
     setStarts(new Map());
+    setRuns(new Map());
     source.listProjects().then(
       (list) => {
         setProjects(list);
@@ -478,6 +524,11 @@ export function createPaletteContext(deps: {
     get notices() {
       return core ? core.restoreSummary().length : null;
     },
+    get projectRuns() {
+      runClient();
+      return runsOffered;
+    },
+    projectRun: runState,
     // The project page's controls, which its roster and terminals share.
     busy: (projectId) =>
       (projectHosts.get(projectId) ?? terminalsHosts.get(projectId))?.busy() ??
@@ -558,6 +609,11 @@ export function createPaletteContext(deps: {
       startRole(projectId, roleId) {
         openProject(projectId);
         projectHosts.whenShown(projectId, (host) => host.startRole(roleId));
+      },
+      runProject(projectId) {
+        // The header shows on every tab, so the project's tab stays.
+        openProject(projectId);
+        runHosts.whenShown(projectId, (host) => host.press());
       },
       newProject: () => deps.newProject()?.run(),
       sandbox() {

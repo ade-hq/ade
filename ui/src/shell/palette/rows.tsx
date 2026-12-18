@@ -27,7 +27,9 @@ import {
   GridIcon,
   MemoryIcon,
   MoreIcon,
+  PlayIcon as RunIcon,
   PlusIcon,
+  StopIcon as RunStopIcon,
   TerminalIcon,
   UsersIcon,
 } from "../icons";
@@ -44,6 +46,7 @@ const icons: Record<ActionId, () => JSX.Element> = {
   "project.new": PlusIcon,
   "project.sandbox": PlusIcon,
   "project.remove": FolderIcon,
+  "project.run": RunIcon,
   "terminal.new": PlusIcon,
   "terminal.launchClient": TerminalIcon,
   "terminal.respawn": PlayIcon,
@@ -69,7 +72,7 @@ const icons: Record<ActionId, () => JSX.Element> = {
 
 /**
  * A tab's or a section's own icon, as its tab bar and the rail draw it
- * (ADE-281).
+ * (ADE-281), and the stop of a run that «Запустить» would end.
  */
 function placeIcon(row: Row): (() => JSX.Element) | undefined {
   const target = row.target;
@@ -79,6 +82,13 @@ function placeIcon(row: Row): (() => JSX.Element) | undefined {
   if (row.id === "nav.section" && target?.kind === "section")
     return railRegistry.entries.find((entry) => entry.id === target.section)
       ?.icon;
+  // While its run goes, «Запустить» stops it.
+  if (
+    row.id === "project.run" &&
+    row.state.kind === "ready" &&
+    row.state.detail === strings.actions.details.runLive
+  )
+    return () => <RunStopIcon />;
   return undefined;
 }
 

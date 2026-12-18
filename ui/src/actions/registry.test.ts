@@ -13,7 +13,12 @@ import {
 } from "../shell/palette/results";
 import { settingText, settingsRegistry } from "../core/settings-registry";
 import { language, setLanguage, strings } from "../strings";
-import type { ActionContext, PaletteEffects, Place } from "./context";
+import type {
+  ActionContext,
+  PaletteEffects,
+  Place,
+  ProjectRunItem,
+} from "./context";
 import { shortcutLabel } from "./keys";
 import { parseRecent, recentKept, remember, type RecentItem } from "./recent";
 import {
@@ -90,7 +95,18 @@ interface Fixture {
   recent?: RecentItem[];
   busy?: boolean;
   header?: (roleId: string, id: RoleActionId) => ActionState | undefined;
+  /** The core offers «Запустить» (ADE-269); on a core by default. */
+  runsOffered?: boolean;
+  /** Each project's «Запустить», over the fixture's own. */
+  runs?: Record<string, ProjectRunItem | "reading" | "unknown">;
 }
+
+/** Bound and not yet confirmed, nothing bound, and a run going. */
+const fixtureRuns: Record<string, ProjectRunItem> = {
+  lotos: { label: "Сборка", live: false, confirmed: false, busy: false },
+  granit: { label: null, live: false, confirmed: false, busy: false },
+  sandbox: { label: "Стенд", live: true, confirmed: true, busy: false },
+};
 
 const tabs = (single: boolean) =>
   (single
@@ -248,6 +264,9 @@ function fixture(options: Fixture): {
     },
     sandbox: options.core ? { exists: true } : null,
     notices: options.core ? 1 : null,
+    projectRuns: options.runsOffered ?? options.core,
+    projectRun: (projectId) =>
+      options.runs?.[projectId] ?? fixtureRuns[projectId] ?? "unknown",
     busy: () => options.busy === true,
     launch: () => ({ kind: "ready" }),
     roleHeader: (roleId, id) => options.header?.(roleId, id),
@@ -772,6 +791,121 @@ describe("the palette's names, icons and notes (ADE-281)", () => {
       expect(tasks?.label).toBe(strings.projectTabs.tabs.tasks);
     },
   );
+});
+
+describe("the project's «Запустить» (ADE-269, review B22)", () => {
+  const run = actionEntry("project.run")!;
+  const lotos = { kind: "project", projectId: "lotos" } as const;
+  const granit = { kind: "project", projectId: "granit" } as const;
+  const sandbox = { kind: "project", projectId: "sandbox" } as const;
+
+  it.each(["ru", "en"] as const)(
+    "reads as its button: bound, unbound and running (%s)",
+    (lang) => {
+      setLanguage(lang);
+      flush();
+      const text = strings.actions;
+      const { ctx } = fixture({ core: true, connected: true });
+      expect(run.paletteLabel(lotos, ctx)).toBe(
+        text.labels.projectRunBound("Сборка"),
+      );
+      // Not confirmed yet: the header asks first, and the row says so.
+      expect(stateOn(run, ctx, lotos)).toEqual({
+        kind: "ready",
+        detail: text.details.runAsks,
+      });
+      // Nothing bound: what to do, and the way to the project's settings.
+      expect(run.paletteLabel(granit, ctx)).toBe(text.labels.projectRun);
+      expect(stateOn(run, ctx, granit)).toEqual({
+        kind: "unavailable",
+        reason: text.reasons.runUnbound,
+        fix: {
+          id: "project.tab",
+          target: { kind: "tab", projectId: "granit", tab: "settings" },
+        },
+      });
+      // A run going: the button stops it.
+      expect(run.paletteLabel(sandbox, ctx)).toBe(
+        text.labels.projectRunStop("Стенд"),
+      );
+      expect(stateOn(run, ctx, sandbox)).toEqual({
+        kind: "ready",
+        detail: text.details.runLive,
+      });
+    },
+  );
+
+  it("waits for the core's answer and for the button's own request", () => {
+    setLanguage("ru");
+    flush();
+    const text = strings.actions;
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      runs: {
+        lotos: "reading",
+        granit: { label: "Тесты", live: false, confirmed: true, busy: true },
+        sandbox: { label: "Стенд", live: false, confirmed: true, busy: false },
+      },
+    });
+    expect(run.paletteLabel(lotos, ctx)).toBe(text.labels.projectRun);
+    expect(stateOn(run, ctx, lotos)).toEqual({
+      kind: "busy",
+      reason: text.reasons.checkingRun,
+    });
+    expect(stateOn(run, ctx, granit)).toEqual({
+      kind: "busy",
+      reason: strings.terminal.role.busy,
+    });
+    // Confirmed: it runs at once.
+    expect(stateOn(run, ctx, sandbox)).toEqual({ kind: "ready" });
+    const { ctx: offline } = fixture({ core: true, connected: false });
+    expect(stateOn(run, offline, lotos).kind).toBe("unavailable");
+  });
+
+  it("is absent where the core runs no bound command", () => {
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      runsOffered: false,
+    });
+    expect(run.targets(ctx)).toEqual([]);
+    const { ctx: demo } = fixture({ core: false, connected: true });
+    expect(run.targets(demo)).toEqual([]);
+  });
+
+  it("follows «Новый терминал» in a project's «Здесь» and is found by the command's name", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx } = fixture({
+      core: true,
+      connected: true,
+      place: { projectId: "lotos", tab: "overview" },
+    });
+    const here = paletteGroups(ctx, "", "all", { kind: "search" }).find(
+      (group) => group.id === "here",
+    );
+    const ids = here?.rows.map((row) => row.id) ?? [];
+    expect(ids.indexOf("project.run")).toBe(ids.indexOf("terminal.new") + 1);
+    expect(findRow(search(ctx, "сборка"), "project.run", lotos)).toBeDefined();
+    // Elsewhere, its command's step lists the project.
+    const { ctx: away } = fixture({ core: true, connected: true });
+    const label = strings.actions.labels.projectRunBound("Сборка");
+    expect(
+      flatRows(search(away, "сборка")).some(
+        (row) =>
+          row.kind === "step" &&
+          row.id === "project.run" &&
+          row.label === label,
+      ),
+    ).toBe(true);
+  });
+
+  it("presses the project's button through the app's effects", () => {
+    const { ctx, calls } = fixture({ core: true, connected: true });
+    run.run(ctx, lotos);
+    expect(calls).toEqual(['runProject ["lotos"]']);
+  });
 });
 
 describe("«Недавние»", () => {

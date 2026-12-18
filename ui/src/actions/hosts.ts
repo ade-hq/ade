@@ -6,6 +6,7 @@ import { createSignal } from "solid-js";
 import { isRendered } from "../format";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
+import type { ProjectRunItem } from "./context";
 import type { ActionState, RoleActionId } from "./types";
 
 export interface RoleHost {
@@ -32,6 +33,18 @@ export interface ProjectHost {
    * operation is running, and shows its row.
    */
   startRole(roleId: string): void;
+}
+
+/** A project's «Запустить» in its header (ADE-269) while it is mounted. */
+export interface RunHost {
+  visible(): boolean;
+  /** What the button holds now. */
+  state(): ProjectRunItem;
+  /**
+   * Presses it as a click does, except that with nothing bound its hint
+   * opens and takes the focus; true when the focus goes into what it opens.
+   */
+  press(): boolean;
 }
 
 /** A project's «Терминалы» while they are mounted. */
@@ -123,6 +136,7 @@ function createHosts<Host extends { visible(): boolean }>() {
 export const roleHosts = createHosts<RoleHost>();
 export const projectHosts = createHosts<ProjectHost>();
 export const terminalsHosts = createHosts<TerminalsHost>();
+export const runHosts = createHosts<RunHost>();
 
 /**
  * Focuses what `find` returns once it is on screen, frame by frame for up to

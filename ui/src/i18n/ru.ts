@@ -5674,6 +5674,9 @@ export const ru: typeof en = {
           : `Сейчас ${model}`,
       account: (label: string) => `Сейчас «${label}»`,
       terminal: (state: string) => `Терминал · ${state}`,
+      /** «Запустить» whose command the owner has not confirmed yet. */
+      runAsks: "Сначала спросит подтверждение",
+      runLive: "Выполняется",
     },
     reasons: {
       running: "Агент уже работает.",
@@ -5684,6 +5687,9 @@ export const ru: typeof en = {
       notReady: "Папка проекта недоступна.",
       noRecent: "Недавних пока нет.",
       checkingClient: "Проверяю, установлен ли клиент.",
+      checkingRun: "Проверяю, какая команда привязана к «Запустить».",
+      runUnbound:
+        "Команду для «Запустить» ещё не выбрали. Выберите её в настройках проекта.",
     },
     labels: {
       settingsPage: (page: string) => `Настройки › ${page}`,
@@ -5706,6 +5712,10 @@ export const ru: typeof en = {
       clearRecent: "Очистить недавние",
       /** The project's «Настройки» tab, told from the app's. */
       projectSettings: "Настройки проекта",
+      /** The project's «Запустить» (ADE-269), by its bound command. */
+      projectRun: "Запустить",
+      projectRunBound: (label: string) => `Запустить: ${label}`,
+      projectRunStop: (label: string) => `Остановить: ${label}`,
     },
     keywords: {
       project: ["проект", "открыть"],
@@ -5726,6 +5736,7 @@ export const ru: typeof en = {
       dialogue: ["диалог", "чат", "сообщения"],
       settings: ["настройки", "параметры", "опции"],
       notices: ["уведомления", "оповещения"],
+      run: ["команда", "кнопка", "привязать"],
     },
   },
 };
