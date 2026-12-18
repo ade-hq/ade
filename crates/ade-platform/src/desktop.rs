@@ -1,9 +1,13 @@
 //! What the desktop window takes from the OS (ADE-19, contract section 8).
 
-#[cfg(target_os = "linux")]
-mod editors;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub(crate) mod editors;
 
-pub const EDITOR_SUPPORTED: bool = cfg!(target_os = "linux");
+pub const EDITOR_SUPPORTED: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+));
 
 #[derive(serde::Serialize)]
 pub struct EditorOption {
@@ -11,15 +15,15 @@ pub struct EditorOption {
     label: String,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub use editors::{editor_options, open_editor};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub fn editor_options() -> Vec<EditorOption> {
     Vec::new()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub fn open_editor(
     _id: &str,
     _command: Option<&str>,

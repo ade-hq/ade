@@ -65,7 +65,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["io-util", "net", "rt", "signal", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["io-util", "net", "process", "rt", "signal", "sync", "time"] }
 zeroize = "1.9.2"
 
 [target.'cfg(unix)'.dependencies]
@@ -73,7 +73,6 @@ libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = { version = "=0.7.3", features = ["unstable"] }
-tokio = { version = "1.54.1", features = ["process"] }
 zbus = { version = "6.6.0", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
