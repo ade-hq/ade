@@ -166,6 +166,10 @@ impl Criteria {
 }
 
 impl Pick {
+    pub(super) fn plan(&self) -> &EffectiveAccountPlan {
+        &self.criteria.plan
+    }
+
     pub(super) fn exclude_selected(&self) -> BTreeSet<String> {
         let mut excluded = self.criteria.excluded.clone();
         excluded.insert(self.selected.account_id.clone());

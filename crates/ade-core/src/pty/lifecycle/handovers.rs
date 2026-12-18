@@ -406,7 +406,8 @@ impl Manager {
                         && process.writer.check_handover_idle(expected.input, true) => {}
                 (ManagedSource::Idle(input), Some(process))
                     if process.generation == args.generation
-                        && super::moves::managed_idle(self, &session, process, &source, input) => {}
+                        && super::moves::managed_idle(self, &session, process, &source, input)
+                        && process.writer.check_handover_idle(input, true) => {}
                 (ManagedSource::Gate, None) => {
                     check_respawn(&current, args.generation)?;
                     let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
@@ -894,12 +895,13 @@ impl Flow<'_> {
         {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
-            if let Some(stop) = &self.source_stop {
+            if let (Some(stop), Some(pick)) = (&self.source_stop, &self.pick) {
                 let mut adapter = db
                     .claude_generation(&self.row.terminal_id, self.row.from_generation)
                     .map_err(store_failure)?
                     .ok_or_else(stale)?;
                 adapter.binding.gate_stop = Some(stop.clone());
+                adapter.failback_plan = Some(pick.plan().revision());
                 if let Err(cause) = db.save_claude(&self.row.terminal_id, &adapter) {
                     if let Some(process) = &process {
                         process.writer.release_handover_hold();

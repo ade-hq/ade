@@ -411,6 +411,11 @@ impl Manager {
             else {
                 return Ok(false);
             };
+            if let ManagedBoundary::Failback { revision, .. } = &boundary
+                && plan.revision() != *revision
+            {
+                return Ok(false);
+            }
             let Some(adapter) = db
                 .claude_generation(terminal_id, generation)
                 .map_err(store_failure)?
@@ -466,7 +471,7 @@ impl Manager {
             let same = binding.resumable
                 && pick.selected.tuple.client == binding.client
                 && service
-                    .admit_move_target(&TargetRequest {
+                    .admit_managed_move_target(&TargetRequest {
                         role_key: &role.id,
                         source: &source.account_id,
                         target: candidate,
@@ -554,7 +559,9 @@ impl Manager {
                         .claude_generation(terminal_id, generation)
                         .map_err(store_failure)?
                         .ok_or_else(internal)?;
-                    if !managed_idle(self, &session, &process, &adapter, *input) {
+                    if !managed_idle(self, &session, &process, &adapter, *input)
+                        || !process.writer.check_handover_idle(*input, true)
+                    {
                         return Ok(false);
                     }
                     (Some(relaunch::InputHold::new(process)), None)
@@ -870,8 +877,9 @@ impl Manager {
         let check_history = |target: &crate::store::AccountRecord| {
             check_resume_history(service, &adapter, target, &id)
         };
+        let managed_transition = managed.is_some();
         let admit = |target: &str, confirm_spend, billing: Option<BillingCheck<'_>>| {
-            service.admit_move_target(&TargetRequest {
+            let request = TargetRequest {
                 role_key: &role.id,
                 source: &source.account_id,
                 target,
@@ -880,12 +888,16 @@ impl Manager {
                 project: Some(&role.project_id),
                 confirm_spend,
                 billing,
-            })
+            };
+            if managed_transition {
+                service.admit_managed_move_target(&request)
+            } else {
+                service.admit_move_target(&request)
+            }
         };
         let mut skipped_targets = Vec::new();
         let mut settings_at_admission = None;
         let mut plan_pick = None;
-        let managed_transition = managed.is_some();
         let target = if let Some((_, args)) = manual {
             if args.to_account_id == source.account_id {
                 return Err(invalid_argument("/args/to_account_id", "same_account"));
@@ -1301,8 +1313,14 @@ impl Manager {
 }
 
 pub(super) enum ManagedBoundary {
-    Gate { excluded: BTreeSet<String> },
-    Failback { account: String, input: Option<i64> },
+    Gate {
+        excluded: BTreeSet<String>,
+    },
+    Failback {
+        account: String,
+        input: Option<i64>,
+        revision: crate::store::account_plan::AccountPlanRevision,
+    },
 }
 
 pub(super) fn managed_idle(
@@ -1320,7 +1338,7 @@ pub(super) fn managed_idle(
         ),
         _ => false,
     };
-    idle && !process.managed_busy() && process.writer.check_handover_idle(input, true)
+    idle && !process.managed_busy()
 }
 
 impl Manager {
@@ -1658,7 +1676,9 @@ impl Run {
             .expect("PTY lifecycle poisoned");
         self.begin_step()?;
         let started = Instant::now();
-        if self.plan_pick.is_some() && self.automatic.is_some() {
+        if let Some(pick) = &self.plan_pick
+            && self.automatic.is_some()
+        {
             let mut db = self.store.lock().expect("store poisoned");
             let mut adapter = db
                 .claude_generation(&self.record.terminal_id, self.record.generation)
@@ -1673,6 +1693,7 @@ impl Run {
                     .and_then(|evidence| evidence.reading.as_ref()),
                 self.limit_until,
             ));
+            adapter.failback_plan = Some(pick.plan().revision());
             db.save_claude(&self.record.terminal_id, &adapter)
                 .map_err(store_failure)
                 .map_err(Exit::Failed)?;
@@ -1936,18 +1957,22 @@ impl Run {
             env,
             codex_openai_thread: self.codex_target_uses_openai(),
         });
-        self.service
-            .admit_move_target(&TargetRequest {
-                role_key: &self.record.role_key,
-                source: &self.record.from_account_id,
-                target: &self.record.to_account_id,
-                client: self.record.client,
-                cwd: row.cwd_canonical.as_path(),
-                project: Some(&self.project),
-                confirm_spend: false,
-                billing,
-            })
-            .map_err(Exit::Failed)
+        let request = TargetRequest {
+            role_key: &self.record.role_key,
+            source: &self.record.from_account_id,
+            target: &self.record.to_account_id,
+            client: self.record.client,
+            cwd: row.cwd_canonical.as_path(),
+            project: Some(&self.project),
+            confirm_spend: false,
+            billing,
+        };
+        if self.plan_pick.is_some() {
+            self.service.admit_managed_move_target(&request)
+        } else {
+            self.service.admit_move_target(&request)
+        }
+        .map_err(Exit::Failed)
     }
 
     /// `verifying`: wait for evidence of the resumed generation without

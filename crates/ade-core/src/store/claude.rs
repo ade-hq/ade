@@ -212,6 +212,21 @@ impl Store {
         self.save_claude_with_cursors(terminal, state, false)
     }
 
+    /// Consume the failback of an ended generation without publishing the
+    /// old adapter as the role's current state.
+    pub(crate) fn consume_failback(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.execute(
+            "UPDATE generations SET launch = json_remove(launch, '$.adapter.failback_plan')
+             WHERE terminal_id = ?1 AND n = ?2
+               AND json_type(launch, '$.adapter.failback_plan') = 'object'",
+            params![terminal, sqlite_integer(generation)?],
+        )? == 1)
+    }
+
     /// `save_claude`, and when `with_cursors` is set, in the same transaction
     /// the cursors of this generation that moved without a counted record.
     /// The observed length and the cursor that read up to it then become

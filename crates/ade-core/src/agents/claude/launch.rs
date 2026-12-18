@@ -474,6 +474,7 @@ impl LaunchPlan {
                     gate_stop: None,
                 },
                 generation,
+                failback_plan: None,
                 compaction_hooks: false,
                 compaction_observed_at: None,
                 compaction_reread: None,
