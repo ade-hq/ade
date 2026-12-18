@@ -7,7 +7,7 @@
 //! The window also tells the interface the system locale before the page loads
 //! (`ade_platform::interface_locale`).
 
-use ade_platform::{OWN_WINDOW_FRAME, interface_locale};
+use ade_platform::{EDITOR_SUPPORTED, OWN_WINDOW_FRAME, interface_locale};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, WebviewWindowBuilder};
 
@@ -17,6 +17,7 @@ use tauri::{AppHandle, WebviewWindowBuilder};
 struct DesktopWindow {
     locale: Option<String>,
     own_frame: bool,
+    editor_supported: bool,
 }
 
 /// Opens the window `tauri.conf.json` describes there with `create: false`: without the system
@@ -31,6 +32,7 @@ pub fn open(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let facts = DesktopWindow {
         locale: interface_locale(),
         own_frame: OWN_WINDOW_FRAME,
+        editor_supported: EDITOR_SUPPORTED,
     };
     let script = format!(
         "Object.defineProperty(window, \"__ADE_DESKTOP__\", {{ value: Object.freeze({}) }});",

@@ -16,6 +16,7 @@ import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
+import { EditorSetting } from "../core/Editor";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { createAction, ErrorMessage, useCore } from "../core/parts";
 import {
@@ -201,6 +202,7 @@ function General(props: { offerDeveloper: boolean }) {
         />
       </div>
     ),
+    editor: () => <EditorSetting />,
     terminal_screen_reader: () => (
       <SettingsSwitch
         class="terminal-screen-reader"

@@ -1,4 +1,4 @@
-.project-head:has(> .project-head-main > .run-control) {
+.project-head:not([data-editor]):has(> .project-head-main > .run-control) {
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "icon title run"

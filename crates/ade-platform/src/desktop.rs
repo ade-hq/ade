@@ -1,6 +1,34 @@
 //! What the desktop window takes from the OS (ADE-19, contract section 8).
 
 #[cfg(target_os = "linux")]
+mod editors;
+
+pub const EDITOR_SUPPORTED: bool = cfg!(target_os = "linux");
+
+#[derive(serde::Serialize)]
+pub struct EditorOption {
+    id: String,
+    label: String,
+}
+
+#[cfg(target_os = "linux")]
+pub use editors::{editor_options, open_editor};
+
+#[cfg(not(target_os = "linux"))]
+pub fn editor_options() -> Vec<EditorOption> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn open_editor(
+    _id: &str,
+    _command: Option<&str>,
+    _folder: &std::path::Path,
+) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
 mod kwin;
 
 #[cfg(target_os = "linux")]

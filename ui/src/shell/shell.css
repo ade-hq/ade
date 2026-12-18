@@ -1434,3 +1434,47 @@ article.project-page > .back {
 .restore-tab-note {
   padding-inline: var(--space-3);
 }
+
+.editor-setting .editor-form {
+  flex: 0 1 18rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.editor-dialog .editor-form {
+  margin-block-start: var(--space-4);
+}
+
+.project-head[data-editor] > .project-head-extra > .project-head-ide {
+  justify-self: start;
+  white-space: nowrap;
+}
+
+@media (width >= 64rem) {
+  .project-head[data-editor] {
+    grid-template-columns: auto minmax(0, 1fr) repeat(2, auto);
+    grid-template-areas:
+      "icon title run ide"
+      "icon kind kind kind";
+  }
+
+  @container (max-width: 50rem) {
+    .project-head[data-editor] {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        "icon title title"
+        "icon kind kind"
+        ". run ide";
+      row-gap: var(--space-2);
+    }
+  }
+}
+
+@media (width < 64rem) {
+  .project-head[data-editor] .project-head-extra {
+    grid-template-areas:
+      "icon badge"
+      "icon kind"
+      ". ide";
+  }
+}

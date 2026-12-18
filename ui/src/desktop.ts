@@ -6,6 +6,7 @@ export interface DesktopWindow {
   locale: string | null;
   /** The window has no system title bar: the top bar is its header. */
   ownFrame: boolean;
+  editorSupported: boolean;
 }
 
 export function desktopWindow(): DesktopWindow | null {
@@ -15,5 +16,6 @@ export function desktopWindow(): DesktopWindow | null {
   return {
     locale: typeof locale === "string" && locale ? locale : null,
     ownFrame: Reflect.get(facts, "ownFrame") === true,
+    editorSupported: Reflect.get(facts, "editorSupported") === true,
   };
 }

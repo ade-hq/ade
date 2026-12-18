@@ -2326,6 +2326,41 @@
     await shot("worktree-1440");
 
     await check(
+      "Open in IDE selects an editor once and opens both checkouts",
+      async () => {
+        const label = "Открыть в IDE";
+        await press(label, document.querySelector(".project-head"));
+        const dialog = await until("the editor picker", () =>
+          document.querySelector(".editor-dialog[open]"),
+        );
+        const field = await until("detected editors", () =>
+          dialog.querySelector('[role="combobox"]:not(:disabled)'),
+        );
+        field.click();
+        chooseOption(dialog, (option) => option === "Visual Studio Code");
+        await press(label, dialog);
+        await until("the editor picker closes", () => !shown(dialog));
+
+        const codeTab = await until("the Code tab", () =>
+          all('[role="tab"]').find((tab) => text(tab) === "Код"),
+        );
+        codeTab.click();
+        const code = document.getElementById(
+          codeTab.getAttribute("aria-controls"),
+        );
+        const checkout = await until("the checkout picker", () =>
+          code.querySelector('[role="combobox"]'),
+        );
+        checkout.click();
+        chooseOption(code, (option) => option === "e2e-task");
+        await press(label, code);
+        if (document.querySelector(".editor-dialog[open]"))
+          throw new Error("the saved editor was requested again");
+        await openWorktreeTab();
+      },
+    );
+
+    await check(
       "confirm removal of an ignored file and its worktree",
       async () => {
         await worktreeFixture("ade37-add-ignored", "ade37-ignored");

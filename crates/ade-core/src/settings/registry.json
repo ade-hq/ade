@@ -30,6 +30,29 @@
     }
   },
   {
+    "id": "editor",
+    "section": "general",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Editor",
+      "ru": "Редактор"
+    },
+    "description": {
+      "en": "Choose the editor that opens project folders on this computer.",
+      "ru": "Выберите редактор, который открывает папки проектов на этом компьютере."
+    },
+    "effect": {
+      "en": "Applies the next time you use Open in IDE.",
+      "ru": "Действует при следующем нажатии «Открыть в IDE»."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Settings > General > Editor"
+  },
+  {
     "id": "terminal_screen_reader",
     "section": "general",
     "scope": "app",

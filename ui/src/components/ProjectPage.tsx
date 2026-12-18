@@ -1,4 +1,11 @@
-import { Show, createEffect, onSettled, useContext } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+  useContext,
+} from "solid-js";
 import {
   ProjectTerminals,
   createProjectTerminals,
@@ -9,6 +16,7 @@ import {
   ProjectRunSettings,
   createProjectRun,
 } from "../core/ProjectRun";
+import { editorSupported } from "../core/Editor";
 import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
@@ -19,6 +27,7 @@ import {
   type Project,
 } from "../data/projects-source";
 import { desktopWindow } from "../desktop";
+import { folderName } from "../format";
 import { hasDemoMeetings } from "../meetings/demo";
 import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
@@ -96,6 +105,25 @@ export function ProjectPage(props: {
     if (view) terminals.setRoleView(view);
     tabs.select("terminals");
   };
+  const [editorCheckout, setEditorCheckout] = createSignal("");
+  const canOpenEditor = () => editorSupported() && props.project.state === "ok";
+  const editorWorktrees = createMemo(() =>
+    canOpenEditor() ? (terminals?.worktrees() ?? []) : [],
+  );
+  const selectedCheckout = () =>
+    editorWorktrees().find((tree) => tree.id === editorCheckout());
+  const editorFolder = () =>
+    canOpenEditor()
+      ? (selectedCheckout()?.path ?? props.project.path)
+      : undefined;
+  const editorFolders = () => [
+    { value: "", label: strings.editor.projectFolder },
+    ...editorWorktrees().map((tree) => ({
+      value: tree.id,
+      label: folderName(tree),
+      description: tree.path,
+    })),
+  ];
   const run =
     core &&
     createProjectRun(
@@ -132,6 +160,7 @@ export function ProjectPage(props: {
       <BackButton onBack={props.navigation.back} />
       <ProjectHeader
         project={props.project}
+        editorFolder={editorFolder()}
         run={
           run ? (
             <Show when={run.available()}>
@@ -252,7 +281,13 @@ export function ProjectPage(props: {
           )}
         </Show>
         <TabSlot tab="code" tabs={tabs}>
-          <CodeTab project={props.project} />
+          <CodeTab
+            project={props.project}
+            editorFolder={editorFolder()}
+            folders={editorFolders()}
+            checkout={selectedCheckout()?.id ?? ""}
+            selectCheckout={setEditorCheckout}
+          />
         </TabSlot>
         <TabSlot tab="worktree" tabs={tabs}>
           {core && terminals ? (
