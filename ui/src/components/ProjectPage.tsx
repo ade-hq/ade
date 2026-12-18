@@ -18,8 +18,10 @@ import {
 } from "../core/ProjectRun";
 import { editorSupported } from "../core/Editor";
 import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
+import { useControlActions } from "../core/ApprovalRows";
+import { ErrorMessage, createAction } from "../core/parts";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
-import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
+import { AgentLimits, SingleAgent } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
 import {
   ProjectsSourceContext,
@@ -97,6 +99,46 @@ export function ProjectPage(props: {
   const roster =
     terminals &&
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
+  const controls = useControlActions();
+  const modeChange = createAction(core);
+  const [adding, setAdding] = createSignal(false);
+  const [openingFromTerminals, setOpeningFromTerminals] = createSignal(false);
+  const ownerConnection = () =>
+    terminals && terminals.client()?.welcome.principal.kind === "owner";
+  const openAddRole = () => {
+    if (!terminals) return;
+    const connected = terminals.client();
+    const control = controls();
+    if (!connected || (single() && !control && !ownerConnection())) return;
+    terminals.action.clear();
+    setOpeningFromTerminals(true);
+    if (single()) {
+      void modeChange
+        .run(() =>
+          control
+            ? control.setAgentMode(projectId, "team")
+            : connected.request("settings.set", {
+                id: "agent_mode",
+                value: "team",
+                project_id: projectId,
+              }),
+        )
+        .then((ok) => {
+          if (!ok) setOpeningFromTerminals(false);
+        });
+    }
+  };
+  createEffect(
+    () => openingFromTerminals() && !single(),
+    (open) => {
+      if (!open) return;
+      setOpeningFromTerminals(false);
+      if (props.active && tabs.selected() === "terminals") {
+        setAdding(true);
+        tabs.select("agents");
+      }
+    },
+  );
   // ADE-182: a row of the global «Агенты» names its role in the address.
   showRosterTarget(projectId, roster || undefined, () => openTeam);
   const openTerminal = (id: string, view?: "terminal" | "dialogue") => {
@@ -250,28 +292,45 @@ export function ProjectPage(props: {
                 controls={terminals}
                 roster={roster}
                 onOpen={openTerminal}
+                adding={adding()}
+                onAdd={setAdding}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
               />
             ) : undefined
           }
-          agentsLaunch={
-            terminals ? (
-              <Show when={terminals.roleAvailable() && !terminals.roleTab()}>
-                <StartForm
-                  controls={terminals}
-                  open={props.active && tabs.selected() === "agents"}
-                  onTerminals={() => tabs.select("terminals")}
-                  onStarted={() => tabs.select("terminals")}
-                />
-              </Show>
-            ) : undefined
-          }
         />
         <Show when={terminals}>
-          {(controls) => (
+          {(terminalControls) => (
             <TabSlot tab="terminals" tabs={tabs}>
+              <Show
+                when={
+                  terminalControls().roleAvailable() &&
+                  (!single() || controls() || ownerConnection())
+                }
+              >
+                <div class="project-role-entry">
+                  <button
+                    type="button"
+                    class="ov-button"
+                    disabled={modeChange.running() || terminalControls().busy()}
+                    onClick={openAddRole}
+                  >
+                    {single()
+                      ? strings.team.roster.live.enableTeam
+                      : strings.team.roster.add}
+                  </button>
+                  <Show when={single()}>
+                    <p class="muted">
+                      {strings.team.roster.live.enableTeamHint}
+                    </p>
+                  </Show>
+                  <Show when={modeChange.error()}>
+                    {(error) => <ErrorMessage error={error()} />}
+                  </Show>
+                </div>
+              </Show>
               <ProjectTerminals
-                controls={controls()}
+                controls={terminalControls()}
                 open={props.active && tabs.selected() === "terminals"}
                 sandbox={props.project.sandbox}
                 agentTab={

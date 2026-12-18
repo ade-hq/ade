@@ -638,8 +638,13 @@ Events: the topic `roles` (`AdapterTopic`) with `role.added`, `role.updated` (`a
 - In `single` mode the project has at most one role, key `agent`. `agent.start` for another key is refused (`single_agent_project`).
 - The project page shows that role's tab in the place where team mode shows the team: the agent's terminal with its header (agent CLI, account, model, effort, state, limit, usage today) and the actions Start, Resume, New session, Restart with another model or account, Replace with another agent CLI, Stop. The [built-in task board](task-board.md) stays available alongside the plain shell tabs. Team blocks and the roster are specific to team mode.
 - The first start asks for the agent CLI, then the account and model, each defaulting by the launch order of the account record (ADE-14), so with one account the owner presses one button.
-- A plain agent tab started before S2 (ADE-18: `terminal.create` with `claude` or `codex`) is not a role. S2-10 adopts it explicitly (section 11).
 - Switching to `team` (S3) keeps the single role and its tab as they are: no restart, no new tab. S3 decides which team seat that role takes. Switching back to `single` is allowed only when one role is left.
+
+### Adding a role from the project
+
+The live Agents tab starts a new role with `agent.start`, using the chosen role title, client, model, effort and account. The role key includes its area and a unique suffix. Terminals links to the same form. From a single-agent project's Terminals tab the owner can explicitly switch to team mode before adding another role. The window uses the existing `settings.set` entry for `agent_mode` when the connection does not offer `project.set_agent_mode`.
+
+A plain terminal's foreground client and `hand_session` describe an observed process and transcript. The managed binding in section 5.2 comes from the role generation's launch and confirmation. Current adapters require that launch to manage a session as a role. The Agents tab's Make a role action explains that requirement and offers a fresh role with the observed client and, when available, model. The original terminal keeps running in its existing tab. S2-10 (section 11) describes creating a role generation in a stopped plain tab.
 
 ## 10. Recovery, open choices and risks
 

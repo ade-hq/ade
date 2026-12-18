@@ -2233,7 +2233,16 @@ export const en = {
       live: {
         folder: "Folder",
         empty: "No roles are running",
-        emptyText: "Start an agent above: its role will appear in this list.",
+        emptyText: "Add a role to start an agent for this project.",
+        starting: "Starting role",
+        makeRole: "Make a role",
+        makeRoleReason:
+          "This session was started in a plain terminal. To manage it as a role, ADE needs to launch a new session.",
+        startNew: "Start a new role",
+        launchUnavailable: (client: string) =>
+          `ADE cannot start a managed role with ${client} yet.`,
+        enableTeam: "Switch to team mode and add a role",
+        enableTeamHint: "Team mode lets this project keep more than one role.",
         waiting: "Waiting to start",
         accountAtLaunch: "Chosen at launch",
         start: (title: string) => `Start “${title}”`,
