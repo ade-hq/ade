@@ -1,5 +1,5 @@
-// ADE-304: render the owner editor in the browser gate. The bridge supplies
-// R5a replies because Vite preview runs without a desktop core.
+// The bridge supplies owner IPC replies because Vite preview runs without a
+// desktop core. The schema and policy engine have their own native tests.
 import { readFileSync } from "node:fs";
 import {
   expect,
@@ -47,6 +47,14 @@ const labels = {
     lift: "Lift hold",
     project: "Project",
     confirmLift: "Confirm lift",
+    client: "Client",
+    model: "Model",
+    effort: "Effort",
+    addRule: "Add rule",
+    removeRule: "Remove",
+    moveUp: "Move up",
+    row: "Rule",
+    modelError: "This value has the wrong format.",
   },
   ru: {
     heading: "Выбор моделей",
@@ -71,6 +79,14 @@ const labels = {
     lift: "Снять паузу",
     project: "Проект",
     confirmLift: "Подтвердить снятие паузы",
+    client: "Клиент",
+    model: "Модель",
+    effort: "Усилие",
+    addRule: "Добавить правило",
+    removeRule: "Удалить",
+    moveUp: "Выше",
+    row: "Правило",
+    modelError: "Значение имеет неверный формат.",
   },
 } as const;
 
@@ -83,6 +99,7 @@ type Setup = FixtureBuild & {
   projects: [typeof teamProject, typeof singleProject];
   accounts: [typeof primaryAccount, typeof pausedAccount];
   policyState: "valid" | "invalid" | "unavailable";
+  collide?: boolean;
 };
 
 function bridge(setup: Setup) {
@@ -135,7 +152,7 @@ function bridge(setup: Setup) {
   let failLoad = setup.policyState === "unavailable";
   let policy: object = setup.policy;
   let revision = { policy: "1".repeat(64), engine: 1 };
-  let collide = !invalid;
+  let collide = setup.collide ?? !invalid;
   const impact = "a".repeat(64);
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -187,6 +204,22 @@ function bridge(setup: Setup) {
         });
       case "project.list":
         return reply({ root: "/projects", projects: setup.projects });
+      case "account.model_options":
+        return reply({
+          default_model: null,
+          models:
+            args.client === "claude_code"
+              ? [
+                  {
+                    id: "fixture-claude-model",
+                    display_name: "Fixture Claude",
+                    output_micros_per_mtok: null,
+                    efforts: ["medium", "high", "xhigh"],
+                  },
+                ]
+              : [],
+          efforts: ["medium", "high", "xhigh"],
+        });
       case "pick.policy.get":
         if (failLoad) {
           failLoad = false;
@@ -221,6 +254,17 @@ function bridge(setup: Setup) {
             pointer: "/kinds",
             reason: "missing_field",
           });
+        const kinds = (
+          args.policy as { kinds: Record<string, { model: string }[]> }
+        ).kinds;
+        for (const [kind, rows] of Object.entries(kinds)) {
+          const index = rows.findIndex((row) => !row.model);
+          if (index !== -1)
+            return refuse("invalid_pick_policy", {
+              pointer: `/kinds/${kind}/${index}/model`,
+              reason: "invalid_format",
+            });
+        }
         invalid = false;
         policy = args.policy as object;
         revision = { ...revision, policy: "3".repeat(64) };
@@ -304,7 +348,7 @@ function bridge(setup: Setup) {
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["accounts"],
+                features: ["accounts", "account_model_catalog"],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -324,6 +368,7 @@ async function open(
   page: Page,
   language: Setup["language"],
   policyState: Setup["policyState"] = "valid",
+  options?: Pick<Setup, "policy" | "collide">,
 ) {
   await addCoreBridge<Setup>(page, bridge, {
     language,
@@ -331,6 +376,7 @@ async function open(
     projects: [teamProject, singleProject],
     accounts: [primaryAccount, pausedAccount],
     policyState,
+    ...options,
   });
   await page.goto("/?section=settings&settings=pick_policy");
   await expect(page.locator("html")).toHaveAttribute("lang", language);
@@ -354,6 +400,22 @@ async function openAdvanced(
     disclosure.getByRole("textbox", { name: text.document }),
   ).toBeVisible();
   return disclosure;
+}
+
+async function choose(field: Locator, option: string, page: Page) {
+  await field.click();
+  await page.getByRole("option", { name: option, exact: true }).click();
+}
+
+function shortPolicy() {
+  return {
+    ...defaultPolicy,
+    kinds: {
+      ...defaultPolicy.kinds,
+      standing: defaultPolicy.kinds.standing!.slice(0, 2),
+      client: defaultPolicy.kinds.client!.slice(0, 1),
+    },
+  } satisfies Pick_policy_policy;
 }
 
 async function capture(
@@ -399,6 +461,68 @@ async function capture(
 for (const language of ["en", "ru"] as const) {
   const text = labels[language];
   for (const width of [390, 1024, 1200, 1440]) {
+    test(`Pick rules form at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const editor = await open(page, language, "valid", {
+        collide: false,
+        policy: shortPolicy(),
+      });
+      const standing = editor.locator('[data-pick-kind="standing"]');
+      const client = editor.locator('[data-pick-kind="client"]');
+      const first = standing.getByRole("group", { name: `${text.row} 1` });
+      const second = standing.getByRole("group", { name: `${text.row} 2` });
+      const firstModel = first.getByRole("combobox", { name: text.model });
+      await expect(firstModel).toBeVisible();
+      await expect(
+        client.getByRole("combobox", { name: text.model }),
+      ).toBeVisible();
+      await capture(page, info, `${language}-${width}-rule-form`, standing);
+
+      await choose(
+        second.getByRole("combobox", { name: text.model }),
+        "Fixture Claude",
+        page,
+      );
+      await second
+        .getByRole("button", { name: text.moveUp, exact: true })
+        .press("Enter");
+      await expect(firstModel).toHaveText("Fixture Claude");
+      await expect(first.locator('[data-move="1"]')).toBeFocused();
+      await capture(page, info, `${language}-${width}-rule-reorder`, first);
+
+      await standing
+        .getByRole("button", { name: text.addRule, exact: true })
+        .click();
+      const third = standing.getByRole("group", { name: `${text.row} 3` });
+      await choose(
+        third.getByRole("combobox", { name: text.client }),
+        "Claude Code",
+        page,
+      );
+      await editor.getByRole("button", { name: text.save }).click();
+      const alert = third.getByRole("alert");
+      await expect(alert).toContainText(text.modelError);
+      await capture(page, info, `${language}-${width}-rule-error`, alert);
+      await third
+        .getByRole("button", { name: text.removeRule, exact: true })
+        .click();
+      await expect(third).toHaveCount(0);
+
+      const advanced = await openAdvanced(editor, text);
+      const json = advanced.getByRole("textbox", { name: text.document });
+      await expect(json).toHaveValue(
+        /"standing":\s*\[\s*\{[^}]*"model": "fixture-claude-model"/,
+      );
+      await capture(
+        page,
+        info,
+        `${language}-${width}-form-draft-json`,
+        advanced,
+      );
+    });
+
     test(`Pick policy and last-room confirmation at ${width}px in ${language}`, async ({
       page,
     }, info) => {
@@ -414,10 +538,15 @@ for (const language of ["en", "ru"] as const) {
       await page
         .getByRole("option", { name: primaryAccount.label, exact: true })
         .click();
-      const tomorrow = new Date(Date.now() + 86400000)
-        .toISOString()
-        .slice(0, 16);
-      await holds.getByLabel(text.until).fill(tomorrow);
+      const tomorrow = new Date(Date.now() + 86400000);
+      const day = String(tomorrow.getDate()).padStart(2, "0");
+      const month = String(tomorrow.getMonth() + 1).padStart(2, "0");
+      const year = tomorrow.getFullYear();
+      const expiry =
+        language === "ru"
+          ? `${day}.${month}.${year} 12:00`
+          : `${year}-${month}-${day} 12:00`;
+      await holds.getByLabel(text.until).fill(expiry);
       await holds.getByLabel(text.reason).fill(text.holdReason);
       if (width === 390 || width === 1440)
         await capture(
@@ -456,7 +585,7 @@ for (const language of ["en", "ru"] as const) {
 
       const advanced = await openAdvanced(editor, text);
       const document = advanced.getByRole("textbox", { name: text.document });
-      const save = advanced.getByRole("button", { name: text.save });
+      const save = editor.getByRole("button", { name: text.save });
       await expect(document).toHaveValue(/"version": 1/);
       await expect(save).toBeDisabled();
       await expect(save).toHaveAccessibleDescription(text.unchanged);
@@ -468,7 +597,7 @@ for (const language of ["en", "ru"] as const) {
       await expect(save).toBeEnabled();
       await save.click();
       await expect(
-        advanced.getByRole("status").filter({ hasText: text.conflict }),
+        editor.getByRole("status").filter({ hasText: text.conflict }),
       ).toBeVisible();
       await expect(
         editor.getByRole("textbox", { name: text.currentPolicy }),
@@ -477,6 +606,57 @@ for (const language of ["en", "ru"] as const) {
     });
   }
 }
+
+test("saves one policy with edits from both the form and JSON", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  const editor = await open(page, "en", "valid", { policy, collide: false });
+  const rule = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1" });
+  await choose(
+    rule.getByRole("combobox", { name: text.model }),
+    "Fixture Claude",
+    page,
+  );
+  const advanced = await openAdvanced(editor, text);
+  const json = advanced.getByRole("textbox", { name: text.document });
+  const formDraft = JSON.parse(await json.inputValue()) as typeof policy;
+  const expected = {
+    ...policy,
+    kinds: {
+      ...policy.kinds,
+      standing: [
+        { ...policy.kinds.standing[0]!, model: "fixture-claude-model" },
+        policy.kinds.standing[1]!,
+      ],
+    },
+  };
+  expect(formDraft).toEqual(expected);
+
+  expected.kinds.standing[0] = {
+    ...expected.kinds.standing[0]!,
+    effort: "medium",
+  };
+  const edited = {
+    ...expected,
+    claude_reserve: { weekly_floor_pct: 65 },
+  };
+  await json.fill(JSON.stringify(edited));
+  await advanced.locator("summary").click();
+  await expect(rule.getByRole("combobox", { name: text.effort })).toHaveText(
+    "Medium",
+  );
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await editor
+    .getByRole("button", { name: "Reload policy", exact: true })
+    .click();
+  await openAdvanced(editor, text);
+  await expect(json).toHaveValue(JSON.stringify(edited, null, 2));
+});
 
 test("rebases a draft, reviews overlapping edits and confirms discard", async ({
   page,
@@ -534,7 +714,10 @@ test("rebases a draft, reviews overlapping edits and confirms discard", async ({
   await expect(document).toHaveValue(rebased);
 });
 
-test("repairs an invalid file with its repair revision", async ({ page }) => {
+test("repairs an invalid file with its repair revision", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const editor = await open(page, "en", "invalid");
   const text = labels.en;
   const disclosure = editor.locator(".pick-policy-advanced");
@@ -545,6 +728,7 @@ test("repairs an invalid file with its repair revision", async ({ page }) => {
   );
   const document = editor.getByRole("textbox", { name: text.document });
   await expect(document).toHaveValue(/"version": 1/);
+  await capture(page, info, "en-1440-invalid-file", notice);
   await editor.getByRole("button", { name: text.repair }).click();
   await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
   await expect(editor.getByRole("alert")).toHaveCount(0);
@@ -564,7 +748,7 @@ test("shows a failed policy load and opens the editor for retry", async ({
   await expect(disclosure).toHaveJSProperty("open", false);
   await expect(notice.getByRole("alert")).toBeVisible();
   await disclosure.locator("summary").click();
-  await disclosure.getByRole("button", { name: "Reload policy" }).click();
+  await editor.getByRole("button", { name: "Reload policy" }).click();
   await expect(
     disclosure.getByRole("textbox", { name: labels.en.document }),
   ).toHaveValue(/"version": 1/);

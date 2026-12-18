@@ -1,4 +1,11 @@
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+} from "solid-js";
 import defaultPolicy from "../../../crates/ade-core/src/pick/default-policy.json";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -7,6 +14,12 @@ import type { Pick_hold, Pick_revision } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { ErrorMessage, createAction } from "./parts";
+import {
+  PickRuleForm,
+  isPolicyObject,
+  type Policy,
+  type RuleIssue,
+} from "./PickRuleForm";
 import { pickPolicySetting, settingText } from "./settings-registry";
 import "./pick-policy.css";
 
@@ -14,7 +27,6 @@ const text = strings.core.pickPolicy;
 
 type OwnerConnection = ReturnType<CoreActions["terminalClient"]>;
 type HoldArgs = Args<"pick.hold.set">;
-type Policy = Record<string, unknown>;
 type PolicySnapshot = {
   revision: Pick_revision;
   policy: Policy;
@@ -36,10 +48,6 @@ function asRevision(value: unknown): Pick_revision | undefined {
     typeof value.engine === "number"
   )
     return { policy: value.policy, engine: value.engine };
-}
-
-function isPolicyObject(value: unknown): value is Policy {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function parsePolicy(draft: string): Policy {
@@ -144,6 +152,28 @@ async function readPolicy(
   }
 }
 
+function reasonLabel(reason: string) {
+  return Object.hasOwn(text.reasons, reason)
+    ? text.reasons[reason as keyof typeof text.reasons]
+    : text.invalidValue;
+}
+
+function ruleIssue(error: unknown): RuleIssue | undefined {
+  if (!(error instanceof CoreError) || error.code !== "invalid_pick_policy")
+    return;
+  const { pointer, reason } = error.payload.details;
+  if (typeof pointer !== "string" || typeof reason !== "string") return;
+  const match = /^\/kinds\/([^/]+)(?:\/(\d+))?(?:\/|$)/.exec(pointer);
+  const kind = match?.[1];
+  if (match && kind && Object.hasOwn(text.kinds, kind)) {
+    return {
+      kind,
+      index: match[2] === undefined ? undefined : Number(match[2]),
+      message: reasonLabel(reason),
+    };
+  }
+}
+
 function PickError(props: { error: unknown }) {
   const error = props.error;
   if (error instanceof CoreError) {
@@ -153,9 +183,7 @@ function PickError(props: { error: unknown }) {
         <p class="core-error" role="alert">
           {text.diagnostic(
             typeof pointer === "string" && pointer ? pointer : "/",
-            Object.hasOwn(text.reasons, reason)
-              ? text.reasons[reason as keyof typeof text.reasons]
-              : text.invalidValue,
+            reasonLabel(reason),
           )}
         </p>
       );
@@ -178,7 +206,21 @@ function PolicyEditor(props: { core: CoreActions }) {
   const [review, setReview] = createSignal<string[]>([]);
   const [discarding, setDiscarding] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
-  let disclosure: HTMLDetailsElement | undefined;
+  const [advanced, setAdvanced] = createSignal(false);
+  const parsed = createMemo(() => {
+    try {
+      return parsePolicy(draft());
+    } catch {
+      return undefined;
+    }
+  });
+  const issue = createMemo(() => ruleIssue(action.error()));
+  const locked = () => action.running() || discarding();
+  function edit(document: string) {
+    setSaved(false);
+    action.clear();
+    setDraft(document);
+  }
   const diagnostic = () =>
     conflict() ? conflict()?.latest?.diagnostic : base()?.diagnostic;
   const comparison = () => {
@@ -193,9 +235,9 @@ function PolicyEditor(props: { core: CoreActions }) {
   const unchanged = () => !!base() && !base()?.diagnostic && !changed();
 
   createEffect(
-    () => loadError() ?? diagnostic(),
+    () => loadError() ?? diagnostic() ?? conflict(),
     (issue) => {
-      if (issue && disclosure) disclosure.open = true;
+      if (issue) setAdvanced(true);
     },
   );
 
@@ -294,48 +336,86 @@ function PolicyEditor(props: { core: CoreActions }) {
           {text.conflict}
         </p>
       </Show>
-      <Show when={base()}>
-        <div
-          class="pick-policy-documents"
-          data-comparing={comparison() ? "" : undefined}
-        >
+      <div hidden={advanced()}>
+        <Show when={base()}>
+          <Show when={parsed()} fallback={<p class="muted">{text.editJson}</p>}>
+            {(policy) => (
+              <PickRuleForm
+                policy={policy()}
+                accounts={props.core.accounts}
+                disabled={locked()}
+                issue={issue()}
+                onChange={(next) => edit(formatted(next))}
+              />
+            )}
+          </Show>
+        </Show>
+      </div>
+      <Show when={loadError()} keyed>
+        {(problem) => (
           <div>
-            <label for="pick-policy-document">{text.document}</label>
-            <textarea
-              id="pick-policy-document"
-              class="core-textarea pick-document"
-              rows={8}
-              wrap="off"
-              spellcheck={false}
-              autocomplete="off"
-              translate="no"
-              value={draft()}
-              readonly={action.running() || discarding()}
-              onInput={(event) => {
-                setSaved(false);
-                action.clear();
-                setDraft(event.currentTarget.value);
-              }}
-            />
+            <p>{text.loadFailed}</p>
+            <PickError error={problem.cause} />
           </div>
-          <Show when={comparison()}>
-            {(latest) => (
+        )}
+      </Show>
+      <Show when={diagnostic()} keyed>
+        {(problem) => (
+          <div>
+            <p>{conflict() ? text.currentInvalid : text.repairHint}</p>
+            <PickError error={problem} />
+          </div>
+        )}
+      </Show>
+      <details
+        class="pick-policy-advanced"
+        open={advanced()}
+        onToggle={(event) => setAdvanced(event.currentTarget.open)}
+      >
+        <summary>{text.advanced}</summary>
+        <div>
+          <Show when={base()}>
+            <div
+              class="pick-policy-documents"
+              data-comparing={comparison() ? "" : undefined}
+            >
               <div>
-                <label for="pick-current-document">{text.currentPolicy}</label>
+                <label for="pick-policy-document">{text.document}</label>
                 <textarea
-                  id="pick-current-document"
+                  id="pick-policy-document"
                   class="core-textarea pick-document"
                   rows={8}
                   wrap="off"
+                  spellcheck={false}
+                  autocomplete="off"
                   translate="no"
-                  readonly
-                  value={formatted(latest().policy)}
+                  value={draft()}
+                  readonly={locked()}
+                  onInput={(event) => edit(event.currentTarget.value)}
                 />
               </div>
-            )}
+              <Show when={comparison()}>
+                {(latest) => (
+                  <div>
+                    <label for="pick-current-document">
+                      {text.currentPolicy}
+                    </label>
+                    <textarea
+                      id="pick-current-document"
+                      class="core-textarea pick-document"
+                      rows={8}
+                      wrap="off"
+                      translate="no"
+                      readonly
+                      value={formatted(latest().policy)}
+                    />
+                  </div>
+                )}
+              </Show>
+            </div>
           </Show>
         </div>
-      </Show>
+      </details>
       <Show when={conflict()?.latest}>
         {(latest) => (
           <p class="muted">
@@ -357,8 +437,10 @@ function PolicyEditor(props: { core: CoreActions }) {
           </ul>
         </div>
       </Show>
-      <Show when={action.error()} keyed>
-        {(error) => <PickError error={error} />}
+      <Show when={advanced() || !parsed() || !issue()}>
+        <Show when={action.error()} keyed>
+          {(error) => <PickError error={error} />}
+        </Show>
       </Show>
       <Show when={action.running() || saved()}>
         <p class="muted" role="status" id="pick-policy-status">
@@ -447,36 +529,7 @@ function PolicyEditor(props: { core: CoreActions }) {
     </form>
   );
 
-  return (
-    <>
-      <Show when={loadError()} keyed>
-        {(problem) => (
-          <div>
-            <p>{text.loadFailed}</p>
-            <PickError error={problem.cause} />
-          </div>
-        )}
-      </Show>
-      <Show when={diagnostic()} keyed>
-        {(problem) => (
-          <div>
-            <p>{conflict() ? text.currentInvalid : text.repairHint}</p>
-            <PickError error={problem} />
-          </div>
-        )}
-      </Show>
-      <details
-        class="pick-policy-advanced"
-        ref={(element) => (disclosure = element)}
-      >
-        <summary>{text.advanced}</summary>
-        <div>
-          <p class="muted">{settingText(pickPolicySetting, "description")}</p>
-          {form}
-        </div>
-      </details>
-    </>
-  );
+  return form;
 }
 
 type HoldImpact = { token: string; projects: string[]; outside: number };
@@ -508,6 +561,30 @@ function expiryLabel(until: string): string {
   }).format(new Date(until));
 }
 
+function parseLocalExpiry(value: string): Date | undefined {
+  const localized = language() === "ru";
+  const match = (
+    localized
+      ? /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})$/
+      : /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/
+  ).exec(value.trim());
+  if (!match) return;
+  const year = Number(match[localized ? 3 : 1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[localized ? 1 : 3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const date = new Date(year, month, day, hour, minute);
+  if (
+    date.getFullYear() === year &&
+    date.getMonth() === month &&
+    date.getDate() === day &&
+    date.getHours() === hour &&
+    date.getMinutes() === minute
+  )
+    return date;
+}
+
 function HoldsEditor(props: { core: CoreActions }) {
   const action = createAction(props.core);
   const [holds, setHolds] = createSignal<Pick_hold[]>();
@@ -524,6 +601,7 @@ function HoldsEditor(props: { core: CoreActions }) {
   const [lifting, setLifting] = createSignal<Pick_hold>();
   const [liftProject, setLiftProject] = createSignal("");
   const [until, setUntil] = createSignal("");
+  const [invalidUntil, setInvalidUntil] = createSignal(false);
   const [reason, setReason] = createSignal("");
   const accounts = () => props.core.accounts()?.list() ?? [];
   const accountName = (id: string) =>
@@ -592,8 +670,11 @@ function HoldsEditor(props: { core: CoreActions }) {
       !reason().trim()
     )
       return;
-    const expiry = new Date(until());
-    if (!Number.isFinite(expiry.getTime())) return;
+    const expiry = parseLocalExpiry(until());
+    if (!expiry) {
+      setInvalidUntil(true);
+      return;
+    }
     hold({
       project_id: projectId(),
       account_id: accountId(),
@@ -777,12 +858,31 @@ function HoldsEditor(props: { core: CoreActions }) {
               <label for="pick-until">{text.until}</label>
               <input
                 id="pick-until"
-                type="datetime-local"
+                type="text"
+                autocomplete="off"
+                placeholder={text.untilFormat}
+                aria-invalid={invalidUntil() ? "true" : undefined}
+                aria-describedby={
+                  invalidUntil()
+                    ? "pick-until-format pick-until-error"
+                    : "pick-until-format"
+                }
                 value={until()}
                 required
                 disabled={action.running()}
-                onInput={(event) => setUntil(event.currentTarget.value)}
+                onInput={(event) => {
+                  setInvalidUntil(false);
+                  setUntil(event.currentTarget.value);
+                }}
               />
+              <span class="muted" id="pick-until-format">
+                {text.untilFormat}
+              </span>
+              <Show when={invalidUntil()}>
+                <p class="core-error" id="pick-until-error" role="alert">
+                  {text.untilInvalid}
+                </p>
+              </Show>
               <label for="pick-reason">{text.reason}</label>
               <input
                 id="pick-reason"

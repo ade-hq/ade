@@ -8,6 +8,84 @@
   resize: vertical;
 }
 
+.pick-rule-form,
+.pick-rule-list {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.pick-rule-kind {
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding-inline: var(--space-3);
+}
+
+.pick-rule-kind summary {
+  cursor: pointer;
+  min-block-size: var(--touch-target);
+  padding-block: var(--space-2);
+  font-weight: 600;
+}
+
+.pick-rule-kind summary .muted {
+  margin-inline-start: var(--space-2);
+}
+
+.pick-rule-kind[open] {
+  padding-block-end: var(--space-2);
+}
+
+.pick-rule-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--space-2);
+}
+
+.pick-rule-list > li {
+  min-inline-size: 0;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-2);
+}
+
+.pick-rule-row,
+.pick-rule-fields > div {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.pick-rule-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: var(--space-2);
+}
+
+.pick-rule-fields label {
+  margin: 0;
+}
+
+.pick-rule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.pick-rule-actions button {
+  min-block-size: var(--touch-target);
+}
+
+.pick-rule-issue {
+  margin: 0;
+}
+
+@media (max-width: 40rem) {
+  .pick-rule-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .pick-policy-documents,
 .pick-policy-documents > div {
   display: grid;
