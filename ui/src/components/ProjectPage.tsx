@@ -160,7 +160,7 @@ export function ProjectPage(props: {
       <BackButton onBack={props.navigation.back} />
       <ProjectHeader
         project={props.project}
-        editorFolder={editorFolder()}
+        editorFolder={tabs.selected() === "code" ? undefined : editorFolder()}
         run={
           run ? (
             <Show when={run.available()}>

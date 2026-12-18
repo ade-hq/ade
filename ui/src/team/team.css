@@ -2376,6 +2376,23 @@ textarea.role-input {
   }
 }
 
+/* Keep the tab names visible beside both rails in a narrow desktop pane. */
+@media (min-width: 64rem) {
+  @container (max-width: 50rem) {
+    .project-tabs {
+      gap: var(--space-1);
+    }
+
+    .pane .project-tabs > .project-tab {
+      padding-inline: var(--space-2);
+    }
+
+    .project-tab > .icon {
+      display: none;
+    }
+  }
+}
+
 /* Keep the edge cue visible and the clipped tab's name out of the fade. */
 .project-tab > [data-clipped] {
   visibility: hidden;

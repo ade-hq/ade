@@ -53,6 +53,17 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   // ADE-73: the switch is in Settings' «General» section.
   await page.getByRole("link", { name: /^General/ }).click();
+  const windowControls = page.locator(".window-controls");
+  await expect(
+    page.locator('.settings-section[data-settings="general"]'),
+  ).toBeVisible();
+  await expect(page.locator(".editor-setting")).toHaveCount(0);
+  await expect(windowControls).toHaveCount(0);
+  await page.screenshot({
+    path: info.outputPath("ade-268-phone-390-general.png"),
+    animations: "disabled",
+    fullPage: true,
+  });
   // ADE-73 review N2: the paired phone has neither developer tool, so
   // Settings offers no developer section.
   await expect(
@@ -80,6 +91,17 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   await menu.click();
   await page.getByRole("link", { name: "Projects", exact: true }).click();
   await project.click();
+  const launchEditor = page.getByRole("button", { name: /^Open in IDE/ });
+  await expect(launchEditor).toHaveCount(0);
+  await page.getByRole("tab", { name: "Code", exact: true }).click();
+  const code = page.getByRole("tabpanel", { name: "Code", exact: true });
+  await expect(code).toBeVisible();
+  await expect(launchEditor).toHaveCount(0);
+  await expect(windowControls).toHaveCount(0);
+  await page.screenshot({
+    path: info.outputPath("ade-268-phone-390-code.png"),
+    animations: "disabled",
+  });
   // ADE-73: the terminals have their own tab.
   await page.getByRole("tab", { name: "Terminals" }).click();
   const terminals = page.locator(".project-terminals");
