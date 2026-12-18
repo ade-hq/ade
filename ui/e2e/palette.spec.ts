@@ -1469,7 +1469,16 @@ for (const width of [390, 800]) {
       const before = await layout(page);
       expect(before.scroll).toBeGreaterThan(0);
 
-      await page.getByRole("button", { name: text.palette }).click();
+      // The owner taps the sticky bar's button where it is drawn. A locator's
+      // click would first scroll it out of the phone's scroll padding.
+      const opener = await page
+        .getByRole("button", { name: text.palette })
+        .boundingBox();
+      if (!opener) throw new Error("No palette button on screen");
+      await page.mouse.click(
+        opener.x + opener.width / 2,
+        opener.y + opener.height / 2,
+      );
       const palette = page.getByRole("dialog", { name: text.palette });
       await palette.getByRole("combobox").fill("Claude");
       const launch = palette.getByRole("option", {
@@ -1477,6 +1486,8 @@ for (const width of [390, 800]) {
         exact: true,
       });
       await expect(launch).not.toHaveAttribute("aria-disabled", "true");
+      // The tap and the palette left the page where it was.
+      expect(await layout(page)).toEqual(before);
       await launch.click();
       await expect(palette).toBeHidden();
       await expect
