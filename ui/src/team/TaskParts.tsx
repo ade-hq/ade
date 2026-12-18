@@ -15,6 +15,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { arriving, revealQuietly } from "../actions/arrival";
 import { ChevronDown } from "../components/icons";
 import { ErrorMessage } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
@@ -450,13 +451,16 @@ export function MessagesBody(props: {
     (ask) => {
       if (!ask || ask === shown) return;
       shown = ask;
+      // A message the palette opened from another tab keeps the page where
+      // it was, however late the thread comes (arrival.ts, review B36).
+      const quiet = arriving();
       // After the part has opened and the thread is drawn.
       requestAnimationFrame(() => {
         const element = thread?.querySelector<HTMLElement>(
           `[data-message="${CSS.escape(ask.id)}"]`,
         );
         if (!element) return;
-        element.scrollIntoView({ block: "center" });
+        revealQuietly(element, { block: "center" }, quiet || arriving());
         element.focus({ preventScroll: true });
       });
     },

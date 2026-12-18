@@ -2,6 +2,7 @@
 // such a message has no thread to open, so it shows here on its own, read
 // whole from the core, with a way on to its agent or project.
 import { Show, createEffect, createSignal, createUniqueId } from "solid-js";
+import { beginArrival } from "../../actions/arrival";
 import type { FoundItem } from "../../actions/context";
 import type { Common_TaskMail } from "../../ipc/wire.generated";
 import { strings } from "../../strings";
@@ -52,8 +53,11 @@ export function FoundMail(props: {
     const kinds: Partial<Record<string, string>> = strings.actions.mailKinds;
     return kinds[item.state ?? ""] ?? kinds.note ?? "";
   };
+  // The palette's own way on, as its rows are: another tab it opens ends
+  // with the focus there and the page where it was (arrival.ts).
   const go = (then: () => void) => {
     props.onClose();
+    beginArrival();
     then();
   };
 

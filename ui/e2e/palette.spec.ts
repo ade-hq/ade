@@ -1567,7 +1567,9 @@ type Layout = Awaited<ReturnType<typeof layout>>;
 /** One palette action that takes the owner to another tab or project. */
 type Arrival = {
   name: string;
-  core: "run" | "control";
+  /** The demo has no core: what the palette finds is what «Недавние» keeps. */
+  core: "run" | "control" | "demo";
+  kept?: readonly unknown[];
   /** The project and the tab the owner starts on. */
   project: string;
   tab: string;
@@ -2155,6 +2157,72 @@ const roleArrivals: Arrival[] = [
   },
 ];
 
+const granit = "demo-granit";
+
+const taskArrivals: Arrival[] = [
+  {
+    name: "a found task (review B36)",
+    core: "demo",
+    project: granit,
+    tab: "overview",
+    kept: [
+      {
+        id: "task.open",
+        target: { kind: "task", projectId: granit, taskId: "F-92" },
+        at: Date.parse("2026-12-18T02:00:00.000Z"),
+        item: {
+          kind: "task",
+          projectId: granit,
+          id: "F-92",
+          title: "Пагинация курсором в /v2/orders",
+          detail: "F-92",
+          state: "open",
+          taskId: null,
+          taskKey: "F-92",
+          roleId: null,
+        },
+      },
+    ],
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Пагинация курсором");
+      await pick(palette, "Пагинация курсором в /v2/orders");
+    },
+    to: { project: granit, tab: "tasks" },
+    focus: "[data-view-title]",
+  },
+  {
+    // The message opens in its task's thread.
+    name: "a found message in its task's thread (review B36)",
+    core: "demo",
+    project: granit,
+    tab: "overview",
+    kept: [
+      {
+        id: "mail.open",
+        target: { kind: "mail", projectId: granit, mailId: "granit-m3" },
+        at: Date.parse("2026-12-18T02:00:00.000Z"),
+        item: {
+          kind: "mail",
+          projectId: granit,
+          id: "granit-m3",
+          title: "Пустой список значит «любой адрес»",
+          detail: null,
+          state: "note",
+          taskId: null,
+          taskKey: "F-91",
+          roleId: null,
+        },
+      },
+    ],
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Пустой список");
+      await pick(palette, "Пустой список значит «любой адрес»");
+    },
+    to: { project: granit, tab: "tasks" },
+    focus: '[data-message="granit-m3"]',
+  },
+];
+
 // Reviews B30 to B40, ADE-281: every palette action that takes the owner to
 // another tab or to another project's tab, each chosen from a control in the
 // middle of a tab scrolled below its tab bar. The focus ends inside the
@@ -2168,7 +2236,7 @@ for (const width of [390, 800]) {
   test.describe(`a palette action that opens another tab at ${width}px (reviews B30 to B40)`, () => {
     test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
 
-    for (const row of [...terminalArrivals, ...roleArrivals])
+    for (const row of [...terminalArrivals, ...roleArrivals, ...taskArrivals])
       test(row.name, async ({ page }) => {
         const at = "2026-12-18T02:00:00.000Z";
         if (row.core === "run") {
@@ -2192,6 +2260,15 @@ for (const width of [390, 800]) {
             created: openedShell(reverie, at),
             ...(team ? { roles: team.roles, agentStarts: row.agents } : {}),
           });
+        } else if (row.core === "demo") {
+          await page.addInitScript(
+            (kept) =>
+              localStorage.setItem(
+                "ade.ui.palette.recent.v1",
+                JSON.stringify(kept),
+              ),
+            row.kept ?? [],
+          );
         } else {
           await addControlCore(page, {
             available: true,

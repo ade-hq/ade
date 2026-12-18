@@ -480,6 +480,21 @@ export function createPaletteContext(deps: {
 
   const openTask = (projectId: string, taskKey: string, messageId?: string) => {
     openProject(projectId, "tasks");
+    if (messageId) {
+      // The message takes the focus once its thread is read; until then the
+      // task's title has it, and nothing scrolls (review B36).
+      const message = () =>
+        activePage()?.querySelector<HTMLElement>(
+          `.project-panel:not([hidden]) [data-message="${CSS.escape(messageId)}"]`,
+        );
+      expectArrival({
+        target: message,
+        pending: () => {
+          const element = message();
+          return !element || document.activeElement !== element;
+        },
+      });
+    }
     projectHosts.whenShown(projectId, (host) =>
       host.openTask(taskKey, messageId),
     );
