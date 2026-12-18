@@ -23,6 +23,8 @@ const newRoleId = "01a254bc-f780-7003-8003-5eed0000000c";
 const conversationId = "72af47dc-b5ed-4185-a9fc-265bb51405b3";
 const model = "claude-opus-5-5";
 
+type HandSession = NonNullable<Common_Terminal["hand_session"]>;
+
 // The browser shard has no core binary. Exercise the live project UI against
 // the IPC façade here. A real-core run also has to verify the process launch.
 function bridge(
@@ -323,6 +325,17 @@ function bridge(
   Object.assign(window, {
     isTauri: true,
     ADE_ADD_ROLE_REQUESTS: requests,
+    ADE_ADD_ROLE_UPDATE_HAND_SESSION(patch: Partial<HandSession>) {
+      const index = terminals.findIndex((item) => item.hand_session);
+      const source = terminals[index];
+      if (!source?.hand_session) return;
+      const terminal = {
+        ...source,
+        hand_session: { ...source.hand_session, ...patch },
+      };
+      terminals[index] = terminal;
+      event("terminal.updated", { terminal });
+    },
     ADE_ADD_ROLE_EXCHANGE() {
       const terminal = terminals.find((item) => item.hand_session?.client);
       if (!terminal) return;
@@ -604,8 +617,62 @@ test("explains why Windows offers a fresh role", async ({ page }) => {
   expect(await requests(page)).toEqual([]);
 });
 
+test("clears a failed adoption check when the observed hand session changes", async ({
+  page,
+}) => {
+  await openProject(page, "en");
+  const row = page.locator(".roster-standalone");
+  const makeRole = row.getByRole("button", {
+    name: "Make a role",
+    exact: true,
+  });
+  const changes: Partial<HandSession>[] = [
+    { session_id: conversationId },
+    { transcript_path: "/sessions/standalone.jsonl" },
+    { client: "codex" },
+  ];
+  for (const patch of changes) {
+    await makeRole.click();
+    await expect(
+      row.getByRole("button", { name: "Start a new role" }),
+    ).toBeVisible();
+    await page.evaluate(
+      (update) =>
+        (
+          window as unknown as {
+            ADE_ADD_ROLE_UPDATE_HAND_SESSION: (
+              patch: Partial<HandSession>,
+            ) => void;
+          }
+        ).ADE_ADD_ROLE_UPDATE_HAND_SESSION(update),
+      patch,
+    );
+    await expect(makeRole).toBeVisible();
+    await expect(row.getByRole("status")).toHaveCount(0);
+  }
+  expect(await requests(page)).toEqual([]);
+});
+
 for (const width of [390, 1024, 1200, 1440, 3400]) {
   for (const language of ["ru", "en"] as const) {
+    test(`shows the team mode hint on Terminals at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const hint = ru
+        ? "В командном режиме в проекте может быть несколько ролей."
+        : "Team mode lets this project keep more than one role.";
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await openProject(page, language, { single: true });
+      await showDesktopRails(page, width);
+      const entry = page.locator(
+        ".terminal-tabs-row .terminal-role-entry:visible",
+      );
+      await expect(entry.getByText(hint)).toBeVisible();
+      await expect(entry.getByRole("button")).toHaveAccessibleDescription(hint);
+      await capture(page, info, "single-mode-role-hint");
+    });
+
     test(`keeps the standalone terminal header steady at ${width}px in ${language}`, async ({
       page,
     }, info) => {
