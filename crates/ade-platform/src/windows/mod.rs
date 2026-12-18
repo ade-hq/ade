@@ -2,6 +2,7 @@
 //! each card replaces only its own files, whose constructors keep the signatures called here.
 //! The Task Scheduler template `core-task.xml.in` (W2) sits beside these files.
 mod conpty;
+pub(crate) mod editors;
 mod env;
 mod ipc;
 mod job;

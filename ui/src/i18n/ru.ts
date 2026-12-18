@@ -123,7 +123,8 @@ export const ru: typeof en = {
     unset: "Редактор не выбран",
     unavailable: "Редактор недоступен",
     detecting: "Поиск редакторов…",
-    system: "По умолчанию в системе (xdg-open)",
+    system: (app: string) =>
+      `По умолчанию в системе (${app === "File Explorer" ? "Проводник" : app})`,
     other: "Другой",
     command: "Команда",
     commandHint:

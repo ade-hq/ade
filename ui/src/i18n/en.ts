@@ -120,7 +120,7 @@ export const en = {
     unset: "No editor selected",
     unavailable: "Editor unavailable",
     detecting: "Looking for editors…",
-    system: "System default (xdg-open)",
+    system: (app: string) => `System default (${app})`,
     other: "Other",
     command: "Command",
     commandHint:
