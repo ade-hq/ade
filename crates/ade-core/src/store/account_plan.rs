@@ -12,7 +12,8 @@ use super::{
 };
 use crate::wire::accounts::{AccountClient, AccountProjectEntry, AccountProjectSettings};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AccountPlanMode {
     #[default]
     Legacy,

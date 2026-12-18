@@ -3,7 +3,7 @@
 mod hand_session;
 mod input;
 mod launch_state;
-mod lifecycle;
+pub(crate) mod lifecycle;
 pub(crate) use lifecycle::RecoveryAttempt;
 pub(crate) use lifecycle::terminal_environment;
 mod managed;

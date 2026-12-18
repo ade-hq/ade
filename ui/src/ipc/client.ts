@@ -142,6 +142,7 @@ export class CoreClient {
         "agents",
         "accounts",
         "account_model_catalog",
+        "account_plan",
         "sandbox",
         "size-owner",
         "create_project",

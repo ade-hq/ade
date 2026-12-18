@@ -3,7 +3,7 @@
 
 mod gates;
 mod handovers;
-mod managed_plan;
+pub(crate) mod managed_plan;
 mod moves;
 mod queued_dispatch;
 mod reap;

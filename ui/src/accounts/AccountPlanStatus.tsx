@@ -1,0 +1,357 @@
+import { For, Show, createEffect, createSignal } from "solid-js";
+import { ClientName } from "../clients/ClientMark";
+import { ErrorMessage } from "../core/parts";
+import type { AccountActions } from "../data/projects-source";
+import type { Result } from "../ipc/wire";
+import type {
+  Common_AccountPlan as Plan,
+  Common_AccountPlanGate as Gate,
+  Common_Terminal,
+} from "../ipc/wire.generated";
+import { followInApp } from "../shell/section-list";
+import { strings } from "../strings";
+import "./account-plan.css";
+
+const text = strings.accounts.plan;
+
+export function roleTitle(title: string) {
+  const worker = /^(?:Worker|Воркер|Исполнитель) (\d+)$/.exec(title);
+  return worker?.[1] ? text.worker(worker[1]) : title;
+}
+
+export function planReason(reason: string) {
+  switch (reason) {
+    case "primary_available":
+      return text.primaryAvailable;
+    case "same_vendor":
+    case "review_same_vendor":
+      return text.reviewVendor;
+    case "review_subject_required":
+      return text.reviewSubject;
+    case "removed":
+    case "account_removed":
+      return text.removed;
+    case "expired":
+    case "signed_out":
+      return text.signedOut;
+    case "metered":
+      return text.metered;
+    case "vendor_limit_reached":
+    case "ceiling_reached":
+    case "share_reached":
+    case "overflow_maximum_exceeded":
+    case "zero_share":
+      return text.spent;
+    case "overflow_maximum_unknown":
+    case "share_unknown":
+      return text.noWindow;
+    case "vendor_limit_unknown":
+    case "ceiling_unknown":
+      return text.unknown;
+    case "account_model_unavailable":
+    case "account_effort_unavailable":
+    case "model_missing":
+    case "model_not_available":
+    case "model_unsupported":
+    case "effort_unavailable":
+      return text.noModel;
+    case "client_unavailable":
+    case "client_not_installed":
+    case "model_not_installed":
+    case "platform_path_unavailable":
+    case "qualification_pending":
+      return text.clientUnavailable;
+    case "billing_unverified":
+      return text.billing;
+    default:
+      return text.noCandidate;
+  }
+}
+
+export function usePlanPreview(input: {
+  actions: () => AccountActions | null;
+  projectId: () => string | undefined;
+  roleId: () => string | undefined;
+  plan?: () => Plan | undefined;
+  version: () => unknown;
+}) {
+  const [result, setResult] = createSignal<Result<"account.plan.preview">>();
+  const [error, setError] = createSignal<unknown>();
+  const [loading, setLoading] = createSignal(false);
+  createEffect(
+    () => ({
+      actions: input.actions(),
+      project_id: input.projectId(),
+      role_id: input.roleId(),
+      plan: input.plan?.(),
+      version: input.version(),
+    }),
+    ({ actions, project_id, role_id, plan }) => {
+      setResult(undefined);
+      setError(undefined);
+      setLoading(!!actions && !!project_id && !!role_id);
+      if (!actions || !project_id || !role_id) return;
+      let active = true;
+      const timer = setTimeout(() => {
+        void actions
+          .previewPlan({ project_id, role_id, ...(plan ? { plan } : {}) })
+          .then(
+            (reply) => {
+              if (!active) return;
+              setResult(reply);
+              setLoading(false);
+            },
+            (problem: unknown) => {
+              if (!active) return;
+              setError(() => problem);
+              setLoading(false);
+            },
+          );
+      }, 200);
+      return () => {
+        active = false;
+        clearTimeout(timer);
+      };
+    },
+  );
+  return { result, error, loading };
+}
+
+export function AccountPlanStatus(props: {
+  preview: ReturnType<typeof usePlanPreview>;
+  role: string;
+  name: (account: string) => string;
+  showUsage?: boolean;
+  editHref?: string;
+}) {
+  return (
+    <div class="account-plan-status">
+      <Show when={props.preview.loading()}>
+        <p class="muted" role="status">
+          {text.checking}
+        </p>
+      </Show>
+      <Show when={props.preview.error()}>
+        {(error) => <ErrorMessage error={error()} plain />}
+      </Show>
+      <Show when={props.preview.result()}>
+        {(value) => (
+          <>
+            <Show when={value().active}>
+              {(active) => (
+                <div>
+                  <p>
+                    <span class="ov-badge">{text.current}</span>{" "}
+                    <ClientName client={active().client}>
+                      {props.name(active().account_id)}
+                    </ClientName>
+                  </p>
+                  <Show when={props.showUsage}>
+                    <For
+                      each={value()
+                        .limits.find(
+                          (row) => row.account_id === active().account_id,
+                        )
+                        ?.gates.filter(
+                          (gate) =>
+                            gate.kind === "project_share" ||
+                            gate.kind === "five_hour_share" ||
+                            gate.kind === "overflow_maximum",
+                        )}
+                    >
+                      {(gate) => <PlanGate value={gate} />}
+                    </For>
+                  </Show>
+                </div>
+              )}
+            </Show>
+            <Show when={value().next}>
+              {(next) => (
+                <p>
+                  <span class="ov-badge">{text.next}</span>{" "}
+                  <ClientName client={next().client}>
+                    {props.name(next().account_id)}
+                  </ClientName>
+                  {" · "}
+                  {next().model}
+                  {" · "}
+                  {text[next().transition]}
+                </p>
+              )}
+            </Show>
+            <Show when={value().reason}>
+              {(reason) => (
+                <p role="status">
+                  {text.blocked(props.role, planReason(reason()))}
+                  <Show when={value().retry_at}>
+                    {(at) => (
+                      <>
+                        {" · "}
+                        {text.reset(
+                          new Date(at()).toLocaleString(strings.locale),
+                        )}
+                      </>
+                    )}
+                  </Show>
+                  <Show when={props.editHref}>
+                    {(href) => (
+                      <>
+                        {" · "}
+                        <a
+                          href={href()}
+                          onClick={(event) => followInApp(event, href())}
+                        >
+                          {text.edit}
+                        </a>
+                      </>
+                    )}
+                  </Show>
+                </p>
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+export function PlanGate(props: { value: Gate }) {
+  const gate = () => props.value.gate;
+  const amount = () => gate().percent;
+  const windowName = () =>
+    props.value.kind === "five_hour_share" ? text.shortWindow : text.weekWindow;
+  return (
+    <div class="account-plan-usage">
+      <Show when={amount() !== null}>
+        <span>
+          {props.value.kind === "overflow_maximum"
+            ? text.total(strings.number(amount() ?? 0))
+            : text.use(
+                windowName(),
+                strings.number(amount() ?? 0),
+                props.value.limit_percent === null
+                  ? null
+                  : strings.number(props.value.limit_percent),
+              )}
+        </span>
+      </Show>
+      <Show
+        when={
+          props.value.kind !== "overflow_maximum" &&
+          props.value.vendor_percent !== null
+        }
+      >
+        <span>
+          {text.total(strings.number(props.value.vendor_percent ?? 0))}
+        </span>
+      </Show>
+      <Show
+        when={
+          gate().state === "at" ||
+          gate().state === "unknown" ||
+          amount() === null
+        }
+      >
+        <span>
+          {gate().state === "at"
+            ? text.spent
+            : gate().state === "unknown"
+              ? text.noWindow
+              : text.unknown}
+        </span>
+      </Show>
+      <Show when={gate().resets_at}>
+        {(at) => (
+          <span>
+            {text.reset(new Date(at()).toLocaleString(strings.locale))}
+          </span>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/** A role header and its dialogue share the same projected, durable outcome. */
+export function useRoleAccountPlan(input: {
+  actions: () => AccountActions | null;
+  terminal: () => Common_Terminal | undefined;
+}) {
+  const [managed, setManaged] = createSignal<string>();
+  const projectId = () => input.terminal()?.project_id ?? undefined;
+  createEffect(
+    () => {
+      const actions = input.actions();
+      const project = projectId();
+      return {
+        actions: actions?.planAvailable() ? actions : null,
+        project,
+        revision: project && actions?.projectRevision(project),
+      };
+    },
+    ({ actions, project }) => {
+      if (!project || !actions) {
+        setManaged(undefined);
+        return;
+      }
+      let active = true;
+      void actions.getPlan(project).then(
+        (saved) => {
+          if (active)
+            setManaged(saved.mode === "managed" ? project : undefined);
+        },
+        () => {
+          if (active) setManaged(undefined);
+        },
+      );
+      return () => {
+        active = false;
+      };
+    },
+  );
+  const enabled = () => !!projectId() && managed() === projectId();
+  const preview = usePlanPreview({
+    actions: input.actions,
+    projectId: () => (enabled() ? projectId() : undefined),
+    roleId: () => input.terminal()?.agent?.role_id,
+    version: () => {
+      const tab = input.terminal();
+      return [
+        input.actions()?.list(),
+        projectId() && input.actions()?.projectRevision(projectId()!),
+        tab?.generation,
+        tab?.state,
+        tab?.agent?.session.verification,
+        tab?.account_move_blocked?.block_id,
+        tab?.accounts?.[0]?.account_id,
+      ] as const;
+    },
+  });
+  const name = (id: string) =>
+    input
+      .actions()
+      ?.list()
+      .find((row) => row.id === id)?.label ?? text.removed;
+  const outcome = () => {
+    const result = preview.result()?.outcome;
+    if (!result) return undefined;
+    if (!result.done) {
+      const role = strings.terminal.role;
+      if (result.failure === "rolled_back") return role.moveRolledBack;
+      if (result.failure === "old_lost") return role.moveOldLost;
+      return result.transition === "handover"
+        ? text.handoverFailed
+        : role.moveFailed;
+    }
+    const to = result.to_account_id
+      ? name(result.to_account_id)
+      : text.unavailable;
+    const from = result.from_account_id
+      ? name(result.from_account_id)
+      : text.unavailable;
+    return result.share_percent === null
+      ? text.switched(to, from)
+      : text.switchedShare(to, from, strings.number(result.share_percent));
+  };
+  return { enabled, preview, name, outcome };
+}

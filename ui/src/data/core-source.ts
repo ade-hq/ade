@@ -431,6 +431,15 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async refreshModelOptions(args) {
       return live().request("account.model_options_refresh", args);
     },
+    planAvailable: () =>
+      client?.welcome.features.includes("account_plan") ?? false,
+    getPlan: (projectId) =>
+      live().request(
+        "account.plan.get",
+        projectId ? { project_id: projectId } : {},
+      ),
+    savePlan: (args) => live().request("account.plan.set", args),
+    previewPlan: (args) => live().request("account.plan.preview", args),
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
     getProject: (projectId) =>
