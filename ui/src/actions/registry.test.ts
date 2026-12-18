@@ -1058,6 +1058,71 @@ describe("the project's «Открыть в IDE» (ADE-268)", () => {
     entry.run(ctx, lotos);
     expect(calls).toEqual(['openInEditor ["lotos"]']);
   });
+
+  it.each(["projects", "settings"])(
+    "lists the projects in its step from «%s», each with its state (review B29)",
+    (section) => {
+      setLanguage("ru");
+      flush();
+      const text = strings.actions;
+      const place = { section };
+      const steps = (ctx: ActionContext, query: string) =>
+        flatRows(search(ctx, query)).filter(
+          (row) => row.kind === "step" && row.id === "project.openInEditor",
+        );
+      const listed = (ctx: ActionContext) =>
+        flatRows(
+          paletteGroups(ctx, "", "all", {
+            kind: "step",
+            id: "project.openInEditor",
+            label: strings.shell.header.openIde,
+          }),
+        );
+      const { ctx, calls } = fixture({ core: true, connected: true, place });
+      expect(steps(ctx, "IDE").map((row) => row.label)).toEqual([
+        strings.shell.header.openIde,
+      ]);
+      expect(steps(ctx, "редактор")).toHaveLength(1);
+      expect(listed(ctx).map((row) => row.target)).toEqual(
+        ctx.projects.map((project) => ({
+          kind: "project",
+          projectId: project.id,
+        })),
+      );
+      const chosen = listed(ctx).find((row) =>
+        sameTarget(row.target ?? { kind: "app" }, lotos),
+      );
+      expect(chosen?.state).toEqual({ kind: "ready" });
+      entry.run(ctx, lotos);
+      expect(calls).toEqual(['openInEditor ["lotos"]']);
+      // The phone lists them too, each saying it opens on the computer.
+      const { ctx: phone } = fixture({
+        core: true,
+        connected: true,
+        place,
+        surface: "phone",
+      });
+      expect(steps(phone, "IDE")).toHaveLength(1);
+      expect(listed(phone).map((row) => row.state)).toEqual(
+        phone.projects.map(() => ({
+          kind: "unavailable",
+          reason: text.reasons.computerOnly,
+        })),
+      );
+      const { ctx: old } = fixture({
+        core: true,
+        connected: true,
+        place,
+        editor: false,
+      });
+      expect(listed(old).map((row) => row.state)).toEqual(
+        old.projects.map(() => ({
+          kind: "unavailable",
+          reason: text.reasons.editorUnsupported,
+        })),
+      );
+    },
+  );
 });
 
 describe("«Недавние»", () => {

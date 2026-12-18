@@ -466,10 +466,12 @@ export const actionRegistry: readonly ActionEntry[] = [
   } satisfies ActionEntry<"project">,
   {
     // ADE-268: the project header's button, or the «Код» tab's on that tab.
-    // It opens the folder on the computer, so elsewhere it says so.
+    // It opens the folder on the computer, so elsewhere it says so. With
+    // no project on screen its step lists them all (review B29).
     id: "project.openInEditor",
     group: "project",
     target: "project",
+    step: true,
     label: () => strings.shell.header.openIde,
     paletteLabel: () => strings.shell.header.openIde,
     keywords: () => text.keywords.editor,

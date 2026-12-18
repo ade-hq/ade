@@ -1077,6 +1077,7 @@ for (const language of ["ru", "en"] as const) {
       only: ru
         ? "Открывается только на компьютере."
         : "Opens only on the computer.",
+      where: ru ? "Открыть в IDE: где" : "Open in IDE: where",
     };
 
     test("opens the project in the editor from the desktop window", async ({
@@ -1155,6 +1156,103 @@ for (const language of ["ru", "en"] as const) {
       const row = palette.getByRole("option", { name: ide.label, exact: true });
       await expect(row).toHaveAttribute("aria-disabled", "true");
       await expect(row).toHaveAccessibleDescription(ide.only);
+    });
+
+    // Review B29: with no project on screen the command lists the projects.
+    test("lists the projects from «Настройки» on the phone, each saying why", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, language);
+      await page.goto("/?section=settings");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      await page.getByRole("button", { name: text.palette }).click();
+      const palette = page.getByRole("dialog", { name: text.palette });
+      await palette.getByRole("combobox").fill("IDE");
+      await palette
+        .getByRole("option", { name: ide.label, exact: true })
+        .click();
+      const where = palette.getByRole("group", {
+        name: ide.where,
+        exact: true,
+      });
+      const listed = where.getByRole("option");
+      await expect(listed.filter({ hasText: project })).toHaveCount(1);
+      for (const option of await listed.all()) {
+        await expect(option).toHaveAttribute("aria-disabled", "true");
+        await expect(option).toHaveAccessibleDescription(ending(ide.only));
+      }
+      // The chosen project shows why under its name, and choosing it only
+      // says so.
+      const lotos = listed.filter({ hasText: project });
+      await lotos.hover();
+      await expect(lotos).toHaveAttribute("aria-selected", "true");
+      await expect(lotos.locator(".palette-reason")).toBeVisible();
+      await expect(lotos.locator(".palette-reason")).toHaveText(ide.only);
+      await page.keyboard.press("Enter");
+      await expect(
+        palette.locator('[role="status"][aria-live="polite"]'),
+      ).toHaveText(ide.only);
+      await expect(palette).toBeVisible();
+      await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
+    });
+
+    test("opens the project chosen from the projects list in the editor (review B29)", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript(
+        ({ language, locale }) => {
+          localStorage.setItem("ade.ui.language.v1", language);
+          const opened: Record<string, unknown>[] = [];
+          Object.assign(window, {
+            adePaletteEditor: { opened },
+            isTauri: true,
+            __ADE_DESKTOP__: { locale, ownFrame: true, editorSupported: true },
+            __TAURI_INTERNALS__: {
+              async invoke(command: string, args: Record<string, unknown>) {
+                if (command === "editor_options")
+                  return [{ id: "code", label: "Visual Studio Code" }];
+                if (command === "open_editor") opened.push(args);
+                if (command === "window_maximized") return false;
+                return null;
+              },
+            },
+          });
+        },
+        { language, locale: text.locale },
+      );
+      // The projects list: no project open.
+      await page.goto("/?data=demo");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const palette = page.getByRole("dialog", { name: text.palette });
+      await page.keyboard.press("Control+K");
+      await palette.getByRole("combobox").fill(ru ? "редактор" : "editor");
+      await palette
+        .getByRole("option", { name: ide.label, exact: true })
+        .click();
+      const lotos = palette
+        .getByRole("group", { name: ide.where, exact: true })
+        .getByRole("option")
+        .filter({ hasText: project });
+      await expect(lotos).not.toHaveAttribute("aria-disabled", "true");
+      await lotos.click();
+      await expect(palette).toBeHidden();
+      await expect(page).toHaveURL(/[?&]project=demo-lotos(?:&|$)/);
+      const dialog = page.getByRole("dialog", { name: ide.choose });
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole("combobox", { name: ide.editor }).click();
+      await dialog.getByRole("option", { name: "Visual Studio Code" }).click();
+      await dialog.getByRole("button", { name: ide.label }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            window.adePaletteEditor.opened.map((each) => each.id),
+          ),
+        )
+        .toEqual(["code"]);
     });
   });
 }
