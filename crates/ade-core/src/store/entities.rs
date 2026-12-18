@@ -428,7 +428,7 @@ pub(super) fn apply_changes(
             Change::SetTerminalHistory { project, lines } => {
                 connection.execute(
                     "UPDATE projects SET terminal_history_lines = ?2 WHERE id = ?1",
-                    params![project, lines],
+                    params![project, lines / 2],
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
