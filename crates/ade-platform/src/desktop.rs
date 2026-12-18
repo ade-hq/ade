@@ -62,11 +62,15 @@ pub const TRAFFIC_LIGHTS: bool = cfg!(target_os = "macos");
 macro_rules! system_window_frame {
     ($builder:expr) => {
         // The traffic lights' inset from the window's top left corner centres them on the first
-        // row of the header, whose start leaves them room (ui/src/shell/shell.css).
+        // row of the header, whose start leaves them room (ui/src/shell/shell.css). The first
+        // press on an inactive window reaches the page, so a move from the header starts on it
+        // as from a system title bar (tauri#4316); the page lets a first press elsewhere only
+        // activate the window (ui/src/shell/WindowControls.tsx, platform.md 8).
         $builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(20.0, 21.0))
+            .accept_first_mouse(true)
     };
 }
 
