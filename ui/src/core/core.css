@@ -852,12 +852,19 @@
 }
 
 /* A disabled row that says why (ADE-281 review B14): under its label, past
-   the icon, as the button pads them. */
+   the icon, as the button pads them. The row keeps this one line, empty
+   while it can run, so the actions below never move (B9); a longer reason
+   ends in an ellipsis, whole in its tooltip and the button's description. */
 .role-tab-menu .role-tab-action > .role-action-reason {
-  padding-block-end: var(--space-1);
+  overflow: hidden;
+  block-size: 1rem;
+  margin-block-end: var(--space-1);
   padding-inline: calc(var(--space-4) + 1rem + var(--space-2)) var(--space-4);
   color: var(--text-muted);
   font-size: var(--text-xs);
+  line-height: 1rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .role-tab-menu .role-tab-action > button.danger {
