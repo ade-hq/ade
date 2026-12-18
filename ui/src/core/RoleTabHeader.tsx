@@ -1357,7 +1357,8 @@ export function RoleTabHeader(props: {
                     any time: the session moves where the client allows,
                     else the handover form opens at its account. While the
                     role is busy it stays in view, disabled, and says why
-                    in words touch can read (review B14). */}
+                    in words touch can read (review B14), on a line the row
+                    keeps at all times, so nothing below it moves (B9). */}
                 <Show when={menu()?.account}>
                   <RoleAction
                     label={strings.actions.labels.roleAccount}
@@ -1727,7 +1728,10 @@ export function RoleAction(props: {
   describedBy?: string;
   /** What running it will do, as its tooltip and description. */
   hint?: string;
-  /** The reason is drawn under the label as well, where touch reads it. */
+  /**
+   * The reason is drawn under the label as well, where touch reads it, on
+   * a line kept while there is none, so the rows below stay put.
+   */
   showReason?: boolean;
 }) {
   const reason = createUniqueId();
@@ -1774,10 +1778,11 @@ export function RoleAction(props: {
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
       </button>
-      <Show when={props.reason}>
+      <Show when={props.reason || props.showReason}>
         <small
           id={reason}
           class={props.showReason ? "role-action-reason" : "visually-hidden"}
+          title={props.showReason ? props.reason : undefined}
         >
           {props.reason}
         </small>

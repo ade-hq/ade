@@ -1646,9 +1646,36 @@ test.describe("role menu during a state change", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    const starting: Common_Terminal = { ...working, state: "starting" };
     await addCoreBridge(page, coreBridge, {
       project,
-      terminal: { ...working, state: "starting" },
+      terminal: starting,
+      // With control fields, «Восстановление» follows the account item.
+      roles: [
+        {
+          id: roleId,
+          project_id: projectId,
+          key: "agent",
+          title: terminal.title,
+          client: "claude_code",
+          model: null,
+          effort: null,
+          worktree_id: null,
+          terminal_id: terminalId,
+          session: null,
+          history: [],
+          state: "starting",
+          created_at: at,
+          updated_at: at,
+          removed_at: null,
+          control: {
+            set: "agent",
+            started_by: { kind: "owner" },
+            keep: null,
+            launch: null,
+          },
+        },
+      ],
       epoch,
       at,
     });
@@ -1659,6 +1686,22 @@ test.describe("role menu during a state change", () => {
     await header.getByRole("button", { name: "Ещё действия" }).click();
     const menu = header.getByRole("group", { name: "Ещё действия" });
     const account = menu.getByRole("button", { name: "Сменить аккаунт…" });
+    const recovery = menu.getByRole("button", {
+      name: "Восстановление",
+      exact: true,
+    });
+    const change = (next: Common_Terminal) =>
+      page.evaluate((state) => {
+        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        update(state);
+      }, next);
+    const placeOf = async () => {
+      const box = await recovery.boundingBox();
+      if (!box) throw new Error("No «Восстановление» in the menu");
+      return box;
+    };
     // In view and disabled while it starts, saying why in words a
     // sighted touch user reads, not only to a screen reader.
     await expect(account).toBeVisible();
@@ -1675,14 +1718,24 @@ test.describe("role menu during a state change", () => {
     expect(said.width).toBeGreaterThan(40);
     expect(said.height).toBeGreaterThan(8);
     expect(said.y).toBeGreaterThanOrEqual(row.y + row.height - 1);
-    await page.evaluate((next) => {
-      const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
-        terminal: Common_Terminal,
-      ) => void;
-      update(next);
-    }, working);
+    await expect(recovery).toBeEnabled();
+    const busyPlace = await placeOf();
+
+    // Review B9: the reason's line stays when the reason goes, and comes
+    // back with it, so the actions below it keep their place.
+    await change(working);
     await expect(account).toBeEnabled();
     await expect(why).toHaveCount(0);
+    expect(await placeOf()).toEqual(busyPlace);
+    await change(starting);
+    await expect(account).toBeDisabled();
+    await expect(why).toBeVisible();
+    expect(await placeOf()).toEqual(busyPlace);
+    await change(working);
+    await expect(account).toBeEnabled();
+    await expect(why).toHaveCount(0);
+    expect(await placeOf()).toEqual(busyPlace);
+
     await expect(account).toHaveAccessibleDescription(
       "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
     );
