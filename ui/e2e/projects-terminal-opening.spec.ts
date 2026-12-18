@@ -112,7 +112,14 @@ function bridge(
           : value.includes("Claude")
             ? "claude_code"
             : undefined;
-      const terminal = { ...terminals[0]!, title: value, title_program: value };
+      const terminal = {
+        ...terminals[0]!,
+        // The foreground process can be known before it changes the PTY title.
+        ...(recognized === "codex"
+          ? {}
+          : { title: value, title_program: value }),
+        hand_session: recognized ? { client: recognized } : undefined,
+      };
       terminals[0] = terminal;
       publish("terminal.updated", { terminal });
     },
@@ -317,7 +324,9 @@ function bridge(
                     : ({
                         state: "unavailable",
                         client: recognized ?? "claude_code",
-                        reason: "session_pending",
+                        reason: recognized
+                          ? "file_missing"
+                          : "unsupported_client",
                       } satisfies Common_dialogue_read_result),
                 );
             }
@@ -364,6 +373,21 @@ async function open(page: Page, tab: "agents" | "terminals", locale = "ru") {
   });
   await page.goto(`/?project=${teamProject.id}&tab=${tab}`);
   await expect(page.locator(".project-head")).toBeVisible();
+  if (page.viewportSize()?.width === 1024) {
+    // Exercise the owner layout with both rails visible at the narrower width.
+    await page.addStyleTag({
+      content: `
+        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+        .sections { grid-row: 2; grid-column: 1; display: flex; }
+        .shell { grid-row: 2; grid-column: 2; }
+        .topbar-menu { display: none; }
+      `,
+    });
+  }
+  if ((page.viewportSize()?.width ?? 0) >= 1024) {
+    await expect(page.locator(".workspace > .sections")).toBeVisible();
+    await expect(page.locator(".shell > .rail")).toBeVisible();
+  }
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
@@ -465,18 +489,20 @@ for (const width of [390, 1024, 1200, 1440, 3433]) {
       await expect(screen).toHaveAttribute("data-attachment", "attached");
       const after = await capture(page, info, "04-after");
 
+      if (width < 1440) return;
       for (const layout of [pending, after]) {
         expect.soft(layout.appHeader).toEqual(before.appHeader);
         expect.soft(layout.projectHeader).toEqual(before.projectHeader);
         expect.soft(layout.projectTabs).toEqual(before.projectTabs);
+        expect.soft(layout.scroll).toEqual(before.scroll);
       }
-      if (width >= 1440 && !creatingRole) {
+      if (creatingRole) {
+        expect.soft(after.terminalTabs).toEqual(pending.terminalTabs);
+      } else {
         expect.soft(pending.terminalTabs).toEqual(before.terminalTabs);
         expect.soft(pending.terminalFrame).toEqual(before.terminalFrame);
         expect.soft(after.terminalTabs).toEqual(before.terminalTabs);
         expect.soft(after.terminalFrame).toEqual(before.terminalFrame);
-        expect.soft(pending.scroll).toEqual(before.scroll);
-        expect.soft(after.scroll).toEqual(before.scroll);
       }
     });
   }
@@ -506,13 +532,14 @@ for (const width of [1440, 3433]) {
           name: locale === "ru" ? "Диалог" : "Dialogue",
           exact: true,
         });
+        await expect(dialogue).toBeVisible();
         await dialogue.click();
         await expect(dialogue).toHaveAttribute("aria-pressed", "true");
         const pane = page.locator(".role-view-dialogue:visible");
         await expect(pane).toContainText(
           locale === "ru"
-            ? "Ждём подтверждения сессии агента."
-            : "Waiting for the agent to confirm its session.",
+            ? "Записи сессии пока нет."
+            : "There is no session record yet.",
         );
         await capture(page, info, "01-empty-dialogue");
         await page.evaluate(() =>

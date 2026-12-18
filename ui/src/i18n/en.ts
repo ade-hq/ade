@@ -1138,6 +1138,7 @@ export const en = {
       },
       title: "Dialogue",
       views: "What to show for the role",
+      standaloneViews: "Terminal view",
       terminalView: "Terminal",
       dialogueView: "Dialogue",
       readOnly: "Read only. Talk to the agent in the terminal.",

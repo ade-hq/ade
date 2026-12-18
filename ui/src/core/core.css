@@ -267,11 +267,26 @@
 }
 
 .project-terminals {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
   gap: var(--space-2);
   margin-block-start: var(--space-3);
+}
+
+/* A running terminal keeps its frame while the core opens the next one. */
+.project-terminals:has(> .terminal-head) > .core-progress {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: var(--space-3);
+  inset-block-end: var(--space-3);
+  max-inline-size: calc(100% - 2 * var(--space-3));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  pointer-events: none;
 }
 
 .project-terminal-actions {
@@ -494,6 +509,11 @@
 
 .project-terminals .terminal-screen {
   block-size: clamp(18rem, calc(100dvh - 13rem), 64rem);
+}
+
+/* The connecting chip and the attached controls share the same row. */
+.project-terminals .terminal-toolbar {
+  min-block-size: var(--terminal-tools);
 }
 
 /* ADE-266: from 64rem the tab body has the window's height, and the agent's

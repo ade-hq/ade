@@ -123,7 +123,7 @@
 }
 
 @media (min-width: 70rem) {
-  .role-views {
+  .role-views:not([data-standalone]) {
     display: none;
   }
 
