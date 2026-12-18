@@ -1,0 +1,1383 @@
+//! Managed account plans through the role dispatcher and fake vendor processes.
+
+use std::{
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Instant,
+};
+
+use crate::{
+    pty::GateScope,
+    store::account_plan::{AccountOverflowEntry, AccountPlan, AccountPlanEntry},
+    supervisor::timestamp,
+    wire::accounts::{AccountClient, AccountProjectEntry},
+};
+
+use super::*;
+
+const FIVE_HOURS: i64 = 5 * 60 * 60 * 1000;
+
+struct Account {
+    id: String,
+    home: PathBuf,
+    client: AccountClient,
+}
+
+impl Account {
+    async fn register(
+        core: &Core,
+        owner: &mut Client,
+        name: &str,
+        client: AccountClient,
+        metered: bool,
+    ) -> Self {
+        let path = core.root.path().join(name);
+        fs::create_dir_all(&path).unwrap();
+        let kind = if metered { "api_key" } else { "subscription" };
+        let response = owner
+            .mutation(
+                "account.register",
+                json!({"client":client, "kind":kind, "path":path, "label":name,
+                   "overage": if metered { "unknown" } else { "none" }}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let account = &ok(&response)["account"];
+        Self {
+            id: account["id"].as_str().unwrap().into(),
+            home: PathBuf::from(account["home"]["canonical_path"].as_str().unwrap()),
+            client,
+        }
+    }
+
+    fn reading(&self, core: &Core, percent: u8, reset: i64) {
+        let at = now();
+        let source = if self.client == AccountClient::Codex {
+            "codex_app_server"
+        } else {
+            "claude_usage_control"
+        };
+        let window = if self.client == AccountClient::Codex {
+            "codex.primary"
+        } else {
+            "five_hour"
+        };
+        let full = percent >= 100;
+        let reading = json!({
+            "source": source, "read_at": timestamp(at),
+            "verdict": if full { "full" } else { "room" },
+            "windows": [{"name":window, "used_percent":percent, "resets_at":timestamp(reset),
+                         "window_minutes":300, "reached":full}],
+        });
+        core.db().execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+            params![self.id, reading.to_string(), at],
+        ).unwrap();
+    }
+
+    fn catalogue(&self, models: &[&str]) {
+        let models: Vec<_> = models.iter().map(|model| json!({
+            "slug":model, "visibility":"list", "supported_reasoning_levels":[{"effort":"high"}],
+        })).collect();
+        fs::write(
+            self.home.join("fixture-models.json"),
+            json!({"models":models}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            self.home.join("config.toml"),
+            "model_catalog_json = 'fixture-models.json'\n",
+        )
+        .unwrap();
+    }
+}
+
+fn plan(
+    core: &Core,
+    project: &str,
+    primary: &[(&Account, Option<u8>)],
+    overflow: &[&Account],
+    auto_move: bool,
+) {
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let mut db = handle.lock().unwrap();
+    let revision = db.project_account_plan(project).unwrap().revision;
+    db.replace_account_plan(
+        project,
+        revision,
+        AccountPlan {
+            auto_move,
+            allowed: primary
+                .iter()
+                .map(|(account, cap)| AccountPlanEntry {
+                    account: AccountProjectEntry {
+                        account_id: account.id.clone(),
+                        client: Some(account.client),
+                        spend_cap: None,
+                    },
+                    limit_share_percent: None,
+                    five_hour_share_percent: *cap,
+                })
+                .collect(),
+            overflow: overflow
+                .iter()
+                .map(|account| AccountOverflowEntry {
+                    account_id: account.id.clone(),
+                    client: Some(account.client),
+                    maximum: None,
+                })
+                .collect(),
+        },
+    )
+    .unwrap();
+}
+
+async fn start(owner: &mut Client, project: &str, key: &str) -> Value {
+    owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project, "role":{"key":key,"title":key}, "client":"claude_code",
+               "cwd":{"kind":"project"}, "control":{"set":"worker"}}),
+            Uuid::now_v7(),
+        )
+        .await
+}
+
+fn assert_account(result: &Value, account: &Account) {
+    assert_eq!(result["role"]["client"], json!(account.client), "{result}");
+    assert!(
+        result["terminal"]["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|binding| { binding["account_id"] == account.id }),
+        "{result}"
+    );
+}
+
+fn assert_model(launch: &Launch, model: &str) {
+    assert!(
+        launch
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--model", model] || pair == ["-m", model]),
+        "{:?}",
+        launch.args
+    );
+}
+
+fn last_launch(core: &Core) -> Launch {
+    core.launches
+        .recv_timeout(BOUND)
+        .expect("the selected Claude generation started")
+}
+
+fn assert_no_launch(core: &Core) {
+    assert!(core.launches.try_recv().is_err());
+}
+
+fn fake_codex(core: &Core) -> mpsc::Receiver<Launch> {
+    fake_codex_with_probe(core, |_| {})
+}
+
+fn fake_codex_with_probe(
+    core: &Core,
+    on_sign_in: impl Fn(&ProcCtx) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    let program = core.root.path().join("bin/codex");
+    fs::write(&program, "#!/bin/sh\n").unwrap();
+    let (send, receive) = mpsc::channel();
+    core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
+        if args == ["--version"] {
+            ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+        } else if args == ["app-server"] {
+            let mut buffer = Vec::new();
+            while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                let result = match request["method"].as_str() {
+                    Some("initialize") => json!({"userAgent":"fixture"}),
+                    Some("account/read") => {
+                        on_sign_in(&ctx);
+                        json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}})
+                    }
+                    Some("account/rateLimits/read") => json!({"rateLimits":{"limitId":"codex","primary":{
+                        "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+                    }}}),
+                    _ => continue,
+                };
+                if ctx.write_out(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes()).is_err() {
+                    return;
+                }
+            }
+        } else {
+            let session = args.windows(2).find(|pair| pair[0] == "resume")
+                .map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+            send.send(Launch {pid:ctx.pid(), env:ctx.environment().clone(), args, session, input_bytes:Default::default()}).unwrap();
+            loop {
+                match ctx.next_event(true, BOUND) {
+                    Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
+                    _ => return,
+                }
+            }
+        }
+    }));
+    receive
+}
+
+fn protocol_line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Option<Value> {
+    loop {
+        if let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<_> = buffer.drain(..=end).collect();
+            return serde_json::from_slice(&line).ok();
+        }
+        match ctx.next_event(true, BOUND) {
+            Ok(Event::Input(bytes)) => buffer.extend(bytes),
+            _ => return None,
+        }
+    }
+}
+
+fn transcript(launch: &Launch) -> PathBuf {
+    let home = PathBuf::from(launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
+    let dir = home.join("projects").join("team-fixture");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}.jsonl", launch.session));
+    if !path.exists() {
+        let at = timestamp(now());
+        let lines = [
+            json!({"type":"user","timestamp":at,"sessionId":launch.session,"uuid":Uuid::now_v7(),
+                   "message":{"role":"user","content":"Fix the project build"}}),
+            json!({"type":"assistant","timestamp":at,"sessionId":launch.session,"uuid":Uuid::now_v7(),
+                   "message":{"role":"assistant","content":[{"type":"text","text":"I located the failing build step."}]}}),
+        ];
+        fs::write(&path, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+    }
+    path
+}
+
+async fn verified_claude(core: &Core, terminal: &Value, launch: &Launch, resume: bool) -> Client {
+    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    let envelope = json!({"terminal": terminal});
+    let mut proof = report(&envelope, &launch.session, &transcript(launch));
+    if resume {
+        proof["args"]["payload"]["source"] = json!("resume");
+        proof["args"]["payload_bytes"] = json!(proof["args"]["payload"].to_string().len());
+    }
+    peer.send(&proof).await;
+    wait("verified session", || {
+        let adapter = adapter(core, terminal)?;
+        (adapter["binding"]["session"]["verification"] == "verified"
+            && adapter["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+    peer
+}
+
+fn adapter(core: &Core, terminal: &Value) -> Option<Value> {
+    let state: String = core.db().query_row(
+        "SELECT json_extract(launch, '$.adapter') FROM generations WHERE terminal_id=?1 AND n=?2",
+        params![terminal["id"].as_str(), terminal["generation"].as_i64()],
+        |row| row.get(0),
+    ).ok()?;
+    Some(serde_json::from_str(&state).unwrap())
+}
+
+async fn wait<T>(message: &str, mut state: impl FnMut() -> Option<T>) -> T {
+    let until = Instant::now() + BOUND;
+    loop {
+        if let Some(value) = state() {
+            return value;
+        }
+        assert!(Instant::now() < until, "waiting for {message}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn wait_blocking(message: &str, mut state: impl FnMut() -> bool) {
+    let until = Instant::now() + BOUND;
+    while !state() {
+        assert!(Instant::now() < until, "waiting for {message}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+async fn hook(peer: &mut Client, terminal: &Value, event: &str, payload: Value) {
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_hook", "event":event, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len(),
+    }}))
+    .await;
+}
+
+async fn idle(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
+    hook(peer, terminal, "Notification", json!({
+        "hook_event_name":"Notification", "notification_type":"idle_prompt","session_id":launch.session,
+    })).await;
+    wait("idle prompt", || {
+        (!adapter(core, terminal)?["binding"]["idle_confirmed_at"].is_null()).then_some(())
+    })
+    .await;
+}
+
+fn check_gates(core: &Core, project: &str) {
+    let service = core.service();
+    service
+        .pty
+        .check_gates(&service, GateScope::Project(project.into()));
+}
+
+fn terminal_generation(core: &Core, terminal: &Value, generation: u64) -> Option<Value> {
+    let committed: i64 = core
+        .db()
+        .query_row(
+            "SELECT generation FROM terminals WHERE id=?1 AND state='running'",
+            [terminal["id"].as_str()],
+            |row| row.get(0),
+        )
+        .ok()?;
+    (u64::try_from(committed) == Ok(generation))
+        .then(|| json!({"id":terminal["id"],"generation":generation}))
+}
+
+fn move_states(core: &Core, terminal: &Value) -> Vec<String> {
+    let db = core.db();
+    let mut rows = db
+        .prepare(
+            "SELECT state FROM account_moves WHERE terminal_id=?1 ORDER BY generation, move_id",
+        )
+        .unwrap();
+    rows.query_map([terminal["id"].as_str()], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_start_applies_tuple_order_account_order_and_pool_order() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let claude = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let first = Account::register(&core, &mut owner, "first", AccountClient::Codex, false).await;
+    let second = Account::register(&core, &mut owner, "second", AccountClient::Codex, false).await;
+    for account in [&first, &second] {
+        account.catalogue(&["gpt-6.2-sol", "gpt-6.1-terra"]);
+        account.reading(&core, 20, now() + 3_600_000);
+    }
+    claude.reading(&core, 20, now() + 3_600_000);
+    let defaults = crate::pick::ActivePolicy::release();
+    let mut policy = serde_json::to_value(&*defaults).unwrap();
+    policy["kinds"]["implementation"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            1,
+            json!({"client":"codex","model":"gpt-6.1-terra","tier":2,"effort":"high"}),
+        );
+    let config = core.service().platform.paths.dirs().config.clone();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join(crate::pick::POLICY_FILE), policy.to_string()).unwrap();
+
+    for (name, primary, expected) in [
+        (
+            "claude_first",
+            [(&claude, None), (&first, None), (&second, None)],
+            &first,
+        ),
+        (
+            "codex_first",
+            [(&second, None), (&first, None), (&claude, None)],
+            &second,
+        ),
+        (
+            "account_cap",
+            [(&first, Some(0)), (&second, None), (&claude, None)],
+            &second,
+        ),
+    ] {
+        plan(&core, &project, &primary, &[], false);
+        let response = start(&mut owner, &project, name).await;
+        assert_account(ok(&response), expected);
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(
+            launch.env.get(OsStr::new("CODEX_HOME")),
+            Some(expected.home.as_os_str())
+        );
+        assert_model(&launch, "gpt-6.2-sol");
+    }
+
+    plan(&core, &project, &[(&first, Some(0))], &[], false);
+    let refused = start(&mut owner, &project, "capped_on_both_models").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    let reasons = refused["error"]["details"]["candidates"]
+        .as_array()
+        .unwrap();
+    for model in ["gpt-6.2-sol", "gpt-6.1-terra"] {
+        assert!(
+            reasons
+                .iter()
+                .any(|candidate| candidate["account_id"] == first.id
+                    && candidate["model"] == model
+                    && candidate["reasons"].as_array().is_some_and(|reasons| {
+                        reasons.iter().any(|reason| reason == "share_reached")
+                    })),
+            "{refused}"
+        );
+    }
+
+    plan(&core, &project, &[(&claude, None)], &[&first], false);
+    let response = start(&mut owner, &project, "primary_pool").await;
+    assert_account(ok(&response), &claude);
+    assert_model(&last_launch(&core), "claude-sonnet-5-5");
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exhausted_plan_refuses_without_starting_a_metered_process() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let full = Account::register(&core, &mut owner, "full", AccountClient::ClaudeCode, false).await;
+    let capped = Account::register(
+        &core,
+        &mut owner,
+        "capped",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let metered = Account::register(
+        &core,
+        &mut owner,
+        "metered",
+        AccountClient::ClaudeCode,
+        true,
+    )
+    .await;
+    full.reading(&core, 100, now() + 3_600_000);
+    capped.reading(&core, 100, now() + 3_600_000);
+    plan(
+        &core,
+        &project,
+        &[(&full, None)],
+        &[&capped, &metered],
+        true,
+    );
+    let response = start(&mut owner, &project, "refused").await;
+    assert_eq!(response["error"]["code"], "no_account", "{response}");
+    let candidates = response["error"]["details"]["candidates"]
+        .as_array()
+        .unwrap();
+    for (account, reason) in [
+        (&full, "vendor_limit_reached"),
+        (&capped, "vendor_limit_reached"),
+        (&metered, "metered"),
+    ] {
+        assert!(
+            candidates.iter().any(|candidate| {
+                candidate["account_id"] == account.id
+                    && candidate["reasons"]
+                        .as_array()
+                        .is_some_and(|reasons| reasons.iter().any(|item| item == reason))
+            }),
+            "{response}"
+        );
+    }
+    assert_no_launch(&core);
+    assert_eq!(
+        core.db()
+            .query_row("SELECT COUNT(*) FROM generations", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+struct Pair {
+    project: String,
+    first: Account,
+    second: Account,
+}
+
+impl Pair {
+    async fn claude(core: &Core, owner: &mut Client, prefer_second: bool) -> Self {
+        let project = core.project("team");
+        let first = Account::register(core, owner, "first", AccountClient::ClaudeCode, false).await;
+        let second =
+            Account::register(core, owner, "second", AccountClient::ClaudeCode, false).await;
+        first.reading(core, 20, now() + 3_600_000);
+        second.reading(core, 20, now() + 3_600_000);
+        let primary = if prefer_second {
+            [(&second, None), (&first, None)]
+        } else {
+            [(&first, None), (&second, None)]
+        };
+        plan(core, &project, &primary, &[], true);
+        Self {
+            project,
+            first,
+            second,
+        }
+    }
+}
+
+fn assert_home(launch: &Launch, account: &Account) {
+    assert_eq!(
+        launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(account.home.as_os_str())
+    );
+}
+
+fn assert_resume(launch: &Launch, account: &Account, source: &Launch) {
+    assert_home(launch, account);
+    assert_eq!(launch.session, source.session);
+    assert!(
+        launch
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--resume" && pair[1] == source.session)
+    );
+}
+
+async fn move_at_gate(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    reset: i64,
+) -> (Value, Launch, Client) {
+    // Pin the source for this launch so the reorder case can start on a lower
+    // preference without editing the plan mid-turn.
+    let (started, source) = core
+        .launch(owner, &pair.project, &pair.first.id, "worker", "worker")
+        .await;
+    let terminal = &started["terminal"];
+    assert_home(&source, &pair.first);
+    let mut peer = verified_claude(core, terminal, &source, false).await;
+    idle(core, &mut peer, terminal, &source).await;
+    pair.first.reading(core, 100, reset);
+    check_gates(core, &pair.project);
+    let destination = last_launch(core);
+    assert_resume(&destination, &pair.second, &source);
+    let current = json!({"id":terminal["id"],"generation":2});
+    let peer = verified_claude(core, &current, &destination, true).await;
+    wait("the first move to settle", || {
+        (move_states(core, terminal) == ["done"]).then_some(())
+    })
+    .await;
+    (started, destination, peer)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reached_gate_moves_the_verified_session_once() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (first, launch, _peer) = move_at_gate(&core, &mut owner, &pair, now() + 3_600_000).await;
+    let terminal = &first["terminal"];
+    assert_home(&launch, &pair.second);
+    assert!(terminal_generation(&core, terminal, 2).is_some());
+    assert_eq!(move_states(&core, terminal), ["done"]);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    pair.first.reading(&core, 100, now() + 3_600_000);
+    drop(peer);
+    core.restart();
+    let successor = last_launch(&core);
+    assert_resume(&successor, &pair.second, &source);
+    let terminal = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &terminal, &successor, true).await;
+    let mut owner = core.owner().await;
+    wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
+    assert_no_launch(&core);
+}
+
+async fn reboot_policy(owner: &mut Client, started: &Value) {
+    let response = owner.req("role.recovery.set", json!({
+        "role_id":started["role"]["id"], "on_reboot":true, "on_crash":false, "on_reset":false,
+        "authority":"ade", "expect_revision":0,
+    })).await;
+    ok(&response);
+}
+
+async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outcome: &str) {
+    let until = Instant::now() + BOUND;
+    loop {
+        let response = owner.req("role.list", json!({"project_id":project})).await;
+        let roles = ok(&response)["roles"].as_array().unwrap();
+        let role = roles
+            .iter()
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        if role["recovery"]["last"]["outcome"] == outcome {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "waiting for recovery {outcome}: {role}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+    );
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let first =
+        Account::register(&core, &mut owner, "codex_one", AccountClient::Codex, false).await;
+    let second =
+        Account::register(&core, &mut owner, "codex_two", AccountClient::Codex, false).await;
+    for account in [&first, &second] {
+        account.catalogue(&["gpt-6.2-sol"]);
+    }
+    plan(&core, &project, &[(&first, None)], &[&second], true);
+    first.reading(&core, 100, now() + 3_600_000);
+    second.reading(&core, 20, now() + 3_600_000);
+    let response = start(&mut owner, &project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &second);
+    let source = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&second, &source);
+    let peer = prove_codex(&core, &started["terminal"], &source, false).await;
+    wait("the exact Codex binding", || {
+        let adapter = adapter(&core, &started["terminal"])?;
+        (adapter["binding"]["session"]["verification"] == "verified"
+            && adapter["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+    reboot_policy(&mut owner, started).await;
+    first.reading(&core, 20, now() + 3_600_000);
+    drop(peer);
+    core.restart();
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(
+        resumed.env.get(OsStr::new("CODEX_HOME")),
+        Some(second.home.as_os_str())
+    );
+    assert!(
+        resumed
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "resume" && pair[1] == source.session)
+    );
+    assert_model(&resumed, "gpt-6.2-sol");
+    let terminal = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = prove_codex(&core, &terminal, &resumed, true).await;
+    let mut owner = core.owner().await;
+    wait_recovery(&mut owner, &project, started, "recovered").await;
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+fn write_codex_rollout(account: &Account, launch: &Launch) {
+    let dir = account.home.join("sessions/2026/12/18");
+    fs::create_dir_all(&dir).unwrap();
+    let meta =
+        json!({"type":"session_meta","payload":{"id":launch.session,"model_provider":"openai"}});
+    fs::write(
+        dir.join(format!(
+            "rollout-2026-12-18T00-00-00-{}.jsonl",
+            launch.session
+        )),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+}
+
+async fn reset_window(core: &Core, account: &Account, reset: i64) {
+    wait("the recorded window reset", || {
+        (now() > reset).then_some(())
+    })
+    .await;
+    account.reading(core, 20, reset + FIVE_HOURS);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 5_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    reset_window(&core, &pair.first, reset).await;
+    check_gates(&core, &pair.project);
+    assert_no_launch(&core);
+    idle(&core, &mut peer, &current, &second).await;
+    check_gates(&core, &pair.project);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &second);
+    let terminal = json!({"id":first["terminal"]["id"], "generation":3});
+    let _proof = verified_claude(&core, &terminal, &resumed, true).await;
+    wait("the failback to settle", || {
+        (move_states(&core, &terminal) == ["done", "done"]).then_some(())
+    })
+    .await;
+}
+
+fn pending_failback(core: &Core, started: &Value) -> bool {
+    adapter(core, &started["terminal"]).is_some_and(|adapter| !adapter["failback_plan"].is_null())
+}
+
+fn gate_checks(core: &Core, account: &Account) -> usize {
+    core.trace
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            event.stage == Stage::Core("account.gate_clear")
+                && serde_json::from_str::<Value>(&event.tag)
+                    .is_ok_and(|tag| tag["account_id"] == account.id)
+        })
+        .count()
+}
+
+async fn observe_clear(core: &Core, pair: &Pair) {
+    let previous = gate_checks(core, &pair.second);
+    check_gates(core, &pair.project);
+    wait("the destination's clear gate check", || {
+        (gate_checks(core, &pair.second) > previous).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reordering_after_the_departure_does_not_create_a_failback() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, true).await;
+    let reset = now() + 5_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let terminal = json!({"id":first["terminal"]["id"], "generation":2});
+    reset_window(&core, &pair.first, reset).await;
+    idle(&core, &mut peer, &terminal, &second).await;
+    observe_clear(&core, &pair).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        true,
+    );
+    observe_clear(&core, &pair).await;
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert_eq!(move_states(&core, &terminal), ["done"]);
+    assert!(terminal_generation(&core, &terminal, 2).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_failback_preflight_is_not_retried_on_idle_ticks() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let pack_checks = pack_git(&core, false);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 5_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let terminal = json!({"id":first["terminal"]["id"], "generation":2});
+    let destination = pair
+        .first
+        .home
+        .join("projects/team-fixture")
+        .join(format!("{}.jsonl", second.session));
+    let saved = fs::read(&destination).unwrap();
+    // Diverged target history blocks same-session carry. The fixture's git
+    // also refuses the fresh handover's ignore check, before it stops the tab.
+    fs::write(&destination, b"diverged history\n").unwrap();
+    reset_window(&core, &pair.first, reset).await;
+    idle(&core, &mut peer, &terminal, &second).await;
+    observe_clear(&core, &pair).await;
+    wait("the failed fresh preflight", || {
+        (pack_checks.load(Ordering::Acquire) == 1).then_some(())
+    })
+    .await;
+    assert!(!pending_failback(&core, &first));
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+
+    fs::write(&destination, saved).unwrap();
+    observe_clear(&core, &pair).await;
+    observe_clear(&core, &pair).await;
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert_eq!(pack_checks.load(Ordering::Acquire), 1);
+    assert_eq!(move_states(&core, &terminal), ["done"]);
+    assert!(terminal_generation(&core, &terminal, 2).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_window_with_room_does_not_prove_the_departure_reset() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 5_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let terminal = json!({"id":first["terminal"]["id"], "generation":2});
+    wait("the recorded window reset", || {
+        (now() > reset).then_some(())
+    })
+    .await;
+    pair.first.reading(&core, 20, reset + 2 * FIVE_HOURS);
+    idle(&core, &mut peer, &terminal, &second).await;
+    observe_clear(&core, &pair).await;
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert_eq!(move_states(&core, &terminal), ["done"]);
+    assert!(terminal_generation(&core, &terminal, 2).is_some());
+}
+
+fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
+    let checks = Arc::new(AtomicUsize::new(0));
+    let observed = checks.clone();
+    let project = core.root.path().canonicalize().unwrap().join("team");
+    core.machine.register_program(
+        core.root.path().join("bin/git"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            let response = match args.last().map(String::as_str) {
+                Some("--version") => "git version 2.49.0\n".into(),
+                Some("--show-toplevel") => format!("{}\n", project.display()),
+                Some("--git-common-dir") => format!("{}\n", project.join(".git").display()),
+                Some("origin") => "https://github.com/example/team.git\n".into(),
+                _ if args.iter().any(|arg| arg == "check-ignore") => {
+                    observed.fetch_add(1, Ordering::AcqRel);
+                    ctx.exit(if allow { 0 } else { 1 });
+                    return;
+                }
+                _ if args.iter().any(|arg| arg == "ls-files" || arg == "status") => String::new(),
+                _ => {
+                    ctx.exit(1);
+                    return;
+                }
+            };
+            ctx.write_out(response.as_bytes()).unwrap();
+            ctx.exit(0);
+        }),
+    );
+    checks
+}
+
+async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: bool) -> Client {
+    let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
+    let payload =
+        json!({"session_id":launch.session,"source":if resume {"resume"} else {"startup"}});
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"codex_hook", "event":"SessionStart", "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len()
+    }}))
+    .await;
+    peer
+}
+
+fn finished_handover(core: &Core, started: &Value) -> Option<(String, i64)> {
+    core.db()
+        .query_row(
+            "SELECT kind, pack_kept FROM role_handovers WHERE role_id=?1 AND phase='done'",
+            [started["role"]["id"].as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reached_gate_hands_the_role_across_clients_with_saved_context() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let codex = fake_codex(&core);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let source = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let target = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    target.catalogue(&["gpt-6.2-sol"]);
+    for account in [&source, &target] {
+        account.reading(&core, 20, now() + 3_600_000);
+    }
+    plan(&core, &project, &[(&source, None)], &[&target], true);
+    let response = start(&mut owner, &project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &source);
+    let first = last_launch(&core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &first, false).await;
+    idle(&core, &mut peer, terminal, &first).await;
+    source.reading(&core, 100, now() + 3_600_000);
+    check_gates(&core, &project);
+    let next = codex
+        .recv_timeout(BOUND)
+        .expect("the cross-client successor launched");
+    assert_eq!(
+        next.env.get(OsStr::new("CODEX_HOME")),
+        Some(target.home.as_os_str())
+    );
+    assert_model(&next, "gpt-6.2-sol");
+    assert!(
+        next.args
+            .iter()
+            .all(|arg| arg != "resume" && arg != "--resume")
+    );
+    let next_terminal = json!({"id":terminal["id"],"generation":2});
+    let _proof = prove_codex(&core, &next_terminal, &next, false).await;
+    assert_eq!(
+        wait("the cross-client handover", || finished_handover(
+            &core, started
+        ))
+        .await,
+        ("other_client".into(), 1)
+    );
+    assert_eq!(
+        first.input_bytes.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsupported_resume_can_use_a_fresh_session_with_the_verified_conversation() {
+    let core = Core::start(FakeContainment::Cgroup);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &pair.first);
+    let first = last_launch(&core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &first, false).await;
+    let conflicting = pair
+        .second
+        .home
+        .join("projects/team-fixture")
+        .join(format!("{}.jsonl", first.session));
+    fs::create_dir_all(conflicting.parent().unwrap()).unwrap();
+    fs::write(conflicting, b"another history\n").unwrap();
+    idle(&core, &mut peer, terminal, &first).await;
+    pair.first.reading(&core, 100, now() + 3_600_000);
+    check_gates(&core, &pair.project);
+    let next = last_launch(&core);
+    assert_home(&next, &pair.second);
+    assert_ne!(next.session, first.session);
+    assert!(!next.args.iter().any(|arg| arg == "--resume"));
+    let next_terminal = json!({"id":terminal["id"],"generation":2});
+    let _proof = verified_claude(&core, &next_terminal, &next, false).await;
+    assert_eq!(
+        wait("the fresh-session handover", || finished_handover(
+            &core, started
+        ))
+        .await,
+        ("fresh_session".into(), 1)
+    );
+    assert_eq!(
+        first.input_bytes.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_edit_after_admission_refuses_without_a_process() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let service = core.service();
+    let launch_lock = service.before_launch(&pair.first.id);
+    let project = pair.project.clone();
+    let response;
+    {
+        let hold = launch_lock.lock().unwrap();
+        response = tokio::spawn(async move { start(&mut owner, &project, "worker").await });
+        // The account's projection lock is acquired after the durable
+        // admission and before the spawn's gate and plan recheck.
+        wait_blocking("the initial spawn intent", || {
+            let count: i64 = core
+                .db()
+                .query_row("SELECT COUNT(*) FROM generations", [], |row| row.get(0))
+                .unwrap();
+            count == 1
+        });
+        plan(&core, &pair.project, &[(&pair.second, None)], &[], true);
+        drop(hold);
+    }
+    let refused = response.await.unwrap();
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "pick_state_changed",
+        "{refused}"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_gated_after_move_admission_creates_no_successor_process() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    let first = last_launch(&core);
+    assert_account(started, &pair.first);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &first, false).await;
+    idle(&core, &mut peer, terminal, &first).await;
+    let service = core.service();
+    let launch_lock = service.before_launch(&pair.second.id);
+    {
+        let hold = launch_lock.lock().unwrap();
+        pair.first.reading(&core, 100, now() + 3_600_000);
+        check_gates(&core, &pair.project);
+        wait_blocking("the successor spawn intent", || {
+            let count: i64 = core
+                .db()
+                .query_row(
+                    "SELECT COUNT(*) FROM generations WHERE terminal_id=?1 AND n=2",
+                    [terminal["id"].as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            count == 1
+        });
+        pair.second.reading(&core, 100, now() + 3_600_000);
+        drop(hold);
+    }
+    wait("the refused move to settle", || {
+        (move_states(&core, terminal) == ["failed"]).then_some(())
+    })
+    .await;
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, terminal, 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_with_both_pools_exhausted_records_the_wait_without_attempting_spawn() {
+    let mut core = Core::start_with_config(FakeContainment::Cgroup, "recovery_retry_ms = 10\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None)],
+        &[&pair.second],
+        true,
+    );
+    pair.first.reading(&core, 100, now() + 3_600_000);
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &pair.second);
+    let launched = last_launch(&core);
+    let peer = verified_claude(&core, &started["terminal"], &launched, false).await;
+    reboot_policy(&mut owner, started).await;
+    pair.second.reading(&core, 100, now() + 3_600_000);
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    loop {
+        let response = owner
+            .req("role.list", json!({"project_id":pair.project}))
+            .await;
+        let role = &ok(&response)["roles"][0];
+        if role["recovery"]["waiting"] == "limit" {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "waiting for the reached-limit recovery reason: {role}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let history = owner
+        .req(
+            "role.recovery.history",
+            json!({"role_id":started["role"]["id"]}),
+        )
+        .await;
+    assert!(
+        ok(&history)["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["kind"] != "attempt")
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_stop_takes_precedence_over_reboot_recovery() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None)],
+        &[&pair.second],
+        true,
+    );
+    pair.first.reading(&core, 100, now() + 3_600_000);
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &pair.second);
+    let launched = last_launch(&core);
+    let peer = verified_claude(&core, &started["terminal"], &launched, false).await;
+    reboot_policy(&mut owner, started).await;
+    let stopped = owner
+        .mutation("agent.stop", stop(started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    let response = owner
+        .req("role.list", json!({"project_id":pair.project}))
+        .await;
+    let role = &ok(&response)["roles"][0];
+    assert_ne!(role["recovery"]["state"], "starting", "{role}");
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarting_before_successor_proof_settles_the_move_once() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &pair.first);
+    let source = last_launch(&core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    idle(&core, &mut peer, terminal, &source).await;
+    pair.first.reading(&core, 100, now() + 3_600_000);
+    check_gates(&core, &pair.project);
+    let pending = last_launch(&core);
+    assert_resume(&pending, &pair.second, &source);
+    assert_ne!(move_states(&core, terminal), ["done"]);
+    drop(peer);
+    core.restart();
+    wait("the interrupted move to settle", || {
+        (move_states(&core, terminal) == ["failed"]).then_some(())
+    })
+    .await;
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert!(terminal_generation(&core, terminal, 3).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_verified_limit_with_both_pools_exhausted_stops_and_notifies_once() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None)],
+        &[&pair.second],
+        true,
+    );
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    let launch = last_launch(&core);
+    assert_account(started, &pair.first);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    let reset = now() / 1000 + 3600;
+    pair.second.reading(&core, 100, reset * 1000);
+    hook(
+        &mut peer,
+        terminal,
+        "StopFailure",
+        json!({
+            "hook_event_name":"StopFailure", "error":"rate_limit", "session_id":launch.session,
+        }),
+    )
+    .await;
+    wait("the verified rate-limit failure", || {
+        (adapter(&core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let payload = json!({"session_id":launch.session,"prompt_id":"fixture-limit",
+        "rate_limits":{"five_hour":{"used_percentage":100,"resets_at":reset}}});
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len()
+    }}))
+    .await;
+    wait("the corroborating full window", || {
+        (adapter(&core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    hook(&mut peer, terminal, "Notification", json!({
+        "hook_event_name":"Notification", "notification_type":"idle_prompt", "session_id":launch.session,
+    })).await;
+    let notices = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                event.stage == Stage::Core("notifications.gate_stop") && terminal["id"] == event.tag
+            })
+            .count()
+    };
+    wait("the limit stop notification", || {
+        (notices() == 1).then_some(())
+    })
+    .await;
+    let skipped: String = core
+        .db()
+        .query_row(
+            "SELECT skipped FROM account_move_blocks WHERE terminal_id=?1",
+            [terminal["id"].as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let skipped: Value = serde_json::from_str(&skipped).unwrap();
+    assert!(
+        skipped.as_array().unwrap().iter().any(|skip| {
+            skip["account_id"] == pair.second.id && skip["reason"] == "reading_full"
+        }),
+        "{skipped}"
+    );
+    check_gates(&core, &pair.project);
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert_eq!(notices(), 1);
+    assert!(terminal_generation(&core, terminal, 1).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_edit_during_billing_preflight_refuses_before_admission() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(true));
+    let codex = fake_codex_with_probe(&core, {
+        let entered = entered.clone();
+        let release = release.clone();
+        move |ctx| {
+            if !release.load(Ordering::Acquire) {
+                entered.store(true, Ordering::Release);
+                let started = Instant::now();
+                while !release.load(Ordering::Acquire) && started.elapsed() < BOUND {
+                    if ctx.sleep(Duration::from_millis(10)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let first = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    let second = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    first.catalogue(&["gpt-6.2-sol"]);
+    for account in [&first, &second] {
+        account.reading(&core, 20, now() + 3_600_000);
+    }
+    plan(
+        &core,
+        &project,
+        &[(&first, None), (&second, None)],
+        &[],
+        true,
+    );
+    release.store(false, Ordering::Release);
+    let started = tokio::spawn({
+        let project = project.clone();
+        async move { start(&mut owner, &project, "worker").await }
+    });
+    wait("the selected billing preflight", || {
+        entered.load(Ordering::Acquire).then_some(())
+    })
+    .await;
+    plan(&core, &project, &[(&second, None)], &[], true);
+    release.store(true, Ordering::Release);
+    let response = started.await.unwrap();
+    assert_eq!(response["error"]["code"], "conflict", "{response}");
+    assert_eq!(
+        response["error"]["details"]["reason"], "pick_state_changed",
+        "{response}"
+    );
+    assert!(codex.try_recv().is_err());
+    assert_no_launch(&core);
+    let generations: i64 = core
+        .db()
+        .query_row("SELECT COUNT(*) FROM generations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(generations, 0);
+}
