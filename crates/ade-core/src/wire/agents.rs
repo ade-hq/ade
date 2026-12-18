@@ -384,7 +384,8 @@ pub struct RoleName {
 pub struct ResumeFromSession {
     pub terminal_id: Uuid7,
     pub expect_generation: u64,
-    pub session_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub session_id: Option<String>,
     pub confirm_stop: bool,
 }
 

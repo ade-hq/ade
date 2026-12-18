@@ -2926,7 +2926,7 @@
           "properties": {
             "terminal_id": { "$ref": "#/$defs/Uuid7" },
             "expect_generation": { "$ref": "#/$defs/Seq" },
-            "session_id": { "$ref": "#/$defs/AdapterVendorSessionId" },
+            "session_id": { "oneOf": [{ "$ref": "#/$defs/AdapterVendorSessionId" }, { "type": "null" }] },
             "confirm_stop": { "type": "boolean" }
           },
           "additionalProperties": false

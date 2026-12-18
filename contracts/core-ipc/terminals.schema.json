@@ -16,7 +16,19 @@
         "op": { "const": "terminal.list" },
         "args": {
           "type": "object",
-          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }, "include_closed": { "type": "boolean" } },
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "include_closed": { "type": "boolean" },
+            "adoption": {
+              "type": "object",
+              "required": ["terminal_id", "expect_generation"],
+              "properties": {
+                "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+                "expect_generation": { "$ref": "#/$defs/Generation" }
+              },
+              "additionalProperties": false
+            }
+          },
           "additionalProperties": false
         },
         "op_id": false
@@ -29,7 +41,18 @@
         "result": {
           "type": "object",
           "required": ["terminals"],
-          "properties": { "terminals": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Terminal" } } }
+          "properties": {
+            "terminals": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Terminal" } },
+            "adoption": {
+              "type": "object",
+              "required": ["client", "account_id", "session_id"],
+              "properties": {
+                "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
+                "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+                "session_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/AdapterVendorSessionId" }, { "type": "null" }] }
+              }
+            }
+          }
         }
       }
     },

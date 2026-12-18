@@ -716,6 +716,8 @@ Defaults: size 100 x 30, bounds 2-500 columns and 1-500 rows; `stop_grace_ms` 3,
 
 `{project_id?, include_closed?}` returns `{terminals}`. Errors: `not_found`. Events: none.
 
+The owner or paired phone can include `adoption: {terminal_id, expect_generation}` with `project_id` to preview turning a live plain terminal into a role. The response adds `adoption: {client, account_id, session_id}`. The preview performs no stop or launch. Its selection and refusal rules are in [adapters.md §9](adapters.md#adding-a-role-from-the-project).
+
 #### 4.5.3 `terminal.create` (`op_id`)
 
 `{cwd, shell?, env?, size?, title?, accounts?}` returns `{terminal}`. The optional `accounts` bindings require the `accounts` feature and follow [accounts.md 3.3](accounts.md#33-ades-shell-tabs).

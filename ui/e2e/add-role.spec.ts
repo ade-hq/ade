@@ -33,6 +33,8 @@ function bridge(
     epoch: string;
     at: string;
     model: string;
+    adoptionSession?: string | null;
+    windows?: boolean;
   },
 ) {
   const { project, terminals, accounts, epoch, at } = setup;
@@ -104,8 +106,38 @@ function bridge(
             accounts,
           },
         });
-      case "terminal.list":
-        return reply({ terminals });
+      case "terminal.list": {
+        const args = input as Args<"terminal.list">;
+        const query = args.adoption;
+        if (!query) return reply({ terminals });
+        if (setup.windows) {
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: {
+              code: "not_resumable",
+              message: "Foreground agent unavailable",
+              retryable: false,
+              admitted: false,
+              details: { reason: "adoption_windows" },
+            },
+          });
+        }
+        const source = terminals.find(
+          (terminal) => terminal.id === query.terminal_id,
+        );
+        if (!source || source.generation !== query.expect_generation) break;
+        const { account_id, client } = source.hand_session ?? {};
+        const session_id = setup.adoptionSession;
+        return reply({
+          terminals,
+          ...(account_id && client && session_id !== undefined
+            ? { adoption: { account_id, client, session_id } }
+            : {}),
+        });
+      }
       case "role.list":
         return reply({ roles });
       case "worktree.list":
@@ -144,7 +176,7 @@ function bridge(
           (!source ||
             !resume.confirm_stop ||
             resume.expect_generation !== source.generation ||
-            resume.session_id !== source.hand_session?.session_id)
+            resume.session_id !== setup.adoptionSession)
         ) {
           break;
         }
@@ -257,8 +289,19 @@ function bridge(
 async function openProject(
   page: Page,
   locale: "en" | "ru",
-  { single = false, knownSession = false } = {},
+  options: {
+    single?: boolean;
+    adoption?: "resume" | "fresh";
+    accountKnown?: boolean;
+    windows?: boolean;
+  } = {},
 ) {
+  const {
+    single = false,
+    adoption,
+    accountKnown = true,
+    windows = false,
+  } = options;
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
     locale,
@@ -295,12 +338,16 @@ async function openProject(
         title: "Claude Code",
         title_user: null,
         title_program: "Claude Code",
-        hand_session: {
-          client: "claude_code",
-          model,
-          account_id: mainAccount,
-          ...(knownSession ? { session_id: conversationId } : {}),
-        },
+        hand_session: windows
+          ? undefined
+          : {
+              client: "claude_code",
+              model,
+              account_id: accountKnown ? mainAccount : undefined,
+              ...(adoption === "resume"
+                ? { session_id: "0898aad5-7913-4fc5-b400-808fd31bff1b" }
+                : {}),
+            },
       },
     ],
     roleId: newRoleId,
@@ -309,6 +356,13 @@ async function openProject(
     epoch,
     at: ago(1),
     model,
+    windows,
+    adoptionSession:
+      adoption === "resume"
+        ? conversationId
+        : adoption === "fresh"
+          ? null
+          : undefined,
   });
   await page.goto(
     `/?project=${teamProject.id}&tab=${single ? "terminals" : "agents"}`,
@@ -337,10 +391,10 @@ async function openAgentsAt(
   page: Page,
   width: number,
   language: "ru" | "en",
-  knownSession = false,
+  adoption?: "resume" | "fresh",
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
-  await openProject(page, language, { knownSession });
+  await openProject(page, language, { adoption });
   if (width === 1024) {
     // Keep the same two desktop rails at the layout breakpoint.
     await page.addStyleTag({
@@ -420,6 +474,30 @@ test("opens the same form from a single-agent project's Terminals", async ({
   ]);
 });
 
+test("offers a fresh role when the foreground account is unknown", async ({
+  page,
+}) => {
+  await openProject(page, "en", { adoption: "resume", accountKnown: false });
+  const row = page.locator(".roster-standalone");
+  await row.getByRole("button", { name: "Make a role" }).click();
+  await expect(row.getByRole("status")).toContainText("registered account");
+  await expect(
+    row.getByRole("button", { name: "Start a new role" }),
+  ).toBeVisible();
+  expect(await requests(page)).toEqual([]);
+});
+
+test("explains why Windows offers a fresh role", async ({ page }) => {
+  await openProject(page, "en", { windows: true });
+  const row = page.locator(".roster-standalone");
+  await row.getByRole("button", { name: "Make a role" }).click();
+  await expect(row.getByRole("status")).toContainText("Windows");
+  await expect(
+    row.getByRole("button", { name: "Start a new role" }),
+  ).toBeVisible();
+  expect(await requests(page)).toEqual([]);
+});
+
 for (const width of [390, 1024, 1200, 1440, 3400]) {
   for (const language of ["ru", "en"] as const) {
     test(`offers a fresh role for an observed agent at ${width}px in ${language}`, async ({
@@ -476,65 +554,83 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
       ]);
     });
 
-    test(`resumes an observed conversation at ${width}px in ${language}`, async ({
-      page,
-    }, info) => {
-      const ru = language === "ru";
-      const panel = await openAgentsAt(page, width, language, true);
-      const row = panel.locator(".roster-standalone");
-      const action = ru ? "Сделать ролью" : "Make a role";
-      const roleName = ru ? "Дизайнер" : "Designer";
-      await row.getByRole("button", { name: action }).click();
-      const form = panel.getByRole("form", { name: action });
-      await form
-        .getByRole("radio", { name: ru ? "Дизайн" : "Design", exact: true })
-        .check();
-      await form
-        .getByRole("textbox", { name: ru ? "Название роли" : "Role name" })
-        .fill(roleName);
-      const submit = form.getByRole("button", {
-        name: ru ? "Продолжить в роли" : "Resume as a role",
-        exact: true,
-      });
-      const confirm = form.getByRole("checkbox", {
-        name: ru
-          ? "Остановить терминал, даже если агент ещё работает"
-          : "Stop the terminal even if the agent is still working",
-      });
-      await expect(confirm).not.toBeChecked();
-      await capture(page, info, `ade-308-${width}-${language}-resume-role`);
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-      ).toBeLessThanOrEqual(width);
-      await submit.click();
-      expect(await requests(page)).toEqual([]);
-      await confirm.check();
-      await submit.click();
-      await expect(
-        panel.getByRole("button", { name: roleName, exact: true }),
-      ).toBeVisible();
-      await expect(row).toHaveCount(0);
-      expect(await requests(page)).toEqual([
-        {
-          op: "agent.start",
-          args: {
-            project_id: teamProject.id,
-            role: {
-              key: expect.stringMatching(/^role-design-/),
-              title: roleName,
-            },
-            client: "claude_code",
-            resume_from_session: {
-              terminal_id: plainId,
-              expect_generation: terminals.find(
-                ({ id }) => id === workerTerminal,
-              )!.generation,
-              session_id: conversationId,
-              confirm_stop: true,
+    for (const adoption of ["resume", "fresh"] as const) {
+      test(`adopts a ${adoption} session at ${width}px in ${language}`, async ({
+        page,
+      }, info) => {
+        const ru = language === "ru";
+        const panel = await openAgentsAt(page, width, language, adoption);
+        const row = panel.locator(".roster-standalone");
+        const action = ru ? "Сделать ролью" : "Make a role";
+        const roleName = ru ? "Дизайнер" : "Designer";
+        await row.getByRole("button", { name: action }).click();
+        const form = panel.getByRole("form", { name: action });
+        if (adoption === "fresh") {
+          await expect(form).toContainText(
+            ru ? "пока нет диалога" : "has no conversation yet",
+          );
+        }
+        await form
+          .getByRole("radio", { name: ru ? "Дизайн" : "Design", exact: true })
+          .check();
+        await form
+          .getByRole("textbox", { name: ru ? "Название роли" : "Role name" })
+          .fill(roleName);
+        const submit = form.getByRole("button", {
+          name:
+            adoption === "fresh"
+              ? ru
+                ? "Запустить новую роль"
+                : "Start a new role"
+              : ru
+                ? "Продолжить в роли"
+                : "Resume as a role",
+          exact: true,
+        });
+        const confirm = form.getByRole("checkbox", {
+          name: ru
+            ? "Остановить терминал, даже если агент ещё работает"
+            : "Stop the terminal even if the agent is still working",
+        });
+        await expect(confirm).not.toBeChecked();
+        await capture(
+          page,
+          info,
+          `ade-308-${width}-${language}-${adoption}-role`,
+        );
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await submit.click();
+        expect(await requests(page)).toEqual([]);
+        await confirm.check();
+        await submit.click();
+        await expect(
+          panel.getByRole("button", { name: roleName, exact: true }),
+        ).toBeVisible();
+        await expect(row).toHaveCount(0);
+        expect(await requests(page)).toEqual([
+          {
+            op: "agent.start",
+            args: {
+              project_id: teamProject.id,
+              role: {
+                key: expect.stringMatching(/^role-design-/),
+                title: roleName,
+              },
+              client: "claude_code",
+              resume_from_session: {
+                terminal_id: plainId,
+                expect_generation: terminals.find(
+                  ({ id }) => id === workerTerminal,
+                )!.generation,
+                session_id: adoption === "resume" ? conversationId : null,
+                confirm_stop: true,
+              },
             },
           },
-        },
-      ]);
-    });
+        ]);
+      });
+    }
   }
 }

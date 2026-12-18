@@ -2241,14 +2241,26 @@ export const en = {
         resumeAsRole: "Resume as a role",
         adoptionHint:
           "The terminal will stop, and the role will resume this conversation. Wait for the current reply to finish if you want to keep it.",
+        adoptionFreshHint:
+          "This agent has no conversation yet. The terminal will stop, and the role will start a new session with the same client, account, and folder.",
         confirmStop: "Stop the terminal even if the agent is still working",
         adoptionErrors: {
           adoption_source_changed:
             "The terminal's session changed. Reopen this form from the agent's row.",
           adoption_account_unknown:
             "Could not match the session to a registered account.",
+          adoption_foreground_unavailable:
+            "Could not identify the foreground agent in this plain terminal.",
+          adoption_windows:
+            "Windows does not yet support identifying the foreground agent for adoption.",
+          adoption_checkout_root:
+            "The agent must be running at the root of this project or one of its worktrees.",
+          adoption_account_outside_plan:
+            "This agent’s account is missing from the project’s account plan.",
+          adoption_transcript_unavailable:
+            "Could not read the session files for this agent.",
           adoption_session_ambiguous:
-            "More than one plain terminal matches this conversation.",
+            "Another open plain terminal on the same account and folder could own this conversation.",
           adoption_hooks_unavailable:
             "This Codex installation cannot verify the resumed session.",
           adoption_survivors:
