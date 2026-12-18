@@ -136,8 +136,21 @@ fn editor_keeps_project_and_template_revisions_independent() {
     let unsupported = core.request(&mut *older, 2, "account.plan.get", json!({}));
     assert_eq!(unsupported["error"]["code"], "unknown_op");
 
-    let mut stream = core.connect();
+    drop(older);
+    let mut accounts_only = core.connect();
     let mut greeting = hello();
+    greeting["features"] = json!(["accounts"]);
+    core.write(&mut *accounts_only, &greeting);
+    assert_eq!(
+        core.read(&mut *accounts_only)["features"],
+        json!(["accounts"])
+    );
+    core.wait_initialized(&mut *accounts_only);
+    let unsupported = core.request(&mut *accounts_only, 2, "account.plan.get", json!({}));
+    assert_eq!(unsupported["error"]["code"], "unknown_op");
+    drop(accounts_only);
+
+    let mut stream = core.connect();
     greeting["features"] = json!(["accounts", "account_plan"]);
     core.write(&mut *stream, &greeting);
     assert_eq!(
@@ -186,6 +199,5 @@ fn editor_keeps_project_and_template_revisions_independent() {
     let project = send("account.plan.get", json!({"project_id": PROJECT}));
     assert_eq!(project["result"]["mode"], "managed");
     assert_eq!(project["result"]["plan"], empty);
-    drop(older);
     core.stop(&mut *stream);
 }
