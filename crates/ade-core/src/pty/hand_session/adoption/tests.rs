@@ -129,3 +129,52 @@ fn a_second_live_plain_agent_must_match_home_and_folder_and_predate_the_write() 
     other.home = home.path().join("another-account");
     assert!(!other.could_own(&source, &transcript));
 }
+
+#[test]
+fn adoption_skips_the_newest_transcript_when_it_belongs_to_a_stopped_role() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) =
+        ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+    let db = rusqlite::Connection::open(store.status().unwrap().path).unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+           VALUES ('role', 'other-project', 'worker', 'Worker', 'claude_code', 'ended', 0, 0);
+         INSERT INTO terminals (id, project_id, cwd, cwd_canonical, shell_program, shell_args,
+           env_names, cols, rows, state, generation, position, created_at, updated_at, role_id)
+           VALUES ('tab', 'other-project', '/workspace/project', '/workspace/project', 'sh',
+             '[]', '[]', 80, 24, 'exited', 1, 0, 0, 0, 'role');",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+           core_instance, started_at, ended_at, survivors, launch)
+           VALUES ('tab', 1, 'ended', 'boot', 'session', '/workspace/project', 'core', 0, 1, 'none', ?1)",
+        [serde_json::json!({
+            "client": "claude_code",
+            "adapter": {"leased_sessions": [SECOND]},
+        })
+        .to_string()],
+    )
+    .unwrap();
+
+    let agent = agent(root.path(), ForegroundClient::ClaudeCode);
+    claude(&agent, FIRST, STARTED + 1_000);
+    claude(&agent, SECOND, STARTED + 2_000);
+    assert_eq!(agent.latest().unwrap().unwrap().file.id, SECOND);
+    assert!(
+        store
+            .claude_lease(SECOND, "new-role", agent.client)
+            .unwrap()
+            .is_none()
+    );
+
+    let owned = store.role_session_ids(agent.client).unwrap();
+    let chosen = RecentTranscript::latest_unowned(agent.transcripts().unwrap(), &owned).unwrap();
+    assert_eq!(chosen.file.id, FIRST);
+
+    fs::remove_file(chosen.file.path).unwrap();
+    assert!(RecentTranscript::latest_unowned(agent.transcripts().unwrap(), &owned).is_none());
+}

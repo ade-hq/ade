@@ -37,7 +37,7 @@ export function canStartRole(client: Common_AccountClient) {
 
 export function adoptionReason(error: unknown) {
   if (!(error instanceof CoreError)) return undefined;
-  const reason = error.payload.details.reason;
+  const reason = error.payload.details.reason ?? error.payload.code;
   const messages = strings.team.roster.live.adoptionErrors;
   return typeof reason === "string" && Object.hasOwn(messages, reason)
     ? messages[reason]
