@@ -316,9 +316,8 @@ for (const language of ["ru", "en"] as const) {
         // The nit, at every width: the highlighted row's «⋯» is inside its
         // highlight.
         await expect(recentRow).toHaveAttribute("aria-selected", "true");
-        const line = palette.locator(".palette-row").filter({
-          has: recentRow,
-        });
+        // Review B23: the row is the option's own wrapper.
+        const line = recentRow.locator("xpath=..");
         const [box, more] = await Promise.all([
           line.boundingBox(),
           line.locator(".palette-more").boundingBox(),
