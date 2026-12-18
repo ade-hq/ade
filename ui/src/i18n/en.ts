@@ -3146,6 +3146,8 @@ export const en = {
         `Default ${numbers.format(fallback)}, at most ${numbers.format(most)}: the core keeps each terminal's history in memory. A new value applies to terminals opened after the change.`,
       historySave: "Save",
       historySaved: "Terminal history length saved.",
+      historyLines: (lines: number) => numbers.format(lines),
+      historyOwnerOnly: "Only adehq on the computer changes it.",
       remove: "Remove the project from adehq",
       removeTitle: "The project in adehq",
       removeHint:

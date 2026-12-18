@@ -3157,6 +3157,8 @@ export const ru: typeof en = {
         `По умолчанию ${numbers.format(fallback)}, не больше ${numbers.format(most)}: ядро хранит историю каждого терминала в памяти. Новое значение действует для терминалов, открытых после изменения.`,
       historySave: "Сохранить",
       historySaved: "Длина истории терминала сохранена.",
+      historyLines: (lines: number) => numbers.format(lines),
+      historyOwnerOnly: "Изменить её можно только на компьютере с adehq.",
       remove: "Убрать проект из adehq",
       removeTitle: "Проект в adehq",
       removeHint:
