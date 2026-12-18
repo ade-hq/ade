@@ -205,6 +205,7 @@ function RuleRow(props: {
         <Dropdown
           id={id + "-model"}
           label={strings.modelPicker.model}
+          class={model() ? undefined : "pick-rule-placeholder"}
           value={model()}
           options={modelOptions()}
           disabled={props.disabled || !catalog()}
@@ -228,6 +229,7 @@ function RuleRow(props: {
         <Dropdown
           id={id + "-effort"}
           label={strings.modelPicker.effort}
+          class={effort() ? undefined : "pick-rule-placeholder"}
           value={effort()}
           options={effortOptions()}
           disabled={props.disabled || !allowedEfforts().length}
