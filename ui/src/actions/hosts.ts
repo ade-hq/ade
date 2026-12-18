@@ -4,7 +4,12 @@
 // a stop still asks first, as the button does.
 import { createSignal } from "solid-js";
 import { isRendered } from "../format";
-import { arriving, focusQuietly, revealQuietly, trackWait } from "./arrival";
+import {
+  arrivalTicket,
+  arriving,
+  focusQuietly,
+  revealQuietly,
+} from "./arrival";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
 import type { ProjectRunItem, RunIntent } from "./context";
@@ -81,15 +86,18 @@ export interface TerminalsHost {
 
 /**
  * Calls `then` once `ready` holds, frame by frame, or when `ms` pass;
- * `then` checks again for itself.
+ * `then` checks again for itself. Begun for a palette action, it is the
+ * action's step and holds its ticket (arrival.ts).
  */
 export function whenTrue(ready: () => boolean, then: () => void, ms = 5000) {
   const until = performance.now() + ms;
-  const done = trackWait();
+  const ticket = arrivalTicket();
+  const release = ticket?.hold();
   const look = () => {
     if (ready() || performance.now() > until) {
-      done();
-      then();
+      if (ticket) ticket.act(then);
+      else then();
+      release?.();
     } else requestAnimationFrame(look);
   };
   look();
@@ -122,31 +130,34 @@ function createHosts<Host extends { visible(): boolean }>() {
     },
     /**
      * Calls `use` once a host for `key` is on screen, frame by frame for up
-     * to `ms`. A later call replaces a wait that has not ended.
+     * to `ms`. A later call replaces a wait that has not ended. Begun for a
+     * palette action, it is the action's step and holds its ticket.
      */
     whenShown(key: string, use: (host: Host) => void, ms = 4000): void {
       waiting?.();
       const until = performance.now() + ms;
-      const done = trackWait();
+      const ticket = arrivalTicket();
+      const release = ticket?.hold();
       let frame = 0;
       const look = () => {
         const host = [...(hosts.get(key) ?? [])].find((each) => each.visible());
         if (host) {
           waiting = undefined;
-          done();
-          use(host);
+          if (ticket) ticket.act(() => use(host));
+          else use(host);
+          release?.();
           return;
         }
         if (performance.now() > until) {
           waiting = undefined;
-          done();
+          release?.();
           return;
         }
         frame = requestAnimationFrame(look);
       };
       waiting = () => {
         cancelAnimationFrame(frame);
-        done();
+        release?.();
       };
       frame = requestAnimationFrame(look);
     },
@@ -161,9 +172,11 @@ export const runHosts = createHosts<RunHost>();
 /**
  * Focuses what `find` returns once it is on screen, frame by frame for up to
  * `ms`, after the frame in which the app puts focus on a page's title.
- * Returns a call that drops the focus while it is still to come. A wait that
- * began on a palette's way to another tab neither scrolls when it ends,
- * however late (arrival.ts).
+ * Returns a call that drops the focus while it is still to come. Begun for
+ * a palette action, it holds the action's ticket; it neither scrolls when
+ * it ends on the way to another tab, however late, nor focuses once the
+ * owner pressed or typed or the action was superseded (arrival.ts, review
+ * B38).
  */
 export function focusWhen(
   find: () => HTMLElement | null | undefined,
@@ -171,19 +184,31 @@ export function focusWhen(
 ): () => void {
   const until = performance.now() + ms;
   const quiet = arriving();
+  const ticket = arrivalTicket();
+  const mark = ticket?.mark() ?? 0;
+  const release = ticket?.hold();
   let frame = 0;
   const look = () => {
+    if (ticket?.stale(mark)) {
+      release?.();
+      return;
+    }
     const element = find();
     if (element && isRendered(element)) {
       const still = quiet || arriving();
       revealQuietly(element, { block: "nearest" }, still);
       focusQuietly(element, undefined, still);
+      release?.();
       return;
     }
     if (performance.now() < until) frame = requestAnimationFrame(look);
+    else release?.();
   };
   frame = requestAnimationFrame(() => {
     frame = requestAnimationFrame(look);
   });
-  return () => cancelAnimationFrame(frame);
+  return () => {
+    cancelAnimationFrame(frame);
+    release?.();
+  };
 }

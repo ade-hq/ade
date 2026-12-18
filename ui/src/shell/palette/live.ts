@@ -407,13 +407,15 @@ export function createPaletteContext(deps: {
         : id === "role.dialogue"
           ? '.role-view-dialogue:not([hidden]) [role="log"]'
           : null;
-    if (view)
-      expectArrival({
-        target: () =>
-          activePage()?.querySelector<HTMLElement>(
-            `.project-panel-terminals ${view}`,
-          ),
-      });
+    // The screen mounts once its fonts are in, which can take longer than
+    // the move's own frames: the focus waits for it, up to a bound.
+    if (view) {
+      const target = () =>
+        activePage()?.querySelector<HTMLElement>(
+          `.project-panel-terminals ${view}`,
+        );
+      expectArrival({ target, pending: () => !target() });
+    }
     if (!alone && terminalId)
       terminalsHosts.whenShown(projectId, (host) =>
         host.showTerminal(terminalId),
@@ -431,10 +433,8 @@ export function createPaletteContext(deps: {
   ) => {
     openProject(projectId, "terminals");
     // What the operation opens takes the focus after the core's reply; until
-    // then and without it, «Терминалы» has it (reviews B16, B30, B31).
-    expectArrival({
-      pending: () => terminalsHosts.get(projectId)?.busy() ?? false,
-    });
+    // then and without it, «Терминалы» has it. The request holds the
+    // palette's ticket until its reply (reviews B16, B30, B31, B37).
     terminalsHosts.whenShown(projectId, then);
   };
 
@@ -636,24 +636,19 @@ export function createPaletteContext(deps: {
       startRole(projectId, roleId) {
         openProject(projectId);
         // A refused start brings no agent's row: the focus settles on
-        // «Агенты» after the core's reply (review B34).
-        expectArrival({
-          pending: () => projectHosts.get(projectId)?.busy() ?? false,
-        });
+        // «Агенты» after the core's reply, which the start's request holds
+        // the palette's ticket for (reviews B34, B37).
         projectHosts.whenShown(projectId, (host) => host.startRole(roleId));
       },
       runProject(projectId, intent) {
         // The header shows on every tab, so the project's tab stays. It
         // presses once it has read the core since it came on screen, and
         // only what the row offered (review B25). A start's reply opens its
-        // terminal on «Терминалы», where the focus then settles (review B33).
+        // terminal on «Терминалы», where the focus then settles, unless a
+        // newer palette action or the owner's own move came first; a
+        // first-use confirmation waits for the owner as long as it is open
+        // (reviews B33, B37, B38; ProjectRun.start).
         openProject(projectId);
-        expectArrival({
-          pending: () => {
-            const state = runHosts.get(projectId)?.state();
-            return state === "reading" || state?.busy === true;
-          },
-        });
         runHosts.whenShown(projectId, (host) =>
           whenTrue(
             () => host.state() !== "reading",

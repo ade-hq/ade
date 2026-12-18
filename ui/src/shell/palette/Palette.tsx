@@ -163,9 +163,9 @@ export function Palette(props: {
     close();
     props.record(id, target);
     // What the action opens on another tab is the palette's arrival: it
-    // takes the focus there without a scroll (arrival.ts).
-    beginArrival();
-    entry.run(props.ctx, target);
+    // takes the focus there without a scroll, and what the action started
+    // carries its ticket (arrival.ts).
+    beginArrival().act(() => entry.run(props.ctx, target));
   };
 
   const choose = (row: Row | undefined) => {
