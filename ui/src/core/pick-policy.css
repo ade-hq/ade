@@ -1,0 +1,60 @@
+.pick-form {
+  max-inline-size: none;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pick-document {
+  inline-size: 100%;
+  resize: vertical;
+}
+
+.pick-holds,
+.pick-impact {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.pick-holds {
+  margin-block-start: var(--space-2);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--border);
+}
+
+.pick-holds p {
+  margin: 0;
+}
+
+.pick-hold-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pick-hold-list .settings-row-text,
+.pick-impact {
+  overflow-wrap: break-word;
+}
+
+.pick-hold-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-2);
+}
+
+.pick-hold-fields > div {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.pick-impact {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.pick-impact h4,
+.pick-impact ul {
+  margin: 0;
+}

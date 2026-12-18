@@ -1152,6 +1152,68 @@ export type Wire = {
       result: Record<string, never>;
       idempotent: false;
     };
+    "pick.policy.get": {
+      args: Record<string, never>;
+      result: Pick_policy_get_result;
+      idempotent: false;
+    };
+    "pick.policy.replace": {
+      args: {
+        policy: Record<string, unknown>;
+        expected_revision: Pick_revision;
+      };
+      result: Pick_policy_replace_result;
+      idempotent: true;
+    };
+    "pick.hold.list": {
+      args: {
+        project_id?: Common_Uuid7;
+      };
+      result: Pick_hold_list_result;
+      idempotent: false;
+    };
+    "pick.hold.set": {
+      args: {
+        project_id: Common_Uuid7;
+        account_id: Common_Uuid7;
+        until: string;
+        why: string;
+        confirm_impact?: string;
+      };
+      result: Pick_hold_write_result;
+      idempotent: true;
+    };
+    "pick.hold.lift": {
+      args: {
+        project_id: Common_Uuid7;
+        account_id: Common_Uuid7;
+        hold_id: Common_Uuid7;
+      };
+      result: Pick_hold_write_result;
+      idempotent: true;
+    };
+    "pick.exception.record": {
+      args: {
+        project_id: Common_Uuid7;
+        start_op_id: Common_Uuid7;
+        tuple: Pick_tuple;
+        owner_words: string;
+        said_at: string;
+      };
+      result: Pick_exception_record_result;
+      idempotent: true;
+    };
+    "pick.history": {
+      args: {
+        project_id: Common_Uuid7;
+        role_id?: Common_Uuid7;
+        task_id?: Common_Uuid7;
+        after?: number;
+        limit?: number;
+      };
+      result: Pick_history_result;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -2852,6 +2914,54 @@ export type Meetings_segment = {
   text: string;
   speaker_name?: string;
   edited_text?: string;
+};
+
+export type Pick_policy_get_result = {
+  policy: Pick_policy_policy;
+  revision: Pick_revision;
+};
+
+export type Pick_revision = {
+  policy: string;
+  engine: number;
+};
+
+export type Pick_policy_replace_result = {
+  revision: Pick_revision;
+};
+
+export type Pick_hold_list_result = {
+  holds: Pick_hold[];
+};
+
+export type Pick_hold_write_result = {
+  hold: Pick_hold;
+};
+
+export type Pick_tuple = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  effort: Pick_policy_effort | null;
+};
+
+export type Pick_exception_record_result = {
+  exception_id: Common_Uuid7;
+};
+
+export type Pick_history_result = {
+  entries: (
+    | {
+        seq: number;
+        kind: "decision";
+        record: Pick_decision;
+      }
+    | {
+        seq: number;
+        kind: "outcome";
+        record: Pick_outcome;
+      }
+  )[];
+  next: number | null;
 };
 
 export type Session_hello = {
@@ -4722,6 +4832,113 @@ export type Common_TaskMergeReceipt = {
   merged_at: Common_Timestamp | null;
 };
 
+export type Pick_policy_policy = {
+  version: 1;
+  owner: {
+    allow_fable?: boolean;
+    effort_ceiling?: Pick_policy_effort;
+    fable_effort_ceiling?: Pick_policy_effort;
+    effort_by_client?: {
+      claude_code?: Pick_policy_effort;
+      codex?: Pick_policy_effort;
+      qwen_code?: Pick_policy_effort;
+      antigravity?: Pick_policy_effort;
+      open_code2?: Pick_policy_effort;
+    };
+  };
+  kinds: Pick_policy_tables;
+  fallback_kind?: Pick_policy_kind;
+  paused_models?: Pick_policy_paused_models;
+  account_rules?: Record<string, never>;
+  claude_reserve?: {
+    enabled?: boolean;
+    stay_kinds?: Pick_policy_kind[];
+    min_sample_hours?: number;
+    weekly_floor_pct?: Pick_policy_percent;
+  };
+  projects?: Record<string, never>;
+};
+
+export type Pick_hold = {
+  hold_id: Common_Uuid7;
+  account_id: Common_Uuid7;
+  issuer: Common_TaskActor;
+  why: string;
+  issued_at: string;
+  until: string;
+  lifted?: {
+    by: Common_TaskActor;
+    at: string;
+  };
+};
+
+export type Pick_policy_client =
+  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
+export type Pick_policy_model = string;
+
+export type Pick_policy_effort = "low" | "medium" | "high" | "xhigh" | "max";
+
+export type Pick_decision = {
+  decision_id: Common_Uuid7;
+  at: string;
+  op_id: Common_Uuid7;
+  actor: Common_TaskActor;
+  project_id: Common_Uuid7;
+  worktree_id: Common_Uuid7 | null;
+  role_id: Common_Uuid7 | null;
+  task_id: Common_Uuid7 | null;
+  subject: Common_TaskSubjectRef | null;
+  intent: "new" | "override" | "continue" | "retry";
+  assignment:
+    | {
+        method: "rule";
+      }
+    | {
+        method: "hand";
+        reason:
+          | "explicit_request"
+          | "resume_binding"
+          | "owner_preference"
+          | "operator_preference"
+          | "corrected_input";
+      };
+  parent_id: Common_Uuid7 | null;
+  requested_kind: Pick_policy_kind | null;
+  effective_kind: Pick_policy_kind | null;
+  risk: Pick_policy_risk | null;
+  needs: (
+    "shell" | "outside_worktree" | "web" | "vision" | "isolation" | "resume"
+  )[];
+  policy: Pick_revision;
+  hold_revision: number;
+  plan_revision: number;
+  journal_revision: number | null;
+  exception_id: Common_Uuid7 | null;
+  result:
+    | {
+        kind: "selected";
+        selection: Pick_selection;
+      }
+    | {
+        kind: "refused";
+        code: string;
+        retry_at: string | null;
+      };
+  considered: Pick_candidate[];
+  excluded_makers: Common_TaskVendor[];
+};
+
+export type Pick_outcome = {
+  decision_id: Common_Uuid7;
+  at: string;
+  state:
+    "admitted" | "spawned" | "verified" | "refused" | "failed" | "interrupted";
+  generation: number | null;
+  assignment_id: Common_Uuid7 | null;
+  reason: string | null;
+};
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -6252,6 +6469,100 @@ export type Common_TaskMergeMember = {
   close?: Common_TaskClose;
 };
 
+export type Pick_policy_tables = {
+  standing?: Pick_policy_options;
+  client?: Pick_policy_options;
+  helper?: Pick_policy_options;
+  routine?: Pick_policy_options;
+  research?: Pick_policy_options;
+  implementation?: Pick_policy_options;
+  review?: Pick_policy_options;
+  critical?: Pick_policy_options;
+  design?: Pick_policy_options;
+};
+
+export type Pick_policy_kind =
+  | "standing"
+  | "client"
+  | "helper"
+  | "routine"
+  | "research"
+  | "implementation"
+  | "review"
+  | "critical"
+  | "design";
+
+export type Pick_policy_paused_models = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  since: string;
+  reason_code: "operator_hold" | "model_unstable";
+}[];
+
+export type Pick_policy_percent = number;
+
+export type Pick_policy_risk = "low" | "medium" | "high";
+
+export type Pick_selection = {
+  tuple: Pick_tuple;
+  tier: number | null;
+  launch_effort: Pick_policy_effort | null;
+  account_id: Common_Uuid7;
+  pool: "primary" | "overflow";
+  session: "new" | "resume" | "move";
+};
+
+export type Pick_candidate = {
+  kind: Pick_policy_kind;
+  tuple: Pick_tuple;
+  tier: number | null;
+  effort: Pick_policy_effort | null;
+  launch_effort: Pick_policy_effort | null;
+  account_id: Common_Uuid7 | null;
+  pool: ("primary" | "overflow") | null;
+  session: "new" | "resume" | "move";
+  blockers: {
+    reason: string;
+    lifts:
+      | ("unknown" | "never")
+      | {
+          at: number;
+        };
+  }[];
+  windows: {
+    name: string;
+    used_percent: number | null;
+    resets_at: number | null;
+  }[];
+  read_at: string | null;
+  gates: Common_AccountPlanGate[];
+  pace: {
+    account_id: Common_Uuid7;
+    window: string;
+    percent_per_hour: number;
+    stops_at: number;
+  }[];
+  reserve: {
+    pace: {
+      account_id: Common_Uuid7;
+      window: string;
+      percent_per_hour: number;
+      stops_at: number;
+    };
+    next_account_id: Common_Uuid7;
+    next_reset_at: number;
+  } | null;
+};
+
+export type Common_TaskVendor =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "alibaba"
+  | "deepseek"
+  | "zhipu"
+  | "unknown";
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -6634,15 +6945,6 @@ export type Common_TaskGeneration = {
   ended_at: Common_Timestamp | null;
 };
 
-export type Common_TaskVendor =
-  | "anthropic"
-  | "openai"
-  | "google"
-  | "alibaba"
-  | "deepseek"
-  | "zhipu"
-  | "unknown";
-
 export type Common_AccountErrorCode =
   | "no_account"
   | "account_unusable"
@@ -6715,6 +7017,8 @@ export type Common_TaskCiRequirement = {
     labels?: string[];
   };
 };
+
+export type Pick_policy_options = Pick_policy_option[];
 
 export type Events_terminal_load = {
   terminal_id: Common_Uuid7;
@@ -6794,6 +7098,15 @@ export type Common_SprintTaskOutcome =
       kind: "moved";
       destination_id: Common_Uuid7 | null;
     };
+
+export type Pick_policy_option = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  tier: number;
+  effort: Pick_policy_effort | null;
+  risk?: Pick_policy_risk[];
+  while_lasts?: boolean;
+};
 
 export type Common_OpName =
   | "core.status"

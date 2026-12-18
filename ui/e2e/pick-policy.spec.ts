@@ -1,0 +1,405 @@
+// ADE-304: render the owner editor in the browser gate. The bridge supplies
+// R5a replies because Vite preview runs without a desktop core.
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import defaultPolicy from "../../crates/ade-core/src/pick/default-policy.json";
+import type { ClientFrame } from "../src/ipc/wire";
+import type { Pick_hold } from "../src/ipc/wire.generated";
+import { accounts, singleProject, teamProject } from "./support/control-core";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+
+const labels = {
+  en: {
+    heading: "Model selection",
+    document: "Policy JSON",
+    save: "Validate and save",
+    reload: "Discard draft and reload",
+    repaired: "Policy saved.",
+    repair: "Save repair",
+    add: "Add hold",
+    account: "Account",
+    until: "Until (local time)",
+    reason: "Reason",
+    set: "Place hold",
+    confirm: "Confirm hold",
+    impact: "Confirm last subscription hold",
+    lift: "Lift hold",
+  },
+  ru: {
+    heading: "Выбор моделей",
+    document: "Правила в JSON",
+    save: "Проверить и сохранить",
+    reload: "Сбросить черновик и загрузить правила",
+    repaired: "Правила сохранены.",
+    repair: "Сохранить исправление",
+    add: "Поставить на паузу",
+    account: "Аккаунт",
+    until: "До (местное время)",
+    reason: "Причина",
+    set: "Включить паузу",
+    confirm: "Подтвердить паузу",
+    impact: "Подтвердите паузу последней подписки",
+    lift: "Снять паузу",
+  },
+} as const;
+
+const primaryAccount = accounts[0]!;
+const pausedAccount = accounts[1]!;
+
+type Setup = FixtureBuild & {
+  language: keyof typeof labels;
+  policy: typeof defaultPolicy;
+  projects: [typeof teamProject, typeof singleProject];
+  accounts: [typeof primaryAccount, typeof pausedAccount];
+  invalid: boolean;
+};
+
+function bridge(setup: Setup) {
+  localStorage.setItem("ade.ui.language.v1", setup.language);
+  const at = new Date().toISOString();
+  const epoch = "01a254bc-f780-7008-8006-5eed00000001";
+  const core = {
+    build: setup.build,
+    version: "0.1.0",
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: { state: "ok" },
+    git: { available: true, version: null },
+    environment: { source: "inherited", warning: null, read_at: at },
+    projects_root: "/projects",
+  };
+  const holdUntil = new Date(Date.now() + 86400000).toISOString();
+  let holds: Pick_hold[] = [
+    {
+      hold_id: "01a254bc-f780-7008-8006-5eed00000004",
+      account_id: setup.accounts[1].id,
+      issuer: { kind: "owner" },
+      issued_at: at,
+      until: holdUntil,
+      why:
+        setup.language === "en"
+          ? "Subscription maintenance"
+          : "Обслуживание подписки",
+    },
+  ];
+  let invalid = setup.invalid;
+  let policy: object = setup.policy;
+  let revision = { policy: "1".repeat(64), engine: 1 };
+  let collide = !invalid;
+  const impact = "a".repeat(64);
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+
+  function send(frame: object) {
+    const bytes = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(bytes.length + 1);
+    message.set(bytes, 1);
+    channel?.({ index: index++, message });
+  }
+
+  function answer(frame: Extract<ClientFrame, { t: "req" }>) {
+    const { id, op } = frame;
+    const args = frame.args as Record<string, unknown>;
+    const reply = (result: object) =>
+      send({ t: "res", id, ev: 1, ok: true, result });
+    const refuse = (code: string, details: object = {}) =>
+      send({
+        t: "res",
+        id,
+        ev: 1,
+        ok: false,
+        error: {
+          code,
+          message: code,
+          retryable: false,
+          admitted: false,
+          details,
+        },
+      });
+    switch (op) {
+      case "core.status":
+        return reply(status);
+      case "events.subscribe":
+        return reply({
+          sub: 1,
+          cursor: { epoch, ev: 1 },
+          snapshot: {
+            core: status,
+            projects: setup.projects,
+            accounts: setup.accounts,
+            operations: [],
+            terminals: [],
+            worktrees: [],
+          },
+        });
+      case "project.list":
+        return reply({ root: "/projects", projects: setup.projects });
+      case "pick.policy.get":
+        return invalid
+          ? refuse("invalid_pick_policy", {
+              pointer: "/version",
+              reason: "unknown_version",
+              revision,
+            })
+          : reply({ policy, revision });
+      case "pick.policy.replace": {
+        if (!frame.op_id) return refuse("invalid_argument");
+        const expected = args.expected_revision as typeof revision;
+        if (collide) {
+          collide = false;
+          revision = { ...revision, policy: "2".repeat(64) };
+          policy = { ...setup.policy, fallback_kind: "design" };
+        }
+        if (
+          expected.policy !== revision.policy ||
+          expected.engine !== revision.engine
+        )
+          return refuse("conflict", { revision });
+        if (!args.policy || !(args.policy as { kinds?: unknown }).kinds)
+          return refuse("invalid_pick_policy", {
+            pointer: "/kinds",
+            reason: "missing_field",
+          });
+        invalid = false;
+        policy = args.policy as object;
+        revision = { ...revision, policy: "3".repeat(64) };
+        return reply({ revision });
+      }
+      case "pick.hold.list":
+        return reply({ holds });
+      case "pick.hold.set": {
+        if (
+          !frame.op_id ||
+          args.project_id !== setup.projects[0].id ||
+          args.account_id !== setup.accounts[0].id ||
+          typeof args.until !== "string" ||
+          typeof args.why !== "string"
+        )
+          return refuse("invalid_argument");
+        if (args.confirm_impact !== impact)
+          return refuse("hold_last_room", {
+            confirm_impact: impact,
+            plans: setup.projects.map((project) => ({
+              project_id: project.id,
+              revision: 1,
+              source: "project",
+            })),
+            outside_scope_count: 0,
+          });
+        const hold: Pick_hold = {
+          hold_id: "01a254bc-f780-7008-8006-5eed00000005",
+          account_id: args.account_id,
+          issuer: { kind: "owner" },
+          issued_at: at,
+          until: args.until,
+          why: args.why,
+        };
+        holds = [hold, ...holds];
+        return reply({ hold });
+      }
+      case "pick.hold.lift": {
+        const hold = holds.find(
+          (item) =>
+            item.hold_id === args.hold_id &&
+            item.account_id === args.account_id,
+        );
+        if (!frame.op_id || !hold || args.project_id !== setup.projects[0].id)
+          return refuse("conflict");
+        holds = holds.filter((item) => item !== hold);
+        return reply({ hold });
+      }
+      default:
+        return reply({});
+    }
+  }
+
+  Object.assign(window, {
+    isTauri: true,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "desktop_build":
+            return setup.desktop;
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "core_send": {
+            const frame = JSON.parse(
+              decoder.decode((args as Uint8Array).subarray(1)),
+            ) as ClientFrame;
+            if (frame.t === "hello")
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: ["accounts"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            if (frame.t === "req") answer(frame);
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function open(page: Page, language: Setup["language"], invalid = false) {
+  await addCoreBridge<Setup>(page, bridge, {
+    language,
+    policy: defaultPolicy,
+    projects: [teamProject, singleProject],
+    accounts: [primaryAccount, pausedAccount],
+    invalid,
+  });
+  await page.goto("/?section=settings&settings=pick_policy");
+  await expect(page.locator("html")).toHaveAttribute("lang", language);
+  const editor = page.locator('[data-settings="pick_policy"]');
+  await expect(
+    editor.getByRole("heading", { name: labels[language].heading }),
+  ).toBeVisible();
+  return editor;
+}
+
+async function capture(page: Page, info: TestInfo, name: string) {
+  const width = page.viewportSize()?.width;
+  await page.evaluate(() => document.fonts.ready);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    width,
+  );
+  if (width !== 390) await expect(page.locator(".sections")).toBeInViewport();
+  await shot(page, {
+    path: info.outputPath(`${info.project.name}-pick-policy-${name}.png`),
+    animations: "disabled",
+    fullPage: width === 390,
+  });
+}
+
+for (const language of ["en", "ru"] as const) {
+  const text = labels[language];
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`Pick policy and last-room confirmation at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const editor = await open(page, language);
+      const document = editor.getByRole("textbox", { name: text.document });
+      const holds = editor.locator("[data-pick-holds]");
+      await expect(document).toHaveValue(/"version": 1/);
+      await expect(holds).toContainText(pausedAccount.label);
+      await capture(page, info, `${language}-${width}-editor`);
+
+      await holds.getByRole("button", { name: text.add, exact: true }).click();
+      await holds.getByRole("combobox", { name: text.account }).click();
+      await page
+        .getByRole("option", { name: primaryAccount.label, exact: true })
+        .click();
+      const tomorrow = new Date(Date.now() + 86400000)
+        .toISOString()
+        .slice(0, 16);
+      await holds.getByLabel(text.until).fill(tomorrow);
+      await holds.getByLabel(text.reason).fill("Migration");
+      await holds.getByRole("button", { name: text.set, exact: true }).click();
+      const impact = holds.getByRole("group", { name: text.impact });
+      await expect(
+        impact.getByText(singleProject.name, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        impact.getByText(teamProject.name, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        holds.getByRole("listitem").filter({ hasText: "Migration" }),
+      ).toHaveCount(0);
+      await impact.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await capture(page, info, `${language}-${width}-last-room`);
+      await impact.getByRole("button", { name: text.confirm }).click();
+      const newHold = holds
+        .getByRole("listitem")
+        .filter({ hasText: "Migration" });
+      await expect(newHold).toContainText(primaryAccount.label);
+      await newHold.getByRole("button", { name: text.lift }).click();
+      await expect(newHold).toHaveCount(0);
+    });
+  }
+}
+
+test("retains the draft on conflict and saves after reload and validation", async ({
+  page,
+}) => {
+  const editor = await open(page, "en");
+  const text = labels.en;
+  const document = editor.getByRole("textbox", { name: text.document });
+  const save = editor.getByRole("button", { name: text.save });
+  await expect(document).toBeVisible();
+  const duplicate = '{"version":1,"version":1}';
+  await document.fill(duplicate);
+  await save.click();
+  await expect(editor.getByRole("alert")).toContainText("appears twice");
+  const draft = JSON.stringify({ ...defaultPolicy, fallback_kind: "review" });
+  await document.fill(draft);
+  await save.click();
+  await expect(editor.getByRole("alert")).toContainText("222222222222");
+  await expect(document).toHaveValue(draft);
+  await expect(save).toBeDisabled();
+  await editor.getByRole("button", { name: text.reload }).click();
+  await expect(document).toHaveValue(/"fallback_kind": "design"/);
+  await document.fill('{"version":1}');
+  await save.click();
+  await expect(editor.getByRole("alert")).toContainText(
+    "/kinds · missing_field",
+  );
+  await document.fill(draft);
+  await save.click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+});
+
+test("repairs an invalid file with its repair revision", async ({ page }) => {
+  const editor = await open(page, "en", true);
+  const text = labels.en;
+  await expect(editor.getByRole("alert")).toContainText(
+    "/version · unknown_version",
+  );
+  const document = editor.getByRole("textbox", { name: text.document });
+  await expect(document).toHaveValue(/"version": 1/);
+  await editor.getByRole("button", { name: text.repair }).click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+});
