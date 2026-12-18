@@ -39,7 +39,7 @@ export function OwnerPages(props: {
   active: boolean;
   canImport: boolean;
   section: AgentSection;
-  roles?: () => JSX.Element;
+  roles(): JSX.Element;
   href(section: AgentSection): string;
   select(section: AgentSection): void;
   openTerminal(id: string): void;
@@ -132,7 +132,7 @@ export function OwnerPages(props: {
       >
         <div class="owner-pages-header">
           <nav aria-label={text.sections} class="owner-pages-nav">
-            <For each={props.roles ? teamSections : ownerSections}>
+            <For each={teamSections}>
               {(value) => (
                 <a
                   href={props.href(value)}
@@ -215,13 +215,9 @@ export function OwnerPages(props: {
           </Show>
         </Show>
       </div>
-      <Show when={props.roles} keyed>
-        {(renderRoles) => (
-          <div class="owner-pages-roster" hidden={props.section !== "roles"}>
-            {renderRoles()}
-          </div>
-        )}
-      </Show>
+      <div class="owner-pages-roster" hidden={props.section !== "roles"}>
+        {props.roles()}
+      </div>
     </>
   );
 }

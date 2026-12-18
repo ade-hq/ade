@@ -156,22 +156,7 @@ test("the project shows its one agent and nothing of a team", async ({
   );
   await expect(page.getByRole("tab", { name: "Worktree" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Задачи" })).toBeVisible();
-  await page.getByRole("tab", { name: "Агенты", exact: true }).click();
-  const sections = page.locator(".owner-pages-nav");
-  await expect(sections.getByRole("link")).toHaveText([
-    "Предложения",
-    "Решения",
-    "Статус",
-  ]);
-  await expect(sections.locator('[aria-current="page"]')).toHaveText(
-    "Предложения",
-  );
-  await expect(page.locator(".roster-item")).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Добавить роль", exact: true }),
-  ).toHaveCount(0);
-  await expect(page.locator('.ov [data-block="pm"]')).toHaveCount(0);
-  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Агенты" })).toHaveCount(0);
   for (const block of ["pm", "waiting", "limits"])
     await expect(page.locator(`.ov [data-block="${block}"]`)).toHaveCount(0);
   await openStart(agent);

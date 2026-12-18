@@ -130,7 +130,6 @@ test("real role CLI and paired phone share proposals, verdict mail and decision 
   request,
 }, info) => {
   test.setTimeout(210_000);
-  const { id } = (await action(request, "seed")) as { id: string };
   const offer = await request.post("/_phone-e2e/offer");
   expect(offer.ok()).toBe(true);
   const { link } = (await offer.json()) as { link: string };
@@ -138,18 +137,42 @@ test("real role CLI and paired phone share proposals, verdict mail and decision 
   await page.goto(link);
   await expect(page).toHaveURL(`${fixture.origin}/`);
   await openProject(page);
+  const overview = page.getByRole("tab", { name: "Overview", exact: true });
+  const agentsTab = page.getByRole("tab", { name: "Agents", exact: true });
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+  await expect(agentsTab).toHaveCount(0);
+  const overviewUrl = page.url();
+  for (const [tab, section] of [
+    ["agents", "proposals"],
+    ["agents", "decisions"],
+    ["agents", "status"],
+    ["team", "proposals"],
+  ] as const) {
+    const link = new URL(overviewUrl);
+    link.searchParams.set("tab", tab);
+    link.searchParams.set("team", section);
+    await page.goto(link.href);
+    await expect(overview).toHaveAttribute("aria-selected", "true");
+    await expect(agentsTab).toHaveCount(0);
+    await expect(page.locator(".owner-pages")).toHaveCount(0);
+  }
+
+  const { id } = (await action(request, "seed")) as { id: string };
+  await page.goto(overviewUrl);
   await expect(
     page.getByRole("tab", { name: "Team", exact: true }),
   ).toHaveCount(0);
-  await page.getByRole("tab", { name: "Agents", exact: true }).click();
+  await agentsTab.click();
   await expect(page.locator(".owner-pages-nav a")).toHaveText([
+    "Roles",
     "Proposals",
     "Decisions",
     "Status",
   ]);
   await expect(page.locator(".owner-pages-nav [aria-current=page]")).toHaveText(
-    "Proposals",
+    "Roles",
   );
+  await page.getByRole("link", { name: "Proposals", exact: true }).click();
   await shots(page, info, "proposals", "Release checklist");
 
   await page.setViewportSize({ width: 390, height: 880 });
@@ -262,16 +285,18 @@ test("real role CLI and paired phone share proposals, verdict mail and decision 
     view.getByText("Review the checklist again before the next release."),
   ).toBeVisible();
 
-  await shots(page, info, "status", "Release agent");
+  await shots(page, info, "status", "Release PM");
   await expect(view.getByText("not_github", { exact: true })).toHaveCount(0);
   await expect(
-    view.getByRole("heading", { name: /^(Постоянные роли|Исполнители)$/ }),
+    view.getByRole("heading", { name: "Постоянные роли", exact: true }),
+  ).toBeVisible();
+  await expect(
+    view.getByRole("heading", { name: /^(Исполнители|Другие роли)$/ }),
   ).toHaveCount(0);
   await expect(
     view.getByRole("button", { name: "Открыть терминал", exact: true }),
   ).toBeVisible();
 
-  await action(request, "team-mode");
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
   await page.getByRole("tab", { name: "Агенты", exact: true }).click();
   await expect(
