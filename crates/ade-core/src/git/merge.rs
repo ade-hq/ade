@@ -146,37 +146,14 @@ impl MergeRead<'_> {
         base: &str,
         head: &str,
     ) -> Result<Option<String>, Error> {
-        let commits = self.commits(base, head)?;
-        if commits.is_empty() {
-            return Ok(None);
-        }
-        let output = self.read(&["config", "--get-regexp", r"^core\.comment(char|string)$"])?;
-        let comment = if output.exit_code() == Some(1) {
-            "#".into()
-        } else {
-            let config = output.checked()?;
-            let text = String::from_utf8_lossy(&config);
-            let last = |key: &str| {
-                text.lines()
-                    .filter_map(|line| line.strip_prefix(key))
-                    .rfind(|value| !value.is_empty())
-            };
-            last("core.commentstring ")
-                .or_else(|| last("core.commentchar "))
-                .filter(|prefix| *prefix != "auto")
-                .unwrap_or("#")
-                .to_owned()
-        };
-        for commit in commits {
+        for commit in self.commits(base, head)? {
             let bytes = self
                 .read(&["log", "-1", "--no-walk", "--format=%B", &commit, "--"])?
                 .checked()?;
-            if String::from_utf8_lossy(&bytes).lines().any(|line| {
-                attribution_line(line)
-                    || ["#", &comment]
-                        .iter()
-                        .any(|prefix| line.strip_prefix(*prefix).is_some_and(attribution_line))
-            }) {
+            if String::from_utf8_lossy(&bytes)
+                .lines()
+                .any(attribution_line)
+            {
                 return Ok(Some(commit));
             }
         }
