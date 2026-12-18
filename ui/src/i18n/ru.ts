@@ -255,7 +255,7 @@ export const ru: typeof en = {
         design: "Дизайн",
       },
       client: "Клиент",
-      chooseClient: "Выберите клиент",
+      chooseClient: "Клиент…",
       chooseModel: "Выберите модель",
       noModels: "В каталоге нет моделей",
       fixedEffort: "Задано моделью",

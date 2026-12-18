@@ -593,6 +593,21 @@ for (const language of ["en", "ru"] as const) {
         await page.keyboard.press("Tab");
         await expect(control).toBeFocused();
       }
+
+      await standing
+        .getByRole("button", { name: text.addRule, exact: true })
+        .click();
+      const emptyRule = standing.getByRole("group", { name: `${text.row} 4` });
+      const placeholders = emptyRule
+        .getByRole("combobox")
+        .locator(".dropdown-value");
+      await expect(placeholders).toHaveCount(3);
+      const clippedPlaceholders = await placeholders.evaluateAll((values) =>
+        values
+          .filter((value) => value.scrollWidth > value.clientWidth)
+          .map((value) => value.textContent),
+      );
+      expect(clippedPlaceholders).toEqual([]);
     });
 
     test(`Pick rules form at ${width}px in ${language}`, async ({
