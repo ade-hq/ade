@@ -419,7 +419,7 @@ impl Input {
         for ((input, member), size) in self
             .members
             .iter()
-            .zip(&receipt.members)
+            .zip(&mut receipt.members)
             .zip(recorded.sizes)
         {
             let mut task = input.task.clone();
@@ -463,6 +463,7 @@ impl Input {
                 }),
                 at,
             )?;
+            member.close = task.close.clone();
             reviews::summarize_closed(&mut task, &self.policy);
             tasks.push((task, mutation));
         }

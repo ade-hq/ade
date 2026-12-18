@@ -6249,6 +6249,7 @@ export type Common_TaskMergeMember = {
     how: "same" | "carried";
   }[];
   commits: Common_CommitId[];
+  close?: Common_TaskClose;
 };
 
 export type Common_Scope =

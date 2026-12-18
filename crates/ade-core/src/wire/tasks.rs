@@ -1039,6 +1039,8 @@ pub struct TaskMergeMember {
     pub items: Vec<TaskMergeCheckItem>,
     pub covered_by: Vec<TaskMergeMemberCoveredByItem>,
     pub commits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<TaskClose>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
