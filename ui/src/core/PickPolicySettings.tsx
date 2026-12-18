@@ -14,6 +14,12 @@ const text = strings.core.pickPolicy;
 
 type OwnerConnection = ReturnType<CoreActions["terminalClient"]>;
 type HoldArgs = Args<"pick.hold.set">;
+type Policy = Record<string, unknown>;
+type PolicySnapshot = {
+  revision: Pick_revision;
+  policy: Policy;
+  diagnostic?: CoreError;
+};
 
 function requiredClient(client: OwnerConnection) {
   if (client?.welcome.principal.kind !== "owner")
@@ -32,17 +38,20 @@ function asRevision(value: unknown): Pick_revision | undefined {
     return { policy: value.policy, engine: value.engine };
 }
 
-function parsePolicy(draft: string): Record<string, unknown> {
-  if (new TextEncoder().encode(draft).byteLength > 256 * 1024)
-    throw new Error(text.tooLarge);
+function isPolicyObject(value: unknown): value is Policy {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parsePolicy(draft: string): Policy {
   let policy: unknown;
   try {
     policy = JSON.parse(draft);
   } catch {
     throw new Error(text.invalidJson);
   }
-  if (!policy || typeof policy !== "object" || Array.isArray(policy))
-    throw new Error(text.objectRequired);
+  if (!isPolicyObject(policy)) throw new Error(text.objectRequired);
+  if (new TextEncoder().encode(JSON.stringify(policy)).byteLength > 256 * 1024)
+    throw new Error(text.tooLarge);
 
   // JSON.parse keeps only the final value of duplicate keys. Check the source
   // before the IPC client serializes it and the core loses that information.
@@ -59,7 +68,80 @@ function parsePolicy(draft: string): Record<string, unknown> {
       object?.add(key);
     }
   }
-  return policy as Record<string, unknown>;
+  return policy;
+}
+
+function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right))
+    return (
+      left.length === right.length &&
+      left.every((value: unknown, index) => sameValue(value, right[index]))
+    );
+  if (!isPolicyObject(left) || !isPolicyObject(right)) return false;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]),
+    )
+  );
+}
+
+function mergePolicy(base: Policy, draft: Policy, latest: Policy) {
+  const overlaps: string[] = [];
+
+  function mergeObject(
+    base: Policy,
+    draft: Policy,
+    latest: Policy,
+    path: string,
+  ): Policy {
+    const keys = new Set([
+      ...Object.keys(latest),
+      ...Object.keys(draft),
+      ...Object.keys(base),
+    ]);
+    const fields: [string, unknown][] = [];
+    for (const key of keys) {
+      const before = Object.hasOwn(base, key) ? base[key] : undefined;
+      const ours = Object.hasOwn(draft, key) ? draft[key] : undefined;
+      const theirs = Object.hasOwn(latest, key) ? latest[key] : undefined;
+      const field = `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
+      let value = ours;
+      if (sameValue(ours, before)) value = theirs;
+      else if (!sameValue(theirs, before) && !sameValue(ours, theirs)) {
+        // Order is meaningful in a policy array. Keep the draft array intact
+        // and ask the owner to review any edits on both sides.
+        if (
+          isPolicyObject(ours) &&
+          isPolicyObject(theirs) &&
+          (before === undefined || isPolicyObject(before))
+        )
+          value = mergeObject(before ?? {}, ours, theirs, field);
+        else overlaps.push(field);
+      }
+      if (value !== undefined) fields.push([key, value]);
+    }
+    return Object.fromEntries(fields);
+  }
+
+  return { policy: mergeObject(base, draft, latest, ""), overlaps };
+}
+
+async function readPolicy(
+  client: ReturnType<typeof requiredClient>,
+): Promise<PolicySnapshot> {
+  try {
+    return await client.request("pick.policy.get", {});
+  } catch (error) {
+    if (error instanceof CoreError && error.code === "invalid_pick_policy") {
+      const revision = asRevision(error.payload.details.revision);
+      if (revision)
+        return { revision, policy: defaultPolicy, diagnostic: error };
+    }
+    throw error;
+  }
 }
 
 function PickError(props: { error: unknown }) {
@@ -71,7 +153,9 @@ function PickError(props: { error: unknown }) {
         <p class="core-error" role="alert">
           {text.diagnostic(
             typeof pointer === "string" && pointer ? pointer : "/",
-            reason,
+            Object.hasOwn(text.reasons, reason)
+              ? text.reasons[reason as keyof typeof text.reasons]
+              : text.invalidValue,
           )}
         </p>
       );
@@ -88,34 +172,30 @@ function PickError(props: { error: unknown }) {
 function PolicyEditor(props: { core: CoreActions }) {
   const action = createAction(props.core);
   const [draft, setDraft] = createSignal("");
-  const [savedDraft, setSavedDraft] = createSignal("");
-  const [revision, setRevision] = createSignal<Pick_revision>();
-  const [repair, setRepair] = createSignal<CoreError>();
-  const [conflict, setConflict] = createSignal<Pick_revision>();
+  const [base, setBase] = createSignal<PolicySnapshot>();
+  const [conflict, setConflict] = createSignal<{ latest?: PolicySnapshot }>();
+  const [review, setReview] = createSignal<string[]>([]);
+  const [discarding, setDiscarding] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
+  const comparison = () =>
+    conflict()?.latest ?? (review().length ? base() : undefined);
+  const formatted = (policy: Policy) => JSON.stringify(policy, null, 2);
+  const changed = () => {
+    const current = base();
+    return current !== undefined && draft() !== formatted(current.policy);
+  };
 
   function load() {
+    setDiscarding(false);
     return action.run(async () => {
-      const client = requiredClient(props.core.terminalClient());
-      try {
-        const current = await client.request("pick.policy.get", {});
-        const formatted = JSON.stringify(current.policy, null, 2);
-        setDraft(formatted);
-        setSavedDraft(formatted);
-        setRevision(current.revision);
-        setRepair(undefined);
-      } catch (error) {
-        const repairRevision =
-          error instanceof CoreError && error.code === "invalid_pick_policy"
-            ? asRevision(error.payload.details.revision)
-            : undefined;
-        if (!repairRevision || !(error instanceof CoreError)) throw error;
-        setDraft(JSON.stringify(defaultPolicy, null, 2));
-        setRevision(repairRevision);
-        setRepair(error);
-      }
+      const current = await readPolicy(
+        requiredClient(props.core.terminalClient()),
+      );
+      setBase(current);
+      setDraft(formatted(current.policy));
       setSaved(false);
       setConflict(undefined);
+      setReview([]);
     });
   }
 
@@ -123,41 +203,73 @@ function PolicyEditor(props: { core: CoreActions }) {
     void load();
   });
 
+  function loadLatest() {
+    void action.run(async () => {
+      const latest = await readPolicy(
+        requiredClient(props.core.terminalClient()),
+      );
+      setConflict({ latest });
+    });
+  }
+
+  function rebase() {
+    const initial = base();
+    const latest = conflict()?.latest;
+    if (!initial || !latest || action.running()) return;
+    void action.run(async () => {
+      const policy = parsePolicy(draft());
+      if (latest.diagnostic) {
+        setReview([]);
+      } else {
+        const merged = mergePolicy(initial.policy, policy, latest.policy);
+        setDraft(formatted(merged.policy));
+        setReview(merged.overlaps);
+      }
+      setBase(latest);
+      setConflict(undefined);
+    });
+  }
+
   function save(event: SubmitEvent) {
     event.preventDefault();
-    const expected = revision();
-    if (!expected || action.running() || conflict()) return;
+    const initial = base();
+    if (!initial || action.running() || conflict() || discarding()) return;
     void action.run(async (track) => {
-      const source = draft();
-      const policy = parsePolicy(source);
+      const policy = parsePolicy(draft());
       const client = requiredClient(props.core.terminalClient());
       const operation = prepareOperation("pick.policy.replace", {
         policy,
-        expected_revision: expected,
+        expected_revision: initial.revision,
       });
       track(operation.opId);
       try {
-        const result = await operation.attempt(client);
-        setRevision(result.revision);
-        setSavedDraft(source);
-        setRepair(undefined);
+        const { revision } = await operation.attempt(client);
+        const stored = await readPolicy(client).catch(() => undefined);
+        const current =
+          stored?.revision.policy === revision.policy &&
+          stored.revision.engine === revision.engine &&
+          !stored.diagnostic
+            ? stored
+            : { revision, policy };
+        setBase(current);
+        setDraft(formatted(current.policy));
+        setReview([]);
         setSaved(true);
       } catch (error) {
-        if (error instanceof CoreError && error.code === "conflict") {
-          const current = asRevision(error.payload.details.revision);
-          if (current) {
-            setConflict(current);
-            return;
-          }
-        }
-        throw error;
+        if (!(error instanceof CoreError) || error.code !== "conflict")
+          throw error;
+        setConflict({});
+        setSaved(false);
+        setReview([]);
+        const latest = await readPolicy(client);
+        setConflict({ latest });
       }
     });
   }
 
   return (
     <form class="core-form pick-form" onSubmit={save}>
-      <Show when={repair()} keyed>
+      <Show when={!conflict() && base()?.diagnostic} keyed>
         {(problem) => (
           <>
             <p>{text.repairHint}</p>
@@ -165,31 +277,88 @@ function PolicyEditor(props: { core: CoreActions }) {
           </>
         )}
       </Show>
-      <Show when={revision()}>
-        <label for="pick-policy-document">{text.document}</label>
-        <textarea
-          id="pick-policy-document"
-          class="core-textarea pick-document"
-          rows={8}
-          wrap="off"
-          spellcheck={false}
-          autocomplete="off"
-          translate="no"
-          value={draft()}
-          readonly={action.running()}
-          onInput={(event) => {
-            setSaved(false);
-            action.clear();
-            setDraft(event.currentTarget.value);
-          }}
-        />
-      </Show>
       <Show when={conflict()}>
-        {(current) => (
-          <p class="core-error" role="alert">
-            {text.conflict(current().policy.slice(0, 12), current().engine)}
+        <p class="core-error" role="alert">
+          {text.conflict}
+        </p>
+      </Show>
+      <Show when={base()}>
+        <div
+          class="pick-policy-documents"
+          data-comparing={comparison() ? "" : undefined}
+        >
+          <div>
+            <label for="pick-policy-document">{text.document}</label>
+            <textarea
+              id="pick-policy-document"
+              class="core-textarea pick-document"
+              rows={8}
+              wrap="off"
+              spellcheck={false}
+              autocomplete="off"
+              translate="no"
+              value={draft()}
+              readonly={action.running() || discarding()}
+              onInput={(event) => {
+                setSaved(false);
+                action.clear();
+                setDraft(event.currentTarget.value);
+              }}
+            />
+          </div>
+          <Show when={comparison()}>
+            {(latest) => (
+              <Show
+                when={latest().diagnostic}
+                keyed
+                fallback={
+                  <div>
+                    <label for="pick-current-document">
+                      {text.currentPolicy}
+                    </label>
+                    <textarea
+                      id="pick-current-document"
+                      class="core-textarea pick-document"
+                      rows={8}
+                      wrap="off"
+                      translate="no"
+                      readonly
+                      value={formatted(latest().policy)}
+                    />
+                  </div>
+                }
+              >
+                {(problem) => (
+                  <div>
+                    <p>{text.currentInvalid}</p>
+                    <PickError error={problem} />
+                  </div>
+                )}
+              </Show>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={conflict()?.latest}>
+        {(latest) => (
+          <p class="muted">
+            {latest().diagnostic ? text.rebaseRepair : text.rebaseHelp}
           </p>
         )}
+      </Show>
+      <Show when={review().length}>
+        <div class="pick-rebase-review" role="status">
+          <p>{text.reviewOverlap}</p>
+          <ul>
+            <For each={review()}>
+              {(path) => (
+                <li>
+                  <code>{path}</code>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
       </Show>
       <Show when={action.error()} keyed>
         {(error) => <PickError error={error} />}
@@ -199,31 +368,73 @@ function PolicyEditor(props: { core: CoreActions }) {
           {action.running() ? text.working : text.saved}
         </p>
       </Show>
-      <div class="core-form-actions">
-        <Show when={revision()}>
-          <button
-            class="primary"
-            type="submit"
-            disabled={
-              action.running() ||
-              !!conflict() ||
-              (!repair() && draft() === savedDraft())
-            }
-          >
-            {repair() ? text.repair : text.save}
+      <Show
+        when={discarding()}
+        fallback={
+          <div class="core-form-actions">
+            <Show when={base()}>
+              <button
+                class="primary"
+                type="submit"
+                disabled={
+                  action.running() ||
+                  !!conflict() ||
+                  (!base()?.diagnostic && !changed())
+                }
+              >
+                {base()?.diagnostic ? text.repair : text.save}
+              </button>
+            </Show>
+            <Show when={conflict()}>
+              <Show
+                when={conflict()?.latest}
+                fallback={
+                  <button
+                    type="button"
+                    disabled={action.running()}
+                    onClick={loadLatest}
+                  >
+                    {text.loadLatest}
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  disabled={action.running()}
+                  onClick={rebase}
+                >
+                  {text.rebase}
+                </button>
+              </Show>
+            </Show>
+            <button
+              class="quiet"
+              type="button"
+              disabled={action.running()}
+              onClick={() => {
+                if (changed() || conflict()) setDiscarding(true);
+                else void load();
+              }}
+            >
+              {changed() || conflict() ? text.discard : text.reload}
+            </button>
+          </div>
+        }
+      >
+        <div class="core-confirm" role="group" aria-label={text.discard}>
+          <p>{text.discardPrompt}</p>
+          <button class="danger" type="button" onClick={() => void load()}>
+            {text.confirmDiscard}
           </button>
-        </Show>
-        <button
-          class="quiet"
-          type="button"
-          disabled={action.running()}
-          onClick={() => void load()}
-        >
-          {conflict() || (revision() && draft() !== savedDraft())
-            ? text.discard
-            : text.reload}
-        </button>
-      </div>
+          <button
+            class="quiet"
+            type="button"
+            onClick={() => setDiscarding(false)}
+          >
+            {text.keepDraft}
+          </button>
+        </div>
+      </Show>
     </form>
   );
 }
@@ -270,6 +481,8 @@ function HoldsEditor(props: { core: CoreActions }) {
     impact: HoldImpact;
     args: HoldArgs;
   }>();
+  const [lifting, setLifting] = createSignal<Pick_hold>();
+  const [liftProject, setLiftProject] = createSignal("");
   const [until, setUntil] = createSignal("");
   const [reason, setReason] = createSignal("");
   const accounts = () => props.core.accounts()?.list() ?? [];
@@ -277,6 +490,11 @@ function HoldsEditor(props: { core: CoreActions }) {
     accounts().find((account) => account.id === id)?.label ?? id;
   const projectName = (id: string) =>
     projects().find((project) => project.id === id)?.name ?? id;
+  const projectOptions = () =>
+    projects().map((project) => ({
+      value: project.id,
+      label: project.name,
+    }));
 
   function refresh() {
     return action.run(async () => {
@@ -344,11 +562,11 @@ function HoldsEditor(props: { core: CoreActions }) {
     });
   }
 
-  function lift(record: Pick_hold) {
+  function lift(record: Pick_hold, project: string) {
     void action.run(async (track) => {
       const client = requiredClient(props.core.terminalClient());
       const operation = prepareOperation("pick.hold.lift", {
-        project_id: projectId(),
+        project_id: project,
         account_id: record.account_id,
         hold_id: record.hold_id,
       });
@@ -357,6 +575,7 @@ function HoldsEditor(props: { core: CoreActions }) {
       setHolds((list) =>
         list?.filter((item) => item.hold_id !== record.hold_id),
       );
+      setLifting(undefined);
     });
   }
 
@@ -389,8 +608,17 @@ function HoldsEditor(props: { core: CoreActions }) {
                     <button
                       class="quiet"
                       type="button"
-                      disabled={action.running() || !projectId() || editing()}
-                      onClick={() => lift(record)}
+                      disabled={
+                        action.running() ||
+                        !projects().length ||
+                        editing() ||
+                        !!lifting()
+                      }
+                      onClick={() => {
+                        action.clear();
+                        setLiftProject("");
+                        setLifting(record);
+                      }}
                     >
                       {text.lift}
                     </button>
@@ -401,6 +629,46 @@ function HoldsEditor(props: { core: CoreActions }) {
           </Show>
         )}
       </Show>
+      <Show when={lifting()}>
+        {(record) => (
+          <div class="core-form pick-form" role="group" aria-label={text.lift}>
+            <p>{text.liftScope(accountName(record().account_id))}</p>
+            <label for="pick-lift-project">{text.project}</label>
+            <Dropdown
+              id="pick-lift-project"
+              label={text.project}
+              value={liftProject()}
+              options={[
+                { value: "", label: text.chooseProject, disabled: true },
+                ...projectOptions(),
+              ]}
+              disabled={action.running()}
+              onChange={setLiftProject}
+            />
+            <div class="core-form-actions">
+              <button
+                class="primary"
+                type="button"
+                disabled={action.running() || !liftProject()}
+                onClick={() => lift(record(), liftProject())}
+              >
+                {text.confirmLift}
+              </button>
+              <button
+                class="quiet"
+                type="button"
+                disabled={action.running()}
+                onClick={() => {
+                  action.clear();
+                  setLifting(undefined);
+                }}
+              >
+                {text.cancel}
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
       <Show
         when={editing()}
         fallback={
@@ -408,7 +676,10 @@ function HoldsEditor(props: { core: CoreActions }) {
             <button
               type="button"
               disabled={
-                action.running() || !projects().length || !accounts().length
+                action.running() ||
+                !projects().length ||
+                !accounts().length ||
+                !!lifting()
               }
               onClick={() => {
                 action.clear();
@@ -420,7 +691,7 @@ function HoldsEditor(props: { core: CoreActions }) {
             <button
               class="quiet"
               type="button"
-              disabled={action.running()}
+              disabled={action.running() || !!lifting()}
               onClick={() => void refresh()}
             >
               {text.refresh}
@@ -440,10 +711,7 @@ function HoldsEditor(props: { core: CoreActions }) {
                     id="pick-hold-project"
                     label={text.project}
                     value={projectId()}
-                    options={projects().map((project) => ({
-                      value: project.id,
-                      label: project.name,
-                    }))}
+                    options={projectOptions()}
                     disabled={action.running()}
                     onChange={setProjectId}
                   />

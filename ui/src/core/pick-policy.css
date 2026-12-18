@@ -8,6 +8,23 @@
   resize: vertical;
 }
 
+.pick-policy-documents,
+.pick-policy-documents > div {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.pick-policy-documents[data-comparing] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--space-3);
+}
+
+.pick-rebase-review {
+  overflow-wrap: anywhere;
+}
+
 .pick-holds,
 .pick-impact {
   display: grid;
