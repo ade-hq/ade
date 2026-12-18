@@ -1304,6 +1304,71 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn the_terminal_history_setting_is_owner_only_for_every_delegated_seat() {
+        use crate::wire::common::PrincipalKind;
+
+        // ADE-193 (core-ipc 23.1): the local owner changes it; a role tab or an
+        // external CLI session of any seat is refused.
+        for (op, args) in [
+            (
+                "settings.set",
+                json!({"id": "terminal_history_lines", "value": 2500}),
+            ),
+            ("settings.reset", json!({"id": "terminal_history_lines"})),
+        ] {
+            let request = serde_json::from_value(json!({
+                "t": "req",
+                "id": 1,
+                "op": op,
+                "args": args,
+            }))
+            .unwrap();
+            let owner = crate::ipc::owner_principal(AuthScheme::Peer);
+            assert!(coarse(&Caller::Owner, &owner, op, &request, true).is_ok());
+
+            for seat in [
+                ControlSet::Pm,
+                ControlSet::Lead,
+                ControlSet::Duty,
+                ControlSet::Worker,
+                ControlSet::Reviewer,
+                ControlSet::Agent,
+            ] {
+                let role = Caller::Role {
+                    role_id: "worker".into(),
+                    terminal_id: "terminal".into(),
+                    generation: 1,
+                    seat,
+                };
+                let principal = Principal {
+                    kind: PrincipalKind::Role,
+                    via: AuthScheme::RoleCapability,
+                    set: Some(seat),
+                    ..owner.clone()
+                };
+                let error = coarse(&role, &principal, op, &request, true)
+                    .expect_err("a role tab changed the terminal history");
+                assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+
+                let cli = Caller::Cli {
+                    project_id: None,
+                    seat: Some(seat),
+                    session: None,
+                };
+                let principal = Principal {
+                    kind: PrincipalKind::Cli,
+                    set: Some(seat),
+                    ..owner.clone()
+                };
+                let error = coarse(&cli, &principal, op, &request, true)
+                    .expect_err("a CLI session changed the terminal history");
+                assert_eq!(error.code, ErrorCode::PermissionDenied);
+                assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+            }
+        }
+    }
+
     pub(in crate::ipc::control) fn contract_rows() -> BTreeMap<String, Vec<u8>> {
         let control = include_str!("../../../../../docs/contracts/control.md");
         let tasks = include_str!("../../../../../docs/contracts/tasks.md");

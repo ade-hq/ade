@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 26;
+pub(super) const SCHEMA_VERSION: u64 = 27;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -291,6 +291,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v24(&transaction)?;
     install_v25(&transaction)?;
     install_v26(&transaction)?;
+    install_v27(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -394,6 +395,7 @@ fn migrate_transaction(
         23 => install_v24(&transaction)?,
         24 => install_v25(&transaction)?,
         25 => install_v26(&transaction)?,
+        26 => install_v27(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -586,6 +588,11 @@ fn install_v25(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v26(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v26.sql"))?;
+    Ok(())
+}
+
+fn install_v27(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v27.sql"))?;
     Ok(())
 }
 
@@ -1009,7 +1016,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(26));
+        assert_eq!(store.status().unwrap().schema_version, Some(27));
         let backup: String = store
             .connection
             .query_row(

@@ -516,6 +516,8 @@ impl Service {
             let status = store.status()?;
             let installation_id = store.installation_id();
             // Store recovery observes the same opened connection later lent to the dispatcher.
+            // Project terminal histories, before recovery restores a terminal (core-ipc 23.2).
+            self.pty.set_histories(store.terminal_histories()?);
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
             store.lock().expect("store poisoned").retain(now())?;
@@ -739,13 +741,13 @@ impl Config {
             move_turn_wait_ms: number("move_turn_wait_ms", 600_000, 1, i64::MAX)?,
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
-            // One terminal history (core-ipc 5.1, ADE-39): a snapshot carries
-            // at most the lines the emulator keeps, and by default all of them.
+            // A snapshot carries at most the lines the terminal's emulator
+            // keeps, and by default all of them (core-ipc 5.2, 23.1).
             snapshot_lines: number(
                 "snapshot_lines",
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
                 0,
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
             )? as usize,
             worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
             approval_pending_ms: number(

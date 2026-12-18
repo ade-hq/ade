@@ -3,7 +3,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ade_core::store::{Store, StoreError, restore};
+use ade_core::store::{Change, Store, StoreError, restore};
 use ade_core::wire::common::StoreState;
 use ade_core::wire::projects::ProjectOrigin;
 use ade_platform::fake::{self, Durability, FakeConfig, FakeHandle, PathsFaults};
@@ -21,7 +21,7 @@ const TABLES: [&str; 6] = [
     "backups",
 ];
 const SCHEMA: &str = include_str!("../src/store/schema.sql");
-const EXPECTED_SCHEMA_VERSION: u64 = 26;
+const EXPECTED_SCHEMA_VERSION: u64 = 27;
 const LAST_BACKUP_VERSION: i64 = EXPECTED_SCHEMA_VERSION as i64 - 1;
 
 struct Fixture {
@@ -264,7 +264,7 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
     let fixture = Fixture::new();
     fixture.seed_older_store();
     let original = counts(&fixture.db());
-    let (guard, store) = fixture.open().unwrap();
+    let (guard, mut store) = fixture.open().unwrap();
     let status = store.status().unwrap();
     assert_eq!(status.schema_version, Some(EXPECTED_SCHEMA_VERSION));
     assert!(!status.last_backup_missing);
@@ -296,6 +296,15 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
     let migrated = store.project("p").unwrap().unwrap();
     assert_eq!(migrated.name, "Example");
     assert_eq!(migrated.origin, ProjectOrigin::Local);
+    // A project from before the upgrade keeps the history it had (core-ipc 23.2),
+    // and a value saved after it survives a reopen.
+    assert_eq!(store.terminal_history("p").unwrap(), Some(1_000));
+    store
+        .apply(&[Change::SetTerminalHistory {
+            project: "p",
+            lines: 2_500,
+        }])
+        .unwrap();
     let id = store.installation_id();
     assert_eq!(id.get_version_num(), 7);
     fs::remove_file(&backup).unwrap();
@@ -305,6 +314,7 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
     let (_guard, reopened) = fixture.open().unwrap();
     assert_eq!(reopened.installation_id(), id);
     assert_eq!(reopened.project("p").unwrap(), Some(migrated));
+    assert_eq!(reopened.terminal_history("p").unwrap(), Some(2_500));
 }
 
 #[test]
