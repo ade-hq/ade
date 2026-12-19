@@ -49,6 +49,8 @@ export function CoreRoleForm(props: {
   team: readonly RoleMember[];
   defaults?: RoleLaunchDefaults;
   single?: boolean;
+  /** The surrounding roster shows the project's operation state. */
+  hideOperation?: boolean;
   onClose: () => void;
 }) {
   const text = strings.terminal.single;
@@ -65,6 +67,13 @@ export function CoreRoleForm(props: {
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
   const resume = () => props.defaults?.resume;
   const startsFresh = () => resume()?.session_id === null;
+  const submitLabel = () => {
+    if (props.single)
+      return resume() && !startsFresh()
+        ? strings.terminal.role.resume
+        : strings.team.global.startNewAgent;
+    if (resume()) return startsFresh() ? live.startNew : live.resumeAsRole;
+  };
   const [confirmed, setConfirmed] = createSignal(false);
   const accounts = () =>
     (props.controls.accounts()?.list() ?? []).filter(
@@ -104,17 +113,7 @@ export function CoreRoleForm(props: {
         team={props.team}
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
-        submitLabel={
-          resume()
-            ? startsFresh()
-              ? props.single
-                ? strings.terminal.role.newSession
-                : live.startNew
-              : props.single
-                ? strings.terminal.role.resume
-                : live.resumeAsRole
-            : undefined
-        }
+        submitLabel={submitLabel()}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
@@ -231,25 +230,27 @@ export function CoreRoleForm(props: {
           </div>
         </Show>
       </RoleForm>
-      <Show when={props.controls.action.running()}>
-        <Progress
-          action={props.controls.action}
-          what={strings.team.roster.live.starting}
-        />
-      </Show>
-      <Show when={props.controls.action.error()}>
-        {(error) => (
-          <Show
-            when={resume() && adoptionReason(error())}
-            fallback={<ErrorMessage error={error()} />}
-          >
-            {(message) => (
-              <p class="core-error" role="alert">
-                {message()}
-              </p>
-            )}
-          </Show>
-        )}
+      <Show when={!props.hideOperation}>
+        <Show when={props.controls.action.running()}>
+          <Progress
+            action={props.controls.action}
+            what={strings.team.roster.live.starting}
+          />
+        </Show>
+        <Show when={props.controls.action.error()}>
+          {(error) => (
+            <Show
+              when={resume() && adoptionReason(error())}
+              fallback={<ErrorMessage error={error()} />}
+            >
+              {(message) => (
+                <p class="core-error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+          )}
+        </Show>
       </Show>
     </div>
   );

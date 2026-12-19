@@ -1,7 +1,11 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { useControlActions } from "../core/ApprovalRows";
-import { CoreRoleForm, type RoleLaunchDefaults } from "../core/CoreRoleForm";
+import {
+  adoptionReason,
+  CoreRoleForm,
+  type RoleLaunchDefaults,
+} from "../core/CoreRoleForm";
 import {
   createProjectTerminals,
   type ProjectTerminalActions,
@@ -34,7 +38,18 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
         />
       </Show>
       <Show when={props.controls.operationError()}>
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => (
+          <Show
+            when={adoptionReason(error())}
+            fallback={<ErrorMessage error={error()} />}
+          >
+            {(message) => (
+              <p class="core-error" role="alert">
+                {message()}
+              </p>
+            )}
+          </Show>
+        )}
       </Show>
     </>
   );
@@ -85,7 +100,9 @@ export function StandaloneAgents(props: {
                       <ClientName client={client}>
                         {clientNames[client]}
                       </ClientName>
-                      <span class="muted">{text.outsideRole}</span>
+                      <span class="muted">
+                        {props.single ? text.handStarted : text.outsideRole}
+                      </span>
                     </div>
                     <Show when={props.canAdopt && entry.visible()}>
                       <button
@@ -103,9 +120,7 @@ export function StandaloneAgents(props: {
                       >
                         {entry.label(
                           props.single ? text.makeAgent : undefined,
-                          props.single
-                            ? strings.terminal.role.newSession
-                            : undefined,
+                          props.single ? text.startNewAgent : undefined,
                         )}
                       </button>
                     </Show>
@@ -130,6 +145,7 @@ export function StandaloneAgents(props: {
             team={props.roleNames ?? []}
             defaults={open().defaults}
             single={props.single}
+            hideOperation
             onClose={close}
           />
         )}
@@ -152,8 +168,9 @@ export function ProjectWithoutRoles(props: {
   let startForm: HTMLDivElement | undefined;
   const toggleStart = () => {
     controls.action.clear();
-    setStarting(!starting());
-    if (starting())
+    const next = !starting();
+    setStarting(next);
+    if (next)
       onSettled(() =>
         startForm
           ?.querySelector<HTMLButtonElement>('button[type="submit"]')
@@ -224,7 +241,6 @@ export function ProjectWithoutRoles(props: {
             }}
           />
         </div>
-        <RosterOperation controls={controls} />
       </Show>
       <Show when={mode.error()}>
         {(error) => <ErrorMessage error={error()} />}
@@ -241,6 +257,7 @@ export function ProjectWithoutRoles(props: {
           }
         />
       </Show>
+      <RosterOperation controls={controls} />
     </div>
   );
 }

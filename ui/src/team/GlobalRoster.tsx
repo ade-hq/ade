@@ -79,7 +79,11 @@ const columns = text.roster.columns;
  * A group's roles and hand-started terminals once the read settled.
  * Null roles indicate a failed read. An absent group is still reading.
  */
-type ProjectRead = { roles: number | null; hand: readonly Common_Terminal[] };
+type ProjectRead = {
+  roles: number | null;
+  handCount?: number;
+  hand?: () => readonly Common_Terminal[];
+};
 type Counts = ReadonlyMap<string, ProjectRead>;
 type Report = (projectId: string, count: ProjectRead | undefined) => void;
 
@@ -236,7 +240,7 @@ function DemoGroup(props: {
   const agents = (): readonly Agent[] => props.session?.team.agents ?? [];
   createEffect(
     () => agents().length,
-    (count) => props.report(props.project.id, { roles: count, hand: [] }),
+    (count) => props.report(props.project.id, { roles: count }),
   );
   return (
     <Show when={agents().length > 0}>
@@ -359,6 +363,7 @@ function CoreGroup(props: {
     controls,
     () => props.core.liveRoles?.(projectId) ?? null,
   );
+  const roleCount = createMemo(roster.count);
   const taskOf = (roleId: string) => roleTask(props.team.settled(), roleId);
   const single = () => singleAgentMode(props.project, true);
   const hand = createMemo(() =>
@@ -371,6 +376,7 @@ function CoreGroup(props: {
           terminal.hand_session?.client,
       ),
   );
+  const handCount = createMemo(() => hand().length);
   const failure = () => {
     const read = roster.read();
     return read.state === "failed" ? read : null;
@@ -383,9 +389,9 @@ function CoreGroup(props: {
   createEffect(
     () =>
       failure()
-        ? { roles: null, hand: [] }
+        ? { roles: null }
         : settled()
-          ? { roles: roster.count(), hand: hand() }
+          ? { roles: roleCount(), handCount: handCount(), hand }
           : undefined,
     (count) => props.report(projectId, count),
   );
@@ -471,7 +477,7 @@ function Failed(props: {
   const reason = () => describeError(props.error);
   createEffect(
     () => props.project.id,
-    (id) => props.report(id, { roles: null, hand: [] }),
+    (id) => props.report(id, { roles: null }),
   );
   return (
     <p
@@ -541,7 +547,13 @@ export function GlobalRoster() {
   const [counts, setCounts] = createSignal<Counts>(new Map());
   const report: Report = (projectId, count) =>
     setCounts((known) => {
-      if (known.get(projectId) === count && known.has(projectId)) return known;
+      const previous = known.get(projectId);
+      if (
+        previous?.roles === count?.roles &&
+        previous?.handCount === count?.handCount &&
+        previous?.hand === count?.hand
+      )
+        return known;
       const next = new Map(known);
       if (count === undefined) next.delete(projectId);
       else next.set(projectId, count);
@@ -550,11 +562,14 @@ export function GlobalRoster() {
   const known = (project: Project) => counts().get(project.id);
   const teamless = () =>
     projects().filter((project) => known(project)?.roles === 0);
+  const isSingle = (project: Project) =>
+    singleAgentMode(project, Boolean(source.core));
+  const includesSingle = () => teamless().some(isSingle);
   const total = () =>
     projects().reduce((sum, project) => sum + (known(project)?.roles ?? 0), 0);
   const handTotal = () =>
     projects().reduce(
-      (sum, project) => sum + (known(project)?.hand.length ?? 0),
+      (sum, project) => sum + (known(project)?.handCount ?? 0),
       0,
     );
   const withRoles = () =>
@@ -578,7 +593,9 @@ export function GlobalRoster() {
       >
         <Show when={empty()}>
           <div class="region-empty global-roster-empty">
-            <p class="empty-title">{global.empty}</p>
+            <p class="empty-title">
+              {includesSingle() ? global.agentsNotStarted : global.empty}
+            </p>
             <p class="muted">{global.emptyText}</p>
           </div>
         </Show>
@@ -623,7 +640,11 @@ export function GlobalRoster() {
             aria-labelledby="global-roster-teamless"
           >
             <div class="team-section-head">
-              <h3 id="global-roster-teamless">{global.teamless}</h3>
+              <h3 id="global-roster-teamless">
+                {includesSingle()
+                  ? global.withoutConfiguredAgents
+                  : global.teamless}
+              </h3>
               <span class="count">{strings.number(teamless().length)}</span>
             </div>
             <ul class="global-roster-teamless-list">
@@ -641,13 +662,15 @@ export function GlobalRoster() {
                         <ProjectWithoutRoles
                           project={project()}
                           core={core()}
-                          hand={known(project())?.hand ?? []}
+                          hand={known(project())?.hand?.() ?? []}
                         />
                       )}
                     </Show>
-                    <Show when={!known(project())?.hand.length}>
+                    <Show when={!known(project())?.handCount}>
                       <span class="muted global-roster-no-roles">
-                        {global.noRoles}
+                        {isSingle(project())
+                          ? global.agentNotStarted
+                          : global.noRoles}
                       </span>
                     </Show>
                   </li>
